@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use plank_nbt::Tag;
 use plank_protocol::State;
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{BlockUpdate, SectionBlocksUpdate};
 use plank_testkit::blocks_cases::{block_at, current_chunks, state_name};
 use plank_testkit::client::Session;

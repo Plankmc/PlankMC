@@ -78,11 +78,13 @@ impl SpawnTarget {
     /// The fitness of the block at `pos`: the sum of the squared distances of each function's
     /// quantized value to its interval. A function the router does not know counts as 0.
     pub fn fitness(&self, router: &NoiseRouter, pos: DensityPos) -> i64 {
+        // Resolved once for the whole target, not once per axis distance.
+        let plus_one = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
         self.parameters
             .iter()
             .fold(0_i64, |fitness, (name, range)| {
                 let value = quantize_coord(router.sample_density(name, pos).unwrap_or(0.0));
-                let distance = range.distance(value);
+                let distance = range.distance(value, plus_one);
                 fitness.wrapping_add(distance.wrapping_mul(distance))
             })
     }

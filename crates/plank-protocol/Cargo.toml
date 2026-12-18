@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 plank-types.workspace = true
 plank-nbt.workspace = true
+plank-data.workspace = true
 plank-macros.workspace = true
 bytes.workspace = true
 flate2.workspace = true
@@ -20,10 +21,13 @@ thiserror.workspace = true
 aes.workspace = true
 cfb8.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
 rsa.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+x25519-dalek.workspace = true
 libdeflater.workspace = true
 
 [dev-dependencies]

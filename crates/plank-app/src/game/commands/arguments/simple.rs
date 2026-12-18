@@ -35,25 +35,60 @@ impl TimeArgument {
     }
 }
 
-fn unit_factor(unit: &str) -> Option<f32> {
+fn unit_factor(unit: &str) -> Option<i32> {
     match unit {
-        "d" => Some(24_000.0),
-        "s" => Some(20.0),
-        "t" | "" => Some(1.0),
+        "d" => Some(24_000),
+        "s" => Some(20),
+        "t" | "" => Some(1),
         _ => None,
     }
 }
 
-/// Java's `Math.round(float)`: `floor(x + 0.5)`, saturating, NaN to 0.
-fn java_round(value: f32) -> i32 {
+/// Java's `Math.round(float)`: `floor(x + 0.5)` as an `int`, saturating, NaN to 0.
+fn java_round_float(value: f32) -> i32 {
     // The saturating float-to-int cast is Java's behaviour.
     #[allow(clippy::cast_possible_truncation)]
     let rounded = (f64::from(value) + 0.5).floor() as i32;
     rounded
 }
 
+/// Java's `Math.round(double)`: `floor(x + 0.5)` as a `long`, saturating, NaN to 0.
+fn java_round_double(value: f64) -> i64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let rounded = (value + 0.5).floor() as i64;
+    rounded
+}
+
 impl ArgumentType<CommandSource> for TimeArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        // 26.3 reads a float and rounds the float product; 26.4 reads a double, rounds the
+        // double product to a long and checks both bounds (the int range without them).
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            let value = reader.read_double()?;
+            let unit = reader.read_unquoted_string();
+            let Some(factor) = unit_factor(&unit) else {
+                return Err(
+                    command_error("argument.time.invalid_unit", Vec::new()).with_context(reader)
+                );
+            };
+            let ticks = java_round_double(value * f64::from(factor));
+            if ticks < i64::from(self.minimum) {
+                return Err(command_error(
+                    "argument.time.tick_count_too_low",
+                    vec![MessageArg::Int(self.minimum), MessageArg::Long(ticks)],
+                )
+                .with_context(reader));
+            }
+            let maximum = i32::MAX;
+            if ticks > i64::from(maximum) {
+                return Err(command_error(
+                    "argument.time.tick_count_too_high",
+                    vec![MessageArg::Int(maximum), MessageArg::Long(ticks)],
+                )
+                .with_context(reader));
+            }
+            return Ok(ArgumentValue::new(i32::try_from(ticks).unwrap_or(i32::MAX)));
+        }
         let value = reader.read_float()?;
         let unit = reader.read_unquoted_string();
         let Some(factor) = unit_factor(&unit) else {
@@ -61,7 +96,11 @@ impl ArgumentType<CommandSource> for TimeArgument {
                 command_error("argument.time.invalid_unit", Vec::new()).with_context(reader)
             );
         };
-        let ticks = java_round(value * factor);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "the unit factors are small exact integers"
+        )]
+        let ticks = java_round_float(value * factor as f32);
         if ticks < self.minimum {
             return Err(command_error(
                 "argument.time.tick_count_too_low",
@@ -78,7 +117,12 @@ impl ArgumentType<CommandSource> for TimeArgument {
         builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
         let mut reader = StringReader::new(builder.remaining());
-        if reader.read_float().is_err() {
+        let read = if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            reader.read_double().is_ok()
+        } else {
+            reader.read_float().is_ok()
+        };
+        if !read {
             return Ok(builder.build());
         }
         let mut units = builder.create_offset(builder.start() + reader.cursor());
@@ -91,10 +135,16 @@ impl ArgumentType<CommandSource> for TimeArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::with_properties(
-            "minecraft:time",
-            self.minimum.to_be_bytes().to_vec(),
-        ))
+        // 26.4 writes flags and the bounds that exist; 26.3 writes one minimum (`i32::MIN`
+        // when it has none), so the adapter converts between the two forms.
+        let mut properties = Vec::new();
+        if self.minimum == i32::MIN {
+            properties.push(0);
+        } else {
+            properties.push(0x01);
+            properties.extend_from_slice(&self.minimum.to_be_bytes());
+        }
+        Some(ArgumentWire::with_properties("minecraft:time", properties))
     }
 }
 
@@ -390,6 +440,66 @@ mod tests {
     use super::super::test_support::{failure, key_at, value};
     use super::*;
 
+    /// 26.3 multiplies the float by the int factor and rounds that float; 26.4 multiplies
+    /// the double and rounds it to a long.
+    #[test]
+    fn time_products_match_each_version() {
+        for (text, expected) in [
+            ("700.001d", 16_800_024),
+            ("999.999d", 23_999_976),
+            ("12345.6d", 296_294_400),
+        ] {
+            let time = TimeArgument::time();
+            for version in [
+                plank_data::GameVersion::V26_3,
+                plank_data::GameVersion::V26_4,
+            ] {
+                assert_eq!(
+                    plank_data::game_data::with_version(version, || value::<i32, _>(&time, text)),
+                    expected,
+                    "{version} {text}"
+                );
+            }
+        }
+    }
+
+    /// 26.4 compares the rounded long with the maximum (`i32::MAX` without one) and reports
+    /// the unsaturated number; 26.3 saturates into an int.
+    #[test]
+    fn time_above_the_maximum_is_an_error_in_26_4() {
+        let time = TimeArgument::time();
+        for text in ["2147483648t", "9223372036854775807t"] {
+            let (key, args, _) =
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                    failure(&time, text)
+                });
+            assert_eq!(key, "argument.time.tick_count_too_high", "{text}");
+            assert_eq!(args[0], i32::MAX.to_string(), "{text}");
+            assert!(
+                args[1].parse::<i64>().unwrap() > i64::from(i32::MAX),
+                "{text}: the unsaturated number is reported"
+            );
+        }
+        // 26.3 saturates: the float round saturates into an int.
+        assert_eq!(
+            plank_data::game_data::with_version(
+                plank_data::GameVersion::V26_3,
+                || value::<i32, _>(&time, "2147483648t")
+            ),
+            i32::MAX
+        );
+    }
+
+    /// 26.4 reads the number as a double (26.3 as a float), so no tick is lost above 2^24.
+    #[test]
+    fn time_keeps_every_tick_in_26_4() {
+        let time = TimeArgument::time();
+        let parsed = plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            value::<i32, _>(&time, "16777217")
+        });
+        assert_eq!(parsed, 16_777_217);
+    }
+
     #[test]
     fn time_units_and_rounding() {
         let time = TimeArgument::time();
@@ -423,13 +533,66 @@ mod tests {
     }
 
     #[test]
-    fn time_wire_always_writes_the_minimum() {
+    fn time_wire_writes_the_26_4_bounds() {
         let wire = ArgumentType::<CommandSource>::wire(&TimeArgument::with_minimum(1)).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(43));
-        assert_eq!(wire.properties, vec![0, 0, 0, 1]);
+        assert_eq!(wire.parser, "minecraft:time");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:time"));
+        // 26.4: a flags byte, then the minimum.
+        assert_eq!(wire.properties, vec![1, 0, 0, 0, 1]);
         let wire =
             ArgumentType::<CommandSource>::wire(&TimeArgument::with_minimum(i32::MIN)).unwrap();
-        assert_eq!(wire.properties, vec![0x80, 0, 0, 0]);
+        assert_eq!(wire.properties, vec![0]);
+    }
+
+    #[test]
+    fn time_wire_always_writes_the_minimum() {
+        use plank_protocol::packets::play::command::{
+            ArgumentParser, CommandNode, CommandNodeKind, Commands,
+        };
+        use plank_protocol::types::VarInt;
+        use plank_protocol::version::VersionAdapter;
+        use plank_protocol::{State, encode_packet};
+
+        // The 26.3 wire of the node the argument writes: after the version boundary its
+        // parser is 43 and 26.3's single minimum is written (i32::MIN when there is none).
+        let wire_26_3 = |minimum: i32| -> (i32, Vec<u8>) {
+            let wire =
+                ArgumentType::<CommandSource>::wire(&TimeArgument::with_minimum(minimum)).unwrap();
+            let node = CommandNode {
+                kind: CommandNodeKind::Argument {
+                    name: "time".into(),
+                    parser: ArgumentParser {
+                        id: i32::try_from(parser_id(&wire.parser).unwrap()).unwrap(),
+                        properties: wire.properties.clone(),
+                    },
+                    suggestions: None,
+                },
+                executable: false,
+                restricted: false,
+                children: Vec::new(),
+                redirect: None,
+            };
+            let tree = Commands {
+                nodes: vec![node],
+                root_index: VarInt(0),
+            };
+            let bytes = encode_packet(&tree).unwrap();
+            let adapter = VersionAdapter::explicit(
+                plank_data::GameVersion::V26_4,
+                plank_data::GameVersion::V26_3,
+            );
+            let translated = adapter.clientbound(State::Play, &bytes).unwrap();
+            let (_, body) = plank_protocol::frame::split_packet_id(&translated).unwrap();
+            let mut input = body;
+            let decoded = Commands::decode_for(plank_data::GameVersion::V26_3, &mut input).unwrap();
+            assert!(input.is_empty());
+            let CommandNodeKind::Argument { parser, .. } = &decoded.nodes[0].kind else {
+                panic!("not an argument");
+            };
+            (parser.id, parser.properties.clone())
+        };
+        assert_eq!(wire_26_3(1), (43, vec![0, 0, 0, 1]));
+        assert_eq!(wire_26_3(i32::MIN), (43, vec![0x80, 0, 0, 0]));
     }
 
     #[test]
@@ -455,7 +618,8 @@ mod tests {
             )
         );
         let wire = ArgumentType::<CommandSource>::wire(&GameModeArgument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(42));
+        assert_eq!(wire.parser, "minecraft:gamemode");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:gamemode"));
     }
 
     #[test]
@@ -475,7 +639,8 @@ mod tests {
             ("argument.uuid.invalid".into(), Some(0))
         );
         let wire = ArgumentType::<CommandSource>::wire(&UuidArgument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(61));
+        assert_eq!(wire.parser, "minecraft:uuid");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:uuid"));
     }
 
     #[test]
@@ -497,6 +662,10 @@ mod tests {
             )
         );
         let wire = ArgumentType::<CommandSource>::wire(&EntityAnchorArgument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(38));
+        assert_eq!(wire.parser, "minecraft:entity_anchor");
+        assert_eq!(
+            parser_id(&wire.parser),
+            parser_id("minecraft:entity_anchor")
+        );
     }
 }

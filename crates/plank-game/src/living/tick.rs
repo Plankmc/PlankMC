@@ -89,6 +89,15 @@ pub struct PlayerBody {
     /// The marks the tracker pass left for the end of the server-side travel (set by the
     /// entity phase, see [`PlayerBody::marks_before_phase`]). `(hurt_marked, sync_motion)`.
     pub marks_after_travel: (bool, bool),
+    /// `Entity.needsSync`: the next tracker pass runs even off the update interval and
+    /// starts the first position step at once (26.4's start-immediately flag). Set by a
+    /// push, a knockback, a jump, going to bed and a load. Latched into
+    /// [`PlayerBody::needs_sync_before_phase`] at the start of the entity phase.
+    pub needs_sync: bool,
+    /// `needs_sync` as the entity phase found it: Paper's tracker pass runs before the
+    /// phase and Plank's after it, so the pass reads this one (and clears it); a mark set
+    /// during the phase counts in the next pass.
+    pub needs_sync_before_phase: bool,
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -115,6 +124,8 @@ impl PlayerBody {
             sync_motion: false,
             marks_before_phase: (false, false),
             marks_after_travel: (false, false),
+            needs_sync: false,
+            needs_sync_before_phase: false,
             location: LocationEffectState::default(),
             last_block: None,
         }
@@ -155,6 +166,10 @@ pub fn common_tick(state: &mut LivingState) {
 pub fn common_tick_body(body: &mut PlayerBody) {
     body.tick_count = body.tick_count.wrapping_add(1);
     body.marks_before_phase = (body.hurt_marked, body.sync_motion);
+    // `needsSync` as the entity phase found it: the tracker pass reads this one and
+    // clears it, so a mark set later in the phase counts in the next pass.
+    body.needs_sync_before_phase = body.needs_sync;
+    body.needs_sync = false;
 }
 
 /// What the player tick reads about the player that neither the living state nor the body
@@ -380,7 +395,8 @@ fn base_tick(
         &mut contact,
         input.in_lava,
     );
-    if input.in_lava {
+    // 26.4's fluid multiplier replaces this halving.
+    if input.in_lava && plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         contact.fall_distance *= 0.5;
     }
     read_back(state, body, &contact);
@@ -493,6 +509,7 @@ fn ai_step(
         },
         &mut contact,
         &movements,
+        true,
     );
     read_back(state, body, &contact);
     report.portals.append(&mut contact.portals);
@@ -575,6 +592,7 @@ fn contact_body(
     contact.old_pos = input.feet;
     contact.motion = body.motion;
     contact.fall_distance = state.fall_distance;
+    contact.touched_water = state.touched_water;
     contact.remaining_fire_ticks = state.fire_ticks;
     contact.ticks_frozen = state.ticks_frozen;
     contact.in_powder_snow = body.is_in_powder_snow;
@@ -595,6 +613,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     state.fire_ticks = contact.remaining_fire_ticks;
     state.ticks_frozen = contact.ticks_frozen;
     state.fall_distance = contact.fall_distance;
+    state.touched_water = contact.touched_water;
     body.motion = contact.motion;
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;
@@ -702,22 +721,28 @@ fn tick_freezing(
     equipment: &[ItemStack],
     report: &mut TickReport,
 ) {
-    let can_freeze = can_freeze(input.game_mode, equipment);
-    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); outside (or
-    // unable to freeze) the frozen ticks melt by 2.
-    if !(body.is_in_powder_snow && can_freeze) {
+    // 26.4 `Entity.canFreeze` also refuses an entity on fire (26.3 had no such rule).
+    let on_fire =
+        is_on_fire(state) && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let can_freeze = can_freeze(input.game_mode, equipment) && !on_fire;
+    let has_freezing = plank_data::effects::mob_effect_id("minecraft:freezing")
+        .is_some_and(|id| state.effects.has(u32::from(id)));
+    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); the freezing
+    // effect adds its own tick. Outside both (or unable to freeze) the frozen ticks melt by 2.
+    if !(can_freeze && (body.is_in_powder_snow || has_freezing)) {
         state.ticks_frozen = (state.ticks_frozen - 2).max(0);
     }
-    // `removeFrost`, then `tryAddFrost` at the legacy on-position.
-    state
-        .attributes
-        .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
+    // `updateFrozenEffectMovementSpeedPenalty`: the penalty is updated in place. 26.4 needs
+    // no supporting block; 26.3 adds it only above a non-air block.
     let below = ctx.world().state(block_containing(Vec3::new(
         input.feet.x,
         input.feet.y - 0.2,
         input.feet.z,
     )));
-    if !plank_data::blocks::is_air(below) && state.ticks_frozen > 0 {
+    state
+        .attributes
+        .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
+    if applies_frozen_speed_penalty(plank_data::blocks::is_air(below), state.ticks_frozen) {
         state.attributes.add_modifier(
             names::MOVEMENT_SPEED,
             powder_snow_modifier(state.ticks_frozen),
@@ -725,8 +750,22 @@ fn tick_freezing(
         );
     }
     if body.tick_count % 40 == 0 && is_fully_frozen(state) && can_freeze {
-        hurt(state, ctx, report, "minecraft:freeze", 1.0);
+        // The freezing effect hurts for half again as much.
+        hurt(
+            state,
+            ctx,
+            report,
+            "minecraft:freeze",
+            if has_freezing { 1.5 } else { 1.0 },
+        );
     }
+}
+
+/// Whether the frozen speed penalty is (re)added: while frozen, in 26.4 whatever the support
+/// block; in 26.3 only above a non-air block (`getBlockStateOnLegacy().isAir()` gate).
+fn applies_frozen_speed_penalty(below_air: bool, ticks_frozen: i32) -> bool {
+    let blocked = below_air && plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    !blocked && ticks_frozen > 0
 }
 
 /// The powder-snow slowdown for `ticks_frozen`: `−0.05 × percent frozen` (a float), `add_value`.
@@ -1040,6 +1079,7 @@ pub fn check_fall(
     on_ground: bool,
     in_water: bool,
     reset: bool,
+    fall_multiplier: f32,
 ) -> FallCheck {
     if in_water || reset {
         return FallCheck::Falling(0.0);
@@ -1053,6 +1093,9 @@ pub fn check_fall(
         let fallen = delta_y as f32;
         distance -= f64::from(fallen);
     }
+    // 26.4 `updateFallDistanceAndCheckFallDamage`: the multiplier of the fluids touched
+    // while moving (0 for water, 1 otherwise here).
+    distance *= f64::from(fall_multiplier);
     if on_ground {
         if distance > 0.0 {
             FallCheck::Landed(distance)
@@ -1081,15 +1124,40 @@ pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multipl
     floored.max(0)
 }
 
-/// `LivingEntity.causeFallDamage` for a player: the damage of `fall` with the player's
-/// attributes, through the pipeline (the `fall_damage` rule, creative and Feather Falling are
-/// the pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
-/// through (Paper plays the fall sounds only then).
-pub fn cause_fall_damage(
+/// `Player.causeFallDamage` and `LivingEntity.causeFallDamage` for a player landing with
+/// `fall` at `feet_y`: `mayfly` takes nothing at all, a fall from 2.0 adds the fall
+/// statistic, the impulse context caps the fall (a wind charge or a mace), and a calculated
+/// damage above 0 hurts first; only a hurt that went through resets the impulse and plays
+/// the fall sound and the block's fall sound to the other players (the order Paper sends,
+/// measured against it; the `fall_damage` rule, creative and Feather Falling are the
+/// pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
+/// through.
+pub fn cause_player_fall(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
-    fall: &FallDamage,
+    fall: &mut FallDamage,
+    feet_y: f64,
 ) -> (i32, bool) {
+    if ctx.abilities().may_fly {
+        return (0, false);
+    }
+    if fall.distance >= 2.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a bounded fall in centimetres"
+        )]
+        let centimetres = (fall.distance * 100.0).round() as i32;
+        let entity_id = ctx.entity_id();
+        ctx.world().context().award.award_stat(
+            entity_id,
+            crate::award::stat::FALL_ONE_CM,
+            centimetres,
+        );
+    }
+    if state.impulse.impact.is_some() {
+        fall.distance = state.impulse.effective_fall(fall.distance, feet_y);
+        state.impulse.on_landing(feet_y);
+    }
     let safe = state.attributes.value(names::SAFE_FALL_DISTANCE);
     let multiplier = state.attributes.value(names::FALL_DAMAGE_MULTIPLIER);
     let damage = fall_damage(fall, safe, multiplier);
@@ -1098,7 +1166,97 @@ pub fn cause_fall_damage(
     }
     #[allow(clippy::cast_precision_loss, reason = "small damage values")]
     let outcome = damage::hurt(state, ctx, &DamageSource::of(fall.kind), damage as f32);
-    (damage, outcome.hurt)
+    if !outcome.hurt {
+        return (damage, false);
+    }
+    state.impulse.reset();
+    let pos = ctx.position();
+    if let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage)) {
+        ctx.events().push(LivingEvent::OthersSound {
+            sound,
+            source: SoundSource::Players,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except_self: true,
+        });
+    }
+    let below = block_containing(Vec3::new(pos.x, pos.y - f64::from(0.2_f32), pos.z));
+    let block = ctx.world().state(below);
+    if !plank_data::blocks::is_air(block)
+        && let Some(physics) = plank_data::physics::state(block)
+    {
+        let sound_type = physics.sound_type();
+        ctx.events().push(LivingEvent::OthersSound {
+            sound: sound_type.fall_sound,
+            source: SoundSource::Players,
+            pos,
+            volume: sound_type.volume * 0.5,
+            pitch: sound_type.pitch * 0.75,
+            except_self: true,
+        });
+    }
+    (damage, true)
+}
+
+/// The landing dust of `LivingEntity.checkFallDamage`: `(block state, position, count)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandingDust {
+    /// The particle option's block state.
+    pub block: u16,
+    /// Where the burst starts (pulled to the landing block's border when it is a neighbour).
+    pub pos: Vec3,
+    /// How many particles.
+    pub count: i32,
+}
+
+/// `LivingEntity.checkFallDamage`'s block particles: when the fall power
+/// `floor(distance + 1e-6 − safe_fall_distance)` is above 0 and the landing block is not air,
+/// `150 × min(0.2 + power / 15, 2.5)` particles of the block at the feet (or at the border of
+/// the landing block when it is a neighbour), with zero spread and speed 0.15.
+pub fn landing_dust(
+    distance: f64,
+    safe_fall_distance: f64,
+    block: u16,
+    feet: Vec3,
+    pos: BlockPos,
+) -> Option<LandingDust> {
+    let power = (distance + 1.0E-6 - safe_fall_distance).floor().max(0.0);
+    if power <= 0.0 || plank_data::blocks::is_air(block) {
+        return None;
+    }
+    let (mut x, mut z) = (feet.x, feet.z);
+    #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+    let feet_block = (feet.x.floor() as i32, feet.z.floor() as i32);
+    if (pos.x, pos.z) != feet_block {
+        let x_diff = x - f64::from(pos.x) - 0.5;
+        let z_diff = z - f64::from(pos.z) - 0.5;
+        let max_diff = x_diff.abs().max(z_diff.abs());
+        x = f64::from(pos.x) + 0.5 + x_diff / max_diff * 0.5;
+        z = f64::from(pos.z) + 0.5 + z_diff / max_diff * 0.5;
+    }
+    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let count = (150.0 * scale) as i32;
+    Some(LandingDust {
+        block,
+        pos: Vec3::new(x, feet.y, z),
+        count,
+    })
+}
+
+/// Queues a landing's dust in the level's outbox (`ServerLevel.sendParticles`: the players
+/// within 32 blocks, with no limiter override).
+pub fn queue_landing_dust(world: &mut dyn BlockWorld, dust: &LandingDust) {
+    world.context().events.push(WorldEvent::Particles {
+        particle: crate::world::events::Particle::Block(dust.block),
+        override_limiter: false,
+        always_show: false,
+        pos: [dust.pos.x, dust.pos.y, dust.pos.z],
+        dist: [0.0; 3],
+        max_speed: [0.15; 3],
+        count: dust.count,
+    });
 }
 
 /// The fall sound of a landing that hurt (`getFallDamageSound`): `entity.player.small_fall`

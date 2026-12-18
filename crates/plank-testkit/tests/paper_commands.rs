@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use plank_nbt::Tag;
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{CommandNodeKind, Commands, EntityEvent};
 use plank_protocol::{Decode, decode_exact};
 use plank_testkit::client::{Session, SystemMessage};

@@ -792,10 +792,12 @@ impl Player {
         self.movement.tick_count = self.movement.tick_count.wrapping_add(1);
         self.movement.known_move_packets = self.movement.received_move_packets;
         self.movement.travel_due = (self.movement.travel_due + 1).min(MAX_TRAVEL_CATCH_UP);
-        // `tickPlayer`: dead players and sleeping ones are not counted (`isDeadOrDying`,
-        // `isSleeping`), and the flag clears in every other case.
+        // `tickPlayer`: dead players, sleeping ones and passengers are not counted
+        // (`isDeadOrDying`, `isSleeping`, `isPassenger`), and the flag clears in every
+        // other case.
         if self.movement.client_is_floating
             && self.sleeping.is_none()
+            && self.vehicle.is_none()
             && !self.living.is_dead_or_dying()
         {
             self.movement.above_ground_ticks += 1;
@@ -1168,8 +1170,10 @@ impl Player {
             body.motion.x += f64::from(-angle.sin()) * 0.2;
             body.motion.z += f64::from(angle.cos()) * 0.2;
         }
-        // `needsSync`: the next tracker pass sends the jump's motion to the trackers (S18).
+        // `needsSync`: the next tracker pass sends the jump's motion to the trackers (S18)
+        // and starts its position step at once.
         body.sync_motion = true;
+        body.needs_sync = true;
     }
 
     /// `Entity.move(PISTON or SHULKER_BOX, delta)` of the player (M10 D40, D42): a piston's
@@ -1491,6 +1495,7 @@ impl Player {
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.on_ground,
+            vehicle: self.vehicle(),
             // M11a: TK fills the real values.
             sprinting: false,
             invisible: false,
@@ -1507,6 +1512,7 @@ impl Player {
             )
             .and_then(|effect| self.living.effects.active.get(&effect))
             .map(|instance| instance.duration),
+            spawn_protection: None,
         }
     }
 
@@ -1662,7 +1668,7 @@ impl Player {
                 target.y - last_good.y,
                 target.z - last_good.z,
             );
-            plank_game::entity::physics::movement::move_entity(
+            let _outcome = plank_game::entity::physics::movement::move_entity(
                 world,
                 root,
                 plank_game::entity::physics::movement::MoverType::Player,
@@ -1705,10 +1711,20 @@ impl Player {
                 return;
             }
             snap_vehicle(world, root, target, target_yaw, target_pitch);
-            if let Some(entity) = world.context().entities.get_mut(root) {
-                entity.base.on_ground = packet.on_ground;
-            }
             self.movement.vehicle.last_good = target;
+
+            // `handleMoveVehicle` after the move: `setOnGroundWithMovement` and
+            // `doCheckFallDamage` (26.3) / `updateFallDistanceAndCheckFallDamageForClientControlledEntity`
+            // (26.4), one path for both versions (the move never runs the fall of a
+            // player-controlled vehicle).
+            let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
+            // The fall step applies the cart's and every rider's causeFallDamage itself.
+            let _ = plank_game::entity::physics::inside::client_vehicle_fall(
+                world,
+                root,
+                client_movement,
+                packet.on_ground,
+            );
         } else if tick.wrapping_sub(self.movement.vehicle.reset_at) > 20
             || old.distance_squared(target) > 1.0
         {
@@ -1875,8 +1891,10 @@ impl ServerState {
                         body.motion.y + sign * share.y,
                         body.motion.z + sign * share.z,
                     );
-                    // `Entity.push(x, y, z)`: the viewers get the motion (M10b FX2).
+                    // `Entity.push(x, y, z)`: the viewers get the motion (M10b FX2) and
+                    // `needsSync` opens the next update.
                     body.sync_motion = true;
+                    body.needs_sync = true;
                 }
             }
         }

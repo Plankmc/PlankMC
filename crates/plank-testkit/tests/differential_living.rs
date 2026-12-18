@@ -1891,6 +1891,50 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.pump(1.0).await?;
     l.case("clear_all", &m, &both)?;
 
+    // A mob target: the same give, clear one, clear all and a refused clear reach it, and
+    // the feedback names it. The pig stands still (NoAI, no gravity, silent).
+    l.rcons(&[
+        "summon minecraft:pig 1.5 -60 0.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
+    ])
+    .await?;
+    l.pump(0.5).await?;
+    let select = "@e[type=minecraft:pig,limit=1]";
+    for (case, command, has_effect) in [
+        (
+            "mob_give",
+            format!("effect give {select} minecraft:speed 30 1"),
+            Some("speed"),
+        ),
+        (
+            "mob_clear_one",
+            format!("effect clear {select} minecraft:speed"),
+            None,
+        ),
+        (
+            "mob_give_again",
+            format!("effect give {select} minecraft:haste 30"),
+            Some("haste"),
+        ),
+        ("mob_clear_all", format!("effect clear {select}"), None),
+    ] {
+        let m = l.marks();
+        l.rcon(&command).await?;
+        l.pump(0.6).await?;
+        l.case(case, &m, &both)?;
+        let feedback = l.feedback(&m, a)?;
+        l.put(label(case, a, "operator feedback"), feedback);
+        let effects = l
+            .rcon(&format!("data get entity {select} active_effects"))
+            .await?;
+        let has = has_effect.is_some_and(|name| effects.contains(name));
+        l.put(format!("check:{case} pig effect state"), has.to_string());
+    }
+    let m = l.marks();
+    let answer = l.rcon(&format!("effect clear {select}")).await?;
+    l.put("mob_clear_all_refused", refused(&answer).to_string());
+    l.pump(0.6).await?;
+    l.case("mob_clear_all_refused", &m, &both)?;
+
     // The hidden chain: strength II for 5 s over strength I for 40 s.
     // Both in one tick: the hidden effect's remaining duration depends on the ticks between
     // them (a freeze would not help, players keep ticking).

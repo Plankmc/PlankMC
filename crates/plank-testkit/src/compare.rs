@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, bail};
 use plank_nbt::Tag;
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{LevelChunkWithLight, LightData, Login, PlayerPosition};
 use plank_protocol::types::BitSet;
 

@@ -1148,3 +1148,15 @@ fn m11c2_de_hover_does_not_move_paper() {
     assert_eq!(last, start, "a hovering dragon stays put");
     assert_eq!(travel, 0.0, "a hovering dragon has no path length");
 }
+
+/// MV-B2: 26.4 pushes the dragon vertically ten times harder toward its target; 26.3 keeps
+/// the old push.
+#[test]
+fn mv_b2_dragon_vertical_push_is_ten_times_stronger_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    assert!((super::movement::vertical_push(2.0) - 0.02).abs() < 1.0e-12);
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!((super::movement::vertical_push(2.0) - 0.2).abs() < 1.0e-12);
+    });
+}

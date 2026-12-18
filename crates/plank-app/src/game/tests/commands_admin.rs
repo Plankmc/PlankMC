@@ -348,15 +348,40 @@ fn levels_order_parsers_and_suggestion_providers() {
     assert_eq!(suggestions(&["whitelist", "remove", "targets"]).0, ask);
     assert_eq!(suggestions(&["ban", "targets"]).0, None);
     assert_eq!(suggestions(&["kick", "targets"]).0, None);
-    // `ban-ip` takes a word, `transfer` a quotable phrase and a port in 1..=65535.
-    assert_eq!(suggestions(&["ban-ip", "target"]), (None, vec![0]));
-    assert_eq!(suggestions(&["transfer", "hostname"]).1, vec![1]);
+    // `ban-ip` takes `minecraft:word`, `transfer` `minecraft:quoted_string` (no properties
+    // in the canonical 26.4 parser table) and a port in 1..=65535.
+    assert_eq!(suggestions(&["ban-ip", "target"]), (None, Vec::<u8>::new()));
+    assert_eq!(suggestions(&["transfer", "hostname"]).1, Vec::<u8>::new());
     let mut port = vec![3];
     port.extend_from_slice(&1i32.to_be_bytes());
     port.extend_from_slice(&65535i32.to_be_bytes());
     assert_eq!(suggestions(&["transfer", "hostname", "port"]).1, port);
     // `kick` and `transfer` take several players.
     assert_eq!(suggestions(&["kick", "targets"]).1, vec![0x02]);
+    // `/recipe`'s recipe argument: no custom provider in 26.3 (the argument type's
+    // learnable filter answers), the server-only provider announced as `ask_server`
+    // in 26.4 (`SUGGEST_LEARNABLE_RECIPE`).
+    for (version, expected) in [
+        (plank_data::GameVersion::V26_3, None),
+        (plank_data::GameVersion::V26_4, ask.clone()),
+    ] {
+        let found = plank_data::game_data::with_version(version, || {
+            let registry = crate::game::commands::CommandRegistry::vanilla();
+            let packet = commands_packet(registry.dispatcher(), 2);
+            let mut id = 0;
+            let mut kind = &packet.nodes[0].kind;
+            for name in ["recipe", "give", "targets", "recipe"] {
+                (id, kind) = child(&packet, id, name);
+            }
+            match kind {
+                CommandNodeKind::Argument { suggestions, .. } => {
+                    suggestions.as_ref().map(ToString::to_string)
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+        assert_eq!(found, expected, "{version}");
+    }
 }
 
 #[test]
@@ -895,7 +920,8 @@ fn transfer_sends_the_packet_and_reports_single_or_multiple() {
         transfers(&boss),
         [Transfer {
             host: "example.org".into(),
-            port: VarInt(25565)
+            port: VarInt(25565),
+            properties: std::collections::BTreeMap::new(),
         }]
     );
     assert_eq!(
@@ -915,7 +941,8 @@ fn transfer_sends_the_packet_and_reports_single_or_multiple() {
         transfers(&alex),
         [Transfer {
             host: "hub host".into(),
-            port: VarInt(25570)
+            port: VarInt(25570),
+            properties: std::collections::BTreeMap::new(),
         }]
     );
     assert_eq!(

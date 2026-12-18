@@ -193,7 +193,8 @@ pub struct NormalizedSection {
     pub y: i32,
     /// [`SECTION_BLOCKS`] canonical block states; index `y << 8 | z << 4 | x`.
     pub blocks: Paletted,
-    /// [`SECTION_BIOMES`] biome identifiers; index `y << 4 | z << 2 | x` (4×4×4 cells).
+    /// Biome identifiers: [`SECTION_BIOMES`] 4×4×4 cells in 26.3 (index `y << 4 | z << 2 | x`)
+    /// or the 26.4 per-block 16×16×16 container (index `y << 8 | z << 4 | x`).
     pub biomes: Paletted,
     /// Non-air block count, when the source states it (packets, Plank) or derives it (disk).
     pub non_air: Option<u16>,

@@ -398,3 +398,30 @@ fn ignites_and_explodes_through_the_dispatch() {
     assert!(h.world.context_ref().entities.get(h.id).is_none());
     assert_eq!(exploded(&h), Some(3.0));
 }
+
+/// A landing from a fall grows the swell (`causeFallDamage`'s creeper part): 26.3 takes the
+/// landing from the move, 26.4 from the block effects pass.
+#[test]
+fn mv_b2_a_fall_swells_the_creeper() {
+    use plank_types::BlockPos;
+
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut h = Harness::new("minecraft:creeper", Vec3::new(0.5, 70.0, 0.5));
+            h.world.put(
+                BlockPos::new(0, 63, 0),
+                plank_data::blocks::default_state("minecraft:stone").unwrap(),
+            );
+            let mut swelled = 0;
+            for _ in 0..40 {
+                h.world.step(1);
+                // The swell shrinks again while nothing ignites it: keep its peak.
+                swelled = swelled.max(data(&mut h).swell);
+            }
+            assert!(swelled > 0, "{version:?}");
+        });
+    }
+}

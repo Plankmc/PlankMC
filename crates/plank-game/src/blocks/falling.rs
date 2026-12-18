@@ -255,7 +255,14 @@ fn broken_effects(
         }
     } else if is_speleothem(state) {
         if !silent {
-            level_event(world, 1045, pos, 0);
+            // `getStalactiteLandingSound`: pointed dripstone 1045, sulfur spike 1052,
+            // icicle 1055.
+            let event = match state::name(state) {
+                "minecraft:sulfur_spike" => 1052,
+                "minecraft:icicle" => 1055,
+                _ => 1045,
+            };
+            level_event(world, event, pos, 0);
         }
     } else if is_brushable(state)
         && let Some(entity) = entity
@@ -336,4 +343,41 @@ pub fn dragon_egg_attack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) 
     teleport_egg(world, state, pos, &mut |world, bound| {
         crate::loot::random::RandomSource::next_int_bounded(&mut world.context().random, bound)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
+    use plank_types::BlockPos;
+
+    /// The level events a speleothem's broken-after-fall sends.
+    fn landing_events(block: &str) -> Vec<i32> {
+        let mut world = MemoryWorld::new();
+        let state = plank_data::blocks::default_state(&format!("minecraft:{block}")).unwrap();
+        broken_effects(&mut world, BlockPos::new(0, 0, 0), state, None, false);
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                EntityEvent::LevelEvent { event, .. } => Some(*event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every speleothem has its own landing sound: pointed dripstone 1045, sulfur spike 1052
+    /// (both versions), icicle 1055 (26.4).
+    #[test]
+    fn speleothem_landing_sounds() {
+        assert_eq!(landing_events("pointed_dripstone"), [1045]);
+        assert_eq!(landing_events("sulfur_spike"), [1052]);
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(landing_events("icicle"), [1055]);
+        });
+    }
 }

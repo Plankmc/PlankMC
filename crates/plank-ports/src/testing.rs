@@ -208,7 +208,7 @@ struct State {
     scripted_entities: HashMap<ChunkKey, EntityLoadResult>,
     chunks: HashMap<ChunkKey, Box<Chunk>>,
     entities: HashMap<ChunkKey, EntitySave>,
-    failed_entities: HashMap<ChunkKey, EntitySave>,
+    failed_entities: HashMap<ChunkKey, (EntitySave, u64)>,
     refused_entities: HashSet<ChunkKey>,
     poi: HashMap<ChunkKey, Vec<BlockPos>>,
     poi_sections: HashMap<ChunkKey, Vec<PoiSectionSave>>,
@@ -216,7 +216,7 @@ struct State {
     refused_poi: HashSet<ChunkKey>,
     players: HashMap<Uuid, PlayerSave>,
     level: Option<LevelSave>,
-    failed: HashMap<ChunkKey, ChunkSave>,
+    failed: HashMap<ChunkKey, (ChunkSave, u64)>,
     refused: HashSet<ChunkKey>,
     not_full: HashSet<ChunkKey>,
     replace_granted: HashSet<ChunkKey>,
@@ -224,6 +224,7 @@ struct State {
     backlog: Option<StorageBacklog>,
     report: ShutdownReport,
     shut_down: bool,
+    next_save_request: u64,
 }
 
 #[allow(
@@ -232,10 +233,10 @@ struct State {
 )]
 enum Job {
     LoadChunk(ChunkKey),
-    SaveChunk(ChunkKey, ChunkSave),
-    SaveEntities(ChunkKey, EntitySave),
-    InvalidatePoi(ChunkKey, PoiInvalidation),
-    SavePoi(ChunkKey, PoiSave),
+    SaveChunk(ChunkKey, ChunkSave, u64),
+    SaveEntities(ChunkKey, EntitySave, u64),
+    InvalidatePoi(ChunkKey, PoiInvalidation, u64),
+    SavePoi(ChunkKey, PoiSave, u64),
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),
     SaveLevel(Box<LevelSave>),
@@ -397,6 +398,12 @@ impl std::fmt::Debug for MemoryStorage {
 }
 
 impl State {
+    /// The number of the next save request.
+    fn next_request(&mut self) -> u64 {
+        self.next_save_request += 1;
+        self.next_save_request
+    }
+
     /// Executes one request and returns its completion, if any.
     fn run(&mut self, job: Job) -> Option<IoCompletion> {
         match job {
@@ -406,23 +413,26 @@ impl State {
                 entities: self.read_entities(key),
                 poi: self.read_poi(key),
             }),
-            Job::SaveChunk(key, save) => self.write_chunk(key, save),
-            Job::SaveEntities(key, save) => self.write_entities(key, save),
+            Job::SaveChunk(key, save, request) => self.write_chunk(key, save, request),
+            Job::SaveEntities(key, save, request) => self.write_entities(key, save, request),
             // The points of a refused chunk are not those of the terrain shown instead.
-            Job::InvalidatePoi(key, _) | Job::SavePoi(key, _) if self.refused.contains(&key) => {
+            Job::InvalidatePoi(key, _, _) | Job::SavePoi(key, _, _)
+                if self.refused.contains(&key) =>
+            {
                 None
             }
-            Job::InvalidatePoi(key, changed) => {
+            Job::InvalidatePoi(key, changed, request) => {
                 if let Some(kind) = self.fail_saves {
                     return Some(IoCompletion::PoiSaveFailed {
                         key,
+                        request,
                         error: injected(kind),
                     });
                 }
                 self.poi.entry(key).or_default().extend(changed.changed);
                 None
             }
-            Job::SavePoi(key, save) => self.write_poi(key, &save),
+            Job::SavePoi(key, save, request) => self.write_poi(key, &save, request),
             Job::LoadPlayer(request) => Some(IoCompletion::PlayerLoaded {
                 uuid: request.uuid,
                 result: self.read_player(request.uuid),
@@ -464,14 +474,14 @@ impl State {
 
     fn queued_save(&self, key: ChunkKey) -> Option<&ChunkSave> {
         self.jobs.iter().find_map(|job| match job {
-            Job::SaveChunk(k, save) if *k == key => Some(save),
+            Job::SaveChunk(k, save, _) if *k == key => Some(save),
             _ => None,
         })
     }
 
-    fn queued_save_mut(&mut self, key: ChunkKey) -> Option<&mut ChunkSave> {
+    fn queued_save_mut(&mut self, key: ChunkKey) -> Option<(&mut ChunkSave, &mut u64)> {
         self.jobs.iter_mut().find_map(|job| match job {
-            Job::SaveChunk(k, save) if *k == key => Some(save),
+            Job::SaveChunk(k, save, request) if *k == key => Some((save, request)),
             _ => None,
         })
     }
@@ -482,7 +492,7 @@ impl State {
         {
             return ChunkLoadResult::Loaded(Box::new(clean(&save.chunk)));
         }
-        if let Some(save) = self.failed.get(&key) {
+        if let Some((save, _)) = self.failed.get(&key) {
             return ChunkLoadResult::Loaded(Box::new(clean(&save.chunk)));
         }
         if let Some(chunk) = self.chunks.get(&key) {
@@ -507,9 +517,15 @@ impl State {
         result
     }
 
-    fn write_chunk(&mut self, key: ChunkKey, save: ChunkSave) -> Option<IoCompletion> {
+    fn write_chunk(
+        &mut self,
+        key: ChunkKey,
+        save: ChunkSave,
+        request: u64,
+    ) -> Option<IoCompletion> {
         let refuse = || IoCompletion::ChunkSaveFailed {
             key,
+            request,
             error: StorageError::new(
                 StorageErrorKind::Refused,
                 format!(
@@ -529,10 +545,11 @@ impl State {
         }
         if let Some(kind) = self.fail_saves {
             if kind == StorageErrorKind::Io {
-                self.failed.insert(key, save);
+                self.failed.insert(key, (save, request));
             }
             return Some(IoCompletion::ChunkSaveFailed {
                 key,
+                request,
                 error: injected(kind),
             });
         }
@@ -548,11 +565,11 @@ impl State {
 
     fn read_entities(&mut self, key: ChunkKey) -> EntityLoadResult {
         let queued = self.jobs.iter().find_map(|job| match job {
-            Job::SaveEntities(k, save) if *k == key => Some(save),
+            Job::SaveEntities(k, save, _) if *k == key => Some(save),
             _ => None,
         });
         if let Some(save) = queued
-            .or_else(|| self.failed_entities.get(&key))
+            .or_else(|| self.failed_entities.get(&key).map(|(save, _)| save))
             .or_else(|| self.entities.get(&key))
         {
             return stored_entities(save);
@@ -570,7 +587,7 @@ impl State {
 
     fn read_poi(&mut self, key: ChunkKey) -> PoiLoadResult {
         let queued = self.jobs.iter().filter_map(|job| match job {
-            Job::SavePoi(k, save) if *k == key => Some(save),
+            Job::SavePoi(k, save, _) if *k == key => Some(save),
             _ => None,
         });
         let mut sections = self.poi_sections.get(&key).cloned().unwrap_or_default();
@@ -596,10 +613,11 @@ impl State {
         result
     }
 
-    fn write_poi(&mut self, key: ChunkKey, save: &PoiSave) -> Option<IoCompletion> {
+    fn write_poi(&mut self, key: ChunkKey, save: &PoiSave, request: u64) -> Option<IoCompletion> {
         if self.refused_poi.contains(&key) {
             return Some(IoCompletion::PoiSaveFailed {
                 key,
+                request,
                 error: StorageError::new(
                     StorageErrorKind::Refused,
                     format!(
@@ -613,6 +631,7 @@ impl State {
         if let Some(kind) = self.fail_saves {
             return Some(IoCompletion::PoiSaveFailed {
                 key,
+                request,
                 error: injected(kind),
             });
         }
@@ -620,10 +639,16 @@ impl State {
         None
     }
 
-    fn write_entities(&mut self, key: ChunkKey, save: EntitySave) -> Option<IoCompletion> {
+    fn write_entities(
+        &mut self,
+        key: ChunkKey,
+        save: EntitySave,
+        request: u64,
+    ) -> Option<IoCompletion> {
         if self.refused_entities.contains(&key) {
             return Some(IoCompletion::EntitySaveFailed {
                 key,
+                request,
                 error: StorageError::new(
                     StorageErrorKind::Refused,
                     format!(
@@ -636,10 +661,11 @@ impl State {
         }
         if let Some(kind) = self.fail_saves {
             if kind == StorageErrorKind::Io {
-                self.failed_entities.insert(key, save);
+                self.failed_entities.insert(key, (save, request));
             }
             return Some(IoCompletion::EntitySaveFailed {
                 key,
+                request,
                 error: injected(kind),
             });
         }
@@ -647,40 +673,48 @@ impl State {
         None
     }
 
-    fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave) {
+    fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave, request: u64) {
         let queued = self.jobs.iter_mut().find_map(|job| match job {
-            Job::SaveEntities(k, queued) if *k == key => Some(queued),
+            Job::SaveEntities(k, queued, queued_request) if *k == key => {
+                Some((queued, queued_request))
+            }
             _ => None,
         });
-        if let Some(queued) = queued {
+        if let Some((queued, queued_request)) = queued {
             *queued = save;
+            *queued_request = request;
         } else {
-            self.jobs.push_back(Job::SaveEntities(key, save));
+            self.jobs.push_back(Job::SaveEntities(key, save, request));
         }
         self.failed_entities.remove(&key);
     }
 
-    fn absorb_poi_save(&mut self, key: ChunkKey, save: PoiSave) {
-        if let Some(Job::SavePoi(_, queued)) = self
+    fn absorb_poi_save(&mut self, key: ChunkKey, save: PoiSave, request: u64) {
+        if let Some(Job::SavePoi(_, queued, queued_request)) = self
             .jobs
             .iter_mut()
-            .find(|job| matches!(job, Job::SavePoi(k, _) if *k == key))
+            .find(|job| matches!(job, Job::SavePoi(k, _, _) if *k == key))
         {
             merge_poi_sections(&mut queued.sections, &save);
+            *queued_request = request;
         } else {
-            self.jobs.push_back(Job::SavePoi(key, save));
+            self.jobs.push_back(Job::SavePoi(key, save, request));
         }
     }
 
-    fn absorb_poi(&mut self, key: ChunkKey, changed: PoiInvalidation) {
+    fn absorb_poi(&mut self, key: ChunkKey, changed: PoiInvalidation, request: u64) {
         let queued = self.jobs.iter_mut().find_map(|job| match job {
-            Job::InvalidatePoi(k, queued) if *k == key => Some(queued),
+            Job::InvalidatePoi(k, queued, queued_request) if *k == key => {
+                Some((queued, queued_request))
+            }
             _ => None,
         });
-        if let Some(queued) = queued {
+        if let Some((queued, queued_request)) = queued {
             queued.changed.extend(changed.changed);
+            *queued_request = request;
         } else {
-            self.jobs.push_back(Job::InvalidatePoi(key, changed));
+            self.jobs
+                .push_back(Job::InvalidatePoi(key, changed, request));
         }
     }
 
@@ -694,25 +728,26 @@ impl State {
             .unwrap_or(PlayerLoadResult::NotFound)
     }
 
-    fn absorb_save(&mut self, key: ChunkKey, save: ChunkSave) {
+    fn absorb_save(&mut self, key: ChunkKey, save: ChunkSave, request: u64) {
         if save.intent == SaveIntent::ReplaceProto {
             self.replace_granted.insert(key);
         }
         let queued_intent = self.queued_save(key).map(|s| s.intent);
-        let failed_intent = self.failed.get(&key).map(|s| s.intent);
+        let failed_intent = self.failed.get(&key).map(|(s, _)| s.intent);
         let strongest = queued_intent.max(failed_intent);
         if save.intent == SaveIntent::CreateIfAbsent
             && strongest.is_some_and(|intent| intent >= SaveIntent::Update)
         {
             return;
         }
-        if let Some(queued) = self.queued_save_mut(key) {
+        if let Some((queued, queued_request)) = self.queued_save_mut(key) {
             let intent = queued.intent.max(save.intent);
             *queued = ChunkSave { intent, ..save };
+            *queued_request = request;
         } else {
             let intent = failed_intent.map_or(save.intent, |failed| failed.max(save.intent));
             self.jobs
-                .push_back(Job::SaveChunk(key, ChunkSave { intent, ..save }));
+                .push_back(Job::SaveChunk(key, ChunkSave { intent, ..save }, request));
         }
         self.failed.remove(&key);
     }
@@ -739,38 +774,46 @@ impl WorldStorage for MemoryStorage {
         }
     }
 
-    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) {
+    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
         let mut state = self.state();
+        let request = state.next_request();
         state.requests.push(Request::SaveChunk(key, save.intent));
         if !state.shut_down {
-            state.absorb_save(key, save);
+            state.absorb_save(key, save, request);
         }
+        request
     }
 
-    fn save_entities(&self, key: ChunkKey, save: EntitySave) {
+    fn save_entities(&self, key: ChunkKey, save: EntitySave) -> u64 {
         let mut state = self.state();
+        let request = state.next_request();
         state
             .requests
             .push(Request::SaveEntities(key, save.entities.len()));
         if !state.shut_down {
-            state.absorb_entities(key, save);
+            state.absorb_entities(key, save, request);
         }
+        request
     }
 
-    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) {
+    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) -> u64 {
         let mut state = self.state();
+        let request = state.next_request();
         state.requests.push(Request::InvalidatePoi(key));
         if !state.shut_down {
-            state.absorb_poi(key, changed);
+            state.absorb_poi(key, changed, request);
         }
+        request
     }
 
-    fn save_poi(&self, key: ChunkKey, save: PoiSave) {
+    fn save_poi(&self, key: ChunkKey, save: PoiSave) -> u64 {
         let mut state = self.state();
+        let request = state.next_request();
         state.requests.push(Request::SavePoi(key));
         if !state.shut_down {
-            state.absorb_poi_save(key, save);
+            state.absorb_poi_save(key, save, request);
         }
+        request
     }
 
     fn load_player(&self, request: PlayerLoadRequest) {
@@ -824,17 +867,18 @@ impl WorldStorage for MemoryStorage {
                 completions.extend(state.run(job));
             }
             // Retry the writes that failed with an I/O error once; what still fails is lost.
-            let failed: Vec<(ChunkKey, ChunkSave)> = state.failed.drain().collect();
-            for (key, save) in failed {
-                if let Some(completion) = state.write_chunk(key, save) {
+            let failed: Vec<(ChunkKey, (ChunkSave, u64))> = state.failed.drain().collect();
+            for (key, (save, request)) in failed {
+                if let Some(completion) = state.write_chunk(key, save, request) {
                     state.report.failures += 1;
                     completions.push(completion);
                 }
             }
             state.failed.clear();
-            let failed: Vec<(ChunkKey, EntitySave)> = state.failed_entities.drain().collect();
-            for (key, save) in failed {
-                if let Some(completion) = state.write_entities(key, save) {
+            let failed: Vec<(ChunkKey, (EntitySave, u64))> =
+                state.failed_entities.drain().collect();
+            for (key, (save, request)) in failed {
+                if let Some(completion) = state.write_entities(key, save, request) {
                     state.report.failures += 1;
                     completions.push(completion);
                 }
@@ -1456,7 +1500,7 @@ mod tests {
             storage.complete_all();
             assert!(matches!(
                 &sink.drain()[..],
-                [IoCompletion::ChunkSaveFailed { key: failed, error }]
+                [IoCompletion::ChunkSaveFailed { key: failed, error, .. }]
                     if *failed == k && error.kind == StorageErrorKind::Refused
             ));
             assert!(storage.chunk(k).is_none());
@@ -1780,7 +1824,7 @@ mod tests {
         storage.complete_all();
         assert!(matches!(
             &sink.drain()[..],
-            [IoCompletion::EntitySaveFailed { key: k, error }]
+            [IoCompletion::EntitySaveFailed { key: k, error, .. }]
                 if *k == a && error.kind == StorageErrorKind::Refused
         ));
         assert!(storage.entities(a).is_none());

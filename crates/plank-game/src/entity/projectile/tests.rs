@@ -715,6 +715,34 @@ fn a_mob_rider_does_not_hit_the_own_stack() {
     assert!(!get(&world, arrow).unwrap().common.left_owner);
 }
 
+/// Gates audit: 26.3 looks only at the pickable entities of the owner's stack to see whether a
+/// projectile has left it; 26.4 looks at all of them, a spectator too.
+#[test]
+fn gates_a_spectating_owner_is_not_left_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let left = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut world = world();
+            let mut owner = PlayerFacts::standing(500, v(0.5, 64.0, 0.5));
+            owner.spectator = true;
+            owner.game_mode = GameMode::Spectator;
+            world.add_player(owner);
+            let players = players(&world);
+            let ball = projectile(
+                &mut world,
+                "minecraft:snowball",
+                v(0.5, 65.5, 0.5),
+                Vec3::ZERO,
+            );
+            set_owner(&mut world, ball, Some(500));
+            begin_tick(&mut world, &players, ball);
+            get(&world, ball).unwrap().common.left_owner
+        })
+    });
+    assert_eq!(left, [true, false], "has left the owner (26.3, 26.4)");
+}
+
 /// B10: pickable targets are players not spectating, primed TNT, falling blocks and
 /// redirectable projectiles (large fireballs, wind charges); never items, orbs, arrows,
 /// other projectiles, clouds, the projectile itself, an unleft owner or a pierced entity.
@@ -899,6 +927,43 @@ fn may_break_tag_rule_can_break() {
     set_owner(&mut world, arrow, None);
     world.context().rules.projectiles_can_break_blocks = false;
     assert!(!may_break(&world, &players, arrow, survival, stone));
+}
+
+/// MV-B2: 26.4's `ownerCanBreakBlock` checks the stored predicate first, then the owner's
+/// rule: a mob obeys `mob_griefing`, where 26.3 always required the predicate of a mob.
+#[test]
+fn mv_b2_may_break_owner_rule_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut world = world();
+    let stone = BlockPos::new(0, 64, 0);
+    world.put(stone, default_state("minecraft:stone").unwrap());
+    let arrow = projectile(&mut world, "minecraft:arrow", v(0.5, 70.0, 0.5), Vec3::ZERO);
+    let mob = world.add_mob("minecraft:cow", v(0.5, 64.0, 0.5));
+    let mob_uuid = world.context_ref().entities.get(mob).unwrap().base.uuid;
+    set_owner(&mut world, arrow, Some(mob_uuid));
+    let players = players(&world);
+    let survival = GameMode::Survival;
+    // 26.3: a mob owner always needs the predicate.
+    assert!(!may_break(&world, &players, arrow, survival, stone));
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(
+            may_break(&world, &players, arrow, survival, stone),
+            "griefing on"
+        );
+        world.context().rules.mob_griefing = false;
+        assert!(
+            !may_break(&world, &players, arrow, survival, stone),
+            "griefing off"
+        );
+        // The predicate wins over the rule.
+        get_mut(&mut world, arrow).unwrap().common.can_break =
+            Some(Tag::Compound(Compound::new().with(
+                "blocks",
+                Tag::List(vec![Tag::String("minecraft:stone".to_owned())]),
+            )));
+        assert!(may_break(&world, &players, arrow, survival, stone));
+    });
 }
 
 // =============================================================================================
@@ -1319,6 +1384,7 @@ fn stored(name: &str) -> Compound {
         )
         .with("DealtDamage", true),
         "minecraft:snowball" => out.with("Item", stack_tag("minecraft:snowball")),
+        "minecraft:ice_ball" => out.with("Item", stack_tag("minecraft:ice_ball")),
         "minecraft:egg" => out.with("Item", stack_tag("minecraft:brown_egg")),
         "minecraft:ender_pearl" => out.with("Item", stack_tag("minecraft:ender_pearl")),
         "minecraft:experience_bottle" => out.with("Item", stack_tag("minecraft:experience_bottle")),
@@ -1360,6 +1426,13 @@ fn decode_record(stored: &Compound) -> Box<Entity> {
 /// keys, Paper's keys kept after them.
 #[test]
 fn nbt_round_trip_every_kind() {
+    // `minecraft:ice_ball` is 26.4-only, so the whole list decodes in a 26.4 session.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        nbt_round_trip_every_kind_in_26_4();
+    });
+}
+
+fn nbt_round_trip_every_kind_in_26_4() {
     for name in PROJECTILE_TYPES {
         let stored = stored(name);
         let record = decode_record(&stored);

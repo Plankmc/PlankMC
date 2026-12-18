@@ -56,9 +56,12 @@ commits:
 ```text
 data/26.3/lang_en_us.json
 data/26.3/worldgen/structure_template/
+data/26.4/lang_en_us.json
+data/26.4/worldgen/structure_template/
 crates/plank-data/src/generated/lang.rs
 ```
 
-`crates/plank-data/src/generated/worldgen.rs` also changed, but its old revisions only held
-`include_str!` references to the template files above, never their content, so it does not need
-to be purged (purging it would also remove the current world generation tables).
+`crates/plank-data/src/generated/worldgen.rs` and its per-version successors
+(`worldgen_26_3.rs`, `worldgen_26_4.rs`) also changed, but their old revisions only held
+`include_str!` references to the template files above, never their content, so they do not need
+to be purged (purging them would also remove the current world generation tables).

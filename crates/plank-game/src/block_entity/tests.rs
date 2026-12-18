@@ -854,6 +854,11 @@ fn placement_defaults_match_paper() {
         .with("align_items_to_bottom", Tag::Byte(0))
         .with("components", components());
     assert_eq!(default_fields(kind_id("minecraft:shelf")), shelf);
+    // Potent sulfur saves its countdown even when none runs, in 26.3 and 26.4.
+    let sulfur = Compound::new()
+        .with("components", components())
+        .with("countdown", -1);
+    assert_eq!(default_fields(kind_id("minecraft:potent_sulfur")), sulfur);
     // The same through placement; a fresh entry decodes to the fresh keys.
     let mut world = MemoryWorld::new();
     let pos = BlockPos::new(1, 64, 1);

@@ -459,8 +459,12 @@ const HORIZONTAL: [Direction; 4] = [
 
 fn supports_chorus(state: u16) -> bool {
     let block = super::blockset::block_index(state);
-    plank_data::tags::registry_tag("minecraft:block", "minecraft:supports_chorus_plant")
-        .is_some_and(|tag| tag.contains(block))
+    plank_data::tags::canonical_tag_contains(
+        plank_data::game_data::current(),
+        "minecraft:block",
+        "minecraft:supports_chorus_plant",
+        block,
+    )
 }
 
 impl Placer for ChorusPlant {

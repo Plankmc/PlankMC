@@ -521,11 +521,13 @@ fn player_snapshot_matches_the_stack_building_path() {
                 },
             );
         }
+        let protections = state.spawn_protections();
         let old = player_snapshot_full(
             &state.players,
             &state.tracking,
             state.world.level,
             &state.block_changes.context.teams,
+            &protections,
         );
         let new = state.player_facts();
         assert_eq!(old, new, "round {round}");

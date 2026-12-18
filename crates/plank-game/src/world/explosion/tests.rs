@@ -1187,3 +1187,282 @@ fn a_wind_charge_does_not_hurt_the_dragon() {
     assert_eq!(dragon_health(&world, id), 200.0);
     assert!(damage_ids(&world).is_empty());
 }
+
+// =============================================================================================
+// The 26.4 push rules (`isPushedByExplosions`, the impulse packet, `canSimulateMovement`)
+// =============================================================================================
+
+/// Runs `scenario` in both versions.
+fn both_versions(mut scenario: impl FnMut(plank_data::GameVersion)) {
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || scenario(version));
+    }
+}
+
+fn is_26_4(version: plank_data::GameVersion) -> bool {
+    version == plank_data::GameVersion::V26_4
+}
+
+/// The base motion of the stored entity `id`.
+fn stored_motion(world: &MemoryWorld, id: i32) -> Vec3 {
+    world.context_ref().entities.get(id).unwrap().base.motion
+}
+
+/// The push of the `add_entity_motion` records of `victim` in `outcome`, if any.
+fn recorded_motion(outcome: &ExplosionOutcome, victim: i32) -> Option<(i32, Vec3)> {
+    outcome
+        .motions
+        .iter()
+        .find(|(pushed, _, _)| *pushed == victim)
+        .map(|&(_, controller, push)| (controller, push))
+}
+
+/// A mob at `feet` that survives a radius-4 blast (the push is read off its motion).
+fn durable_mob(world: &mut MemoryWorld, name: &str, feet: Vec3) -> i32 {
+    let id = world.add_mob(name, feet);
+    if let Some(crate::entity::Entity {
+        kind: EntityKind::Mob(mob),
+        ..
+    }) = world.context().entities.get_mut(id)
+    {
+        mob.living.health = 1000.0;
+    }
+    id
+}
+
+/// Puts a saddle on the mob `id`.
+fn saddle(world: &mut MemoryWorld, id: i32) {
+    use plank_items::components::equippable::EquipmentSlot;
+    if let Some(crate::entity::Entity {
+        kind: EntityKind::Mob(mob),
+        ..
+    }) = world.context().entities.get_mut(id)
+    {
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1),
+        );
+    }
+}
+
+/// Seats the player `player` on the stored `vehicle` (both sides of the link).
+fn seat(world: &mut MemoryWorld, player: i32, vehicle: i32) {
+    let mut facts = PlayerFacts::standing(player, Vec3::new(C.x + 3.0, C.y, C.z));
+    facts.vehicle = Some(vehicle);
+    world.add_player(facts);
+    world
+        .context()
+        .entities
+        .get_mut(vehicle)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player);
+}
+
+/// 26.3 pushes a player on foot and records its knockback in `explode`; 26.4 keeps the push
+/// (a player can simulate its movement on the server) and sends it as `add_entity_motion`
+/// instead of the explode field.
+#[test]
+fn player_on_foot_is_pushed_in_both_versions() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 3.0, C.y, C.z);
+        world.add_player(PlayerFacts::standing(900, feet));
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        let events = world.context().events.entities.take();
+        let (push, hurt) = player_events(&events, 900);
+        assert!(hurt);
+        let push = push.unwrap();
+        assert_ne!(push, Vec3::ZERO);
+        if is_26_4(version) {
+            assert_eq!(recorded_motion(&outcome, 900), Some((900, push)));
+            assert!(outcome.knockback.is_empty(), "{:?}", outcome.knockback);
+        } else {
+            assert!(outcome.motions.is_empty());
+            assert_eq!(outcome.knockback, vec![(900, push)]);
+        }
+    });
+}
+
+/// A player riding a horse: 26.3 pushes both the horse and the player; 26.4 sends the
+/// horse's impulse to the player riding it and does not simulate the horse's push (the
+/// rider's client does), and the player itself is a passenger, so it is not pushed.
+#[test]
+fn player_on_horse_gets_the_motion_but_the_horse_is_not_pushed_in_26_4() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 3.0, C.y, C.z);
+        let horse = durable_mob(&mut world, "minecraft:horse", feet);
+        saddle(&mut world, horse);
+        seat(&mut world, 900, horse);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        let events = world.context().events.entities.take();
+        let (push, hurt) = player_events(&events, 900);
+        assert!(hurt);
+        if is_26_4(version) {
+            assert_eq!(push, None, "the player rides, so it is not pushed");
+            let (controller, motion) = recorded_motion(&outcome, horse).unwrap();
+            assert_eq!(controller, 900);
+            assert_ne!(motion, Vec3::ZERO);
+            assert_eq!(stored_motion(&world, horse), Vec3::ZERO);
+        } else {
+            assert_ne!(push.unwrap(), Vec3::ZERO);
+            assert_ne!(stored_motion(&world, horse), Vec3::ZERO);
+            assert_eq!(outcome.knockback.len(), 1);
+        }
+    });
+}
+
+/// A player on an UNSADDLED horse: the horse's override does not answer the player, so 26.4
+/// pushes the horse on the server like any mob and records no impulse for the rider; 26.3
+/// pushes it too.
+#[test]
+fn unsaddled_horse_is_pushed_on_the_server_in_26_4() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 3.0, C.y, C.z);
+        let horse = durable_mob(&mut world, "minecraft:horse", feet);
+        seat(&mut world, 900, horse);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        assert_ne!(stored_motion(&world, horse), Vec3::ZERO);
+        if is_26_4(version) {
+            assert!(outcome.motions.is_empty(), "{:?}", outcome.motions);
+        }
+    });
+}
+
+/// A player in a boat: the boat's impulse goes to the player in 26.4 and the boat is not
+/// pushed on the server; 26.3 pushes both.
+#[test]
+fn player_in_boat_gets_the_motion_but_the_boat_is_not_pushed_in_26_4() {
+    use crate::entity::vehicle::{BoatWood, VehicleKind};
+    both_versions(|version| {
+        let mut world = seeded(5);
+        // Near the rim: the blast damages the boat (× 10) but does not destroy it (40).
+        let feet = Vec3::new(C.x + 7.5, C.y, C.z);
+        let boat = VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: false,
+        }
+        .spawn(&mut world, feet, 0.0)
+        .unwrap();
+        let mut facts = PlayerFacts::standing(900, feet);
+        facts.vehicle = Some(boat);
+        world.add_player(facts);
+        world
+            .context()
+            .entities
+            .get_mut(boat)
+            .unwrap()
+            .base
+            .passenger_ids
+            .push(900);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        let events = world.context().events.entities.take();
+        let (push, hurt) = player_events(&events, 900);
+        assert!(hurt);
+        if is_26_4(version) {
+            assert_eq!(push, None);
+            assert_eq!(recorded_motion(&outcome, boat).map(|(c, _)| c), Some(900));
+            assert_eq!(stored_motion(&world, boat), Vec3::ZERO);
+        } else {
+            assert_ne!(push.unwrap(), Vec3::ZERO);
+            assert_ne!(stored_motion(&world, boat), Vec3::ZERO);
+        }
+    });
+}
+
+/// A creative player flying (and a spectator) is not pushed in 26.4: no motion, no push.
+/// 26.3 pushes the flier (but records no knockback); a spectator is no victim at all.
+#[test]
+fn creative_flier_and_spectator_are_not_pushed_in_26_4() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 3.0, C.y, C.z);
+        let mut facts = PlayerFacts::standing(900, feet);
+        facts.game_mode = plank_types::GameMode::Creative;
+        facts.creative_flying = true;
+        world.add_player(facts);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        let events = world.context().events.entities.take();
+        let (push, _) = player_events(&events, 900);
+        if is_26_4(version) {
+            assert_eq!(push, None);
+            assert!(outcome.motions.is_empty());
+        } else {
+            assert_ne!(push.unwrap(), Vec3::ZERO);
+            assert!(outcome.knockback.is_empty());
+        }
+        // `onExplosionHit` still runs for the flier.
+        assert_eq!(outcome.hit_players.len(), 1);
+
+        let mut world = seeded(5);
+        let mut facts = PlayerFacts::standing(900, feet);
+        facts.spectator = true;
+        world.add_player(facts);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        assert!(outcome.hit_players.is_empty());
+        assert_eq!(
+            player_events(&world.context().events.entities.take(), 900),
+            (None, false)
+        );
+    });
+}
+
+/// A mob riding a mob: 26.3 pushes both; 26.4 pushes the vehicle (its rider is a mob, so no
+/// impulse packet) and not the passenger.
+#[test]
+fn mob_on_mob_pushes_are_split_in_26_4() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 3.0, C.y, C.z);
+        let chicken = durable_mob(&mut world, "minecraft:chicken", feet);
+        let zombie = durable_mob(&mut world, "minecraft:zombie", feet);
+        world
+            .context()
+            .entities
+            .get_mut(chicken)
+            .unwrap()
+            .base
+            .passenger_ids
+            .push(zombie);
+        world
+            .context()
+            .entities
+            .get_mut(zombie)
+            .unwrap()
+            .base
+            .vehicle = Some(chicken);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        if is_26_4(version) {
+            assert!(outcome.motions.is_empty(), "{:?}", outcome.motions);
+            assert_ne!(stored_motion(&world, chicken), Vec3::ZERO);
+            assert_eq!(stored_motion(&world, zombie), Vec3::ZERO);
+        } else {
+            assert_ne!(stored_motion(&world, chicken), Vec3::ZERO);
+            assert_ne!(stored_motion(&world, zombie), Vec3::ZERO);
+        }
+    });
+}
+
+/// A player 70 blocks from a radius-40 blast is a victim (within 2r) but outside the 64
+/// blocks of the `explode` packet: 26.4 still records its impulse, 26.3 still pushes it.
+#[test]
+fn far_player_is_in_reach_but_out_of_the_explode_packet() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 70.0, C.y, C.z);
+        world.add_player(PlayerFacts::standing(900, feet));
+        let outcome = explode(&mut world, params(C, 40.0, BlockInteraction::Keep));
+        let events = world.context().events.entities.take();
+        let (push, hurt) = player_events(&events, 900);
+        assert!(hurt);
+        assert!(feet.distance_squared(C).sqrt() > 64.0);
+        if is_26_4(version) {
+            assert_eq!(recorded_motion(&outcome, 900).map(|(c, _)| c), Some(900));
+        } else {
+            assert_ne!(push.unwrap(), Vec3::ZERO);
+        }
+    });
+}

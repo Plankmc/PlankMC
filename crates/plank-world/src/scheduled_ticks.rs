@@ -57,6 +57,9 @@ pub struct SavedTick {
     pub delay: i32,
     /// Priority value, −3 (extremely high) to 3 (extremely low) (`p`).
     pub priority: i32,
+    /// Whether this fluid tick was scheduled by a flowing state (26.3's `flowing_water` /
+    /// `flowing_lava` entries); always `false` for block ticks.
+    pub flowing: bool,
 }
 
 /// A runnable tick (`ScheduledTick`).
@@ -73,6 +76,8 @@ pub struct ScheduledTick {
     /// The level-wide scheduling order, which breaks ties between equal triggers and
     /// priorities and orders the saved list. Unpacked ticks have −n … −1.
     pub sub_tick_order: i64,
+    /// Whether this fluid tick was scheduled by a flowing state (see [`SavedTick::flowing`]).
+    pub flowing: bool,
 }
 
 /// Vanilla's drain order inside one chunk (`ScheduledTick.DRAIN_ORDER`): trigger tick, then
@@ -108,8 +113,8 @@ pub struct TickList {
     pending: Vec<SavedTick>,
     /// The runnable ticks: a binary min-heap by [`drain_order`] (`queue[0]` drains first).
     queue: Vec<ScheduledTick>,
-    /// `(type, position)` of every pending and queued tick (`ticksPerPosition`).
-    keys: HashSet<(u32, BlockPos)>,
+    /// `(type, flowing, position)` of every pending and queued tick (`ticksPerPosition`).
+    keys: HashSet<(u32, bool, BlockPos)>,
     /// [`TickList::unpack`] ran (vanilla's pending list is gone from then on).
     unpacked: bool,
     /// A tick was scheduled or polled since the last save.
@@ -166,7 +171,7 @@ impl TickList {
     /// their keys block new ticks of the same type at the same position. Duplicates of one
     /// `(type, position)` are all kept (and later all unpacked and run). It is not dirty.
     pub fn from_saved(ticks: Vec<SavedTick>) -> Self {
-        let keys = ticks.iter().map(|t| (t.kind, t.pos)).collect();
+        let keys = ticks.iter().map(|t| (t.kind, t.flowing, t.pos)).collect();
         Self {
             pending: ticks,
             keys,
@@ -177,14 +182,14 @@ impl TickList {
     /// Whether a tick of `kind` is pending or queued at `pos` (`hasScheduledTick`). A tick
     /// taken by [`TickList::poll`] no longer counts.
     pub fn has(&self, pos: BlockPos, kind: u32) -> bool {
-        self.keys.contains(&(kind, pos))
+        self.keys.contains(&(kind, false, pos)) || self.keys.contains(&(kind, true, pos))
     }
 
     /// Queues a tick unless one of the same type is already pending or queued at its position
     /// (`LevelChunkTicks.schedule`). Returns whether it was added (the list is then dirty);
     /// whether it became the next tick to run is `peek() == Some(&tick)`.
     pub fn schedule(&mut self, tick: ScheduledTick) -> bool {
-        if !self.keys.insert((tick.kind, tick.pos)) {
+        if !self.keys.insert((tick.kind, tick.flowing, tick.pos)) {
             return false;
         }
         self.push(tick);
@@ -224,7 +229,7 @@ impl TickList {
     /// it is still queued. A polled tick makes the list dirty.
     pub fn poll(&mut self) -> Option<ScheduledTick> {
         let tick = self.pop()?;
-        self.keys.remove(&(tick.kind, tick.pos));
+        self.keys.remove(&(tick.kind, tick.flowing, tick.pos));
         self.dirty = true;
         Some(tick)
     }
@@ -243,13 +248,14 @@ impl TickList {
         let pending = std::mem::take(&mut self.pending);
         let count = i64::try_from(pending.len()).unwrap_or(i64::MAX);
         for (index, tick) in (0i64..).zip(pending) {
-            self.keys.insert((tick.kind, tick.pos));
+            self.keys.insert((tick.kind, tick.flowing, tick.pos));
             self.push(ScheduledTick {
                 kind: tick.kind,
                 pos: tick.pos,
                 trigger_tick: now.saturating_add(i64::from(tick.delay)),
                 priority: tick.priority,
                 sub_tick_order: index - count,
+                flowing: tick.flowing,
             });
         }
     }
@@ -268,6 +274,7 @@ impl TickList {
                 pos: t.pos,
                 delay: delay_at(t.trigger_tick, now),
                 priority: t.priority,
+                flowing: t.flowing,
             }))
             .collect()
     }
@@ -399,6 +406,7 @@ mod tests {
             pos: at(x),
             delay,
             priority,
+            flowing: false,
         }
     }
 
@@ -409,6 +417,7 @@ mod tests {
             trigger_tick: trigger,
             priority,
             sub_tick_order: order,
+            flowing: false,
         }
     }
 

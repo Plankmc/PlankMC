@@ -405,7 +405,17 @@ fn build_limit_sends_two_overlays() {
     let updates = sent::<BlockUpdate>(&recorder);
     assert_eq!(updates[0].pos, top);
     assert_eq!(updates[1].pos, up(top));
-    assert_eq!(updates[1].state.0, 18_649, "void air above the world");
+    assert_eq!(
+        updates[1].state.0,
+        i32::from(plank_data::blocks::default_state("minecraft:void_air").unwrap()),
+        "void air above the world"
+    );
+    // 26.3's literal state id.
+    assert_eq!(
+        plank_data::translation::BLOCK_STATES.to_26_3(u32::try_from(updates[1].state.0).unwrap()),
+        Some(18_649),
+        "void air above the world in 26.3"
+    );
     clear(&recorder);
     state.tick(Instant::now());
     assert_eq!(block_ids(&recorder), [ids::BLOCK_CHANGED_ACK]);
@@ -460,7 +470,17 @@ fn a_bottom_face_click_at_the_bottom_limit_sends_too_low_before_the_resyncs() {
     let updates = sent::<BlockUpdate>(&recorder);
     assert_eq!(updates[0].pos, bottom);
     assert_eq!(updates[1].pos, BlockPos::new(bottom.x, -65, bottom.z));
-    assert_eq!(updates[1].state.0, 18_649, "void air below the world");
+    assert_eq!(
+        updates[1].state.0,
+        i32::from(plank_data::blocks::default_state("minecraft:void_air").unwrap()),
+        "void air below the world"
+    );
+    // 26.3's literal state id.
+    assert_eq!(
+        plank_data::translation::BLOCK_STATES.to_26_3(u32::try_from(updates[1].state.0).unwrap()),
+        Some(18_649),
+        "void air below the world in 26.3"
+    );
 }
 
 #[test]
@@ -1547,5 +1567,26 @@ mod hooks {
         throw(&mut state, 2);
         assert_eq!(entities(&state), 1);
         assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    }
+}
+
+/// 26.4 counts flint and steel and fire charges as block placements, so a click at the build
+/// limit shows the `build.tooHigh` message for them too; 26.3 does not.
+#[test]
+fn fire_lighters_are_placements_only_in_26_4() {
+    for (version, expected) in [
+        (plank_data::GameVersion::V26_3, false),
+        (plank_data::GameVersion::V26_4, true),
+    ] {
+        plank_data::game_data::with_version(version, || {
+            for name in ["minecraft:flint_and_steel", "minecraft:fire_charge"] {
+                let stack = ItemStack::of(ItemId::from_name(name).unwrap(), 1);
+                assert_eq!(
+                    super::was_block_placement_attempt(&stack),
+                    expected,
+                    "{version} {name}"
+                );
+            }
+        });
     }
 }

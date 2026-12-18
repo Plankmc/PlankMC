@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     DebugEvent, InteractionHand, SetTime, TickingState, TickingStep, debug_subscription,
 };

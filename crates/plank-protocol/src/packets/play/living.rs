@@ -316,7 +316,7 @@ mod tests {
             saturation: 5.0,
         };
         let bytes = encode_packet(&packet).unwrap();
-        assert_eq!(bytes[0], 106);
+        assert_eq!(bytes[0], 107);
         assert_eq!(bytes[1..5], 17.5f32.to_be_bytes());
         assert_eq!(bytes[5], 20);
         assert_eq!(bytes[6..], 5.0f32.to_be_bytes());
@@ -331,7 +331,7 @@ mod tests {
             total: VarInt(300),
         };
         let bytes = encode_packet(&packet).unwrap();
-        assert_eq!(bytes[0], 105);
+        assert_eq!(bytes[0], 106);
         // Progress, level, then total.
         assert_eq!(bytes[1..], [0x3F, 0, 0, 0, 3, 0xAC, 0x02]);
     }
@@ -346,7 +346,7 @@ mod tests {
             source_position: None,
         };
         let bytes = encode_packet(&melee).unwrap();
-        assert_eq!(bytes, [25, 7, 30, 10, 10, 0]);
+        assert_eq!(bytes, [26, 7, 30, 10, 10, 0]);
         let fall = DamageEvent {
             entity_id: VarInt(7),
             source_type: VarInt(16),
@@ -363,13 +363,13 @@ mod tests {
 
     #[test]
     fn m10_combat_packets_layout() {
-        assert_eq!(encode_packet(&PlayerCombatEnter).unwrap(), [68]);
+        assert_eq!(encode_packet(&PlayerCombatEnter).unwrap(), [69]);
         assert_eq!(
             encode_packet(&PlayerCombatEnd {
                 duration: VarInt(200)
             })
             .unwrap(),
-            [67, 0xC8, 0x01]
+            [68, 0xC8, 0x01]
         );
         let kill = PlayerCombatKill {
             player_id: VarInt(5),
@@ -382,7 +382,7 @@ mod tests {
             entity_id: VarInt(5),
             yaw: 90.0,
         };
-        assert_eq!(encode_packet(&hurt).unwrap(), [43, 5, 0x42, 0xB4, 0, 0]);
+        assert_eq!(encode_packet(&hurt).unwrap(), [44, 5, 0x42, 0xB4, 0, 0]);
     }
 
     #[test]
@@ -408,7 +408,59 @@ mod tests {
         let bytes = body(&packet);
         assert_eq!(*bytes.last().unwrap(), 2);
         assert_eq!(decode_exact::<Respawn>(&bytes).unwrap(), packet);
-        assert_eq!(encode_packet(&packet).unwrap()[0], 84);
+        assert_eq!(encode_packet(&packet).unwrap()[0], 85);
+    }
+
+    #[test]
+    fn spawn_info_follows_the_wire_version() {
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+        use plank_data::GameVersion;
+
+        let spawn = SpawnInfo {
+            dimension_type: VarInt(1),
+            dimension: Identifier::minecraft("overworld").unwrap(),
+            hashed_seed: 42,
+            game_mode: VarInt(1),
+            previous_game_mode: OptionalGameMode(Some(2)),
+            is_debug: true,
+            is_flat: true,
+            last_death_location: None,
+            portal_cooldown: VarInt(3),
+            sea_level: VarInt(63),
+        };
+        let encode = |spawn: &SpawnInfo| {
+            let mut out = Vec::new();
+            spawn.encode(&mut out).unwrap();
+            out
+        };
+        // The in-process form and the 26.3 wire carry the seed and the debug flag.
+        let full = encode(&spawn);
+        assert_eq!(decode_exact::<SpawnInfo>(&full).unwrap(), spawn);
+        let old = with_packet_encode_version(Some(GameVersion::V26_3), || encode(&spawn));
+        assert_eq!(old, full);
+        assert_eq!(
+            with_stack_decode_version(Some(GameVersion::V26_3), || {
+                decode_exact::<SpawnInfo>(&old)
+            })
+            .unwrap(),
+            spawn
+        );
+        // 26.4 dropped both fields (8 bytes of seed and the debug flag).
+        let new = with_packet_encode_version(Some(GameVersion::V26_4), || encode(&spawn));
+        assert_eq!(new.len(), full.len() - 9);
+        let decoded =
+            with_stack_decode_version(Some(GameVersion::V26_4), || decode_exact::<SpawnInfo>(&new))
+                .unwrap();
+        assert_eq!(decoded.hashed_seed, 0);
+        assert!(!decoded.is_debug);
+        assert_eq!(
+            SpawnInfo {
+                hashed_seed: 42,
+                is_debug: true,
+                ..decoded
+            },
+            spawn
+        );
     }
 
     #[test]
@@ -442,10 +494,10 @@ mod tests {
             flags,
         };
         let bytes = encode_packet(&packet).unwrap();
-        // Packet id 135 (two bytes), entity, effect, amplifier, the VarInt −1, the flags.
+        // Packet id 136 (two bytes), entity, effect, amplifier, the VarInt −1, the flags.
         assert_eq!(
             bytes,
-            [0x87, 0x01, 5, 9, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 6]
+            [0x88, 0x01, 5, 9, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 6]
         );
         let decoded = decode_exact::<UpdateMobEffect>(&bytes[2..]).unwrap();
         assert_eq!(decoded, packet);
@@ -458,7 +510,7 @@ mod tests {
             entity_id: VarInt(5),
             effect: VarInt(9),
         };
-        assert_eq!(encode_packet(&remove).unwrap(), [79, 5, 9]);
+        assert_eq!(encode_packet(&remove).unwrap(), [80, 5, 9]);
     }
 
     #[test]
@@ -472,7 +524,7 @@ mod tests {
         expected.extend_from_slice(b"minecraft:ender_pearl");
         expected.push(20);
         assert_eq!(bytes, expected);
-        assert_eq!(encode_packet(&packet).unwrap()[0], 22);
+        assert_eq!(encode_packet(&packet).unwrap()[0], 23);
         assert_eq!(decode_exact::<Cooldown>(&bytes).unwrap(), packet);
     }
 

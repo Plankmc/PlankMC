@@ -2,6 +2,7 @@
 //! speleothems (pointed dripstone and sulfur spikes, single and in clusters), large dripstone,
 //! geodes and monster rooms.
 
+mod crevasse;
 mod geode;
 mod lake;
 mod monster_room;
@@ -41,7 +42,10 @@ pub(super) fn decode(
         FeatureKind::SpeleothemCluster => {
             Arc::new(speleothem::SpeleothemCluster::decode(object()?)?)
         }
-        FeatureKind::LargeDripstone => Arc::new(speleothem::LargeDripstone::decode(object()?)?),
+        FeatureKind::LargeDripstone | FeatureKind::LargeSpeleothem => {
+            Arc::new(speleothem::LargeDripstone::decode(object()?)?)
+        }
+        FeatureKind::Crevasse => Arc::new(crevasse::Crevasse::decode(object()?)?),
         FeatureKind::Geode => Arc::new(geode::Geode::decode(object()?)?),
         FeatureKind::MonsterRoom => Arc::new(monster_room::MonsterRoom),
         _ => return Ok(None),
@@ -172,7 +176,6 @@ struct Known {
     air: u16,
     ice: u16,
     magma: u16,
-    dripstone: u16,
     dripstone_block: u32,
     cobblestone: u16,
     mossy_cobblestone: u16,
@@ -198,7 +201,6 @@ fn known() -> &'static Known {
             air: state("minecraft:air"),
             ice: state("minecraft:ice"),
             magma: state("minecraft:magma_block"),
-            dripstone: state("minecraft:dripstone_block"),
             dripstone_block: id("minecraft:dripstone_block"),
             cobblestone: state("minecraft:cobblestone"),
             mossy_cobblestone: state("minecraft:mossy_cobblestone"),

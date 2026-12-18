@@ -16,7 +16,7 @@
 //! the world opens, with a message saying which jar is missing and where it belongs.
 //!
 //! One [`version::GameVersion`] per supported release keeps the expected checksum (and the
-//! inner jar path) of each release apart: 26.3 today, 26.4 on its branch.
+//! inner jar path) of each release apart: 26.3 and 26.4.
 
 #![forbid(unsafe_code)]
 

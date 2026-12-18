@@ -577,11 +577,21 @@ mod tests {
     }
 
     fn captured<P: Packet + Encode>(packet: &P) -> Captured {
+        // The trace exposes canonical bodies under the 26.3 session's packet id.
         let mut body = Vec::new();
         packet.encode(&mut body).unwrap();
+        let name =
+            plank_protocol::version_ids::table(plank_data::version::NAME, "play", "clientbound")
+                .unwrap()
+                .name_of(P::ID)
+                .unwrap();
+        let id = plank_protocol::version_ids::table("26.3", "play", "clientbound")
+            .unwrap()
+            .id_of(name)
+            .unwrap();
         Captured {
             state: State::Play,
-            id: P::ID,
+            id,
             body,
         }
     }

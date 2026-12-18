@@ -31,7 +31,17 @@ mod tests {
     fn quick_move_skips_shulker_boxes() {
         let menu = new_menu(2);
         assert_eq!(menu.core.slots.len(), 63);
-        assert_eq!(menu.logic.menu_type(), Some(20));
+        assert_eq!(
+            menu.logic.menu_type(),
+            crate::menu::chest::menu_type_id("minecraft:shulker_box")
+        );
+        // 26.3's menu ids, from the 26.3 registry.
+        let menu_26_3 = plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:menu",
+        )
+        .unwrap();
+        assert_eq!(menu_26_3.id_of("minecraft:shulker_box"), Some(20));
         let player = PlayerState {
             creative: false,
             spectator: false,

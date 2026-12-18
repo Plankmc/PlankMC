@@ -643,16 +643,55 @@ fn game_master_blocks_need_creative_op_level_2() {
 fn ice_melts_over_water_unless_silk_touch() {
     let pick = stack("minecraft:iron_pickaxe");
     let d = digger(GameMode::Survival, &pick);
+    for (block, below) in [
+        ("minecraft:ice", "minecraft:water"),
+        ("minecraft:frosted_ice", "minecraft:water"),
+    ] {
+        let mut s = Session::new(block);
+        s.world
+            .put(BlockPos::new(POS.x, POS.y - 1, POS.z), state(below));
+        s.act(&d, DigAction::Start);
+        s.tick(&d, START + 30);
+        let out = s.act(&d, DigAction::Stop);
+        assert!(out.broke, "{block}");
+        assert_eq!(s.block(), state("minecraft:water"), "{block}");
+    }
+}
+
+/// `BrittleIceBlock.meltsInto` is air, so a broken brittle ice leaves air over water and over
+/// stone; ice and frosted ice keep melting into water.
+#[test]
+fn brittle_ice_melts_into_air() {
+    let pick = stack("minecraft:iron_pickaxe");
+    let d = digger(GameMode::Survival, &pick);
+    for below in ["minecraft:water", "minecraft:stone"] {
+        let mut s = Session::new("minecraft:brittle_ice");
+        s.world
+            .put(BlockPos::new(POS.x, POS.y - 1, POS.z), state(below));
+        s.act(&d, DigAction::Start);
+        s.tick(&d, START + 30);
+        let out = s.act(&d, DigAction::Stop);
+        assert!(out.broke, "{below}");
+        assert_eq!(s.block(), 0, "{below}");
+    }
+}
+
+/// Where water evaporates, `IceBlock.playerDestroy` only removes the block in both versions.
+#[test]
+fn ice_is_removed_where_water_evaporates() {
+    let pick = stack("minecraft:iron_pickaxe");
+    let d = digger(GameMode::Survival, &pick);
     let mut s = Session::new("minecraft:ice");
     s.world.put(
         BlockPos::new(POS.x, POS.y - 1, POS.z),
         state("minecraft:water"),
     );
+    s.world.context().environment.water_evaporates = true;
     s.act(&d, DigAction::Start);
     s.tick(&d, START + 30);
     let out = s.act(&d, DigAction::Stop);
     assert!(out.broke);
-    assert_eq!(s.block(), state("minecraft:water"));
+    assert_eq!(s.block(), 0);
 }
 
 /// ADR 0022: `block.break` asked where Paper fires `BlockBreakEvent`.

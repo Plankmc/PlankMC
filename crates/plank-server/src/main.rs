@@ -23,6 +23,9 @@ struct Args {
     /// Override `server-port`.
     #[arg(long)]
     port: Option<u16>,
+    /// Override `[world] game-version` from `plank.toml` (26.3 or 26.4).
+    #[arg(long, value_name = "26.3|26.4")]
+    game_version: Option<plank_data::GameVersion>,
     /// What to do when the world needs a copy before it can run (v1.0: it uses data packs):
     /// `yes` copies it and starts on the copy, `no` stops. Overrides `plank.toml`; without it
     /// the console asks, and a non-interactive start acts as `no`.
@@ -47,6 +50,9 @@ fn main() -> Result<()> {
     };
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
+    }
+    if let Some(version) = args.game_version {
+        config.plank.world.game_version = version;
     }
 
     // Before the console reader starts (it would compete for stdin): refuse a world

@@ -71,7 +71,7 @@ fn piece_lines(id: &str, start: &StructureStart) -> Vec<String> {
 #[test]
 fn every_jigsaw_pool_decodes() {
     plank_mojang::testing::install_templates().expect("official server jar");
-    let source = plank_data::worldgen::TEMPLATE_POOLS;
+    let source = plank_data::worldgen::current_tables().template_pools;
     let mut failures = Vec::new();
     for (id, _) in source {
         if let Err(error) = super::pool::try_pool(id) {

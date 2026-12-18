@@ -30,7 +30,7 @@ use anyhow::{Context, Result, bail};
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::Decode;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{MerchantOffer, MerchantOffers as OffersPacket, SelectTrade};
 use plank_protocol::types::{EncodedItemCost, EncodedStack, VarInt};

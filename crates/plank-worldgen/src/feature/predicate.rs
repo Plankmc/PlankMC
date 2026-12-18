@@ -6,7 +6,7 @@ use plank_data::physics::{self, SupportType};
 use plank_game::world::Direction;
 use plank_types::BlockPos;
 
-use super::blockset::{BlockSet, FluidSet};
+use super::blockset::{BlockSet, FluidSet, FluidStatePredicate};
 use super::level::FeatureLevel;
 use super::provider::{HeightContext, ProviderError, VerticalAnchor};
 
@@ -44,8 +44,12 @@ pub enum BlockPredicate {
     MatchingBlockTag { tag: BlockSet, offset: Offset },
     /// Block is one of the listed blocks.
     MatchingBlocks { blocks: BlockSet, offset: Offset },
-    /// Fluid is one of the listed fluids.
-    MatchingFluids { fluids: FluidSet, offset: Offset },
+    /// Fluid is one of the listed fluids and its state matches the optional predicate.
+    MatchingFluids {
+        fluids: FluidSet,
+        state: FluidStatePredicate,
+        offset: Offset,
+    },
     /// Block has a sturdy face.
     HasSturdyFace {
         direction: Direction,
@@ -63,6 +67,11 @@ pub enum BlockPredicate {
     HeightRange {
         min: VerticalAnchor,
         max: VerticalAnchor,
+        offset: Offset,
+    },
+    /// Position is below a heightmap column (26.4).
+    BelowHeightmap {
+        heightmap: plank_world::HeightmapKind,
         offset: Offset,
     },
     /// Every point in a relative volume must match.
@@ -109,6 +118,7 @@ impl BlockPredicate {
             }),
             "minecraft:matching_fluids" => Ok(Self::MatchingFluids {
                 fluids: FluidSet::decode(field(object, "fluids")?)?,
+                state: FluidStatePredicate::decode(object.get("state"))?,
                 offset: offset()?,
             }),
             "minecraft:has_sturdy_face" => Ok(Self::HasSturdyFace {
@@ -129,6 +139,15 @@ impl BlockPredicate {
                 max: anchor(field(object, "max_inclusive")?)?,
                 offset: offset()?,
             }),
+            "minecraft:below_heightmap" => {
+                let name = string(object, "heightmap")?;
+                let heightmap = plank_world::HeightmapKind::from_nbt_name(name)
+                    .ok_or_else(|| provider_error(format!("unknown heightmap '{name}'")))?;
+                Ok(Self::BelowHeightmap {
+                    heightmap,
+                    offset: offset()?,
+                })
+            }
             "minecraft:volume_match" => Ok(Self::VolumeMatch {
                 min: offset_field(object, "min", Offset { x: 0, y: 0, z: 0 })?,
                 max: offset_field(object, "max", Offset { x: 0, y: 0, z: 0 })?,
@@ -151,8 +170,13 @@ impl BlockPredicate {
             Self::MatchingBlocks { blocks, offset } => {
                 blocks.contains(level.block(offset.apply(pos)))
             }
-            Self::MatchingFluids { fluids, offset } => {
-                fluids.contains_state(level.block(offset.apply(pos)))
+            Self::MatchingFluids {
+                fluids,
+                state,
+                offset,
+            } => {
+                let block = level.block(offset.apply(pos));
+                fluids.contains_state(block) && state.matches(block)
             }
             Self::HasSturdyFace { direction, offset } => {
                 physics::state(level.block(offset.apply(pos)))
@@ -172,6 +196,10 @@ impl BlockPredicate {
                 };
                 let y = offset.apply(pos).y;
                 y >= min.resolve(context) && y <= max.resolve(context)
+            }
+            Self::BelowHeightmap { heightmap, offset } => {
+                let at = offset.apply(pos);
+                at.y < level.height_at(*heightmap, at.x, at.z)
             }
             Self::VolumeMatch {
                 min,

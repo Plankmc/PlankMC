@@ -28,7 +28,7 @@ use plank_app::ServerSettings;
 use plank_nbt::Tag;
 use plank_protocol::Encode;
 use plank_protocol::State;
-use plank_protocol::ids::play::{clientbound as cb, serverbound as sb};
+use plank_protocol::ids_26_3::play::{clientbound as cb, serverbound as sb};
 use plank_protocol::packets::play::{
     AddEntity, Chat, EntityPositionSync, LastSeenUpdate, Login, MoveEntityPos, MoveEntityPosRot,
     PlayerChat, PlayerInfoRemove, PlayerInfoUpdate, PlayerPosition, PositionPath, RemoveEntities,
@@ -587,7 +587,7 @@ enum Relay {
 fn moves(delta: &VecDelta) -> bool {
     match delta {
         VecDelta::Linear { xa, ya, za } => (*xa, *ya, *za) != (0, 0, 0),
-        VecDelta::Stepped(steps) => steps.iter().any(|s| (s.xa, s.ya, s.za) != (0, 0, 0)),
+        VecDelta::Stepped { steps, .. } => steps.iter().any(|s| (s.xa, s.ya, s.za) != (0, 0, 0)),
     }
 }
 
@@ -624,7 +624,7 @@ fn relays(packets: &[&Captured], id: i32, spawn: [f64; 3]) -> Result<Vec<Relay>>
                         |p: plank_types::Vec3| [p.x - spawn[0], p.y - spawn[1], p.z - spawn[2]];
                     let path = match &s.position {
                         PositionPath::Linear(p) => vec![(relative(*p), -1)],
-                        PositionPath::Stepped(steps) => steps
+                        PositionPath::Stepped { steps, .. } => steps
                             .iter()
                             .map(|step| (relative(step.position), step.tick_offset.0))
                             .collect(),

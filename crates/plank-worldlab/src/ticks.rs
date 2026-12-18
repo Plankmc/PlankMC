@@ -676,6 +676,7 @@ impl Scenario {
     /// villages bring leaves that tick once the game is stepped, design §3 W0 results).
     pub fn square(&self) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: self.level_type,
             seed: self.seed,
             generator_settings: None,

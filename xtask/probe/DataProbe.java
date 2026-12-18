@@ -10,7 +10,7 @@
 //
 // `xtask/src/probe.rs` verifies and compacts the output into `data/<version>/`.
 //
-// Output (`out.json`): `sound_types` (every `SoundType` constant in declaration order, then any
+// Output (`out.json`): `sound_types` (every block sound set in registry order, then any
 // other instance a state uses), `shapes` (distinct box lists, optimized, in block units),
 // `blocks` (in registry order, each with its states in state id order) and `items` (in registry
 // order). A state is `dynamic` when its shapes depend on more than the state: bit 1 the block is
@@ -76,6 +76,8 @@ import net.minecraft.network.syncher.EntityDataSerializer;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.RegistryDataLoader;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.server.RegistryLayer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -120,10 +122,10 @@ import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FireBlock;
-import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.SupportType;
 import net.minecraft.world.level.block.WeatheringCopper;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
@@ -216,9 +218,11 @@ public class DataProbe {
   final StringBuilder out = new StringBuilder(1 << 24);
   final Map<String, Integer> shapeIds = new HashMap<>();
   final List<String> shapes = new ArrayList<>();
-  final IdentityHashMap<SoundType, Integer> soundIds = new IdentityHashMap<>();
+  final Map<ResourceKey<BlockSoundSet>, Integer> soundIds = new HashMap<>();
   final List<String> soundNames = new ArrayList<>();
-  final List<SoundType> sounds = new ArrayList<>();
+  final List<BlockSoundSet> sounds = new ArrayList<>();
+  /** The id of the synthetic entry for a state without a sound set, or -1. */
+  int emptySound = -1;
 
   public static void main(String[] args) throws Exception {
     if (args.length != 1) {
@@ -267,15 +271,15 @@ public class DataProbe {
     out.append("\n],\n\"sound_types\":[\n");
     for (int i = 0; i < sounds.size(); i++) {
       if (i > 0) out.append(",\n");
-      SoundType s = sounds.get(i);
+      BlockSoundSet s = sounds.get(i);
       out.append("{\"name\":").append(str(soundNames.get(i)))
-          .append(",\"volume\":").append(s.getVolume())
-          .append(",\"pitch\":").append(s.getPitch())
-          .append(",\"break\":").append(str(s.getBreakSound().location().toString()))
-          .append(",\"step\":").append(str(s.getStepSound().location().toString()))
-          .append(",\"place\":").append(str(s.getPlaceSound().location().toString()))
-          .append(",\"hit\":").append(str(s.getHitSound().location().toString()))
-          .append(",\"fall\":").append(str(s.getFallSound().location().toString()))
+          .append(",\"volume\":").append(s.volume())
+          .append(",\"pitch\":").append(s.pitch())
+          .append(",\"break\":").append(str(soundEvent(s.breakSound())))
+          .append(",\"step\":").append(str(soundEvent(s.stepSound())))
+          .append(",\"place\":").append(str(soundEvent(s.placeSound())))
+          .append(",\"hit\":").append(str(soundEvent(s.hitSound())))
+          .append(",\"fall\":").append(str(soundEvent(s.fallSound())))
           .append('}');
     }
     out.append("\n],\n\"shapes\":[\n");
@@ -416,27 +420,39 @@ public class DataProbe {
     System.err.println("DataProbe: living types without probed sounds: " + skipped);
   }
 
-  void collectSoundTypes() throws IllegalAccessException {
-    for (Field field : SoundType.class.getDeclaredFields()) {
-      int mods = field.getModifiers();
-      if (Modifier.isStatic(mods) && Modifier.isPublic(mods) && field.getType() == SoundType.class) {
-        SoundType type = (SoundType) field.get(null);
-        if (!soundIds.containsKey(type)) {
-          soundIds.put(type, sounds.size());
-          soundNames.add(field.getName().toLowerCase(java.util.Locale.ROOT));
-          sounds.add(type);
-        }
-      }
+  /** The sound event of an optional holder, or "" when the set has none. */
+  static String soundEvent(java.util.Optional<Holder<SoundEvent>> holder) {
+    return holder.map(h -> h.value().location().toString()).orElse("");
+  }
+
+  /**
+   * Every block sound set of the data-driven registry, in registry order. 26.4 replaced the
+   * `SoundType` constants with this registry, so the list is read from the registries the
+   * probe already loaded.
+   */
+  void collectSoundTypes() {
+    Registry<BlockSoundSet> registry =
+        FULL_REGISTRIES.lookupOrThrow(net.minecraft.core.registries.Registries.BLOCK_SOUND_SET);
+    for (BlockSoundSet set : registry) {
+      ResourceKey<BlockSoundSet> key = registry.getResourceKey(set).orElseThrow();
+      soundIds.put(key, sounds.size());
+      soundNames.add(key.identifier().getPath());
+      sounds.add(set);
     }
   }
 
-  int soundId(SoundType type) {
-    Integer id = soundIds.get(type);
+  int soundId(java.util.Optional<ResourceKey<BlockSoundSet>> key) {
+    if (key.isEmpty()) {
+      if (emptySound < 0) {
+        emptySound = sounds.size();
+        soundNames.add("empty");
+        sounds.add(BlockSoundSet.EMPTY);
+      }
+      return emptySound;
+    }
+    Integer id = soundIds.get(key.get());
     if (id == null) {
-      id = sounds.size();
-      soundIds.put(type, id);
-      soundNames.add("unnamed_" + id);
-      sounds.add(type);
+      throw new IllegalStateException("sound set not in the registry: " + key.get().identifier());
     }
     return id;
   }
@@ -610,7 +626,7 @@ public class DataProbe {
         .append(",\"signal_source\":").append(state.isSignalSource())
         .append(",\"analog_output\":").append(state.hasAnalogOutputSignal())
         .append(",\"random_ticks\":").append(state.isRandomlyTicking())
-        .append(",\"sound\":").append(soundId(state.getSoundType()))
+        .append(",\"sound\":").append(soundId(state.getSounds()))
         .append(",\"dynamic\":").append(dynamic)
         .append(",\"ignite_odds\":").append(igniteOdds)
         .append(",\"burn_odds\":").append(burnOdds)
@@ -793,7 +809,7 @@ public class DataProbe {
   static final class ProbeLevel extends ServerLevel {
     @SuppressWarnings("unused") // Never called: instances come from `allocate`.
     private ProbeLevel() {
-      super(null, null, null, null, null, null, false, 0L, null, false);
+      super(null, null, null, null, null, null, null, false);
     }
 
     @Override public int getNextEntityId() { return ++nextEntityId; }
@@ -868,7 +884,7 @@ public class DataProbe {
         DRAWS.clear();
         ADDED.clear();
         try {
-          block.defaultBlockState().spawnAfterBreak(level, ORIGIN, ItemStack.EMPTY, true);
+          block.defaultBlockState().spawnAfterBreak(level, ORIGIN, ItemStack.EMPTY, true, null);
         } catch (Throwable e) {
           failed = true;
           if (mode == 2) failedBlocks.add(name.substring(name.indexOf(':') + 1));

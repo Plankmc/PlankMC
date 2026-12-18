@@ -491,7 +491,7 @@ fn chunks_after_respawn(
     mark: usize,
     chunks: usize,
 ) -> bool {
-    use plank_protocol::ids::play::clientbound as cb;
+    use plank_protocol::ids_26_3::play::clientbound as cb;
     let packets = &trace.packets[mark.min(trace.packets.len())..];
     packets
         .iter()

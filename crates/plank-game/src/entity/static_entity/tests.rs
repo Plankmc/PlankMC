@@ -168,6 +168,31 @@ fn frame_item_and_rotation() {
     assert!(values(&crystal).is_empty());
 }
 
+/// A frame's stored item follows the running version: a 26.4-only item is not decoded by a
+/// 26.3 session (the frame shows nothing, as official 26.3 does) while the stored compound
+/// still keeps the item; 26.4 shows it.
+#[test]
+fn item_frame_item_follows_the_running_version() {
+    let frame = stored("minecraft:item_frame")
+        .with("Facing", 3_i8)
+        .with("Item", item("minecraft:ice_ball", 1));
+    let ice_ball = ItemStack::of(ItemId::from_name("minecraft:ice_ball").unwrap(), 1);
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let entity = record(&frame);
+        assert!(entity.frame_item().is_empty());
+        assert!(
+            values(&frame).is_empty(),
+            "no item is sent to a 26.3 client"
+        );
+        assert_eq!(entity.raw.get("Item"), frame.get("Item"));
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let entity = record(&frame);
+        assert_eq!(entity.frame_item(), ice_ball);
+        assert_eq!(values(&frame), [(9, StaticValue::Item(ice_ball))]);
+    });
+}
+
 /// D41 (M10 W4 capture): an armor stand's client flags (small, arms, no base plate = 13),
 /// the poses that differ from the defaults, the health (the maximum when missing), the name
 /// and its visibility; its equipment in slot order and its attributes with the equipment's
@@ -400,5 +425,29 @@ fn static_saved_byte_for_byte() {
     assert_eq!(
         crystal.teleport_target(Vec3::new(0.5, -60.0, 0.5), Vec3::new(3.25, -59.0, 1.0)),
         (Vec3::new(3.25, -59.0, 1.0), None)
+    );
+}
+
+#[test]
+fn painting_sizes_follow_both_version_data_sets() {
+    use plank_data::{GameVersion, game_data};
+
+    let count = game_data::with_version(GameVersion::V26_3, || {
+        plank_data::registry::registry_data("minecraft:painting_variant")
+            .unwrap()
+            .len()
+    });
+    let sizes = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            (0..i32::try_from(count).unwrap())
+                .map(painting_variant_size)
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(sizes[0], sizes[1]);
+    assert!(
+        sizes[0]
+            .iter()
+            .any(|&(width, height)| width > 1 || height > 1)
     );
 }

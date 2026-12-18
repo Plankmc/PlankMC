@@ -1,5 +1,5 @@
-//! Default components of every item, decoded once from
-//! [`crate::embedded::ITEM_COMPONENTS_JSON`].
+//! Default components of every item, decoded once per version from
+//! [`crate::embedded::item_components_json`].
 //!
 //! The file holds `{"common": {type: value}, "items": {item: {type: value}}}`: an item's
 //! defaults are `common` overlaid with its own entry. Every value is decoded with the
@@ -66,9 +66,9 @@ static EMPTY: ItemDefaults = ItemDefaults {
     components: Vec::new(),
 };
 
-/// The parsed component file.
-fn document() -> Result<Value> {
-    serde_json::from_str(crate::embedded::ITEM_COMPONENTS_JSON)
+/// The parsed component file of `version`.
+fn document(version: plank_data::GameVersion) -> Result<Value> {
+    serde_json::from_str(crate::embedded::item_components_json(version))
         .map_err(|e| Error::invalid(format!("item_components.json: {e}")))
 }
 
@@ -77,7 +77,7 @@ fn decode_map(
 ) -> Result<Vec<(ComponentType, ComponentValue)>> {
     map.iter()
         .map(|(key, value)| {
-            let ty = ComponentType::from_name(key)
+            let ty = ComponentType::from_name_in_version(key)
                 .ok_or_else(|| Error::invalid(format!("unknown component type {key}")))?;
             let decoded = ComponentValue::decode(ty, &JsonOps, value).map_err(|e| e.at(ty))?;
             Ok((ty, decoded))
@@ -85,8 +85,14 @@ fn decode_map(
         .collect()
 }
 
-fn build() -> Result<Defaults> {
-    let document = document()?;
+fn build(version: plank_data::GameVersion) -> Result<Defaults> {
+    // The document is this version's, so its names are read against this version's tables
+    // (the content gate in the decoders), whichever version the process runs.
+    plank_data::game_data::with_version(version, || build_in(version))
+}
+
+fn build_in(version: plank_data::GameVersion) -> Result<Defaults> {
+    let document = document(version)?;
     let common = document
         .get("common")
         .and_then(Value::as_object)
@@ -96,14 +102,23 @@ fn build() -> Result<Defaults> {
         .get("items")
         .and_then(Value::as_object)
         .ok_or_else(|| Error::invalid("item_components.json: no items map"))?;
-    let registry = crate::registry::registry("minecraft:item")
+    // The document is the version's, but a stack's `ItemId` is canonical: read the version's
+    // item order and place each entry at its canonical id by name (ADR 0030 amendment A1).
+    let version_registry = plank_data::registry::static_registry_for(version, "minecraft:item")
+        .ok_or_else(|| Error::invalid(format!("no item registry for {version}")))?;
+    let canonical = crate::registry::registry("minecraft:item")
         .ok_or_else(|| Error::invalid("no item registry"))?;
-    let mut out = Vec::with_capacity(registry.len());
-    for name in registry.entries {
-        let own = items
-            .get(*name)
-            .and_then(Value::as_object)
-            .ok_or_else(|| Error::invalid(format!("item_components.json: no entry for {name}")))?;
+    let mut out = vec![ItemDefaults::default(); canonical.len()];
+    for name in version_registry.entries {
+        let Some(own) = items.get(*name).and_then(Value::as_object) else {
+            return Err(Error::invalid(format!(
+                "item_components.json: no entry for {name}"
+            )));
+        };
+        // An entry the canonical tables lack (a newer release's item) has no stack id yet.
+        let Some(canonical_id) = canonical.id_of(name) else {
+            continue;
+        };
         let mut components = common.clone();
         for (ty, value) in decode_map(own).map_err(|e| e.at(name))? {
             match components.iter_mut().find(|(t, _)| *t == ty) {
@@ -112,16 +127,29 @@ fn build() -> Result<Defaults> {
             }
         }
         components.sort_by_key(|(t, _)| *t);
-        out.push(ItemDefaults { components });
+        if let Some(slot) = out.get_mut(usize::try_from(canonical_id).unwrap_or(usize::MAX)) {
+            *slot = ItemDefaults { components };
+        }
     }
     Ok(Defaults { items: out })
 }
 
-/// The defaults of every item (decoded on first use). An error means the embedded data does
-/// not match the codecs: a build problem the tests catch.
+/// The defaults of every item (decoded on first use) of `version`. An error means the embedded
+/// data does not match the codecs: a build problem the tests catch.
+pub fn load_for(
+    version: plank_data::GameVersion,
+) -> std::result::Result<&'static Defaults, &'static Error> {
+    static DEFAULTS: [OnceLock<Result<Defaults>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &DEFAULTS[0],
+        plank_data::GameVersion::V26_4 => &DEFAULTS[1],
+    };
+    slot.get_or_init(|| build(version)).as_ref()
+}
+
+/// The defaults of every item of the version this server runs (decoded on first use).
 pub fn load() -> std::result::Result<&'static Defaults, &'static Error> {
-    static DEFAULTS: OnceLock<Result<Defaults>> = OnceLock::new();
-    DEFAULTS.get_or_init(build).as_ref()
+    load_for(plank_data::game_data::current())
 }
 
 /// The defaults of `item`; empty if the embedded data failed to decode.
@@ -129,10 +157,13 @@ pub fn of(item: ItemId) -> &'static ItemDefaults {
     load().map_or(&EMPTY, |defaults| defaults.of(item))
 }
 
-/// The raw JSON defaults of every item (common overlaid with the item's own entry), in item
-/// network id order. Used by tests that compare re-encoded values with the file.
-pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
-    let document = document()?;
+/// The raw JSON defaults of every item of `version` (common overlaid with the item's own
+/// entry), in that version's item registry order. Used by tests that compare re-encoded values
+/// with the file.
+pub fn raw_json_for(
+    version: plank_data::GameVersion,
+) -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
+    let document = document(version)?;
     let common = document
         .get("common")
         .and_then(Value::as_object)
@@ -143,7 +174,7 @@ pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let registry = crate::registry::registry("minecraft:item")
+    let registry = plank_data::registry::static_registry_for(version, "minecraft:item")
         .ok_or_else(|| Error::invalid("no item registry"))?;
     Ok(registry
         .entries
@@ -158,4 +189,9 @@ pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
             ((*name).to_owned(), merged)
         })
         .collect())
+}
+
+/// The raw JSON defaults of every item of the running version (see [`raw_json_for`]).
+pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
+    raw_json_for(plank_data::game_data::current())
 }

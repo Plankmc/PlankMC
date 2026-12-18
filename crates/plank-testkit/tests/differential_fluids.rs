@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use plank_nbt::Tag;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, BlockChangedAck, EntityDataValue, InteractionHand, PlayerInput, SetEntityData,
     debug_subscription, input_flags,

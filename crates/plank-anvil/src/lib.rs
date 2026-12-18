@@ -49,6 +49,7 @@ pub mod poi;
 pub mod region;
 mod session_lock;
 pub mod stats;
+pub mod upgrade;
 pub mod world_copy;
 
 pub use codec::CodecContext;

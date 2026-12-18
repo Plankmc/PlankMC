@@ -83,7 +83,7 @@ fn tick(host: &mut Host, body: &mut ContactBody) {
         to: body.pos,
         delta: None,
     }];
-    apply_effects_to_body(host, body, &still);
+    apply_effects_to_body(host, body, &still, true);
 }
 
 /// A world with `state` at the origin.
@@ -414,7 +414,7 @@ fn bubble_column_numbers() {
         to: item.pos,
         delta: None,
     }];
-    apply_effects_to_body(&mut host, &mut item, &long);
+    apply_effects_to_body(&mut host, &mut item, &long, true);
     assert_eq!(item.motion, Vec3::ZERO);
 }
 
@@ -451,6 +451,24 @@ fn fall_on_table() {
         &[("vertical_direction", "down"), ("thickness", "tip")],
     );
     assert_eq!(fall(down), FallDamage::plain(10.0));
+    // Icicles use the same stalagmite rule on an up tip (26.4).
+    let icicle = state_with(
+        "minecraft:icicle",
+        &[("vertical_direction", "up"), ("thickness", "tip")],
+    );
+    assert_eq!(
+        fall(icicle),
+        FallDamage {
+            distance: 12.5,
+            multiplier: 2.0,
+            kind: "minecraft:stalagmite",
+        }
+    );
+    let icicle_down = state_with(
+        "minecraft:icicle",
+        &[("vertical_direction", "down"), ("thickness", "tip")],
+    );
+    assert_eq!(fall(icicle_down), FallDamage::plain(10.0));
     // Honey's slide sound and event 54.
     let events = world.context().events.entities.take();
     assert!(

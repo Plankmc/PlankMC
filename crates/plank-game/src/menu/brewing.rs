@@ -404,7 +404,17 @@ mod tests {
     fn layout_type_and_data_slots() {
         let data = SharedData::new(&[400, 19, 400, 20]);
         let menu = new_menu(2, Arc::clone(&data));
-        assert_eq!(menu.logic.menu_type(), Some(11));
+        assert_eq!(
+            menu.logic.menu_type(),
+            crate::menu::chest::menu_type_id("minecraft:brewing_stand")
+        );
+        // 26.3's menu ids, from the 26.3 registry.
+        let menu_26_3 = plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:menu",
+        )
+        .unwrap();
+        assert_eq!(menu_26_3.id_of("minecraft:brewing_stand"), Some(11));
         assert_eq!(menu.core.slots.len(), 41);
         assert_eq!(menu.logic.data_slots(), vec![400, 19, 400, 20]);
         data.set(&[399, 19, 400, 20]);

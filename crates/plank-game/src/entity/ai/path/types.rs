@@ -172,6 +172,21 @@ impl PathType {
             Self::BigMobsCloseToDanger => "BIG_MOBS_CLOSE_TO_DANGER",
         }
     }
+    /// The `PathType` registry tag of 26.4 (`isForState`), `None` when the type has none.
+    pub const fn data_tag(self) -> Option<&'static str> {
+        match self {
+            Self::Open => Some("minecraft:pathfinding/open"),
+            Self::Trapdoor => Some("minecraft:pathfinding/drop_down"),
+            Self::PowderSnow => Some("minecraft:pathfinding/powder_snow"),
+            Self::Rail => Some("minecraft:pathfinding/rails"),
+            Self::Damaging => Some("minecraft:pathfinding/damaging"),
+            Self::Leaves => Some("minecraft:pathfinding/leaves"),
+            Self::StickyHoney => Some("minecraft:pathfinding/sticky"),
+            Self::Cocoa => Some("minecraft:pathfinding/avoid_in_air"),
+            Self::DamageCautious => Some("minecraft:pathfinding/damage_cautious"),
+            _ => None,
+        }
+    }
 }
 
 /// A mob's malus per path type (after construction: `Animal`, `Chicken`, ...).
@@ -234,15 +249,21 @@ pub enum EvalKind {
 // ---------------------------------------------------------------------------------------------
 
 // One table entry: the raw type in the low 5 bits, then pathfindable for LAND, WATER and AIR,
-// computed once from the block data.
+// computed once per version from the block data.
 const LAND: u8 = 0x20;
 const WATER: u8 = 0x40;
 const AIR: u8 = 0x80;
 const TYPE_MASK: u8 = 0x1f;
 
 fn table() -> &'static [u8] {
-    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
-    TABLE.get_or_init(build_table)
+    // One table per version: the block data (and the 26.4 path tags) differ between them.
+    static TABLES: [OnceLock<Vec<u8>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let version = plank_data::game_data::current();
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &TABLES[0],
+        plank_data::GameVersion::V26_4 => &TABLES[1],
+    };
+    slot.get_or_init(|| build_table(version))
 }
 
 /// The `isPathfindable` rule of a block class (P3.1), resolved through vanilla's class
@@ -434,6 +455,8 @@ struct RawTags {
     campfires: Option<&'static Tag>,
     fences: Option<&'static Tag>,
     walls: Option<&'static Tag>,
+    /// 26.4's `PathType.isForState` tags in registry order (empty in 26.3).
+    path: Vec<(PathType, Option<&'static Tag>)>,
 }
 
 /// The facts of one state the raw type reads.
@@ -446,28 +469,36 @@ struct StateFacts<'a> {
     land: bool,
 }
 
-/// `getPathTypeFromState` (P3.1): the first matching rule wins.
-fn raw_rule(tags: &RawTags, s: &StateFacts<'_>) -> PathType {
+/// `getPathTypeFromState` (P3.1): the first matching rule wins. 26.4 reads the `PathType`
+/// registry tags first ([`PathType::data_tag`]); 26.3 has the hard-coded block checks.
+fn raw_rule(tags: &RawTags, s: &StateFacts<'_>, v26_4: bool) -> PathType {
     let is_true = |name: &str| blocks::property_of(s.state, name) == Some("true");
     let name = s.name;
-    if blocks::is_air(s.state) {
-        PathType::Open
+    if v26_4 {
+        for &(path_type, tag) in &tags.path {
+            if in_tag(tag, s.index) {
+                return path_type;
+            }
+        }
+    } else if blocks::is_air(s.state) {
+        return PathType::Open;
     } else if in_tag(tags.trapdoors, s.index)
         || name == "minecraft:lily_pad"
         || name == "minecraft:big_dripleaf"
     {
-        PathType::Trapdoor
+        return PathType::Trapdoor;
     } else if name == "minecraft:powder_snow" {
-        PathType::PowderSnow
+        return PathType::PowderSnow;
     } else if name == "minecraft:cactus" || name == "minecraft:sweet_berry_bush" {
-        PathType::Damaging
+        return PathType::Damaging;
     } else if name == "minecraft:honey_block" {
-        PathType::StickyHoney
+        return PathType::StickyHoney;
     } else if name == "minecraft:cocoa" {
-        PathType::Cocoa
+        return PathType::Cocoa;
     } else if name == "minecraft:wither_rose" || in_tag(tags.speleothems, s.index) {
-        PathType::DamageCautious
-    } else if s.fluid.is_lava() {
+        return PathType::DamageCautious;
+    }
+    if s.fluid.is_lava() {
         PathType::Lava
     } else if in_tag(tags.fire, s.index)
         || name == "minecraft:lava"
@@ -484,9 +515,9 @@ fn raw_rule(tags: &RawTags, s: &StateFacts<'_>) -> PathType {
         } else {
             PathType::DoorWoodClosed
         }
-    } else if is_rail_class(s.class) {
+    } else if !v26_4 && is_rail_class(s.class) {
         PathType::Rail
-    } else if is_leaves_class(s.class) {
+    } else if !v26_4 && is_leaves_class(s.class) {
         PathType::Leaves
     } else if in_tag(tags.fences, s.index)
         || in_tag(tags.walls, s.index)
@@ -502,7 +533,7 @@ fn raw_rule(tags: &RawTags, s: &StateFacts<'_>) -> PathType {
     }
 }
 
-fn build_table() -> Vec<u8> {
+fn build_table(version: plank_data::GameVersion) -> Vec<u8> {
     let tags = RawTags {
         trapdoors: block_tag("minecraft:trapdoors"),
         speleothems: block_tag("minecraft:speleothems"),
@@ -510,7 +541,16 @@ fn build_table() -> Vec<u8> {
         campfires: block_tag("minecraft:campfires"),
         fences: block_tag("minecraft:fences"),
         walls: block_tag("minecraft:walls"),
+        path: if version == plank_data::GameVersion::V26_4 {
+            PathType::ALL
+                .iter()
+                .filter_map(|t| t.data_tag().map(|name| (*t, block_tag(name))))
+                .collect()
+        } else {
+            Vec::new()
+        },
     };
+    let v26_4 = version == plank_data::GameVersion::V26_4;
     let count = usize::try_from(blocks::STATE_COUNT).unwrap_or(0);
     let mut table = vec![PathType::Blocked as u8; count];
     for (index, block) in BLOCKS.iter().enumerate() {
@@ -558,7 +598,7 @@ fn build_table() -> Vec<u8> {
                 fluid,
                 land,
             };
-            let raw = raw_rule(&tags, &facts);
+            let raw = raw_rule(&tags, &facts, v26_4);
             if let Some(entry) = table.get_mut(first + offset) {
                 *entry = raw as u8
                     | if land { LAND } else { 0 }
@@ -706,7 +746,7 @@ fn profile_row(name: &str) -> Option<ProfileRow> {
             &[(PathType::Water, 0.0), (PathType::DoorIronClosed, -1.0),
               (PathType::DoorWoodClosed, -1.0), (PathType::DoorOpen, -1.0)]),
         "minecraft:bat" | "minecraft:bogged" | "minecraft:ender_dragon" | "minecraft:ghast"
-        | "minecraft:giant" | "minecraft:husk" | "minecraft:iron_golem" | "minecraft:parched"
+        | "minecraft:giant" | "minecraft:frostbite" | "minecraft:husk" | "minecraft:iron_golem" | "minecraft:parched"
         | "minecraft:phantom" | "minecraft:shulker" | "minecraft:skeleton"
         | "minecraft:snow_golem" | "minecraft:stray" | "minecraft:zoglin" | "minecraft:zombie"
         | "minecraft:zombie_villager" =>
@@ -867,6 +907,40 @@ mod tests {
             assert_eq!(profile(id(n)).unwrap().eval, EvalKind::Walk, "{n}");
         }
     }
+    /// 26.4 reads the `PathType` registry tags (`pathfinding/*`) instead of the hard-coded
+    /// block checks. The shipped data resolves to the same types as the old checks (the
+    /// 26.4-only icicle is `DAMAGE_CAUTIOUS` through `#pathfinding/damage_cautious`), so
+    /// nothing changes on the wire or in the world; 26.3 keeps its own table.
+    #[test]
+    fn v26_4_path_types_come_from_the_pathfinding_tags() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            for (text, expected) in [
+                ("icicle", PathType::DamageCautious),
+                ("oak_trapdoor", PathType::Trapdoor),
+                ("lily_pad", PathType::Trapdoor),
+                ("honey_block", PathType::StickyHoney),
+                ("cocoa", PathType::Cocoa),
+                ("oak_leaves", PathType::Leaves),
+                ("rail", PathType::Rail),
+                ("powder_snow", PathType::PowderSnow),
+                ("cactus", PathType::Damaging),
+                ("air", PathType::Open),
+            ] {
+                assert_eq!(raw_type_of_state(state(text)), expected, "{text}");
+            }
+        });
+        // 26.3's hard-coded checks (icicle does not exist there).
+        plank_data::game_data::with_version(GameVersion::V26_3, || {
+            assert_eq!(
+                raw_type_of_state(state("honey_block")),
+                PathType::StickyHoney
+            );
+            assert_eq!(raw_type_of_state(state("oak_leaves")), PathType::Leaves);
+        });
+    }
+
     mod golden {
         use crate::entity::ai::path::fixture::{
             OTHER_PROBES, WALK_PROBES, compare, load_digests, oracle_pathtype, oracle_text,
@@ -888,7 +962,16 @@ mod tests {
             let lines = pathtype_state_lines(&mut probes, "Bw:");
             let oracle = oracle_walk();
             let matched = compare("pathtype B", &expected, "Bw:", &lines, oracle.as_ref());
-            assert_eq!(matched, plank_data::blocks::BLOCKS.len());
+            let expected = match plank_data::game_data::current() {
+                plank_data::GameVersion::V26_3 => plank_data::registry::static_registry_for(
+                    plank_data::GameVersion::V26_3,
+                    "minecraft:block",
+                )
+                .unwrap()
+                .len(),
+                plank_data::GameVersion::V26_4 => plank_data::blocks::BLOCKS.len(),
+            };
+            assert_eq!(matched, expected);
         }
 
         /// The hazards around an air cell, with and without a floor (the `C` lines).

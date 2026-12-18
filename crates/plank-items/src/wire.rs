@@ -18,6 +18,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Identifier;
 
 use crate::codec::{Error, Result};
+use crate::registry::IdTranslation;
 use crate::stack::ItemStack;
 
 /// The NBT quota of vanilla's `NbtAccounter.defaultQuota()` (2 MiB of estimated heap), applied
@@ -40,12 +41,32 @@ pub const MAX_STRING: usize = 32767;
 pub struct Reader<'a> {
     buf: &'a [u8],
     depth: usize,
+    translation: Option<IdTranslation>,
 }
 
 impl<'a> Reader<'a> {
     /// A reader over `buf`.
     pub const fn new(buf: &'a [u8]) -> Self {
-        Self { buf, depth: 0 }
+        Self {
+            buf,
+            depth: 0,
+            translation: None,
+        }
+    }
+
+    /// A reader over `buf` that translates registry ids from one version to another as it
+    /// reads them (see [`IdTranslation`]).
+    pub const fn with_translation(buf: &'a [u8], translation: IdTranslation) -> Self {
+        Self {
+            buf,
+            depth: 0,
+            translation: Some(translation),
+        }
+    }
+
+    /// The id translation this reader applies, if any.
+    pub const fn translation(&self) -> Option<IdTranslation> {
+        self.translation
     }
 
     /// The bytes not read yet.
@@ -224,12 +245,30 @@ pub fn nbt_size(tag: &Tag) -> usize {
 #[derive(Debug)]
 pub struct Writer<'a> {
     out: &'a mut Vec<u8>,
+    translation: Option<IdTranslation>,
 }
 
 impl<'a> Writer<'a> {
     /// A writer appending to `out`.
     pub fn new(out: &'a mut Vec<u8>) -> Self {
-        Self { out }
+        Self {
+            out,
+            translation: None,
+        }
+    }
+
+    /// A writer appending to `out` that translates registry ids from one version to another as
+    /// it writes them (see [`IdTranslation`]).
+    pub fn with_translation(out: &'a mut Vec<u8>, translation: IdTranslation) -> Self {
+        Self {
+            out,
+            translation: Some(translation),
+        }
+    }
+
+    /// The id translation this writer applies, if any.
+    pub const fn translation(&self) -> Option<IdTranslation> {
+        self.translation
     }
 
     /// Raw bytes.

@@ -336,7 +336,7 @@ const CRAFTING: &[(&str, &str)] = &[
     (
         "open @Alpha",
         concat!(
-            r#"open_screen w1 type 12 TextComponent { content: Translatable { key: "#,
+            r#"open_screen w1 type 13 TextComponent { content: Translatable { key: "#,
             r#""container.crafting", args: [], fallback: None } } | content w1 s1 n46 "#,
             "[37=3 oak_log] carried - | slot w0 s6 #45 - | block (2, -60, -1) 6866 | ",
             "block (2, -59, -1) 0 | ack 1"
@@ -360,8 +360,8 @@ const CRAFTING: &[(&str, &str)] = &[
             "Tag(Named(Identifier(minecraft:diamond_tool_materials))), ",
             "Tag(Named(Identifier(minecraft:diamond_tool_materials))), ",
             "Tag(Named(Identifier(minecraft:diamond_tool_materials))), Empty, ",
-            "Tag(Direct([1060])), Empty, Empty, Tag(Direct([1060])), Empty], result: ",
-            r#"ItemStack(EncodedStackTemplate(b"\x9c\x08\x01\0\0")), station: Item(405) }"#
+            "Tag(Direct([1083])), Empty, Empty, Tag(Direct([1083])), Empty], result: ",
+            r#"ItemStack(EncodedStackTemplate(b"\xb3\x08\x01\0\0")), station: Item(417) }"#
         ),
     ),
 ];
@@ -406,25 +406,25 @@ fn thrown_items_are_picked_up_again_and_drops_kick() {
 const DROPS: &[(&str, &str)] = &[
     (
         "Q drop @Alpha",
-        "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | \
+        "add_entity E1 type 74 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | \
             entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | slot w0 s6 #36 64 stone | \
             remove [E1]",
     ),
     (
         "Q drop @Bravo",
-        "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | \
+        "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 74 at (0.50, -58.68, 0.50) | \
             entity_data E1 [8=1 stone] | equipment Alpha [0=63 stone] | entity_data E1 [8=1 stone] | \
             take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=64 stone]",
     ),
     (
         "throw from 36 @Alpha",
-        "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | \
+        "add_entity E1 type 74 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | \
             slot w0 s7 #36 63 stone | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | \
             slot w0 s8 #36 64 stone | remove [E1]",
     ),
     (
         "throw from 36 @Bravo",
-        "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | \
+        "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 74 at (0.50, -58.68, 0.50) | \
             entity_data E1 [8=1 stone] | equipment Alpha [0=63 stone] | entity_data E1 [8=1 stone] | \
             take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=64 stone]",
     ),

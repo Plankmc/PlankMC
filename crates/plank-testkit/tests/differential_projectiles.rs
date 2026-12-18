@@ -101,7 +101,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, ClickType, ClientTickEnd, InteractionHand, MovePlayerPos, MovePlayerRot,
     PlayerActionKind, PlayerCommand, move_flags, player_command_action,
@@ -1909,6 +1909,40 @@ async fn use_main(
     Ok(())
 }
 
+/// Like [`use_main`] without a hold, for a crossbow shot that spawns a projectile: after the
+/// use it waits inside the record until the spawn packet the shooter receives arrives, so a
+/// packet that the server sends a little later is not lost to the record closing.
+async fn shoot_main(
+    s: &mut TickScript<'_>,
+    label: &str,
+    who: &str,
+    yaw: f32,
+    pitch: f32,
+) -> Result<()> {
+    let marks = s.begin();
+    s.session(who)?
+        .use_item(InteractionHand::MainHand, yaw, pitch)
+        .await?;
+    let mark = marks[0];
+    let seen = s
+        .session(who)?
+        .pump_until(Duration::from_secs(10), &mut |trace| {
+            trace
+                .packets
+                .get(mark..)
+                .unwrap_or_default()
+                .iter()
+                .any(|p| p.state == State::Play && p.id == cb::ADD_ENTITY)
+        })
+        .await?;
+    anyhow::ensure!(
+        seen,
+        "the shot projectile's spawn never reached the shooter"
+    );
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
 /// Puts `item` in the inventory of `who` (Plank has no `/item`): `weapon.mainhand` empties the
 /// inventory first and so lands in the selected slot 0, any other slot name appends the item
 /// to the next free slot (so the order of the calls is the order of the slots). [`build`]
@@ -2400,7 +2434,7 @@ async fn crossbows_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     s.wait(Duration::from_millis(300)).await?;
-    use_main(&mut s, "firework shot", "Alpha", -90.0, 0.0, None).await?;
+    shoot_main(&mut s, "firework shot", "Alpha", -90.0, 0.0).await?;
     let rockets = saved_of(&mut s, &chunks, &["firework_rocket"]).await?;
     put_shots(
         &mut s,

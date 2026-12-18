@@ -8,13 +8,52 @@
 //! random). `cargo xtask extract-data` copies every entry from the server's data pack into
 //! `data/<version>/context_providers.json`; the tables here hold each entry as minified JSON, as
 //! the data pack writes it. `plank_game::providers` decodes and evaluates them.
+//!
+//! The tables exist once per supported version and are selected by [`crate::GameVersion`].
 
 #[rustfmt::skip]
-#[path = "generated/context_providers.rs"]
-mod generated;
+#[path = "generated/context_providers_26_3.rs"]
+mod v26_3;
+#[rustfmt::skip]
+#[path = "generated/context_providers_26_4.rs"]
+mod v26_4;
 
-pub use generated::{FLOAT_PROVIDERS, INT_PROVIDERS, PREDICATES};
+use crate::GameVersion;
+use std::sync::OnceLock;
 
+/// One version's context provider tables, each sorted by id (byte order).
+#[derive(Debug)]
+pub struct Tables {
+    /// `minecraft:context_int_provider` entries.
+    pub int_providers: &'static [(&'static str, &'static str)],
+    /// `minecraft:context_float_provider` entries.
+    pub float_providers: &'static [(&'static str, &'static str)],
+    /// The `minecraft:predicate` entries the providers name.
+    pub predicates: &'static [(&'static str, &'static str)],
+}
+
+/// The context provider tables of `version`.
+pub fn tables(version: GameVersion) -> &'static Tables {
+    static V26_3: OnceLock<Tables> = OnceLock::new();
+    static V26_4: OnceLock<Tables> = OnceLock::new();
+    match version {
+        GameVersion::V26_3 => V26_3.get_or_init(|| Tables {
+            int_providers: v26_3::INT_PROVIDERS,
+            float_providers: v26_3::FLOAT_PROVIDERS,
+            predicates: v26_3::PREDICATES,
+        }),
+        GameVersion::V26_4 => V26_4.get_or_init(|| Tables {
+            int_providers: v26_4::INT_PROVIDERS,
+            float_providers: v26_4::FLOAT_PROVIDERS,
+            predicates: v26_4::PREDICATES,
+        }),
+    }
+}
+
+/// The context provider tables of the version this server runs.
+pub fn current_tables() -> &'static Tables {
+    tables(crate::game_data::current())
+}
 fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'static str> {
     table
         .binary_search_by(|(entry, _)| entry.cmp(&id))
@@ -24,38 +63,49 @@ fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'st
 
 /// The JSON of the `minecraft:context_int_provider` entry `id` (e.g. `minecraft:cooking/time_coal`).
 pub fn int_provider(id: &str) -> Option<&'static str> {
-    find(INT_PROVIDERS, id)
+    find(current_tables().int_providers, id)
 }
 
 /// The JSON of the `minecraft:context_float_provider` entry `id`.
 pub fn float_provider(id: &str) -> Option<&'static str> {
-    find(FLOAT_PROVIDERS, id)
+    find(current_tables().float_providers, id)
 }
 
 /// The JSON of the predicate `id` (only the predicates the providers name are kept).
 pub fn predicate(id: &str) -> Option<&'static str> {
-    find(PREDICATES, id)
+    find(current_tables().predicates, id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn v26_3() -> &'static Tables {
+        tables(GameVersion::V26_3)
+    }
+
     #[test]
     fn tables_are_sorted_for_lookup() {
-        for table in [INT_PROVIDERS, FLOAT_PROVIDERS, PREDICATES] {
-            assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
-            for (id, json) in table {
-                assert!(id.starts_with("minecraft:"), "{id}");
-                assert_eq!(find(table, id), Some(*json));
+        for version in crate::game_version::ALL {
+            let tables = tables(version);
+            for table in [
+                tables.int_providers,
+                tables.float_providers,
+                tables.predicates,
+            ] {
+                assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{version}");
+                for (id, json) in table {
+                    assert!(id.starts_with("minecraft:"), "{id}");
+                    assert_eq!(find(table, id), Some(*json));
+                }
             }
         }
     }
 
     #[test]
     fn provider_spot_values() {
-        assert_eq!(INT_PROVIDERS.len(), 26);
-        assert_eq!(FLOAT_PROVIDERS.len(), 4);
+        assert_eq!(v26_3().int_providers.len(), 26);
+        assert_eq!(v26_3().float_providers.len(), 4);
         assert_eq!(int_provider("minecraft:brewing/uses_default"), Some("20"));
         assert_eq!(
             int_provider("minecraft:compostable/always_add_one"),
@@ -84,7 +134,7 @@ mod tests {
 
     #[test]
     fn only_named_predicates_are_kept() {
-        assert_eq!(PREDICATES.len(), 1);
+        assert_eq!(v26_3().predicates.len(), 1);
         let fast = predicate("minecraft:block/fast_cooking").unwrap();
         assert!(fast.contains(r#""type":"minecraft:match_block""#));
         assert!(fast.contains("minecraft:smoker") && fast.contains("minecraft:blast_furnace"));

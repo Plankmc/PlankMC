@@ -116,12 +116,7 @@ pub struct StoredPoiSection {
 
 /// Whether `name` is a point-of-interest type of this version's registry.
 pub fn is_known_type(name: &str) -> bool {
-    plank_data::registry::static_registry("minecraft:point_of_interest_type").is_some_and(
-        |registry| {
-            (0..registry.len())
-                .any(|id| u32::try_from(id).ok().and_then(|id| registry.entry(id)) == Some(name))
-        },
-    )
+    plank_data::registry::id_in_version("minecraft:point_of_interest_type", name).is_some()
 }
 
 /// The `Valid` flag of a stored section: the lenient boolean codec (`Valid` absent or of
@@ -437,6 +432,19 @@ mod tests {
         let section = root.compound(SECTIONS).unwrap().compound("-1").unwrap();
         assert_eq!(section.get(VALID), Some(&Tag::Byte(0)));
         assert_eq!(section.list(RECORDS).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn poi_types_follow_the_running_version() {
+        use plank_data::GameVersion;
+        use plank_data::game_data::with_version;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            with_version(version, || {
+                assert!(is_known_type("minecraft:home"));
+                assert!(!is_known_type("future:poi"));
+            });
+        }
     }
 
     #[test]

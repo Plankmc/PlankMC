@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use super::resource::read_identifier;
 use super::suggest::suggest_strings;
-use super::{command_error, text_arg};
+use super::{command_error, context_key_set, text_arg};
 use crate::game::commands::CommandSource;
 
 /// The single-slot and range names of vanilla's `SlotRanges`, without the entries added per
@@ -163,7 +163,10 @@ impl ArgumentType<CommandSource> for SlotSourceArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:slot_source"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:slot_source",
+            context_key_set("minecraft:command_slot_source"),
+        ))
     }
 }
 
@@ -316,7 +319,10 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:loot_modifier"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:loot_modifier",
+            context_key_set("minecraft:command_modifier"),
+        ))
     }
 }
 
@@ -365,7 +371,10 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:loot_predicate"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:loot_predicate",
+            context_key_set("minecraft:command_predicate"),
+        ))
     }
 }
 
@@ -432,5 +441,36 @@ mod tests {
         assert_eq!(args, ["minecraft:nope", "minecraft:predicate"]);
         let (key, _, _) = failure(&LootPredicateArgument, r#"{type:"minecraft:nope"}"#);
         assert_eq!(key, "argument.resource_or_id.failed_to_parse");
+    }
+
+    /// A name only 26.4 has is unknown in a 26.3 session's inline predicate and modifier:
+    /// the argument fails to parse there and decodes in 26.4.
+    #[test]
+    fn inline_loot_names_follow_the_running_version() {
+        for input in [
+            r#"{type:"minecraft:location_check",predicate:{biomes:"minecraft:ice_caves"}}"#,
+            r#"{type:"minecraft:match_tool",predicate:{items:"minecraft:ice_ball"}}"#,
+            r#"{type:"minecraft:block_state_property",block:"minecraft:icicle"}"#,
+        ] {
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                let (key, _, _) = failure(&LootPredicateArgument, input);
+                assert_eq!(key, "argument.resource_or_id.failed_to_parse", "{input}");
+            });
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                let _ = value::<LootPredicateValue, _>(&LootPredicateArgument, input);
+            });
+        }
+        for input in [
+            r#"{type:"minecraft:set_potion",id:"minecraft:freezing"}"#,
+            r#"{type:"minecraft:set_components",components:{"minecraft:dispense_behavior":"minecraft:brush"}}"#,
+        ] {
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                let (key, _, _) = failure(&LootModifierArgument, input);
+                assert_eq!(key, "argument.resource_or_id.failed_to_parse", "{input}");
+            });
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                let _ = value::<LootModifierValue, _>(&LootModifierArgument, input);
+            });
+        }
     }
 }

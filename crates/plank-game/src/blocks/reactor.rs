@@ -155,6 +155,8 @@ pub enum Reactor {
     SnowLayer,
     /// Frosted ice.
     FrostedIce,
+    /// Brittle ice (26.4).
+    BrittleIce,
     /// Fire.
     Fire,
     /// Soul fire.
@@ -443,6 +445,7 @@ fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
         "IceBlock" => R::Ice,
         "SnowLayerBlock" => R::SnowLayer,
         "FrostedIceBlock" => R::FrostedIce,
+        "BrittleIceBlock" => R::BrittleIce,
         "FireBlock" => R::Fire,
         "SoulFireBlock" => R::SoulFire,
         "NetherPortalBlock" => R::NetherPortal,
@@ -459,7 +462,7 @@ fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
         | "WeatheringCopperBarsBlock"
         | "WeatheringLanternBlock"
         | "WeatheringLightningRodBlock" => R::Weathering,
-        "PointedDripstoneBlock" | "SulfurSpikeBlock" => R::Speleothem,
+        "PointedDripstoneBlock" | "SulfurSpikeBlock" | "IcicleBlock" => R::Speleothem,
         "CauldronBlock" => R::Cauldron(CauldronKind::Empty),
         "LayeredCauldronBlock" if name == "minecraft:powder_snow_cauldron" => {
             R::Cauldron(CauldronKind::PowderSnow)
@@ -641,6 +644,7 @@ mod tests {
             ("ice", R::Ice),
             ("snow", R::SnowLayer),
             ("frosted_ice", R::FrostedIce),
+            ("brittle_ice", R::BrittleIce),
             ("fire", R::Fire),
             ("soul_fire", R::SoulFire),
             ("nether_portal", R::NetherPortal),
@@ -656,6 +660,7 @@ mod tests {
             ("waxed_copper_block", R::None),
             ("pointed_dripstone", R::Speleothem),
             ("sulfur_spike", R::Speleothem),
+            ("icicle", R::Speleothem),
             ("cauldron", R::Cauldron(CauldronKind::Empty)),
             ("water_cauldron", R::Cauldron(CauldronKind::Water)),
             ("lava_cauldron", R::Cauldron(CauldronKind::Lava)),

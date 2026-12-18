@@ -322,3 +322,23 @@ fn nether_beds_are_no_respawn_block() {
         RespawnTarget::WorldSpawn
     );
 }
+
+#[test]
+fn dimension_rules_follow_both_version_data_sets() {
+    use plank_data::{GameVersion, game_data};
+
+    let rules = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            [OVERWORLD, NETHER, END, "plank:void"].map(|dimension| {
+                (
+                    bed_rule(dimension, false),
+                    bed_rule(dimension, true),
+                    respawn_anchor_works(dimension),
+                )
+            })
+        })
+    });
+    assert_eq!(rules[0], rules[1]);
+    assert_eq!(rules[0][0].0, BedRule::CAN_SLEEP_WHEN_DARK);
+    assert!(rules[0][1].2);
+}

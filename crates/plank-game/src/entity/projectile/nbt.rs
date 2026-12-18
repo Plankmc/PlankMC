@@ -122,6 +122,7 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
             out.insert("DealtDamage", trident.dealt_damage);
         }
         ProjectileKind::Snowball(item)
+        | ProjectileKind::IceBall(item)
         | ProjectileKind::Egg(item)
         | ProjectileKind::EnderPearl(item)
         | ProjectileKind::ExperienceBottle(item)
@@ -161,6 +162,7 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         ProjectileKind::SpectralArrow(_) => (ARROW_KEYS, SPECTRAL_KEYS),
         ProjectileKind::Trident(_) => (ARROW_KEYS, TRIDENT_KEYS),
         ProjectileKind::Snowball(_)
+        | ProjectileKind::IceBall(_)
         | ProjectileKind::Egg(_)
         | ProjectileKind::EnderPearl(_)
         | ProjectileKind::ExperienceBottle(_)
@@ -205,6 +207,7 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
             *dealt_damage = stored.boolean("DealtDamage").unwrap_or(false);
         }
         ProjectileKind::Snowball(ItemProjectile { stack })
+        | ProjectileKind::IceBall(ItemProjectile { stack })
         | ProjectileKind::Egg(ItemProjectile { stack })
         | ProjectileKind::EnderPearl(ItemProjectile { stack })
         | ProjectileKind::ExperienceBottle(ItemProjectile { stack })

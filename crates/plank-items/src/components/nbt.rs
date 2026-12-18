@@ -214,7 +214,7 @@ impl Codec for DebugStickState {
         let r = MapReader::new(ops, value)?;
         let mut properties = BTreeMap::new();
         for (key, value) in r.entries() {
-            let block = Ref::<crate::registry::Blocks>::from_name(key)
+            let block = Ref::<crate::registry::Blocks>::from_name_in_version(key)
                 .ok_or_else(|| Error::invalid(format!("unknown block {key}")))?;
             let property = String::decode(ops, value).map_err(|e| e.at(key))?;
             let known = plank_data::blocks::block(block.name())

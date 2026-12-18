@@ -124,7 +124,13 @@ pub enum VecDelta {
     },
     /// A path of steps (26.x living entities: one step with a tick offset of 2 per update).
     /// An empty path is written as a zero linear delta.
-    Stepped(Vec<DeltaStep>),
+    Stepped {
+        /// The steps.
+        steps: Vec<DeltaStep>,
+        /// Whether the client applies the first step at once (26.4; 26.3's wire has no such
+        /// flag and reads false).
+        start_immediately: bool,
+    },
 }
 
 impl VecDelta {
@@ -139,13 +145,19 @@ impl VecDelta {
     pub fn step_count(&self) -> usize {
         match self {
             Self::Linear { .. } => 0,
-            Self::Stepped(steps) => steps.len(),
+            Self::Stepped { steps, .. } => steps.len(),
         }
     }
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
-            Self::Stepped(steps) if !steps.is_empty() => {
+            Self::Stepped {
+                steps,
+                start_immediately,
+            } if !steps.is_empty() => {
+                if writes_start_immediately() {
+                    start_immediately.encode(out)?;
+                }
                 for step in steps {
                     VarInt(step.ticks).encode(out)?;
                     step.xa.encode(out)?;
@@ -154,7 +166,7 @@ impl VecDelta {
                 }
                 Ok(())
             }
-            Self::Stepped(_) => Self::ZERO.encode_body(out),
+            Self::Stepped { .. } => Self::ZERO.encode_body(out),
             Self::Linear { xa, ya, za } => {
                 xa.encode(out)?;
                 ya.encode(out)?;
@@ -176,6 +188,11 @@ impl VecDelta {
         if count > input.len() / 7 {
             return Err(DecodeError::InvalidLength(i64::from(step_count)));
         }
+        let start_immediately = if reads_start_immediately() {
+            bool::decode(input)?
+        } else {
+            false
+        };
         let mut steps = Vec::with_capacity(count);
         for _ in 0..count {
             steps.push(DeltaStep {
@@ -185,12 +202,15 @@ impl VecDelta {
                 za: i16::decode(input)?,
             });
         }
-        Ok(Self::Stepped(steps))
+        Ok(Self::Stepped {
+            steps,
+            start_immediately,
+        })
     }
 
     fn properties(&self, on_ground: bool) -> Result<VarInt, EncodeError> {
         let count = match self {
-            Self::Stepped(steps) => steps.len(),
+            Self::Stepped { steps, .. } => steps.len(),
             Self::Linear { .. } => 0,
         };
         let count = i32::try_from(count)
@@ -321,7 +341,13 @@ pub enum PositionPath {
     /// Type 0: a single position.
     Linear(Vec3),
     /// Type 1: positions with tick offsets (never empty; the last one is the end position).
-    Stepped(Vec<PositionStep>),
+    Stepped {
+        /// The steps.
+        steps: Vec<PositionStep>,
+        /// Whether the client applies the first step at once (26.4; 26.3's wire has no such
+        /// flag and reads false).
+        start_immediately: bool,
+    },
 }
 
 impl PositionPath {
@@ -329,7 +355,7 @@ impl PositionPath {
     pub fn end_position(&self) -> Option<Vec3> {
         match self {
             Self::Linear(pos) => Some(*pos),
-            Self::Stepped(steps) => steps.last().map(|s| s.position),
+            Self::Stepped { steps, .. } => steps.last().map(|s| s.position),
         }
     }
 }
@@ -341,9 +367,16 @@ impl Encode for PositionPath {
                 VarInt(0).encode(out)?;
                 pos.encode(out)
             }
-            Self::Stepped(steps) => {
+            Self::Stepped {
+                steps,
+                start_immediately,
+            } => {
                 VarInt(1).encode(out)?;
-                steps.encode(out)
+                steps.encode(out)?;
+                if writes_start_immediately() {
+                    start_immediately.encode(out)?;
+                }
+                Ok(())
             }
         }
     }
@@ -359,7 +392,15 @@ impl Decode for PositionPath {
                     // Vanilla's `Stepped` constructor takes the last step and throws.
                     return Err(DecodeError::InvalidLength(0));
                 }
-                Ok(Self::Stepped(steps))
+                let start_immediately = if reads_start_immediately() {
+                    bool::decode(input)?
+                } else {
+                    false
+                };
+                Ok(Self::Stepped {
+                    steps,
+                    start_immediately,
+                })
             }
             other => Err(DecodeError::InvalidValue {
                 what: "position path type",
@@ -371,7 +412,7 @@ impl Decode for PositionPath {
 
 /// `minecraft:entity_position_sync`: absolute position and exact rotation; resets the client's
 /// delta base. There is no velocity field since 26.1.
-#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, PartialEq, Packet)]
 #[packet(id = cb::ENTITY_POSITION_SYNC)]
 pub struct EntityPositionSync {
     /// Entity id.
@@ -382,8 +423,70 @@ pub struct EntityPositionSync {
     pub yaw: f32,
     /// Pitch in degrees.
     pub pitch: f32,
+    /// Head yaw in degrees (26.4; 26.3's wire has no such field, so it reads as 0).
+    pub head_yaw: f32,
     /// Whether the entity is on the ground.
     pub on_ground: bool,
+}
+
+impl Encode for EntityPositionSync {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.entity_id.encode(out)?;
+        self.position.encode(out)?;
+        self.yaw.encode(out)?;
+        self.pitch.encode(out)?;
+        if writes_head_yaw() {
+            self.head_yaw.encode(out)?;
+        }
+        self.on_ground.encode(out)
+    }
+}
+
+impl Decode for EntityPositionSync {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let position = PositionPath::decode(input)?;
+        let yaw = f32::decode(input)?;
+        let pitch = f32::decode(input)?;
+        let head_yaw = if reads_head_yaw() {
+            f32::decode(input)?
+        } else {
+            0.0
+        };
+        Ok(Self {
+            entity_id,
+            position,
+            yaw,
+            pitch,
+            head_yaw,
+            on_ground: bool::decode(input)?,
+        })
+    }
+}
+
+/// Whether the packet being written carries the head yaw (26.4 added it).
+fn writes_head_yaw() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being read carries the head yaw.
+fn reads_head_yaw() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being written carries the stepped start-immediately flag (26.4
+/// added it to `VecDelta.Stepped` and `PositionPath.Stepped`).
+fn writes_start_immediately() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being read carries the stepped start-immediately flag.
+fn reads_start_immediately() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
 }
 
 /// `minecraft:rotate_head`.
@@ -1011,6 +1114,17 @@ pub struct SetEntityMotion {
     pub velocity: LpVec3,
 }
 
+/// `minecraft:add_entity_motion` (26.4): the impulse a client-authoritative entity applies.
+/// 26.3 has no such packet (its explosion knockback rides in `explode`).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::ADD_ENTITY_MOTION)]
+pub struct AddEntityMotion {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Impulse in blocks per tick (the low-precision vector).
+    pub impulse: LpVec3,
+}
+
 /// `minecraft:take_item_entity`: an entity picked up an item entity (the client plays the
 /// pickup animation; removal is a separate `remove_entities`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
@@ -1324,7 +1438,7 @@ mod m10_tests {
     fn entity_event_general() {
         // A death: plain big-endian entity id, then the event byte.
         let death = EntityEvent::new(0x0102_0304, entity_event::DEATH);
-        assert_eq!(encode_packet(&death).unwrap(), [34, 1, 2, 3, 4, 3]);
+        assert_eq!(encode_packet(&death).unwrap(), [35, 1, 2, 3, 4, 3]);
         // Negative and high events survive as bytes.
         for event in [i8::MIN, -1, 0, entity_event::PROTECTED_FROM_DEATH, i8::MAX] {
             let packet = EntityEvent::new(-5, event);
@@ -1366,6 +1480,35 @@ mod m10_tests {
     }
 
     #[test]
+    fn entity_position_sync_carries_the_head_yaw_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+
+        let packet = EntityPositionSync {
+            entity_id: VarInt(1),
+            position: PositionPath::Linear(Vec3::new(1.0, 2.0, 3.0)),
+            yaw: 4.0,
+            pitch: 5.0,
+            head_yaw: 6.0,
+            on_ground: true,
+        };
+        let mut canonical = Vec::new();
+        packet.encode(&mut canonical).unwrap();
+        let mut older = Vec::new();
+        with_packet_encode_version(Some(GameVersion::V26_3), || packet.encode(&mut older)).unwrap();
+        // 26.4 writes the head yaw between the pitch and the ground flag.
+        assert_eq!(canonical.len(), older.len() + 4);
+        let decoded = EntityPositionSync::decode(&mut canonical.as_slice()).unwrap();
+        assert_eq!(decoded.head_yaw, 6.0);
+        let decoded = with_stack_decode_version(Some(GameVersion::V26_3), || {
+            EntityPositionSync::decode(&mut older.as_slice())
+        })
+        .unwrap();
+        assert_eq!(decoded.head_yaw, 0.0);
+    }
+
+    #[test]
     fn m10_teleport_entity_layout() {
         let packet = TeleportEntity {
             entity_id: VarInt(9),
@@ -1378,8 +1521,8 @@ mod m10_tests {
             relatives: relative::DELTA_X | relative::DELTA_Y | relative::DELTA_Z,
             on_ground: true,
         };
-        // Packet id 128 takes two bytes.
-        assert_eq!(encode_packet(&packet).unwrap()[..2], [0x80, 0x01]);
+        // Packet id 129 takes two bytes.
+        assert_eq!(encode_packet(&packet).unwrap()[..2], [0x81, 0x01]);
         let bytes = body(&packet);
         assert_eq!(bytes[0], 9);
         assert_eq!(bytes[1..9], 1.5f64.to_be_bytes());
@@ -1397,15 +1540,15 @@ mod m10_tests {
                 camera_id: VarInt(5)
             })
             .unwrap(),
-            [95, 5]
+            [96, 5]
         );
         let power = ProjectilePower {
             entity_id: VarInt(5),
             acceleration_power: 0.1,
         };
         let bytes = encode_packet(&power).unwrap();
-        // Packet id 138 is the two-byte VarInt 0x8A 0x01.
-        assert_eq!(bytes[..2], [0x8A, 0x01]);
+        // Packet id 139 is the two-byte VarInt 0x8B 0x01.
+        assert_eq!(bytes[..2], [0x8B, 0x01]);
         assert_eq!(bytes[2], 5);
         assert_eq!(bytes[3..], 0.1f64.to_be_bytes());
         let transient = AddTransientBlock {
@@ -1413,7 +1556,7 @@ mod m10_tests {
             block_state: VarInt(118),
         };
         let bytes = encode_packet(&transient).unwrap();
-        assert_eq!(bytes[0], 37);
+        assert_eq!(bytes[0], 38);
         assert_eq!(bytes[1..9], BlockPos::new(1, -60, 2).pack().to_be_bytes());
         assert_eq!(bytes[9], 118);
         let sound = SoundEntity {
@@ -1430,7 +1573,7 @@ mod m10_tests {
         assert_eq!(bytes.len(), 4 + 8 + 8);
         assert_eq!(bytes[12..], (-2i64).to_be_bytes());
         assert_eq!(decode_exact::<SoundEntity>(&bytes).unwrap(), sound);
-        assert_eq!(encode_packet(&sound).unwrap()[0], 118);
+        assert_eq!(encode_packet(&sound).unwrap()[0], 119);
     }
 
     proptest! {
@@ -1543,15 +1686,26 @@ mod tests {
         // `10 03 02 04cd 0000 0000` from the capture: on ground, one step of 2 ticks.
         let packet = MoveEntityPos {
             entity_id: VarInt(0x10),
-            delta: VecDelta::Stepped(vec![DeltaStep {
-                ticks: 2,
-                xa: 1229,
-                ya: 0,
-                za: 0,
-            }]),
+            delta: VecDelta::Stepped {
+                steps: vec![DeltaStep {
+                    ticks: 2,
+                    xa: 1229,
+                    ya: 0,
+                    za: 0,
+                }],
+                start_immediately: false,
+            },
             on_ground: true,
         };
-        assert_eq!(enc(&packet), [0x10, 3, 2, 0x04, 0xcd, 0, 0, 0, 0]);
+        // The capture is 26.3's form: no start-immediately flag.
+        assert_eq!(
+            crate::types::with_packet_encode_version(Some(plank_data::GameVersion::V26_3), || enc(
+                &packet
+            )),
+            [0x10, 3, 2, 0x04, 0xcd, 0, 0, 0, 0]
+        );
+        // 26.4 writes the flag after the properties.
+        assert_eq!(enc(&packet), [0x10, 3, 0, 2, 0x04, 0xcd, 0, 0, 0, 0]);
         // Linear: properties 0/1 and six bytes.
         let linear = MoveEntityPos {
             entity_id: VarInt(1),
@@ -1565,7 +1719,10 @@ mod tests {
         assert_eq!(enc(&linear), [1, 0, 0xff, 0xff, 0, 2, 0, 3]);
         // An empty path is written as a zero linear delta.
         let empty = MoveEntityPos {
-            delta: VecDelta::Stepped(Vec::new()),
+            delta: VecDelta::Stepped {
+                steps: Vec::new(),
+                start_immediately: false,
+            },
             ..linear
         };
         assert_eq!(enc(&empty), [1, 0, 0, 0, 0, 0, 0, 0]);
@@ -1729,7 +1886,7 @@ mod tests {
             super::super::particles::particle_type::ITEM_COBWEB,
         ));
         let bytes = enc(&one);
-        assert_eq!(bytes, [16, 63]);
+        assert_eq!(bytes, [16, 64]);
         assert_eq!(decode_exact::<EntityDataValue>(&bytes).unwrap(), one);
     }
 
@@ -1817,7 +1974,10 @@ mod tests {
                     .prop_map(|(ticks, xa, ya, za)| DeltaStep { ticks, xa, ya, za }),
                 1..5
             )
-            .prop_map(VecDelta::Stepped),
+            .prop_map(|steps| VecDelta::Stepped {
+                steps,
+                start_immediately: false,
+            }),
         ]
     }
 
@@ -1905,12 +2065,18 @@ mod tests {
                 let (x, y, z, _) = coords[0];
                 PositionPath::Linear(Vec3::new(x, y, z))
             } else {
-                PositionPath::Stepped(coords.iter().map(|&(x, y, z, t)| PositionStep {
-                    position: Vec3::new(x, y, z),
-                    tick_offset: VarInt(t),
-                }).collect())
+                PositionPath::Stepped {
+                    start_immediately: false,
+                    steps: coords
+                        .iter()
+                        .map(|&(x, y, z, t)| PositionStep {
+                            position: Vec3::new(x, y, z),
+                            tick_offset: VarInt(t),
+                        })
+                        .collect(),
+                }
             };
-            let packet = EntityPositionSync { entity_id: VarInt(9), position, yaw, pitch, on_ground };
+            let packet = EntityPositionSync { entity_id: VarInt(9), position, yaw, pitch, head_yaw: 0.0, on_ground };
             prop_assert_eq!(decode_exact::<EntityPositionSync>(&enc(&packet)).unwrap(), packet);
         }
 

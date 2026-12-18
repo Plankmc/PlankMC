@@ -176,6 +176,14 @@ mod structures {
         )
     }
 
+    /// The 26.4 saved form: no structure id inside the start (the `starts` map key names it).
+    fn start_without_id(pieces: &[[i32; 6]]) -> Compound {
+        Compound::new().with(
+            "Children",
+            Tag::List(pieces.iter().copied().map(piece).collect()),
+        )
+    }
+
     /// Saves `start` in the chunk of `origin` and a reference to it there and in the chunks
     /// of `holders`.
     fn place(
@@ -373,6 +381,54 @@ mod structures {
         let wide = start(name, &[[0, 40, 0, 16 * 9 + 15, 60, 15]]);
         place(&mut world, name, far, wide, &[pos]);
         biome_only(&world);
+    }
+
+    /// 26.4 saved starts carry no id inside the start (the `starts` map key names the
+    /// structure), so the spawn override still applies. 26.3 needs the id and stays on the
+    /// biome list.
+    #[test]
+    fn m11b_structure_26_4_start_without_id_still_overrides() {
+        use plank_data::GameVersion;
+
+        let cases: [(&str, MobCategory, [i32; 6], BlockPos); 3] = [
+            (
+                "minecraft:swamp_hut",
+                MobCategory::Monster,
+                [0, 64, 0, 3, 68, 3],
+                BlockPos::new(2, 65, 2),
+            ),
+            (
+                "minecraft:fortress",
+                MobCategory::Monster,
+                [0, 64, 0, 3, 66, 3],
+                BlockPos::new(2, 64, 2),
+            ),
+            (
+                "minecraft:monument",
+                MobCategory::Monster,
+                [0, 40, 0, 3, 60, 3],
+                BlockPos::new(2, 50, 2),
+            ),
+        ];
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                for (name, category, piece, inside) in cases {
+                    let mut world = plains();
+                    let origin = BlockPos::new(0, piece[1], 0);
+                    place(&mut world, name, origin, start_without_id(&[piece]), &[]);
+                    let expected = if version == GameVersion::V26_4 {
+                        list(name, category)
+                    } else {
+                        biome(&world, inside, category)
+                    };
+                    assert_eq!(
+                        spawn_list_at(&world, inside, category),
+                        expected,
+                        "{version} {name}"
+                    );
+                }
+            });
+        }
     }
 
     #[test]

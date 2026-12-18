@@ -13,6 +13,7 @@
 
 use plank_data::blocks;
 use plank_data::physics;
+use plank_data::{GameVersion, game_data};
 use plank_game::environment::biome_zoom::zoomed_cell;
 use plank_game::world::{BlockWorld, Direction, WorldContext};
 use plank_types::{BlockPos, ChunkPos};
@@ -104,7 +105,10 @@ impl Trace {
     fn record(&mut self, pos: BlockPos, state: u16) {
         if let Some((_, feature, writes, hash)) = &mut self.current {
             *writes += 1;
-            *hash = mix(mix(mix(mix(*hash, pos.x), pos.y), pos.z), i32::from(state));
+            *hash = mix(
+                mix(mix(mix(*hash, pos.x), pos.y), pos.z),
+                crate::pipeline::oracle_state(state),
+            );
             if self.dump.as_deref() == Some(feature.as_str()) {
                 self.dumped.push((pos.x, pos.y, pos.z, state));
             }
@@ -429,7 +433,7 @@ impl<'a> FeatureLevel<'a> {
                     biomes.insert(*value);
                 }
                 plank_world::Palette::Indirect(_) | plank_world::Palette::Global => {
-                    for index in 0..plank_world::ContainerKind::Biomes.size() {
+                    for index in 0..container.kind().size() {
                         biomes.insert(container.get(index));
                     }
                 }
@@ -640,6 +644,11 @@ impl<'a> FeatureLevel<'a> {
     }
 
     /// `getNoiseBiome(quartX, quartY, quartZ)`.
+    ///
+    /// A 26.4 chunk stores no noise biomes any more (its sections hold one biome per block),
+    /// so the noise comes from the biome source, as 26.4's structure resolvers do
+    /// (`Structure.GenerationContext` asks `BiomeSource.createResolver`). A noise section
+    /// (26.3, and 26.4 while generating) answers its cell as before.
     pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
         let chunk_pos = ChunkPos::new(quart_x >> 2, quart_z >> 2);
         let near =
@@ -650,13 +659,17 @@ impl<'a> FeatureLevel<'a> {
                 let min_quart = chunk.min_y() >> 2;
                 let max_quart = min_quart + i32::try_from(chunk.height() / 4).unwrap_or(96) - 1;
                 let y = quart_y.clamp(min_quart, max_quart) - min_quart;
-                let section = usize::try_from(y >> 2).unwrap_or(0);
+                let section_index = usize::try_from(y >> 2).unwrap_or(0);
+                let section = &chunk.sections()[section_index];
+                if section.has_block_biomes() {
+                    return (self.biome_fallback)(quart_x, quart_y, quart_z);
+                }
                 let index = ContainerKind::Biomes.index(
                     usize::try_from(quart_x & 3).unwrap_or(0),
                     usize::try_from(y & 3).unwrap_or(0),
                     usize::try_from(quart_z & 3).unwrap_or(0),
                 );
-                chunk.sections()[section].biomes().get(index)
+                section.biomes().get(index)
             }
             _ => (self.biome_fallback)(quart_x, quart_y, quart_z),
         }
@@ -671,8 +684,23 @@ impl<'a> FeatureLevel<'a> {
         {
             return biome;
         }
-        let (x, y, z) = zoomed_cell(self.zoom_seed, pos.x, pos.y, pos.z);
-        let biome = self.noise_biome(x, y, z);
+        // 26.4 keeps a biome per block and reads the top or bottom one for a height outside
+        // the world; 26.3 zooms at the height itself, which can pick another cell.
+        let block_y = if game_data::current().at_least(GameVersion::V26_4) {
+            let top = self.min_y().saturating_add(self.height()).saturating_sub(1);
+            pos.y.clamp(self.min_y(), top)
+        } else {
+            pos.y
+        };
+        let biome = match self.proto(pos.chunk()) {
+            Some(proto) if proto.chunk.has_block_biomes() => {
+                proto.chunk.biome_at(pos.x, block_y, pos.z)
+            }
+            _ => {
+                let (x, y, z) = zoomed_cell(self.zoom_seed, pos.x, block_y, pos.z);
+                self.noise_biome(x, y, z)
+            }
+        };
         self.last_biome.set(Some((pos, biome)));
         biome
     }
@@ -696,11 +724,17 @@ impl<'a> FeatureLevel<'a> {
         let result = f(self);
         let captured = std::mem::replace(&mut self.captured_ticks, outer);
         if let Some(captured) = captured {
-            for tick in captured.blocks.scheduled() {
+            // The queue is a heap; the chunk's list keeps the order of scheduling.
+            let in_order = |ticks: &plank_world::TickList| {
+                let mut ticks = ticks.scheduled().to_vec();
+                ticks.sort_by_key(|tick| tick.sub_tick_order);
+                ticks
+            };
+            for tick in in_order(&captured.blocks) {
                 let delay = i32::try_from(tick.trigger_tick).unwrap_or(i32::MAX);
                 self.schedule_block_tick(tick.pos, tick.kind, delay);
             }
-            for tick in captured.fluids.scheduled() {
+            for tick in in_order(&captured.fluids) {
                 let delay = i32::try_from(tick.trigger_tick).unwrap_or(i32::MAX);
                 self.schedule_fluid_tick(tick.pos, tick.kind, delay);
             }
@@ -708,8 +742,16 @@ impl<'a> FeatureLevel<'a> {
         result
     }
 
+    /// The delay a chunk saves for a tick scheduled with `delay`. A chunk being generated has no
+    /// clock and stores 0 (`ProtoChunkTicks.schedule`, the same in 26.3 and 26.4); a placement
+    /// in the live world keeps the delay for its replay.
+    fn saved_delay(&self, delay: i32) -> i32 {
+        if self.writes.is_some() { delay } else { 0 }
+    }
+
     /// Schedules a block tick (`scheduleTick(pos, block, delay)`).
     pub fn schedule_block_tick(&mut self, pos: BlockPos, block: u32, delay: i32) {
+        let delay = self.saved_delay(delay);
         if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
             push_tick(&mut proto.block_ticks, pos, block, delay);
         }
@@ -717,6 +759,7 @@ impl<'a> FeatureLevel<'a> {
 
     /// Schedules a fluid tick (`scheduleTick(pos, fluid, delay)`).
     pub fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: u32, delay: i32) {
+        let delay = self.saved_delay(delay);
         if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
             push_tick(&mut proto.fluid_ticks, pos, fluid, delay);
         }
@@ -781,6 +824,7 @@ fn push_tick(ticks: &mut Vec<SavedTick>, pos: BlockPos, kind: u32, delay: i32) {
         pos,
         delay,
         priority: 0,
+        flowing: false,
     });
 }
 
@@ -931,6 +975,71 @@ impl BlockWorld for FeatureLevel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Above the world 26.4 reads the biome of the top block; 26.3 zooms at the height itself.
+    #[test]
+    fn a_biome_above_the_world_is_the_top_one_in_26_4() {
+        let columns = |version| {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let pos = ChunkPos::new(0, 0);
+                let mut chunk = Chunk::empty(pos, dimension, 0);
+                for section in 0..dimension.section_count() {
+                    let section = chunk.section_mut(section).unwrap();
+                    for (x, y, z) in (0..64).map(|cell| (cell & 3, cell >> 4, cell >> 2 & 3)) {
+                        let biome = u32::try_from(x + 4 * z).unwrap();
+                        section.set_biome(x, y, z, biome);
+                    }
+                }
+                let mut chunks = FxHashMap::default();
+                chunks.insert(pos, ProtoChunk::new(chunk));
+                let fallback = |_: i32, _: i32, _: i32| 99;
+                let level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+                (0..256)
+                    .filter(|at| {
+                        let biome = |y| level.biome(BlockPos::new(at & 15, y, at >> 4));
+                        biome(400) != biome(319)
+                    })
+                    .count()
+            })
+        };
+        assert_eq!(columns(GameVersion::V26_4), 0);
+        assert_ne!(columns(GameVersion::V26_3), 0);
+    }
+
+    /// A chunk being generated saves delay 0 and the order of scheduling, in both versions.
+    #[test]
+    fn generated_ticks_have_no_delay_and_keep_their_order() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let pos = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+                let delays = [5i64, 1, 3, 2];
+                level.capturing_ticks(|level| {
+                    let ticks = level.ticks_mut(BlockPos::new(0, 0, 0)).unwrap();
+                    for (x, delay) in (0i32..).zip(delays) {
+                        ticks.blocks.schedule(plank_world::ScheduledTick {
+                            kind: 1,
+                            pos: BlockPos::new(x, 0, 0),
+                            trigger_tick: delay,
+                            priority: 0,
+                            sub_tick_order: i64::from(x),
+                            flowing: false,
+                        });
+                    }
+                });
+                let ticks = &chunks[&pos].block_ticks;
+                let saved: Vec<_> = ticks.iter().map(|tick| (tick.pos.x, tick.delay)).collect();
+                assert_eq!(saved, [(0, 0), (1, 0), (2, 0), (3, 0)], "{version}");
+            });
+        }
+    }
 
     #[test]
     fn fresh_entities_go_to_the_chunk_of_their_floored_position() {

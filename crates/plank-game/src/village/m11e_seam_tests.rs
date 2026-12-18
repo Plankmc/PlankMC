@@ -48,11 +48,36 @@ fn bell_pos() -> BlockPos {
 fn m11e_seam_poi_registry_matches_the_data_registry() {
     let registry =
         plank_data::registry::static_registry("minecraft:point_of_interest_type").unwrap();
-    assert_eq!(registry.len(), PoiKind::ALL.len());
+    // Every kind is a registry entry, and every entry a kind (the ids are the registry's
+    // order, which the enum does not have to repeat).
+    for kind in PoiKind::ALL {
+        let id = registry
+            .id_of(kind.name())
+            .unwrap_or_else(|| panic!("{} is not in the registry", kind.name()));
+        assert_eq!(registry.entry(id), Some(kind.name()));
+        assert_eq!(
+            PoiKind::from_name(kind.name()),
+            Some(kind),
+            "{}",
+            kind.name()
+        );
+    }
+    for id in 0..u32::try_from(registry.len()).unwrap() {
+        let name = registry.entry(id).unwrap();
+        assert!(PoiKind::from_name(name).is_some(), "{name} is not a kind");
+    }
+    // 26.3's ids are the enum's order (the old assertion, kept for 26.3).
+    let registry_26_3 = plank_data::registry::static_registry_for(
+        plank_data::GameVersion::V26_3,
+        "minecraft:point_of_interest_type",
+    )
+    .unwrap();
     for (index, kind) in PoiKind::ALL.into_iter().enumerate() {
-        let id = u32::try_from(index).unwrap();
-        assert_eq!(registry.entry(id), Some(kind.name()), "{index}");
-        assert_eq!(PoiKind::from_name(kind.name()), Some(kind), "{index}");
+        assert_eq!(
+            registry_26_3.entry(u32::try_from(index).unwrap()),
+            Some(kind.name()),
+            "26.3 id {index}"
+        );
     }
     assert_eq!(PoiKind::from_name("minecraft:not_a_poi"), None);
     assert_eq!(PoiKind::from_name("home"), Some(PoiKind::Home));

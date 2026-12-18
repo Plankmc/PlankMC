@@ -422,16 +422,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             return InteractionResult::Success(SwingSource::Client);
         }
         // Shears take off a shearable body item (Entity.mobInteract's generic path).
-        if item.name() == "minecraft:shears"
-            && owned
-            && !sneaking(cx, player)
-            && body_can_be_sheared(&body)
-        {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::EMPTY);
-            super::sheep::spawn_with_offset(cx, body, 0.0);
+        if shear_body(cx, item, player, owned, &body) {
             return InteractionResult::Success(SwingSource::Client);
         }
         // The wolf armour equip and repair branches are not modelled yet.
@@ -442,21 +433,27 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 return bred;
             }
             if owned {
-                wolf.tame.sitting = !wolf.tame.sitting;
-                wolf.sitting_pose = wolf.tame.sitting;
-                set_wolf_data(cx, &wolf);
-                cx.mob_mut().mob.body.jumping = false;
-                stop_navigation(cx);
-                cx.set_target(None, TargetReason::Unknown);
-                return InteractionResult::Success(SwingSource::Client);
+                return toggle_sitting(cx, wolf);
             }
             return bred;
         }
         let color = super::sheep::dye_of(item).unwrap_or(DEFAULT_COLLAR);
         if color != wolf.collar {
+            play_dye_sound(cx, player);
             wolf.collar = color;
             set_wolf_data(cx, &wolf);
             return InteractionResult::Success(SwingSource::Client);
+        }
+        // 26.4: a dye of the collar's own colour falls through to the sitting toggle.
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            let bred = super::super::breeding::interact(cx, player, hand);
+            if bred.consumes_action() {
+                return bred;
+            }
+            if owned {
+                return toggle_sitting(cx, wolf);
+            }
+            return bred;
         }
         return InteractionResult::Pass;
     }
@@ -484,6 +481,66 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         cx.entity_event(6);
     }
     InteractionResult::Success(SwingSource::Server)
+}
+
+/// Shears on a shearable body item: takes it out and drops it. Whether the branch ran.
+fn shear_body(
+    cx: &mut MobCtx<'_>,
+    item: ItemId,
+    player: i32,
+    owned: bool,
+    body: &ItemStack,
+) -> bool {
+    if item.name() != "minecraft:shears"
+        || !owned
+        || sneaking(cx, player)
+        || !body_can_be_sheared(body)
+    {
+        return false;
+    }
+    cx.mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Body, ItemStack::EMPTY);
+    let body = body.clone();
+    super::sheep::spawn_with_offset(cx, body, 0.0);
+    true
+}
+
+/// The 26.4 collar-dye sound, `level.playSound(player, this, DYE_USE, PLAYERS)`: everyone but
+/// the player hears it. 26.3 recolours silently.
+fn play_dye_sound(cx: &mut MobCtx<'_>, player: i32) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let Some(sound) = super::super::sounds::sound_id("minecraft:item.dye.use") else {
+        return;
+    };
+    let pos = cx.base().pos;
+    cx.world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source: crate::world::events::SoundSource::Players,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except: Some(player),
+        });
+}
+
+/// The sitting toggle of a tamed, owned wolf (`setOrderedToSit(!isOrderedToSit)` and the
+/// navigation, jumping and target resets).
+fn toggle_sitting(cx: &mut MobCtx<'_>, mut wolf: WolfData) -> InteractionResult {
+    wolf.tame.sitting = !wolf.tame.sitting;
+    wolf.sitting_pose = wolf.tame.sitting;
+    set_wolf_data(cx, &wolf);
+    cx.mob_mut().mob.body.jumping = false;
+    stop_navigation(cx);
+    cx.set_target(None, TargetReason::Unknown);
+    InteractionResult::Success(crate::interaction::use_on::SwingSource::Client)
 }
 
 /// `applyTamingSideEffects`: a tamed wolf has 40 max health and full health.
@@ -673,8 +730,8 @@ struct SoundNames {
 /// The sound event names of a wolf sound variant (`adult_sounds` or `baby_sounds`), parsed
 /// once from the generated registry data.
 fn sound_names(variant: &str, baby: bool) -> SoundNames {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<Vec<(&'static str, SoundNames, SoundNames)>> = OnceLock::new();
+    use plank_data::game_data::PerVersion;
+    static CACHE: PerVersion<Vec<(&'static str, SoundNames, SoundNames)>> = PerVersion::new();
     let cache = CACHE.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:wolf_sound_variant")
             .unwrap_or_default()

@@ -123,6 +123,10 @@ pub fn default_fields(kind: u32) -> Compound {
         "minecraft:comparator" => {
             c.insert("OutputSignal", Tag::Int(0));
         }
+        "minecraft:potent_sulfur" => {
+            // No eruption is counted down yet.
+            c.insert("countdown", Tag::Int(-1));
+        }
         "minecraft:beacon" => {
             c.insert("Levels", Tag::Int(0));
             // Paper's custom beacon range, saved always (`-1` for the vanilla range).

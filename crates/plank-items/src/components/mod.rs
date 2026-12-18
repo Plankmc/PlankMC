@@ -1,6 +1,6 @@
 //! Data component values: one schema per type drives the NBT, JSON, wire and hash codecs (D17).
 //!
-//! * [`ComponentType`] is a `minecraft:data_component_type` registry id (122 types; the
+//! * [`ComponentType`] is a `minecraft:data_component_type` registry id (123 types; the
 //!   registry order is the network id).
 //! * [`ComponentValue`] holds a decoded value. Scalars are stored inline; structured values are
 //!   `Arc`-shared, so cloning a stack or a default map is cheap and equality short-circuits on
@@ -10,7 +10,7 @@
 //!
 //! # Adding a type
 //!
-//! Every one of the 122 types has a schema. To model a new or changed type:
+//! Every one of the 123 types has a schema. To model a new or changed type:
 //!
 //! 1. add the value type with its [`Codec`] and [`Wire`] in its own file;
 //! 2. add a `ComponentValue` variant holding `Arc<ThatType>`;
@@ -87,8 +87,8 @@ use tool::Tool;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ComponentType(u8);
 
-/// Number of component types in 26.3.
-pub const COMPONENT_TYPE_COUNT: usize = 122;
+/// Number of component types in the canonical 26.4 tables.
+pub const COMPONENT_TYPE_COUNT: usize = 123;
 
 macro_rules! component_types {
     ($($name:ident = $id:literal, $key:literal;)*) => {
@@ -150,83 +150,84 @@ component_types! {
     ADDITIONAL_TRADE_COST = 42, "minecraft:additional_trade_cost";
     BLOCK_TRANSFORMER = 43, "minecraft:block_transformer";
     VILLAGER_FOOD = 44, "minecraft:villager_food";
-    STORED_ENCHANTMENTS = 45, "minecraft:stored_enchantments";
-    DYE = 46, "minecraft:dye";
-    DYED_COLOR = 47, "minecraft:dyed_color";
-    MAP_ID = 48, "minecraft:map_id";
-    MAP_DECORATIONS = 49, "minecraft:map_decorations";
-    MAP_POST_PROCESSING = 50, "minecraft:map_post_processing";
-    CHARGED_PROJECTILES = 51, "minecraft:charged_projectiles";
-    BUNDLE_CONTENTS = 52, "minecraft:bundle_contents";
-    POTION_CONTENTS = 53, "minecraft:potion_contents";
-    POTION_DURATION_SCALE = 54, "minecraft:potion_duration_scale";
-    SUSPICIOUS_STEW_EFFECTS = 55, "minecraft:suspicious_stew_effects";
-    WRITABLE_BOOK_CONTENT = 56, "minecraft:writable_book_content";
-    WRITTEN_BOOK_CONTENT = 57, "minecraft:written_book_content";
-    TRIM = 58, "minecraft:trim";
-    DEBUG_STICK_STATE = 59, "minecraft:debug_stick_state";
-    ENTITY_DATA = 60, "minecraft:entity_data";
-    BUCKET_ENTITY_DATA = 61, "minecraft:bucket_entity_data";
-    BLOCK_ENTITY_DATA = 62, "minecraft:block_entity_data";
-    INSTRUMENT = 63, "minecraft:instrument";
-    PROVIDES_TRIM_MATERIAL = 64, "minecraft:provides_trim_material";
-    OMINOUS_BOTTLE_AMPLIFIER = 65, "minecraft:ominous_bottle_amplifier";
-    JUKEBOX_PLAYABLE = 66, "minecraft:jukebox_playable";
-    PROVIDES_BANNER_PATTERNS = 67, "minecraft:provides_banner_patterns";
-    RECIPES = 68, "minecraft:recipes";
-    LODESTONE_TRACKER = 69, "minecraft:lodestone_tracker";
-    FIREWORK_EXPLOSION = 70, "minecraft:firework_explosion";
-    FIREWORKS = 71, "minecraft:fireworks";
-    PROFILE = 72, "minecraft:profile";
-    NOTE_BLOCK_SOUND = 73, "minecraft:note_block_sound";
-    BANNER_PATTERNS = 74, "minecraft:banner_patterns";
-    BASE_COLOR = 75, "minecraft:base_color";
-    POT_DECORATIONS = 76, "minecraft:pot_decorations";
-    CONTAINER = 77, "minecraft:container";
-    BLOCK_STATE = 78, "minecraft:block_state";
-    BEES = 79, "minecraft:bees";
-    SULFUR_CUBE_CONTENT = 80, "minecraft:sulfur_cube_content";
-    LOCK = 81, "minecraft:lock";
-    CONTAINER_LOOT = 82, "minecraft:container_loot";
-    BREAK_SOUND = 83, "minecraft:break_sound";
-    COMPOSTABLE = 84, "minecraft:compostable";
-    COOKING_FUEL = 85, "minecraft:cooking_fuel";
-    BREWING_FUEL = 86, "minecraft:brewing_fuel";
-    MOB_VISIBILITY = 87, "minecraft:mob_visibility";
-    VILLAGER_VARIANT = 88, "minecraft:villager/variant";
-    WOLF_VARIANT = 89, "minecraft:wolf/variant";
-    WOLF_SOUND_VARIANT = 90, "minecraft:wolf/sound_variant";
-    WOLF_COLLAR = 91, "minecraft:wolf/collar";
-    FOX_VARIANT = 92, "minecraft:fox/variant";
-    SALMON_SIZE = 93, "minecraft:salmon/size";
-    PARROT_VARIANT = 94, "minecraft:parrot/variant";
-    TROPICAL_FISH_PATTERN = 95, "minecraft:tropical_fish/pattern";
-    TROPICAL_FISH_BASE_COLOR = 96, "minecraft:tropical_fish/base_color";
-    TROPICAL_FISH_PATTERN_COLOR = 97, "minecraft:tropical_fish/pattern_color";
-    MOOSHROOM_VARIANT = 98, "minecraft:mooshroom/variant";
-    RABBIT_VARIANT = 99, "minecraft:rabbit/variant";
-    PIG_VARIANT = 100, "minecraft:pig/variant";
-    PIG_SOUND_VARIANT = 101, "minecraft:pig/sound_variant";
-    COW_VARIANT = 102, "minecraft:cow/variant";
-    COW_SOUND_VARIANT = 103, "minecraft:cow/sound_variant";
-    CHICKEN_VARIANT = 104, "minecraft:chicken/variant";
-    CHICKEN_SOUND_VARIANT = 105, "minecraft:chicken/sound_variant";
-    ZOMBIE_NAUTILUS_VARIANT = 106, "minecraft:zombie_nautilus/variant";
-    FROG_VARIANT = 107, "minecraft:frog/variant";
-    HORSE_VARIANT = 108, "minecraft:horse/variant";
-    PAINTING_VARIANT = 109, "minecraft:painting/variant";
-    LLAMA_VARIANT = 110, "minecraft:llama/variant";
-    AXOLOTL_VARIANT = 111, "minecraft:axolotl/variant";
-    CAT_VARIANT = 112, "minecraft:cat/variant";
-    CAT_SOUND_VARIANT = 113, "minecraft:cat/sound_variant";
-    CAT_COLLAR = 114, "minecraft:cat/collar";
-    SHEEP_COLOR = 115, "minecraft:sheep/color";
-    SHULKER_COLOR = 116, "minecraft:shulker/color";
-    PROVIDES_POTTERY_PATTERN = 117, "minecraft:provides_pottery_pattern";
-    SIGN_TEXT_FRONT = 118, "minecraft:sign_text_front";
-    SIGN_TEXT_BACK = 119, "minecraft:sign_text_back";
-    WAXED = 120, "minecraft:waxed";
-    CUSHION_COLOR = 121, "minecraft:cushion/color";
+    DISPENSE_BEHAVIOR = 45, "minecraft:dispense_behavior";
+    STORED_ENCHANTMENTS = 46, "minecraft:stored_enchantments";
+    DYE = 47, "minecraft:dye";
+    DYED_COLOR = 48, "minecraft:dyed_color";
+    MAP_ID = 49, "minecraft:map_id";
+    MAP_DECORATIONS = 50, "minecraft:map_decorations";
+    MAP_POST_PROCESSING = 51, "minecraft:map_post_processing";
+    CHARGED_PROJECTILES = 52, "minecraft:charged_projectiles";
+    BUNDLE_CONTENTS = 53, "minecraft:bundle_contents";
+    POTION_CONTENTS = 54, "minecraft:potion_contents";
+    POTION_DURATION_SCALE = 55, "minecraft:potion_duration_scale";
+    SUSPICIOUS_STEW_EFFECTS = 56, "minecraft:suspicious_stew_effects";
+    WRITABLE_BOOK_CONTENT = 57, "minecraft:writable_book_content";
+    WRITTEN_BOOK_CONTENT = 58, "minecraft:written_book_content";
+    TRIM = 59, "minecraft:trim";
+    DEBUG_STICK_STATE = 60, "minecraft:debug_stick_state";
+    ENTITY_DATA = 61, "minecraft:entity_data";
+    BUCKET_ENTITY_DATA = 62, "minecraft:bucket_entity_data";
+    BLOCK_ENTITY_DATA = 63, "minecraft:block_entity_data";
+    INSTRUMENT = 64, "minecraft:instrument";
+    PROVIDES_TRIM_MATERIAL = 65, "minecraft:provides_trim_material";
+    OMINOUS_BOTTLE_AMPLIFIER = 66, "minecraft:ominous_bottle_amplifier";
+    JUKEBOX_PLAYABLE = 67, "minecraft:jukebox_playable";
+    PROVIDES_BANNER_PATTERNS = 68, "minecraft:provides_banner_patterns";
+    RECIPES = 69, "minecraft:recipes";
+    LODESTONE_TRACKER = 70, "minecraft:lodestone_tracker";
+    FIREWORK_EXPLOSION = 71, "minecraft:firework_explosion";
+    FIREWORKS = 72, "minecraft:fireworks";
+    PROFILE = 73, "minecraft:profile";
+    NOTE_BLOCK_SOUND = 74, "minecraft:note_block_sound";
+    BANNER_PATTERNS = 75, "minecraft:banner_patterns";
+    BASE_COLOR = 76, "minecraft:base_color";
+    POT_DECORATIONS = 77, "minecraft:pot_decorations";
+    CONTAINER = 78, "minecraft:container";
+    BLOCK_STATE = 79, "minecraft:block_state";
+    BEES = 80, "minecraft:bees";
+    SULFUR_CUBE_CONTENT = 81, "minecraft:sulfur_cube_content";
+    LOCK = 82, "minecraft:lock";
+    CONTAINER_LOOT = 83, "minecraft:container_loot";
+    BREAK_SOUND = 84, "minecraft:break_sound";
+    COMPOSTABLE = 85, "minecraft:compostable";
+    COOKING_FUEL = 86, "minecraft:cooking_fuel";
+    BREWING_FUEL = 87, "minecraft:brewing_fuel";
+    MOB_VISIBILITY = 88, "minecraft:mob_visibility";
+    VILLAGER_VARIANT = 89, "minecraft:villager/variant";
+    WOLF_VARIANT = 90, "minecraft:wolf/variant";
+    WOLF_SOUND_VARIANT = 91, "minecraft:wolf/sound_variant";
+    WOLF_COLLAR = 92, "minecraft:wolf/collar";
+    FOX_VARIANT = 93, "minecraft:fox/variant";
+    SALMON_SIZE = 94, "minecraft:salmon/size";
+    PARROT_VARIANT = 95, "minecraft:parrot/variant";
+    TROPICAL_FISH_PATTERN = 96, "minecraft:tropical_fish/pattern";
+    TROPICAL_FISH_BASE_COLOR = 97, "minecraft:tropical_fish/base_color";
+    TROPICAL_FISH_PATTERN_COLOR = 98, "minecraft:tropical_fish/pattern_color";
+    MOOSHROOM_VARIANT = 99, "minecraft:mooshroom/variant";
+    RABBIT_VARIANT = 100, "minecraft:rabbit/variant";
+    PIG_VARIANT = 101, "minecraft:pig/variant";
+    PIG_SOUND_VARIANT = 102, "minecraft:pig/sound_variant";
+    COW_VARIANT = 103, "minecraft:cow/variant";
+    COW_SOUND_VARIANT = 104, "minecraft:cow/sound_variant";
+    CHICKEN_VARIANT = 105, "minecraft:chicken/variant";
+    CHICKEN_SOUND_VARIANT = 106, "minecraft:chicken/sound_variant";
+    ZOMBIE_NAUTILUS_VARIANT = 107, "minecraft:zombie_nautilus/variant";
+    FROG_VARIANT = 108, "minecraft:frog/variant";
+    HORSE_VARIANT = 109, "minecraft:horse/variant";
+    PAINTING_VARIANT = 110, "minecraft:painting/variant";
+    LLAMA_VARIANT = 111, "minecraft:llama/variant";
+    AXOLOTL_VARIANT = 112, "minecraft:axolotl/variant";
+    CAT_VARIANT = 113, "minecraft:cat/variant";
+    CAT_SOUND_VARIANT = 114, "minecraft:cat/sound_variant";
+    CAT_COLLAR = 115, "minecraft:cat/collar";
+    SHEEP_COLOR = 116, "minecraft:sheep/color";
+    SHULKER_COLOR = 117, "minecraft:shulker/color";
+    PROVIDES_POTTERY_PATTERN = 118, "minecraft:provides_pottery_pattern";
+    SIGN_TEXT_FRONT = 119, "minecraft:sign_text_front";
+    SIGN_TEXT_BACK = 120, "minecraft:sign_text_back";
+    WAXED = 121, "minecraft:waxed";
+    CUSHION_COLOR = 122, "minecraft:cushion/color";
 }
 
 impl ComponentType {
@@ -246,6 +247,15 @@ impl ComponentType {
             .position(|n| *n == id.as_str())
             .and_then(|i| u8::try_from(i).ok())
             .map(Self)
+    }
+
+    /// The type named `name` when the running version knows it
+    /// ([`plank_data::registry::id_in_version`]): a type only the other version has is unknown.
+    pub fn from_name_in_version(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        let raw =
+            plank_data::registry::id_in_version("minecraft:data_component_type", id.as_str())?;
+        Self::from_raw(raw)
     }
 
     /// Every type in network id order.
@@ -284,6 +294,7 @@ impl ComponentType {
                 | Self::RECIPES
                 | Self::LOCK
                 | Self::CONTAINER_LOOT
+                | Self::DISPENSE_BEHAVIOR
         )
     }
 
@@ -316,7 +327,7 @@ impl Codec for ComponentType {
         let name = ops
             .get_string(value)
             .ok_or_else(|| Error::invalid("expected a component type"))?;
-        Self::from_name(name)
+        Self::from_name_in_version(name)
             .ok_or_else(|| Error::invalid(format!("no component with type {name}")))
     }
 }
@@ -324,16 +335,23 @@ impl Codec for ComponentType {
 /// `DataComponentType.STREAM_CODEC`: the network id.
 impl Wire for ComponentType {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
-        w.var_int(i32::from(self.0));
+        let id = u32::from(self.0);
+        let id = match w.translation() {
+            Some(translation) => translation.map("minecraft:data_component_type", id)?,
+            None => id,
+        };
+        w.var_int(id.cast_signed());
         Ok(())
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
-        let id = r.var_int()?;
-        u32::try_from(id)
-            .ok()
-            .and_then(Self::from_raw)
-            .ok_or_else(|| Error::invalid(format!("unknown component type id {id}")))
+        let id = u32::try_from(r.var_int()?)
+            .map_err(|_| Error::invalid("negative component type id"))?;
+        let id = match r.translation() {
+            Some(translation) => translation.map("minecraft:data_component_type", id)?,
+            None => id,
+        };
+        Self::from_raw(id).ok_or_else(|| Error::invalid(format!("unknown component type id {id}")))
     }
 }
 
@@ -403,7 +421,7 @@ pub fn spec(ty: ComponentType) -> Spec {
         T::MINIMUM_ATTACK_CHARGE => Spec::Float(0.0, 1.0),
         T::POTION_DURATION_SCALE => Spec::Float(0.0, f32::MAX),
         T::ENCHANTMENT_GLINT_OVERRIDE => Spec::Bool,
-        T::ITEM_MODEL | T::TOOLTIP_STYLE | T::NOTE_BLOCK_SOUND => Spec::Id,
+        T::ITEM_MODEL | T::TOOLTIP_STYLE | T::NOTE_BLOCK_SOUND | T::DISPENSE_BEHAVIOR => Spec::Id,
         T::RARITY => Spec::Enum(&Rarity::TABLE),
         T::DYE
         | T::BASE_COLOR
@@ -629,6 +647,36 @@ fn not_modelled(ty: ComponentType) -> Error {
     Error::unsupported(format!("component type {ty} is not modelled yet"))
 }
 
+/// Writes a sound field that 26.4 made optional: 26.4 writes the optional holder, 26.3 the
+/// bare holder. A 26.3 session only exists with a 26.3 world, where the sound is never empty;
+/// if it is empty all the same, 26.3's default is sent instead of panicking.
+pub(crate) fn write_optional_sound(
+    value: Option<&SoundHolder>,
+    default_26_3: &SoundHolder,
+    w: &mut Writer<'_>,
+) -> Result<()> {
+    if w.translation()
+        .is_none_or(|translation| translation.to() == plank_data::GameVersion::V26_4)
+    {
+        let value = value.cloned();
+        crate::wire::Opt::<Same>::write(&value, w)
+    } else {
+        let value = value.cloned().unwrap_or_else(|| default_26_3.clone());
+        Same::write(&value, w)
+    }
+}
+
+/// Reads a sound field that 26.4 made optional (see [`write_optional_sound`]).
+pub(crate) fn read_optional_sound(r: &mut Reader<'_>) -> Result<Option<SoundHolder>> {
+    if r.translation()
+        .is_none_or(|translation| translation.from() == plank_data::GameVersion::V26_4)
+    {
+        crate::wire::Opt::<Same>::read(r)
+    } else {
+        Same::read(r).map(Some)
+    }
+}
+
 /// `fixedSizeList`-free `list(256)` of texts (`lore`).
 type LoreWire = List<Same, 256>;
 
@@ -752,7 +800,11 @@ impl ComponentValue {
             }
             (Spec::Id, Self::Id(id)) => w.identifier(id),
             (Spec::Enum(table), Self::Enum(i)) => table.write(usize::from(*i), w),
-            (Spec::Ref(_, wire), Self::Ref(id)) => {
+            (Spec::Ref(registry, wire), Self::Ref(id)) => {
+                let id = match w.translation() {
+                    Some(translation) => translation.map(registry, *id)?,
+                    None => *id,
+                };
                 let id = id.cast_signed() + i32::from(wire == RefWire::IdPlusOne);
                 w.var_int(id);
                 Ok(())
@@ -793,6 +845,11 @@ impl ComponentValue {
                 };
                 let id = u32::try_from(id)
                     .ok()
+                    .map(|id| match r.translation() {
+                        Some(translation) => translation.map(registry, id),
+                        None => Ok(id),
+                    })
+                    .transpose()?
                     .filter(|id| crate::registry::entry_of(registry, *id).is_some())
                     .ok_or_else(|| Error::invalid(format!("unknown id {id} of {registry}")))?;
                 Self::Ref(id)
@@ -1112,7 +1169,8 @@ fn enum_index(index: usize) -> Result<u8> {
 
 fn registry_id(registry: &str, name: &str) -> Result<u32> {
     let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
-    crate::registry::id_of(registry, id.as_str())
+    // The content gate: a name only the other version has is unknown here.
+    plank_data::registry::id_in_version(registry, id.as_str())
         .ok_or_else(|| Error::invalid(format!("unknown element {name} of {registry}")))
 }
 
@@ -1132,7 +1190,17 @@ mod tests {
             ComponentType::from_name("max_stack_size"),
             Some(ComponentType::MAX_STACK_SIZE)
         );
-        assert_eq!(ComponentType::CUSHION_COLOR.raw(), 121);
+        assert_eq!(ComponentType::CUSHION_COLOR.raw(), 122);
+        // 26.3's literal id, from the 26.3 registry.
+        assert_eq!(
+            plank_data::registry::static_registry_for(
+                plank_data::GameVersion::V26_3,
+                "minecraft:data_component_type"
+            )
+            .unwrap()
+            .id_of("minecraft:cushion/color"),
+            Some(121)
+        );
     }
 
     #[test]
@@ -1142,6 +1210,7 @@ mod tests {
         let transient = ComponentType::all().filter(|t| t.is_transient()).count();
         assert_eq!(transient, 3);
         let nbt = ComponentType::all().filter(|t| t.is_nbt_on_wire()).count();
-        assert_eq!(nbt, 7);
+        // 8 in 26.4; 26.3 lacks dispense_behavior, so it has 7.
+        assert_eq!(nbt, 8);
     }
 }

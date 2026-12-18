@@ -46,6 +46,15 @@ const FOOD: [(&str, f32, i32, i32); 9] = [
     ("minecraft:enchanted_golden_apple", 10.0, 240, 10),
 ];
 
+/// `getControllingPassenger() instanceof Player` of `AbstractHorse` (the rule of every
+/// horse, donkey, mule, llama, skeleton and zombie horse, and the camel family): a saddled
+/// horse answers its first player passenger. The override answers before `Mob`'s method, so
+/// the `NoAI` check is not reached; an unsaddled one falls back to it and never answers a
+/// player.
+pub fn player_controls(mob: &Mob) -> bool {
+    super::super::saddle::is_saddled(mob)
+}
+
 /// The attribute names the horse base writes.
 pub mod names {
     /// `minecraft:max_health`.

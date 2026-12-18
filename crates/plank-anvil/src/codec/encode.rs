@@ -1,20 +1,27 @@
 //! Writing a FULL chunk root (R20-R26, R33, R36).
 
-use plank_nbt::{Compound, Tag};
-use plank_world::{Chunk, LightOrigin};
-
 use super::block_entities::{self, BLOCK_ENTITIES};
+use super::decode::status_key;
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
 use super::sections::{self, SECTIONS};
 use super::{
-    BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, UPGRADE_DATA,
+    BELOW_ZERO_RETROGEN, BIOMES_STATUS, CodecContext, FEATURES_STATUS, FULL_STATUS, LIGHT_STATUS,
+    OWNED_ROOT_KEYS, UPGRADE_DATA,
 };
 use crate::error::EncodeError;
-use crate::gate::DATA_VERSION;
+use crate::gate;
+use plank_nbt::{Compound, Tag};
+use plank_world::{Chunk, LightOrigin};
 
-/// Carried keys written right after `Status`, where vanilla writes them (R20 item 3).
-const EARLY_CARRIED_KEYS: [&str; 3] = ["blending_data", BELOW_ZERO_RETROGEN, UPGRADE_DATA];
+/// Carried keys written right after the status, where vanilla writes them (R20 item 3).
+/// 26.4 renamed `below_zero_retrogen` to `retrogen`.
+fn early_carried_keys(version: plank_data::GameVersion) -> &'static [&'static str] {
+    match version {
+        plank_data::GameVersion::V26_3 => &["blending_data", BELOW_ZERO_RETROGEN, UPGRADE_DATA],
+        plank_data::GameVersion::V26_4 => &["blending_data", "retrogen", UPGRADE_DATA],
+    }
+}
 
 /// See [`super::encode_chunk`].
 ///
@@ -27,6 +34,7 @@ pub(super) fn encode(
     ctx: &CodecContext<'_>,
 ) -> Result<Compound, EncodeError> {
     let pos = chunk.pos();
+    let version = plank_data::game_data::current();
     let carried = chunk.carried().root();
     // R36: trusted light (Paper's, or what Plank's engine computed under `write-trusted`) is
     // written in Starlight form; computed light must be relit by Paper and vanilla.
@@ -39,7 +47,7 @@ pub(super) fn encode(
     };
 
     let mut root = Compound::new();
-    root.insert("DataVersion", DATA_VERSION);
+    root.insert("DataVersion", gate::data_version_for(version));
     root.insert("xPos", pos.x);
     root.insert("yPos", chunk.min_section_y());
     root.insert("zPos", pos.z);
@@ -49,17 +57,23 @@ pub(super) fn encode(
     // R25: Plank writes FULL chunks, except a chunk still owing its creature pass (a runtime
     // chunk saved before its neighbours let the pass run), written complete at `light` as
     // vanilla and Paper store it, so any of them runs the pass on load (M11b).
-    root.insert(
-        "Status",
-        if chunk.creature_pass_pending() {
-            LIGHT_STATUS
-        } else {
-            FULL_STATUS
-        },
-    );
-    for key in EARLY_CARRIED_KEYS {
+    //
+    // The one other status is the 26.4 retrogen's kept form: a chunk whose biomes step ran
+    // but whose noise still answers its neighbours is stored at `features`, the form the
+    // official reader finishes without running the terrain step again. The older `biomes`
+    // kept form is read for compatibility and written at `features`; without a retrogen
+    // record it is never written.
+    let status = match carried.string("status") {
+        Some(BIOMES_STATUS | FEATURES_STATUS) if carried.get("retrogen").is_some() => {
+            FEATURES_STATUS
+        }
+        _ if chunk.creature_pass_pending() => LIGHT_STATUS,
+        _ => FULL_STATUS,
+    };
+    root.insert(status_key(version), status);
+    for key in early_carried_keys(version) {
         if let Some(value) = carried.get(key) {
-            root.insert(key, value.clone());
+            root.insert(key.to_string(), value.clone());
         }
     }
     root.insert(
@@ -126,7 +140,7 @@ pub(super) fn encode(
     // key never replaces what the codec wrote.
     for (key, value) in carried.iter() {
         if !root.contains_key(key) && !OWNED_ROOT_KEYS.contains(&key) {
-            root.insert(key, value.clone());
+            root.insert(key.to_string(), value.clone());
         }
     }
     Ok(root)

@@ -335,8 +335,14 @@ mod tests {
     #[test]
     fn wire_names() {
         let wire = ArgumentType::<CommandSource>::wire(&IntRangeArgument).unwrap();
-        assert_eq!(super::super::parser_id(&wire.parser), Some(39));
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:int_range")
+        );
         let wire = ArgumentType::<CommandSource>::wire(&FloatRangeArgument).unwrap();
-        assert_eq!(super::super::parser_id(&wire.parser), Some(40));
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:float_range")
+        );
     }
 }

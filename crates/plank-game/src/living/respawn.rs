@@ -21,8 +21,7 @@
 //!   `(2r + 1)²` columns around the spawn visited in a coprime stride from a random start, the
 //!   first with a standing surface and room for a player.
 
-use std::sync::OnceLock;
-
+use plank_data::game_data::PerVersion;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use serde_json::Value as Json;
@@ -402,7 +401,7 @@ struct SpawnBlockFacts {
 
 /// The spawn-block attributes of the dimension type `dimension`, from the registry data.
 fn spawn_block_facts(dimension: &str) -> Option<SpawnBlockFacts> {
-    static FACTS: OnceLock<Vec<(&'static str, SpawnBlockFacts)>> = OnceLock::new();
+    static FACTS: PerVersion<Vec<(&'static str, SpawnBlockFacts)>> = PerVersion::new();
     FACTS
         .get_or_init(|| {
             plank_data::registry::registry_data("minecraft:dimension_type")

@@ -46,8 +46,8 @@
 //! * a `BlockLight` / `SkyLight` byte array that is not 2048 bytes fails the chunk under any
 //!   state (vanilla's `DataLayer` constructor throws, so the chunk does not load);
 //! * when a world is read ([`read_world`]), a FULL chunk whose `DataVersion` is missing or is
-//!   not this version's ([`plank_data::version::DATA_VERSION`]) is skipped with the reason:
-//!   vanilla would run the data fixers from version -1, and Paper refuses newer chunks.
+//!   not one this build serves (26.3 or 26.4) is skipped with the reason: vanilla would run
+//!   the data fixers from version -1, and Paper refuses newer chunks.
 //!
 //! **Owner: WP-B.**
 
@@ -109,8 +109,10 @@ fn status_rank(status: &str) -> Option<usize> {
 /// Normalizes one chunk compound (any status; the caller filters).
 pub fn normalize_chunk_nbt(nbt: &Compound, dimension: &DimensionType) -> Result<NormalizedChunk> {
     let pos = ChunkCoord::new(int_field(nbt, "xPos")?, int_field(nbt, "zPos")?);
+    // 26.4 renamed the root `Status` tag to `status`.
     let status = full_identifier(
         nbt.get("Status")
+            .or_else(|| nbt.get("status"))
             .and_then(Tag::as_str)
             .context("missing Status")?,
     );
@@ -218,11 +220,7 @@ fn normalize_section(section: &Compound, y: i32) -> Result<NormalizedSection> {
         Some(Tag::Compound(c)) => block_container(c).context("block_states")?,
         Some(other) => bail!("block_states is a {:?}", other.tag_type()),
     };
-    let biomes = match section.get("biomes") {
-        None => Paletted::single(DEFAULT_BIOME),
-        Some(Tag::Compound(c)) => biome_container(c).context("biomes")?,
-        Some(other) => bail!("biomes is a {:?}", other.tag_type()),
-    };
+    let biomes = section_biomes(section)?;
     Ok(NormalizedSection {
         y,
         blocks,
@@ -298,7 +296,7 @@ fn block_container(container: &Compound) -> Result<(Paletted, u16, u16)> {
     Ok((blocks, u16::try_from(non_air)?, u16::try_from(fluids)?))
 }
 
-fn biome_container(container: &Compound) -> Result<Paletted> {
+fn biome_container(container: &Compound, entries: usize) -> Result<Paletted> {
     let palette = palette_list(container)?;
     let names: Vec<String> = palette
         .iter()
@@ -312,7 +310,47 @@ fn biome_container(container: &Compound) -> Result<Paletted> {
         return Ok(Paletted::single(names[0].clone()));
     }
     let bits = ceil_log2(u32::try_from(n)?);
-    let indices = container_indices(container, n, bits, SECTION_BIOMES)?;
+    let indices = container_indices(container, n, bits, entries)?;
+    Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
+}
+
+/// The biome container of a section: 26.4 keeps the 4x4x4 cells in `noise_biomes`, and its
+/// `biomes` container is the full per-block 16x16x16 array, kept as it is so the comparison
+/// sees every block.
+fn section_biomes(section: &Compound) -> Result<Paletted> {
+    match section.get("noise_biomes") {
+        Some(Tag::Compound(container)) => {
+            biome_container(container, SECTION_BIOMES).context("noise_biomes")
+        }
+        Some(other) => bail!("noise_biomes is a {:?}", other.tag_type()),
+        None => match section.get("biomes") {
+            None => Ok(Paletted::single(DEFAULT_BIOME)),
+            Some(Tag::Compound(container)) => match biome_container(container, SECTION_BIOMES) {
+                Ok(cells) => Ok(cells),
+                Err(_) => per_block_biomes(container),
+            },
+            Some(other) => bail!("biomes is a {:?}", other.tag_type()),
+        },
+    }
+}
+
+/// Reads a 26.4 per-block biome container (4096 entries) and keeps one value per 4x4x4 cell.
+fn per_block_biomes(container: &Compound) -> Result<Paletted> {
+    const BLOCKS: usize = 4096;
+    let palette = palette_list(container)?;
+    let names: Vec<String> = palette
+        .iter()
+        .map(|entry| match unwrap_element(entry) {
+            Tag::String(name) => full_identifier(name),
+            other => format!("?{}", canonical_nbt(other)),
+        })
+        .collect();
+    let n = names.len();
+    if n == 1 {
+        return Ok(Paletted::single(names[0].clone()));
+    }
+    let bits = ceil_log2(u32::try_from(n)?);
+    let indices = container_indices(container, n, bits, BLOCKS)?;
     Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
 }
 
@@ -675,16 +713,26 @@ fn read_region(
 }
 
 fn classify(pos: ChunkCoord, nbt: &Compound, dimension: &DimensionType) -> Outcome {
-    let Some(status) = nbt.get("Status").and_then(Tag::as_str).map(full_identifier) else {
+    // 26.4 renamed the root `Status` tag to `status`; both releases are read here.
+    let Some(status) = nbt
+        .get("Status")
+        .or_else(|| nbt.get("status"))
+        .and_then(Tag::as_str)
+        .map(full_identifier)
+    else {
         return Outcome::error("missing Status".to_owned());
     };
     if status != FULL {
         return Outcome::Skipped(format!("status {status}"), true);
     }
     // Vanilla reads `DataVersion` as any number (`getIntOr`); a missing one means version -1.
-    let expected = i64::from(plank_data::version::DATA_VERSION);
+    // Every release Plank serves has its own data version: a 26.3 or 26.4 world reads here.
+    let expected = i64::from(plank_data::GameVersion::V26_3.data_version());
     match nbt.get("DataVersion").map(Tag::as_i64) {
-        Some(Some(version)) if version == expected => {}
+        Some(Some(version))
+            if plank_data::game_version::ALL
+                .iter()
+                .any(|known| i64::from(known.data_version()) == version) => {}
         Some(Some(version)) => {
             return Outcome::error(format!("DataVersion {version}, expected {expected}"));
         }
@@ -827,6 +875,71 @@ pub struct DiskComparison {
     pub stats: Option<StatsReport>,
 }
 
+/// Checks the lab's `--expect-block` / `--expect-biome` assertions on both sides.
+fn check_expectations(
+    paper: &NormalizedWorld,
+    plank: &NormalizedWorld,
+    diff: &crate::settings::DiffOptions,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for name in &diff.expected_blocks {
+        let mut counts = Vec::new();
+        for world in [paper, plank] {
+            let count: usize = world
+                .chunks
+                .values()
+                .flat_map(|chunk| &chunk.sections)
+                .map(|section| {
+                    // An expectation names a block; a state with properties also matches.
+                    (0..SECTION_BLOCKS)
+                        .filter(|&i| section.blocks.get(i).split('[').next() == Some(name.as_str()))
+                        .count()
+                })
+                .sum();
+            counts.push(count);
+        }
+        eprintln!(
+            "[disk] expected `{name}`: Paper {} and Plank {} blocks",
+            counts[0], counts[1]
+        );
+        if counts.contains(&0) {
+            missing.push(format!("{name} (Paper {}, Plank {})", counts[0], counts[1]));
+        }
+    }
+    for name in &diff.expected_biomes {
+        let mut counts = Vec::new();
+        for world in [paper, plank] {
+            let count: usize = world
+                .chunks
+                .values()
+                .flat_map(|chunk| &chunk.sections)
+                .map(|section| {
+                    let size = if section.biomes.indices.len() > SECTION_BIOMES {
+                        SECTION_BLOCKS
+                    } else {
+                        SECTION_BIOMES
+                    };
+                    (0..size).filter(|&i| section.biomes.get(i) == name).count()
+                })
+                .sum();
+            counts.push(count);
+        }
+        eprintln!(
+            "[disk] expected biome `{name}`: Paper {} and Plank {} cells",
+            counts[0], counts[1]
+        );
+        if counts.contains(&0) {
+            missing.push(format!("{name} (Paper {}, Plank {})", counts[0], counts[1]));
+        }
+    }
+    ensure!(
+        missing.is_empty(),
+        "missing in the compared area: {}",
+        missing.join(", ")
+    );
+    Ok(())
+}
+
 /// `worldlab compare-disk`: Paper's world against Plank's source. A noise world
 /// (`level-type=normal`) gets the exact comparison of chunks and biomes only; use
 /// [`compare_disk_with_stats`] to also get its statistics.
@@ -869,6 +982,7 @@ pub fn compare_disk_with_stats(
             dropped += before - world.skipped.len();
         }
     }
+    check_expectations(&paper, &plank, &options.diff)?;
     let mut report = diff_worlds(
         &paper,
         &plank,
@@ -1755,6 +1869,7 @@ mod tests {
 
     fn spec(radius: u32) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: 1,
             generator_settings: None,

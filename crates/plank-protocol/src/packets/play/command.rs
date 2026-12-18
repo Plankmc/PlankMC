@@ -6,6 +6,7 @@
 //! the node layout and how long each argument parser's properties are, but not what they mean.
 //! The application builds the list from its command dispatcher.
 
+use plank_data::GameVersion;
 use plank_types::{Identifier, TextComponent};
 
 use crate::codec::take;
@@ -60,34 +61,34 @@ pub mod node_flags {
 /// Network ids of the argument parsers whose properties are not empty
 /// (`minecraft:command_argument_type` registry order).
 pub mod parser_id {
-    /// `brigadier:float`: number bounds as `f32`.
-    pub const FLOAT: i32 = 1;
-    /// `brigadier:double`: number bounds as `f64`.
-    pub const DOUBLE: i32 = 2;
-    /// `brigadier:integer`: number bounds as `i32`.
-    pub const INTEGER: i32 = 3;
-    /// `brigadier:long`: number bounds as `i64`.
-    pub const LONG: i32 = 4;
-    /// `brigadier:string`: `VarInt` kind (0 word, 1 quotable phrase, 2 greedy).
-    pub const STRING: i32 = 5;
+    /// `minecraft:float`: number bounds as `f32`.
+    pub const FLOAT: i32 = 15;
+    /// `minecraft:double`: number bounds as `f64`.
+    pub const DOUBLE: i32 = 11;
+    /// `minecraft:integer`: number bounds as `i32`.
+    pub const INTEGER: i32 = 24;
+    /// `minecraft:long`: number bounds as `i64`.
+    pub const LONG: i32 = 29;
+    /// `minecraft:word`: a single unquoted word.
+    pub const WORD: i32 = 62;
+    /// `minecraft:quoted_string`: a word or quoted phrase.
+    pub const QUOTED_STRING: i32 = 42;
+    /// `minecraft:greedy_string`: the rest of the input.
+    pub const GREEDY_STRING: i32 = 20;
     /// `minecraft:entity`: `u8` flags (0x01 single, 0x02 players only).
-    pub const ENTITY: i32 = 6;
+    pub const ENTITY: i32 = 12;
     /// `minecraft:score_holder`: `u8` flags (0x01 multiple).
-    pub const SCORE_HOLDER: i32 = 31;
+    pub const SCORE_HOLDER: i32 = 48;
     /// `minecraft:time`: `i32` minimum.
-    pub const TIME: i32 = 43;
+    pub const TIME: i32 = 58;
     /// `minecraft:resource_or_tag`: registry identifier.
-    pub const RESOURCE_OR_TAG: i32 = 44;
-    /// `minecraft:resource_or_tag_key`: registry identifier.
-    pub const RESOURCE_OR_TAG_KEY: i32 = 45;
+    pub const RESOURCE_OR_TAG: i32 = 45;
     /// `minecraft:resource`: registry identifier.
-    pub const RESOURCE: i32 = 46;
-    /// `minecraft:resource_key`: registry identifier.
-    pub const RESOURCE_KEY: i32 = 47;
+    pub const RESOURCE: i32 = 43;
     /// `minecraft:resource_selector`: registry identifier.
-    pub const RESOURCE_SELECTOR: i32 = 48;
-    /// The highest parser id in 26.3 (`minecraft:uuid`).
-    pub const LAST: i32 = 61;
+    pub const RESOURCE_SELECTOR: i32 = 46;
+    /// The highest parser id in the canonical 26.4 registry (`minecraft:word`).
+    pub const LAST: i32 = 62;
 }
 
 /// An argument node's parser: its network id and its properties exactly as written on the wire.
@@ -109,53 +110,374 @@ impl ArgumentParser {
     }
 
     /// Reads the properties of parser `id` from `input`, which the layout of each parser
-    /// determines (there is no length prefix).
-    fn decode_properties(id: i32, input: &mut &[u8]) -> Result<Vec<u8>, DecodeError> {
+    /// determines (there is no length prefix). The parser is identified by its *name* in the
+    /// compiled-in `minecraft:command_argument_type` registry, never by a hard-coded id, so the
+    /// same code decodes either version's tree.
+    /// Reads the properties of parser `id` resolved against `version`'s parser registry (or
+    /// the canonical registry when `version` is `None`).
+    fn decode_properties_in(
+        version: Option<GameVersion>,
+        id: i32,
+        input: &mut &[u8],
+    ) -> Result<Vec<u8>, DecodeError> {
         let start = *input;
-        match id {
-            parser_id::FLOAT | parser_id::INTEGER => number_bounds(input, 4)?,
-            parser_id::DOUBLE | parser_id::LONG => number_bounds(input, 8)?,
-            parser_id::STRING => {
-                let kind = VarInt::decode(input)?.0;
-                if !(0..=2).contains(&kind) {
-                    return Err(DecodeError::InvalidValue {
-                        what: "string argument kind",
-                        value: kind.into(),
-                    });
-                }
-            }
-            parser_id::ENTITY | parser_id::SCORE_HOLDER => {
-                take(input, 1)?;
-            }
-            parser_id::TIME => {
-                take(input, 4)?;
-            }
-            parser_id::RESOURCE_OR_TAG..=parser_id::RESOURCE_SELECTOR => {
-                Identifier::decode(input)?;
-            }
-            0..=parser_id::LAST => {}
-            other => {
-                return Err(DecodeError::InvalidValue {
-                    what: "command argument parser id",
-                    value: other.into(),
-                });
-            }
+        let registry = match version {
+            Some(version) => plank_data::registry::static_registry_for(
+                version,
+                "minecraft:command_argument_type",
+            ),
+            None => plank_data::registry::static_registry("minecraft:command_argument_type"),
+        };
+        let name = u32::try_from(id)
+            .ok()
+            .and_then(|id| registry.and_then(|registry| registry.entry(id)))
+            .ok_or(DecodeError::InvalidValue {
+                what: "command argument parser id",
+                value: id.into(),
+            })?;
+        let version = version.unwrap_or_else(plank_data::translation::canonical_version);
+        let properties = Props::read(property_layout(version, name), input)?;
+        if let Props::StringKind(kind) = properties
+            && !(0..=2).contains(&kind)
+        {
+            return Err(DecodeError::InvalidValue {
+                what: "string argument kind",
+                value: kind.into(),
+            });
         }
         let used = start.len() - input.len();
         Ok(start[..used].to_vec())
     }
 }
 
-/// Number bounds: `u8` flags (0x01 min, 0x02 max) then each present bound.
-fn number_bounds(input: &mut &[u8], width: usize) -> Result<(), DecodeError> {
-    let flags = u8::decode(input)?;
-    if flags & 0x01 != 0 {
-        take(input, width)?;
+/// How an argument parser's properties are laid out on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropertyLayout {
+    /// No properties.
+    None,
+    /// `u8` flags then each present bound of this width.
+    NumberBounds(usize),
+    /// A `VarInt` string kind (0 word, 1 quotable phrase, 2 greedy).
+    StringKind,
+    /// One flags byte.
+    ByteFlags,
+    /// One big-endian `i32`.
+    Int,
+    /// A registry identifier.
+    RegistryId,
+    /// 26.4's `vec2`/`vec3` automatic-centring boolean.
+    Centering,
+    /// 26.4's `time` bounds: a `u8` flags byte then each present big-endian `i32`.
+    TimeBounds,
+    /// 26.4's context key set id of a validatable argument (`VarInt`).
+    ContextKeySet,
+}
+
+/// The property layout of the parser registered as `name` in `version`.
+///
+/// 26.4 split `brigadier:string` into `minecraft:word`, `greedy_string` and `quoted_string`
+/// (which carry no kind), added the centring boolean of `vec2`/`vec3`, replaced `time`'s single
+/// minimum with flags and optional bounds, and appended a context key set id to the
+/// validatable arguments. The other parsers keep their layout across the two releases.
+pub(crate) fn property_layout(version: GameVersion, name: &str) -> PropertyLayout {
+    let modern = version.at_least(GameVersion::V26_4);
+    match name {
+        "brigadier:float" | "minecraft:float" | "brigadier:integer" | "minecraft:integer" => {
+            PropertyLayout::NumberBounds(4)
+        }
+        "brigadier:double" | "minecraft:double" | "brigadier:long" | "minecraft:long" => {
+            PropertyLayout::NumberBounds(8)
+        }
+        "brigadier:string" => PropertyLayout::StringKind,
+        "minecraft:word" | "minecraft:greedy_string" | "minecraft:quoted_string" => {
+            PropertyLayout::None
+        }
+        "minecraft:entity" | "minecraft:score_holder" => PropertyLayout::ByteFlags,
+        "minecraft:vec2" | "minecraft:vec3" => {
+            if modern {
+                PropertyLayout::Centering
+            } else {
+                PropertyLayout::None
+            }
+        }
+        "minecraft:time" => {
+            if modern {
+                PropertyLayout::TimeBounds
+            } else {
+                PropertyLayout::Int
+            }
+        }
+        "minecraft:resource"
+        | "minecraft:resource_or_tag"
+        | "minecraft:resource_key"
+        | "minecraft:resource_or_tag_key"
+        | "minecraft:resource_selector" => PropertyLayout::RegistryId,
+        "minecraft:context_float_provider"
+        | "minecraft:context_int_provider"
+        | "minecraft:loot_modifier"
+        | "minecraft:loot_predicate"
+        | "minecraft:loot_table"
+        | "minecraft:slot_source" => {
+            if modern {
+                PropertyLayout::ContextKeySet
+            } else {
+                PropertyLayout::None
+            }
+        }
+        _ => PropertyLayout::None,
     }
-    if flags & 0x02 != 0 {
-        take(input, width)?;
+}
+
+/// A parser's properties as a value both versions can write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Props {
+    /// Nothing.
+    None,
+    /// Number bounds: flags and the present bounds, opaque in their width.
+    Bounds {
+        /// Bytes per bound (4 or 8).
+        width: usize,
+        /// 0x01 min, 0x02 max.
+        flags: u8,
+        /// The present bounds, in order.
+        bounds: Vec<u8>,
+    },
+    /// A `brigadier:string` kind.
+    StringKind(i32),
+    /// One flags byte.
+    Flags(u8),
+    /// One big-endian `i32`.
+    Int(i32),
+    /// A registry identifier.
+    Registry(Identifier),
+    /// 26.4's centring boolean.
+    Centering(bool),
+    /// `time` bounds.
+    Time {
+        /// Minimum.
+        min: Option<i32>,
+        /// Maximum.
+        max: Option<i32>,
+    },
+    /// A context key set id.
+    ContextKey(i32),
+}
+
+impl Props {
+    /// Reads `layout`'s properties from `input`.
+    pub(crate) fn read(layout: PropertyLayout, input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(match layout {
+            PropertyLayout::None => Self::None,
+            PropertyLayout::NumberBounds(width) => {
+                let flags = u8::decode(input)?;
+                let mut bounds = Vec::new();
+                if flags & 0x01 != 0 {
+                    bounds.extend_from_slice(take(input, width)?);
+                }
+                if flags & 0x02 != 0 {
+                    bounds.extend_from_slice(take(input, width)?);
+                }
+                Self::Bounds {
+                    width,
+                    flags,
+                    bounds,
+                }
+            }
+            PropertyLayout::StringKind => Self::StringKind(VarInt::decode(input)?.0),
+            PropertyLayout::ByteFlags => Self::Flags(u8::decode(input)?),
+            PropertyLayout::Int => Self::Int(i32::decode(input)?),
+            PropertyLayout::RegistryId => Self::Registry(Identifier::decode(input)?),
+            PropertyLayout::Centering => Self::Centering(bool::decode(input)?),
+            PropertyLayout::TimeBounds => {
+                let flags = u8::decode(input)?;
+                let min = if flags & 0x01 != 0 {
+                    Some(i32::decode(input)?)
+                } else {
+                    None
+                };
+                let max = if flags & 0x02 != 0 {
+                    Some(i32::decode(input)?)
+                } else {
+                    None
+                };
+                Self::Time { min, max }
+            }
+            PropertyLayout::ContextKeySet => Self::ContextKey(VarInt::decode(input)?.0),
+        })
     }
-    Ok(())
+
+    /// Writes these properties as `layout` encodes them.
+    pub(crate) fn write(
+        &self,
+        layout: PropertyLayout,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EncodeError> {
+        match (self, layout) {
+            (Self::None | Self::Centering(_) | Self::ContextKey(_), PropertyLayout::None) => {}
+            (
+                Self::Bounds {
+                    width,
+                    flags,
+                    bounds,
+                },
+                PropertyLayout::NumberBounds(target),
+            ) => {
+                if width != &target {
+                    return Err(EncodeError::InvalidValue("number bounds width"));
+                }
+                u8::encode(flags, out)?;
+                out.extend_from_slice(bounds);
+            }
+            (Self::StringKind(kind), PropertyLayout::StringKind) => {
+                VarInt::encode(&VarInt(*kind), out)?;
+            }
+            (Self::Flags(flags), PropertyLayout::ByteFlags) => u8::encode(flags, out)?,
+            (Self::Int(value), PropertyLayout::Int) => i32::encode(value, out)?,
+            (Self::Registry(id), PropertyLayout::RegistryId) => id.encode(out)?,
+            (Self::Centering(value), PropertyLayout::Centering) => bool::encode(value, out)?,
+            // 26.3's wire has no centring byte: the client knows it from its own argument
+            // class, and every 26.4 node Plank sends is centred.
+            (Self::None, PropertyLayout::Centering) => bool::encode(&true, out)?,
+            (Self::Time { min, max }, PropertyLayout::TimeBounds) => {
+                let flags = u8::from(min.is_some()) | (u8::from(max.is_some()) << 1);
+                u8::encode(&flags, out)?;
+                if let Some(min) = min {
+                    i32::encode(min, out)?;
+                }
+                if let Some(max) = max {
+                    i32::encode(max, out)?;
+                }
+            }
+            // 26.3 writes one minimum; the absent bound is `i32::MIN`, as vanilla's
+            // `IntegerArgumentType` does.
+            (Self::Time { min, .. }, PropertyLayout::Int) => {
+                i32::encode(&min.unwrap_or(i32::MIN), out)?;
+            }
+            (Self::Int(min), PropertyLayout::TimeBounds) => {
+                let flags = u8::from(*min != i32::MIN);
+                u8::encode(&flags, out)?;
+                if flags != 0 {
+                    i32::encode(min, out)?;
+                }
+            }
+            (Self::ContextKey(id), PropertyLayout::ContextKeySet) => {
+                VarInt::encode(&VarInt(*id), out)?;
+            }
+            // 26.3's wire has no context key set: the parser's key set is a constant of the
+            // command class, so a client-side normalization cannot recover it.
+            (Self::None, PropertyLayout::ContextKeySet) => VarInt::encode(&VarInt(0), out)?,
+            (value, layout) => {
+                let _ = (value, layout);
+                return Err(EncodeError::InvalidValue("command argument properties"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A node's suggestion provider.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Suggestions {
+    /// A provider of `minecraft:command_suggestion_type` (`minecraft:ask_server`, ...);
+    /// 26.3 writes its identifier.
+    Named(Identifier),
+    /// 26.4's `minecraft:literal` provider: the suggestions themselves.
+    Literal(Vec<String>),
+}
+
+/// The version whose suggestion provider ids are written: the session's during translation,
+/// the canonical one otherwise.
+fn suggestion_encode_version() -> GameVersion {
+    crate::types::packet_encode_version().unwrap_or_else(plank_data::translation::canonical_version)
+}
+
+impl std::fmt::Display for Suggestions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Named(id) => f.write_str(id.as_str()),
+            Self::Literal(values) => f.write_str(&values.join(", ")),
+        }
+    }
+}
+
+impl Suggestions {
+    /// The provider as `version` writes it: 26.3 writes the identifier, 26.4 the registry id
+    /// of `minecraft:command_suggestion_type` and the type's data (the literal's values).
+    fn encode_in(&self, version: GameVersion, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if !version.at_least(GameVersion::V26_4) {
+            return match self {
+                Self::Named(id) => id.encode(out),
+                // 26.3 has no literal provider; its tick command asked the server.
+                Self::Literal(_) => Identifier::minecraft("ask_server")
+                    .map_err(|_| EncodeError::InvalidValue("suggestion provider"))?
+                    .encode(out),
+            };
+        }
+        let (name, values): (&str, Option<&[String]>) = match self {
+            Self::Named(id) => (id.as_str(), None),
+            Self::Literal(values) => ("minecraft:literal", Some(values)),
+        };
+        let registry =
+            plank_data::registry::static_registry_for(version, "minecraft:command_suggestion_type")
+                .ok_or(EncodeError::InvalidValue(
+                    "no command suggestion type registry",
+                ))?;
+        let id = registry
+            .id_of(name)
+            .ok_or(EncodeError::InvalidValue("unknown suggestion provider"))?;
+        VarInt::encode(
+            &VarInt(
+                i32::try_from(id).map_err(|_| {
+                    EncodeError::InvalidValue("suggestion provider id out of range")
+                })?,
+            ),
+            out,
+        )?;
+        if let Some(values) = values {
+            VarInt::encode(
+                &VarInt(
+                    i32::try_from(values.len())
+                        .map_err(|_| EncodeError::CollectionTooLarge(values.len()))?,
+                ),
+                out,
+            )?;
+            for value in values {
+                value.encode(out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The provider `version` encodes in `input`.
+    fn decode_in(version: GameVersion, input: &mut &[u8]) -> Result<Self, DecodeError> {
+        if !version.at_least(GameVersion::V26_4) {
+            return Ok(Self::Named(Identifier::decode(input)?));
+        }
+        let id = VarInt::decode(input)?.0;
+        let registry =
+            plank_data::registry::static_registry_for(version, "minecraft:command_suggestion_type")
+                .ok_or(DecodeError::InvalidValue {
+                    what: "command suggestion type registry",
+                    value: id.into(),
+                })?;
+        let name = u32::try_from(id)
+            .ok()
+            .and_then(|id| registry.entry(id))
+            .ok_or(DecodeError::InvalidValue {
+                what: "command suggestion type id",
+                value: id.into(),
+            })?;
+        if name == "minecraft:literal" {
+            let len = VarInt::decode(input)?.0;
+            let mut values = Vec::new();
+            for _ in 0..len {
+                values.push(String::decode(input)?);
+            }
+            Ok(Self::Literal(values))
+        } else {
+            Ok(Self::Named(Identifier::parse(name)?))
+        }
+    }
 }
 
 /// What kind of node a [`CommandNode`] is, with the data each kind carries.
@@ -174,8 +496,8 @@ pub enum CommandNodeKind {
         name: String,
         /// Its parser.
         parser: ArgumentParser,
-        /// The suggestion provider (`minecraft:ask_server`, ...), if any.
-        suggestions: Option<Identifier>,
+        /// The suggestion provider, if any.
+        suggestions: Option<Suggestions>,
     },
 }
 
@@ -241,8 +563,8 @@ impl Encode for CommandNode {
                 name.encode(out)?;
                 VarInt(parser.id).encode(out)?;
                 out.extend_from_slice(&parser.properties);
-                if let Some(id) = suggestions {
-                    id.encode(out)?;
+                if let Some(suggestions) = suggestions {
+                    suggestions.encode_in(suggestion_encode_version(), out)?;
                 }
             }
         }
@@ -250,8 +572,13 @@ impl Encode for CommandNode {
     }
 }
 
-impl Decode for CommandNode {
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+impl CommandNode {
+    /// Decodes a node whose argument parsers are numbered in `version`'s registry.
+    pub fn decode_for(version: GameVersion, input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_in(Some(version), input)
+    }
+
+    fn decode_in(version: Option<GameVersion>, input: &mut &[u8]) -> Result<Self, DecodeError> {
         let flags = u8::decode(input)?;
         let children = Vec::<VarInt>::decode(input)?
             .into_iter()
@@ -270,9 +597,12 @@ impl Decode for CommandNode {
             node_flags::TYPE_ARGUMENT => {
                 let name = String::decode(input)?;
                 let id = VarInt::decode(input)?.0;
-                let properties = ArgumentParser::decode_properties(id, input)?;
+                let properties = ArgumentParser::decode_properties_in(version, id, input)?;
                 let suggestions = if flags & node_flags::SUGGESTIONS != 0 {
-                    Some(Identifier::decode(input)?)
+                    Some(Suggestions::decode_in(
+                        version.unwrap_or_else(plank_data::translation::canonical_version),
+                        input,
+                    )?)
                 } else {
                     None
                 };
@@ -308,6 +638,12 @@ impl Decode for CommandNode {
     }
 }
 
+impl Decode for CommandNode {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_in(None, input)
+    }
+}
+
 /// `minecraft:commands`: the command tree the player may use.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = cb::COMMANDS)]
@@ -316,6 +652,21 @@ pub struct Commands {
     pub nodes: Vec<CommandNode>,
     /// Index of the root node (0 in practice).
     pub root_index: VarInt,
+}
+
+impl Commands {
+    /// Decodes a command tree whose argument parser ids are numbered in `version`'s registry
+    /// (the parser ids and properties stay in `version`'s form; translate with the version
+    /// adapter to get canonical ids).
+    pub fn decode_for(version: GameVersion, input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let len = crate::codec::read_length(input)?;
+        let mut nodes = Vec::with_capacity(len);
+        for _ in 0..len {
+            nodes.push(CommandNode::decode_for(version, input)?);
+        }
+        let root_index = VarInt::decode(input)?;
+        Ok(Self { nodes, root_index })
+    }
 }
 
 // =============================================================================================
@@ -435,14 +786,16 @@ mod tests {
         let msg = literal("msg", vec![5]);
         let mut tell = literal("tell", vec![]);
         tell.redirect = Some(2);
-        let mut command = argument("command", parser_id::STRING, vec![2]);
+        let mut command = argument("command", parser_id::GREEDY_STRING, vec![]);
         command.kind = CommandNodeKind::Argument {
             name: "command".into(),
             parser: ArgumentParser {
-                id: parser_id::STRING,
-                properties: vec![2],
+                id: parser_id::GREEDY_STRING,
+                properties: vec![],
             },
-            suggestions: Some(Identifier::minecraft("ask_server").unwrap()),
+            suggestions: Some(Suggestions::Named(
+                Identifier::minecraft("ask_server").unwrap(),
+            )),
         };
         let mut targets = argument("targets", parser_id::ENTITY, vec![0x02]);
         targets.restricted = true;
@@ -463,15 +816,15 @@ mod tests {
         expected.extend_from_slice(&[0x09, 0, 2, 4, b't', b'e', b'l', b'l']);
         expected.extend_from_slice(&[0x16, 0, 7]);
         expected.extend_from_slice(b"command");
-        expected.extend_from_slice(&[5, 2, 20]);
-        expected.extend_from_slice(b"minecraft:ask_server");
+        // The parser id, then 26.4's suggestion type id of ask_server (no data).
+        expected.extend_from_slice(&[20, 0]);
         expected.extend_from_slice(&[0x26, 0, 7]);
         expected.extend_from_slice(b"targets");
-        expected.extend_from_slice(&[6, 0x02]);
+        expected.extend_from_slice(&[12, 0x02]);
         expected.push(0); // root index
         assert_eq!(bytes, expected);
         assert_eq!(decode_exact::<Commands>(&bytes).unwrap(), tree);
-        assert_eq!(encode_packet(&tree).unwrap()[0], 16);
+        assert_eq!(encode_packet(&tree).unwrap()[0], 17);
     }
 
     #[test]
@@ -492,9 +845,10 @@ mod tests {
                 [vec![2], 1000i32.to_be_bytes().to_vec()].concat(),
             ),
             (parser_id::LONG, [vec![1], vec![0; 8]].concat()),
-            (parser_id::STRING, vec![0]),
+            (parser_id::GREEDY_STRING, vec![]),
             (parser_id::SCORE_HOLDER, vec![1]),
-            (parser_id::TIME, i32::MIN.to_be_bytes().to_vec()),
+            // 26.4 time properties: flags, then the optional bounds (none here).
+            (parser_id::TIME, vec![0]),
             (
                 parser_id::RESOURCE,
                 enc(&Identifier::minecraft("entity_type").unwrap()),
@@ -509,9 +863,27 @@ mod tests {
     }
 
     #[test]
+    fn the_26_3_time_parser_keeps_its_single_minimum() {
+        let time = plank_data::translation::entry_id(
+            "minecraft:command_argument_type",
+            GameVersion::V26_3,
+            "minecraft:time",
+        )
+        .unwrap();
+        let node = argument("x", time, i32::MIN.to_be_bytes().to_vec());
+        let bytes = enc(&node);
+        let mut input = bytes.as_slice();
+        assert_eq!(
+            CommandNode::decode_for(GameVersion::V26_3, &mut input).unwrap(),
+            node
+        );
+        assert!(input.is_empty());
+    }
+
+    #[test]
     fn malformed_nodes_are_rejected() {
-        // Unknown parser id.
-        let node = argument("x", parser_id::LAST + 1, vec![]);
+        // Unknown parser id (outside the registry, which ends at LAST).
+        let node = argument("x", parser_id::LAST + 2, vec![]);
         assert!(decode_exact::<CommandNode>(&enc(&node)).is_err());
         // Node type 3.
         assert!(decode_exact::<CommandNode>(&[0x03, 0]).is_err());
@@ -543,7 +915,7 @@ mod tests {
         let bytes = enc(&packet);
         assert_eq!(&bytes[..9], &[7, 1, 2, 2, 2, b'a', b'b', 0, 1]);
         assert_eq!(decode_exact::<CommandSuggestions>(&bytes).unwrap(), packet);
-        assert_eq!(encode_packet(&packet).unwrap()[0], 15);
+        assert_eq!(encode_packet(&packet).unwrap()[0], 16);
     }
 
     #[test]
@@ -620,7 +992,7 @@ mod tests {
         assert_eq!(enc(&packet), [0, 0, 0, 0x10, 0x18 + 4]);
         assert_eq!(entity_event::permission_level(0), 24);
         assert_eq!(entity_event::permission_level(9), 28);
-        assert_eq!(encode_packet(&packet).unwrap()[0], 34);
+        assert_eq!(encode_packet(&packet).unwrap()[0], 35);
     }
 
     fn arb_kind() -> impl Strategy<Value = CommandNodeKind> {
@@ -630,18 +1002,48 @@ mod tests {
                 "[a-z]{1,8}",
                 prop_oneof![
                     Just((0, vec![])),
-                    Just((parser_id::STRING, vec![1])),
+                    Just((parser_id::GREEDY_STRING, vec![])),
                     Just((parser_id::ENTITY, vec![3])),
-                    Just((parser_id::TIME, vec![0, 0, 0, 1])),
+                    Just((parser_id::TIME, vec![0])),
                 ],
                 any::<bool>(),
             )
                 .prop_map(|(name, (id, properties), ask)| CommandNodeKind::Argument {
                     name,
                     parser: ArgumentParser { id, properties },
-                    suggestions: ask.then(|| Identifier::minecraft("ask_server").unwrap()),
+                    suggestions: ask
+                        .then(|| Suggestions::Named(Identifier::minecraft("ask_server").unwrap())),
                 }),
         ]
+    }
+
+    #[test]
+    fn the_26_3_parser_ids_are_unchanged() {
+        let id = |name: &str| {
+            plank_data::translation::entry_id(
+                "minecraft:command_argument_type",
+                GameVersion::V26_3,
+                name,
+            )
+        };
+        for (name, expected) in [
+            ("brigadier:float", 1),
+            ("brigadier:double", 2),
+            ("brigadier:integer", 3),
+            ("brigadier:long", 4),
+            ("brigadier:string", 5),
+            ("minecraft:entity", 6),
+            ("minecraft:score_holder", 31),
+            ("minecraft:time", 43),
+            ("minecraft:resource_or_tag", 44),
+            ("minecraft:resource_or_tag_key", 45),
+            ("minecraft:resource", 46),
+            ("minecraft:resource_key", 47),
+            ("minecraft:resource_selector", 48),
+            ("minecraft:uuid", 61),
+        ] {
+            assert_eq!(id(name), Some(expected), "{name}");
+        }
     }
 
     proptest! {

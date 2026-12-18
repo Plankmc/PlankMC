@@ -154,17 +154,30 @@ mod tests {
                 face: 0,
                 sequence: VarInt(0),
             };
-            let bytes = encode_packet(&packet).unwrap();
+            let bytes = crate::types::with_packet_encode_version(
+                Some(plank_data::GameVersion::V26_3),
+                || encode_packet(&packet),
+            )
+            .unwrap();
             assert_eq!(bytes, [41, ordinal, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(
-                Serverbound::decode_packet(&bytes).unwrap(),
+                crate::types::with_stack_decode_version(
+                    Some(plank_data::GameVersion::V26_3),
+                    || { Serverbound::decode_packet(&bytes) }
+                )
+                .unwrap(),
                 Serverbound::PlayerAction(packet)
             );
             assert!(!action.is_digging());
             assert_eq!(action.ordinal(), i32::from(ordinal));
         }
-        // Ordinal 9 does not exist.
-        assert!(decode_exact::<PlayerAction>(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        // Ordinal 9 does not exist in 26.3 (it is 26.4's stab).
+        assert!(
+            crate::types::with_stack_decode_version(Some(plank_data::GameVersion::V26_3), || {
+                decode_exact::<PlayerAction>(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            })
+            .is_err()
+        );
     }
 
     proptest! {

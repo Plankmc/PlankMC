@@ -18,28 +18,37 @@ pub struct GameVersion {
 }
 
 /// Every release this build can read assets for.
-pub static GAME_VERSIONS: &[GameVersion] = &[GameVersion {
-    id: "26.3",
-    // The official 26.3 server jar (62,294,556 bytes).
-    server_sha1: "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c",
-    inner_jar: "META-INF/versions/26.3/server-26.3.jar",
-}];
+pub static GAME_VERSIONS: &[GameVersion] = &[
+    GameVersion {
+        id: "26.3",
+        // The official 26.3 server jar (62,294,556 bytes).
+        server_sha1: "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c",
+        inner_jar: "META-INF/versions/26.3/server-26.3.jar",
+    },
+    GameVersion {
+        id: "26.4",
+        // The official 26.4 server jar (64,185,881 bytes).
+        server_sha1: "61082a6d523bb729ae1e775a0c3c74bdee576c27",
+        inner_jar: "META-INF/versions/26.4/server-26.4.jar",
+    },
+];
 
 /// The [`GameVersion`] named `id`.
 pub fn game_version(id: &str) -> Option<&'static GameVersion> {
     GAME_VERSIONS.iter().find(|version| version.id == id)
 }
 
-/// The release this build targets (`plank_data::version::NAME`).
+/// The release the running server is configured for.
 ///
 /// # Panics
 ///
-/// When the targeted release is missing from [`GAME_VERSIONS`], which is a build error.
+/// When the configured release is missing from [`GAME_VERSIONS`], which is a build error.
 pub fn current() -> &'static GameVersion {
-    game_version(plank_data::version::NAME).unwrap_or_else(|| {
+    let version = plank_data::game_data::current();
+    game_version(version.name()).unwrap_or_else(|| {
         panic!(
             "Minecraft {} is not listed in plank-mojang's GAME_VERSIONS",
-            plank_data::version::NAME
+            version.name()
         )
     })
 }
@@ -49,20 +58,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_targeted_release_is_listed_once() {
-        let current = current();
-        assert_eq!(current.id, plank_data::version::NAME);
-        assert_eq!(current.server_sha1.len(), 40);
-        assert!(
-            current
-                .server_sha1
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        );
-        assert_eq!(
-            GAME_VERSIONS.iter().filter(|v| v.id == current.id).count(),
-            1
-        );
+    fn every_supported_release_is_listed_once() {
+        for version in plank_data::game_version::ALL {
+            let entry = game_version(version.name()).expect("the supported release is listed");
+            assert_eq!(GAME_VERSIONS.iter().filter(|v| v.id == entry.id).count(), 1);
+            assert_eq!(entry.server_sha1.len(), 40);
+            assert!(
+                entry
+                    .server_sha1
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+            assert_eq!(
+                entry.inner_jar,
+                format!("META-INF/versions/{0}/server-{0}.jar", entry.id)
+            );
+        }
+        assert_eq!(current().id, plank_data::game_data::current().name());
         assert!(game_version("not.a.version").is_none());
     }
 }

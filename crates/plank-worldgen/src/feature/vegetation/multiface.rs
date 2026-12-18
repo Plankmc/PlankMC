@@ -14,8 +14,8 @@ use super::super::predicate::is_replaceable;
 use super::super::provider::{property, with_property};
 use super::super::{FeatureContext, FeatureError, Placer, invalid};
 use super::{
-    HORIZONTAL, block_set, bool_or, default_state, face_name, face_sturdy, field, float_or, in_tag,
-    int_or, is_air, name,
+    HORIZONTAL, block_set, bool_or, default_state, face_name, face_sturdy, field, float_or,
+    has_fluid, in_tag, int_or, is_air, is_water_source, name,
 };
 use crate::random::Random;
 
@@ -97,12 +97,6 @@ pub(super) fn state_for_placement(
         block
     };
     Some(with_property(base, face_name(direction), "true"))
-}
-
-/// `getFluidState().isSourceOfType(WATER)` / `is(WATER) && isSource()` on a water block.
-fn is_water_source(state: u16) -> bool {
-    plank_data::physics::state(state)
-        .is_some_and(|state| state.fluid == plank_data::physics::Fluid::Water)
 }
 
 /// The spread type order of a spreader.
@@ -204,9 +198,7 @@ impl Spreader {
                 return false;
             }
         }
-        let fluid = plank_data::physics::state(existing)
-            .map_or(plank_data::physics::Fluid::Empty, |state| state.fluid);
-        if !fluid.is_empty() && fluid != plank_data::physics::Fluid::Water {
+        if has_fluid(existing) && !is_water_source(existing) {
             return false;
         }
         if in_tag(existing, "minecraft:fire") {
@@ -460,5 +452,64 @@ impl Placer for Vines {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    use super::super::super::level::ProtoChunk;
+    use super::*;
+
+    /// Flowing water is not a source. A multiface growth placed in it keeps
+    /// `waterlogged=false` and a sculk vein does not spread into it; source water allows both.
+    /// Both versions ask for a source (26.3: the still-water fluid is only ever a source).
+    #[test]
+    fn multiface_waterlogging_and_spread_want_a_water_source() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let chunk = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+                let pos = BlockPos::new(8, 1, 8);
+                level.set_block(
+                    BlockPos::new(8, 2, 8),
+                    default_state("minecraft:stone"),
+                    UPDATE_ALL,
+                );
+                let lichen = default_state("minecraft:glow_lichen");
+                for (amount, source) in [("0", true), ("1", false), ("8", false)] {
+                    let water = with_property(default_state("minecraft:water"), "level", amount);
+                    level.set_block(pos, water, UPDATE_ALL);
+                    let placed =
+                        state_for_placement(&level, lichen, water, pos, Direction::Up).unwrap();
+                    assert_eq!(
+                        property(placed, "waterlogged") == Some("true"),
+                        source,
+                        "{version}: placement in water level {amount}"
+                    );
+                    assert_eq!(
+                        Spreader::sculk_same_space().state_can_be_replaced(
+                            &level,
+                            pos,
+                            pos,
+                            Direction::Up,
+                            water
+                        ),
+                        source,
+                        "{version}: spread into water level {amount}"
+                    );
+                }
+            });
+        }
     }
 }

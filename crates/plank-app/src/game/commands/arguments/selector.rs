@@ -1621,12 +1621,13 @@ impl<'r> EntitySelectorParser<'r> {
             suggest_resources(types.iter().copied(), builder);
         }
         if self.type_option.can_parse_any_tag() {
-            let tags: Vec<&str> = plank_data::tags::NETWORK_TAGS
-                .iter()
-                .find(|tags| tags.registry == ENTITY_TYPE_REGISTRY)
-                .map_or_else(Vec::new, |tags| {
-                    tags.tags.iter().map(|tag| tag.name).collect()
-                });
+            let tags: Vec<&str> =
+                plank_data::tags::canonical_network_tags(plank_data::game_data::current())
+                    .iter()
+                    .find(|tags| tags.registry == ENTITY_TYPE_REGISTRY)
+                    .map_or_else(Vec::new, |tags| {
+                        tags.tags.iter().map(|tag| tag.name).collect()
+                    });
             let allowed: Vec<&str> = tags
                 .into_iter()
                 .filter(|tag| {

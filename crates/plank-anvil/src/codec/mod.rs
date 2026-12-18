@@ -53,6 +53,12 @@ use crate::error::EncodeError;
 
 /// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
+/// The older `Status` of the kept form, read for compatibility and written at `features`:
+/// the official server never writes it (after the biomes step it jumps on from `biomes`).
+const BIOMES_STATUS: &str = "minecraft:biomes";
+/// The `Status` of the kept form Plank writes for that state: the official 26.4 loading
+/// pyramid continues at features without running the terrain step again.
+const FEATURES_STATUS: &str = "minecraft:features";
 /// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next): the
 /// only other status Plank writes, for a chunk generated at runtime and saved before its
 /// neighbours let the pass run, as vanilla and Paper store it (R25's exception, M11b).
@@ -61,7 +67,8 @@ const LIGHT_STATUS: &str = "minecraft:light";
 const SPAWN_STATUS: &str = "minecraft:spawn";
 
 /// Root keys the codec owns (R18): it reads them into the domain chunk and writes them from
-/// it. Every other root key is carried verbatim.
+/// it. Every other root key is carried verbatim. `status` (26.4's spelling) is not owned: it
+/// is read and written in 26.4 mode, and in 26.3 mode it stays a carried key like any other.
 const OWNED_ROOT_KEYS: [&str; 12] = [
     "DataVersion",
     "xPos",

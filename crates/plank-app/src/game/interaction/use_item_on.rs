@@ -165,13 +165,20 @@ pub(crate) fn after_use(
     }
 }
 
-/// `wasBlockPlacementAttempt`: a block item or a bucket.
+/// `wasBlockPlacementAttempt`: a block item or a bucket; from 26.4 also flint and steel and a
+/// fire charge.
 pub(crate) fn was_block_placement_attempt(stack: &ItemStack) -> bool {
     if stack.is_empty() {
         return false;
     }
     let name = stack.item().name();
-    block_of_item(stack).is_some() || (name.ends_with("bucket") && name != "minecraft:milk_bucket")
+    if block_of_item(stack).is_some()
+        || (name.ends_with("bucket") && name != "minecraft:milk_bucket")
+    {
+        return true;
+    }
+    plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        && matches!(name, "minecraft:flint_and_steel" | "minecraft:fire_charge")
 }
 
 /// Whether `stack` is an end crystal (`EndCrystalItem`).

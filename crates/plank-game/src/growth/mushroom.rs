@@ -13,10 +13,10 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::can_survive;
-use crate::blocks::families::state::{is_air, same_block};
-use crate::world::BlockWorld;
+use crate::blocks::families::state::{in_tag, is_air, same_block};
 use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
+use crate::world::{BlockWorld, Direction, relative};
 
 /// Spigot's `growth.mushroom-modifier` (default 100).
 const MUSHROOM_MODIFIER: f32 = 100.0;
@@ -58,9 +58,30 @@ fn step(from: BlockPos, random: &mut SimpleRandom) -> BlockPos {
     BlockPos::new(from.x + x, from.y + y, from.z + z)
 }
 
-/// Air where the mushroom could survive.
+/// Air where the mushroom could survive. 26.3 asks the mushroom's own survival; 26.4 asks
+/// `MushroomBlock.canSpreadTo`: an empty block, then the block below's override tag, else
+/// light below 13 and a CENTER-sturdy up face.
 fn takes(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
-    is_air(world.state(pos)) && can_survive(world, state, pos)
+    if !is_air(world.state(pos)) {
+        return false;
+    }
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        let below_pos = relative(pos, Direction::Down);
+        if in_tag(
+            world.state(below_pos),
+            "minecraft:overrides_mushroom_light_requirement",
+        ) {
+            return true;
+        }
+        return crate::world::light::raw_brightness(world, pos, 0)
+            < crate::blocks::families::growth_plants::MUSHROOM_MAX_LIGHT
+            && crate::blocks::support::can_support_center(
+                world,
+                below_pos,
+                plank_data::shapes::Face::Up,
+            );
+    }
+    can_survive(world, state, pos)
 }
 
 /// `canSpread`: at most four of the same mushroom in the 9×3×9 box around `pos`.
@@ -142,6 +163,62 @@ mod tests {
             .map(SimpleRandom::new)
             .find(|random| random.clone().next_float() < SPREAD_CHANCE)
             .unwrap()
+    }
+
+    /// MV-B2: 26.4's spread target is `canSpreadTo` (override tag, or light below 13 over a
+    /// CENTER support) while the placed mushroom survives any light.
+    #[test]
+    fn mv_b2_mushroom_spread_light_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        fn mycelium_world() -> (MemoryWorld, BlockPos) {
+            let (mut world, at) = floor();
+            for x in 0..16 {
+                for z in 0..16 {
+                    world.put(p(x, 63, z), s("mycelium"));
+                }
+            }
+            world.fill_sky_light(15);
+            (world, at)
+        }
+
+        // Full light over stone: no spread in 26.4, and the placed mushroom stays.
+        let (mut world, at) = floor();
+        world.fill_sky_light(15);
+        game_data::with_version(GameVersion::V26_4, || {
+            for seed in 0..50 {
+                let mut random = passing_roll(seed);
+                random_tick_at(&mut world, at, &mut random);
+            }
+            assert!(world.changed().is_empty());
+            assert_eq!(world.state(at), s("red_mushroom"));
+        });
+
+        // Full light over mycelium (the override tag): it spreads.
+        game_data::with_version(GameVersion::V26_4, || {
+            let (world, _) = mycelium_world();
+            assert!(in_tag(
+                world.state(p(8, 63, 9)),
+                "minecraft:overrides_mushroom_light_requirement"
+            ));
+            assert!(takes(&world, s("red_mushroom"), p(8, 64, 9)));
+            let mut spreads = 0;
+            for seed in 0..100_000 {
+                let mut random = SimpleRandom::new(seed);
+                if random.clone().next_float() >= SPREAD_CHANCE {
+                    continue;
+                }
+                let (mut world, at) = mycelium_world();
+                random_tick_at(&mut world, at, &mut random);
+                if !world.changed().is_empty() {
+                    spreads += 1;
+                }
+                if spreads == 8 {
+                    break;
+                }
+            }
+            assert_eq!(spreads, 8);
+        });
     }
 
     #[test]

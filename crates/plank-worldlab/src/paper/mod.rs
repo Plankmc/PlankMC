@@ -63,9 +63,7 @@ use plank_testkit::paper::{DoneEvent, DoneWatch};
 use crate::paper::rcon::Rcon;
 use crate::paper::runtime::Source;
 use crate::report::PaperRunInfo;
-use crate::settings::{
-    MINECRAFT_VERSION, PaperGenOptions, PaperOptions, PregenStrategy, WorldSpec,
-};
+use crate::settings::{PaperGenOptions, PaperOptions, PregenStrategy, WorldSpec};
 
 /// Docker label carried by every world lab container.
 pub const LABEL: &str = "plank.worldlab";
@@ -553,7 +551,7 @@ impl PaperContainer {
         };
         let world = &self.world;
         let details = [
-            ("minecraft_version", MINECRAFT_VERSION.to_owned()),
+            ("minecraft_version", self.options.version.clone()),
             (
                 "paper_build",
                 self.build
@@ -1080,12 +1078,12 @@ fn create_args(
         Source::Cache { cache, .. } => env.extend([
             ("TYPE", "CUSTOM".to_owned()),
             ("CUSTOM_SERVER", format!("{DATA_DIR}/{}", cache.jar)),
-            ("VERSION", MINECRAFT_VERSION.to_owned()),
+            ("VERSION", options.version.clone()),
         ]),
         Source::Download => {
             env.extend([
                 ("TYPE", "PAPER".to_owned()),
-                ("VERSION", MINECRAFT_VERSION.to_owned()),
+                ("VERSION", options.version.clone()),
             ]);
             if let Some(build) = &options.paper_build {
                 env.push(("PAPER_BUILD", build.clone()));
@@ -1151,6 +1149,7 @@ mod tests {
 
     fn spec() -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: -42,
             generator_settings: None,

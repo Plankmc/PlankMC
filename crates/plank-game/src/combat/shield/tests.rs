@@ -334,9 +334,12 @@ fn angle_90_blocks_91_not() {
     let stack = shield();
     let component = blocks_attacks(&stack).unwrap();
     let source = at("minecraft:mob_attack", None);
-    assert_eq!(resolve_blocked_damage(component, &source, 5.0, angle), 5.0);
+    assert_eq!(
+        resolve_blocked_damage(component, &source, 5.0, angle),
+        Some(5.0)
+    );
     let past = 91.0_f64.to_radians();
-    assert_eq!(resolve_blocked_damage(component, &source, 5.0, past), 0.0);
+    assert_eq!(resolve_blocked_damage(component, &source, 5.0, past), None);
 }
 
 /// X2 S14: a source without a position is never blocked (the angle is π): the 5 are taken.
@@ -458,14 +461,29 @@ fn reductions_sum_and_clamp() {
     ];
     let melee = melee();
     let arrow = at("minecraft:arrow", None);
-    assert_eq!(resolve_blocked_damage(&component, &melee, 6.0, 0.0), 4.0);
-    assert_eq!(resolve_blocked_damage(&component, &arrow, 6.0, 0.0), 6.0);
-    assert_eq!(resolve_blocked_damage(&component, &arrow, 3.0, 0.0), 3.0);
-    assert_eq!(resolve_blocked_damage(&component, &melee, 1.0, 0.0), 1.0);
-    assert_eq!(resolve_blocked_damage(&component, &melee, 6.0, 2.0), 0.0);
+    assert_eq!(
+        resolve_blocked_damage(&component, &melee, 6.0, 0.0),
+        Some(4.0)
+    );
+    assert_eq!(
+        resolve_blocked_damage(&component, &arrow, 6.0, 0.0),
+        Some(6.0)
+    );
+    assert_eq!(
+        resolve_blocked_damage(&component, &arrow, 3.0, 0.0),
+        Some(3.0)
+    );
+    assert_eq!(
+        resolve_blocked_damage(&component, &melee, 1.0, 0.0),
+        Some(1.0)
+    );
+    assert_eq!(resolve_blocked_damage(&component, &melee, 6.0, 2.0), None);
     // One reduction larger than the damage is clamped on its own.
     component.damage_reductions = vec![reduction(10.0, 1.0, None)];
-    assert_eq!(resolve_blocked_damage(&component, &melee, 2.5, 0.0), 2.5);
+    assert_eq!(
+        resolve_blocked_damage(&component, &melee, 2.5, 0.0),
+        Some(2.5)
+    );
     // A narrow reduction (30°) next to the full one.
     component.damage_reductions = vec![
         DamageReduction {
@@ -474,8 +492,14 @@ fn reductions_sum_and_clamp() {
         },
         reduction(0.0, 0.5, None),
     ];
-    assert_eq!(resolve_blocked_damage(&component, &melee, 8.0, 0.4), 6.0);
-    assert_eq!(resolve_blocked_damage(&component, &melee, 8.0, 0.6), 4.0);
+    assert_eq!(
+        resolve_blocked_damage(&component, &melee, 8.0, 0.4),
+        Some(6.0)
+    );
+    assert_eq!(
+        resolve_blocked_damage(&component, &melee, 8.0, 0.6),
+        Some(4.0)
+    );
 }
 
 /// X2 S14: the shield's durability `⌊1 + blocked⌋` from 3 on (2 → 0, 2.9 → 0, 3 → 4, 5 → 6,

@@ -17,7 +17,6 @@ use plank_brigadier::{
     arguments::get_double, arguments::get_integer, arguments::integer, literal,
 };
 use plank_game::entity::nbt as entity_nbt;
-use plank_game::entity::nbt::Decoded;
 use plank_game::world::BlockWorld;
 use plank_items::components::predicate::to_snbt;
 use plank_nbt::{Compound, Tag};
@@ -29,6 +28,7 @@ use crate::game::commands::arguments::{
     BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, NbtPath,
     NbtPathArgument, NbtTagArgument, StorageArgument, is_too_deep, to_pretty_component,
 };
+use crate::game::commands::level_change::target_level;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
     command_error_key_with, world_impl::StateWorld,
@@ -537,7 +537,15 @@ impl Target {
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))
             }
             Self::Storage(id) => Ok(state.command_storage().get(id)),
-            Self::Entity(target) => entity_data(state, target),
+            Self::Entity(target) => {
+                // The target may live in another level: read it there.
+                let level = target_level(target);
+                state
+                    .in_level(level, false, |state| entity_data(state, target))
+                    .unwrap_or_else(|| {
+                        Err(command_error_key("commands.data.entity.invalid", vec![]))
+                    })
+            }
         }
     }
 
@@ -561,7 +569,15 @@ impl Target {
                 state.command_storage_mut().set(id, data);
                 Ok(())
             }
-            Self::Entity(target) => set_entity_data(state, target, data),
+            Self::Entity(target) => {
+                // The target may live in another level: write it there.
+                let level = target_level(target);
+                state
+                    .in_level(level, false, |state| set_entity_data(state, target, &data))
+                    .unwrap_or_else(|| {
+                        Err(command_error_key("commands.data.entity.invalid", vec![]))
+                    })
+            }
         }
     }
 
@@ -720,7 +736,7 @@ fn player_data(
 fn set_entity_data(
     state: &mut crate::game::ServerState,
     target: &SelectorTarget,
-    data: Compound,
+    data: &Compound,
 ) -> Result<(), CommandSyntaxError> {
     let SelectorTarget::Entity(view) = target else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
@@ -747,51 +763,54 @@ fn set_entity_data(
             old_phase,
         )
     };
-    let mut data = data;
-    if let Some(name) = plank_game::entity::types::type_name(type_id) {
-        data.insert("id", name);
-    }
-    if data.get("Pos").is_none()
-        && let Some(entity) = world.context_ref().entities.get(id)
-    {
-        let pos = entity.base.pos;
-        data.insert(
-            "Pos",
-            Tag::List(vec![
-                Tag::Double(pos.x),
-                Tag::Double(pos.y),
-                Tag::Double(pos.z),
-            ]),
-        );
-    }
-    let Decoded::Record(record) = entity_nbt::decode(&data) else {
+    let Some(name) = plank_game::entity::types::type_name(type_id) else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
-    // `readAdditionalSaveData` calls `setPhase`, which ends the old phase before the merged
-    // keys replace the live values. The end hook touches the world (the sitting flaming
-    // phase discards its breath cloud), so the old record changes its phase through the one
-    // entry point before it is replaced; what the new phase's begin leaves on the old record
-    // goes away with it.
-    let new_phase = match &record.kind {
-        plank_game::entity::EntityKind::Mob(mob) => match &mob.species {
-            plank_game::entity::mob::species::Species::EnderDragon(dragon) => Some(dragon.phase()),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let (Some(old), Some(new)) = (old_phase, new_phase)
-        && old != new
-    {
-        plank_game::entity::mob::kinds::ender_dragon::record::set_phase(&mut world, id, new);
+    // `EntityDataAccessor.setData` calls `Entity.load` with the new document: missing or
+    // unreadable fields read their load defaults, never the old values. An item entity whose
+    // stack read empty discards itself; a non-finite position or rotation refuses the load.
+    match entity_nbt::load_document(data, name) {
+        entity_nbt::LoadOutcome::Discarded => {
+            let _ = world
+                .context()
+                .entities
+                .remove(id, plank_game::entity::RemovalReason::Discarded);
+        }
+        entity_nbt::LoadOutcome::Record(record) => {
+            // `readAdditionalSaveData` calls `setPhase`, which ends the old phase before the
+            // merged keys replace the live values. The end hook touches the world (the sitting
+            // flaming phase discards its breath cloud), so the old record changes its phase
+            // through the one entry point before it is replaced; what the new phase's begin
+            // leaves on the old record goes away with it.
+            let new_phase = match &record.kind {
+                plank_game::entity::EntityKind::Mob(mob) => match &mob.species {
+                    plank_game::entity::mob::species::Species::EnderDragon(dragon) => {
+                        Some(dragon.phase())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let (Some(old), Some(new)) = (old_phase, new_phase)
+                && old != new
+            {
+                plank_game::entity::mob::kinds::ender_dragon::record::set_phase(
+                    &mut world, id, new,
+                );
+            }
+            let Some(entity) = world.context().entities.get_mut(id) else {
+                return Err(command_error_key("commands.data.entity.invalid", vec![]));
+            };
+            *entity = *record;
+            entity.base.id = id;
+            entity.base.uuid = uuid;
+            entity.base.type_id = type_id;
+            world.context().entities.moved(id);
+        }
+        entity_nbt::LoadOutcome::Invalid => {
+            return Err(command_error_key("commands.data.entity.invalid", vec![]));
+        }
     }
-    let Some(entity) = world.context().entities.get_mut(id) else {
-        return Err(command_error_key("commands.data.entity.invalid", vec![]));
-    };
-    *entity = *record;
-    entity.base.id = id;
-    entity.base.uuid = uuid;
-    entity.base.type_id = type_id;
-    world.context().entities.moved(id);
     Ok(())
 }
 
@@ -929,6 +948,56 @@ mod shape {
 mod tests {
     use super::super::setblock::test_support::{args, key, server};
     use plank_types::Identifier;
+
+    /// A target in another level is read and written there, not in the command's level: a
+    /// merge from the overworld changes the nether's pig (a merge reads the target first).
+    #[test]
+    fn an_entity_target_in_another_level_is_read_and_written_there() {
+        use plank_ports::{LevelId, NameAndId};
+        use plank_types::{GameProfile, Vec3};
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, saved_in, state_with_levels, three_levels};
+        use plank_game::world::BlockWorld;
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(GameProfile::offline("Alex").id, saved_in(1));
+        let _alex = join(&mut state, &storage, &channel, 1, "Alex");
+        state.admin.op(NameAndId::of(&GameProfile::offline("Alex")));
+        run(&mut state, &storage, &channel, 8);
+        // A pig in the nether; every command below runs in the overworld.
+        let pig = state
+            .in_level(LevelId::NETHER, false, |state| {
+                state.summon_entity("minecraft:pig", Vec3::new(0.5, 64.0, 0.5), None)
+            })
+            .unwrap()
+            .unwrap();
+        let health = |state: &mut crate::game::ServerState| {
+            state
+                .in_level(LevelId::NETHER, false, |state| {
+                    let world = state.level_blocks();
+                    let entity = world.context_ref().entities.get(pig)?;
+                    plank_game::entity::nbt::encode(entity).and_then(|data| data.float("Health"))
+                })
+                .flatten()
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                state.player_command(
+                    1,
+                    "data merge entity @e[type=minecraft:pig,limit=1] {Health:3.0f}",
+                );
+                assert_eq!(health(&mut state), Some(3.0), "{version}");
+                state.player_command(
+                    1,
+                    "data merge entity @e[type=minecraft:pig,limit=1] {Health:10.0f}",
+                );
+            });
+        }
+    }
 
     #[test]
     fn storage_get_merge_and_modify() {
@@ -1091,6 +1160,248 @@ mod tests {
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.data.entity.query");
         assert_eq!(args(&chats[0]).last().unwrap(), "[10.0f, 20.0f, 30.0f]");
+    }
+
+    /// `/data` reads a new document through `Entity.load` in both versions: a missing or
+    /// unreadable field gets its load default, never the value it had before. An item whose
+    /// `Item` cannot be read (a name only 26.4 has, in 26.3) is read as the empty stack, and
+    /// the item entity discards itself as vanilla's `ItemEntity.readAdditionalSaveData` does.
+    #[test]
+    fn entity_data_reads_the_new_document_like_entity_load() {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::BlockWorld;
+        use plank_types::Vec3;
+
+        let items = |state: &mut crate::game::ServerState| -> Vec<(String, Vec3)> {
+            let world = state.level_blocks();
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter_map(|entity| {
+                    let EntityKind::Item(item) = &entity.kind else {
+                        return None;
+                    };
+                    Some((item.stack().item().name().to_owned(), entity.base.pos))
+                })
+                .collect()
+        };
+        let mut server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            server.run(
+                "summon minecraft:item 5 -60 5 {Item:{id:\"minecraft:stone\",count:1},Age:0s}",
+            );
+            assert_eq!(server.only_key(), "commands.summon.success");
+            let summoned = items(&mut server.state);
+            assert_eq!(summoned.len(), 1);
+            assert_eq!(summoned[0].0, "minecraft:stone");
+            server.run(
+                "data merge entity @e[type=minecraft:item,limit=1] {Item:{id:\"minecraft:ice_ball\",count:1},Age:7s}",
+            );
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert!(
+                items(&mut server.state).is_empty(),
+                "an unreadable Item is the empty stack and the item entity is discarded"
+            );
+            // A missing Item is the same empty stack: /data remove discards it too.
+            server.run(
+                "summon minecraft:item 5 -60 5 {Item:{id:\"minecraft:stone\",count:1},Age:0s}",
+            );
+            assert_eq!(server.only_key(), "commands.summon.success");
+            server.run("data remove entity @e[type=minecraft:item,limit=1] Item");
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert!(items(&mut server.state).is_empty());
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run(
+                "summon minecraft:item 5 -60 5 {Item:{id:\"minecraft:stone\",count:1},Age:0s}",
+            );
+            assert_eq!(server.only_key(), "commands.summon.success");
+            server.run(
+                "data merge entity @e[type=minecraft:item,limit=1] {Item:{id:\"minecraft:ice_ball\",count:1},Age:7s}",
+            );
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            let after = items(&mut server.state);
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].0, "minecraft:ice_ball");
+            server.run("data remove entity @e[type=minecraft:item,limit=1] Item");
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert!(items(&mut server.state).is_empty());
+        });
+    }
+
+    /// A missing or unreadable `Pos` is `Entity.load`'s `Vec3.ZERO`, not the old position, in
+    /// both versions.
+    #[test]
+    fn entity_data_missing_or_unreadable_pos_is_zero() {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::BlockWorld;
+        use plank_types::Vec3;
+
+        let orb_pos = |state: &mut crate::game::ServerState| -> Option<Vec3> {
+            let world = state.level_blocks();
+            world.context_ref().entities.iter().find_map(|entity| {
+                let EntityKind::ExperienceOrb(_) = &entity.kind else {
+                    return None;
+                };
+                Some(entity.base.pos)
+            })
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("summon minecraft:experience_orb 5 -55 7 {Value:3,Age:0s,Health:5s}");
+                assert_eq!(server.only_key(), "commands.summon.success");
+                server.run("data remove entity @e[type=minecraft:experience_orb,limit=1] Pos");
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    orb_pos(&mut server.state),
+                    Some(Vec3::new(0.0, 0.0, 0.0)),
+                    "{version}: a missing Pos is zero"
+                );
+                server.run("summon minecraft:experience_orb 5 -55 7 {Value:3,Age:0s,Health:5s}");
+                assert_eq!(server.only_key(), "commands.summon.success");
+                server.run(
+                    "data merge entity @e[type=minecraft:experience_orb,limit=1] {Pos:\"bad\"}",
+                );
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    orb_pos(&mut server.state),
+                    Some(Vec3::new(0.0, 0.0, 0.0)),
+                    "{version}: an unreadable Pos is zero"
+                );
+            });
+        }
+    }
+
+    /// A field that is removed or unreadable takes its plain load default (a falling block's
+    /// `Time` is 0), not the value from before, in both versions.
+    #[test]
+    fn entity_data_missing_field_gets_its_default() {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::BlockWorld;
+
+        let falling_time = |state: &mut crate::game::ServerState| -> Option<i32> {
+            let world = state.level_blocks();
+            world.context_ref().entities.iter().find_map(|entity| {
+                let EntityKind::FallingBlock(falling) = &entity.kind else {
+                    return None;
+                };
+                Some(falling.time)
+            })
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run(
+                    "summon minecraft:falling_block 0 -60 0 {BlockState:\"minecraft:sand\",Time:17,DropItem:1b}",
+                );
+                assert_eq!(server.only_key(), "commands.summon.success");
+                assert_eq!(falling_time(&mut server.state), Some(17), "{version}");
+                server.run("data merge entity @e[type=minecraft:falling_block,limit=1] {Time:42}");
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(falling_time(&mut server.state), Some(42), "{version}");
+                server.run("data remove entity @e[type=minecraft:falling_block,limit=1] Time");
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    falling_time(&mut server.state),
+                    Some(0),
+                    "{version}: a missing Time is the load default 0"
+                );
+                server.run(
+                    "data merge entity @e[type=minecraft:falling_block,limit=1] {Time:\"oops\"}",
+                );
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    falling_time(&mut server.state),
+                    Some(0),
+                    "{version}: an unreadable Time behaves like a missing one"
+                );
+            });
+        }
+    }
+
+    /// `/data merge` and `/data modify` on a block entity keep the running version's gate:
+    /// a 26.3 container locks the 26.4-only stack (its client view is empty) and 26.4 reads
+    /// it; a storage value is plain NBT and keeps its name in both versions.
+    #[test]
+    fn block_and_storage_data_names_follow_the_running_version() {
+        use plank_game::container::block_entity::ContainerContents;
+        use plank_game::world::BlockWorld;
+
+        let mut server = server();
+        server.run("setblock 0 -60 0 chest");
+        server.chats();
+        server
+            .run("data merge block 0 -60 0 {Items:[{Slot:0b,id:\"minecraft:ice_ball\",count:1}]}");
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        let merged = {
+            let world = server.state.level_blocks();
+            world
+                .block_entity(plank_types::BlockPos::new(0, -60, 0))
+                .unwrap()
+                .nbt
+                .clone()
+        };
+        server.run("setblock 1 -60 0 chest");
+        server.chats();
+        server.run(
+            "data modify block 1 -60 0 Items set value [{Slot:0b,id:\"minecraft:ice_ball\",count:1}]",
+        );
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        let modified = {
+            let world = server.state.level_blocks();
+            world
+                .block_entity(plank_types::BlockPos::new(1, -60, 0))
+                .unwrap()
+                .nbt
+                .clone()
+        };
+        for nbt in [&merged, &modified] {
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                let (contents, locked) = ContainerContents::decode(nbt, 27);
+                assert_eq!(locked, 1);
+                assert!(contents.slots()[0].is_locked());
+                assert!(
+                    contents.slots()[0].client_view().is_empty(),
+                    "a 26.3 client is not shown a 26.4-only item"
+                );
+            });
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                let (contents, locked) = ContainerContents::decode(nbt, 27);
+                assert_eq!(locked, 0);
+                assert_eq!(
+                    contents.slots()[0].stack().map(|s| s.item().name()),
+                    Some("minecraft:ice_ball")
+                );
+            });
+        }
+        for (version, storage) in [
+            (plank_data::GameVersion::V26_3, "test:names3"),
+            (plank_data::GameVersion::V26_4, "test:names4"),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                server.run(&format!(
+                    "data merge storage {storage} {{id:\"minecraft:ice_ball\"}}"
+                ));
+                assert_eq!(server.only_key(), "commands.data.storage.modified");
+                server.run(&format!(
+                    "data modify storage {storage} id set value \"minecraft:icicle\""
+                ));
+                assert_eq!(server.only_key(), "commands.data.storage.modified");
+                server.run(&format!("data get storage {storage} id"));
+                assert_eq!(
+                    args(&server.chats()[0]).last().unwrap(),
+                    "\"minecraft:icicle\""
+                );
+            });
+        }
     }
 
     #[test]

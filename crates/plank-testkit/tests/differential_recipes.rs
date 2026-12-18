@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ClickType, InteractionHand, RecipeBookAdd, RecipeBookChangeSettings, RecipeBookSeenRecipe,
     RecipeBookType, UpdateRecipes,
@@ -409,10 +409,10 @@ const KNOWN_RECIPES: &[Known] = &[
     Known {
         label: "rcon: give Alpha minecraft:oak_log 2 @Alpha",
         paper: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | sound 915 source 7 at (4, -480, 4) volume 0.2 | slot w0 s13 #36 2 oak_log | entity_data E1 [8=1 oak_log] | remove [E1]",
+            "add_entity E1 type 74 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | sound 654 source 7 at (4, -480, 4) volume 0.2 | slot w0 s13 #36 2 oak_log | entity_data E1 [8=1 oak_log] | remove [E1]",
         ),
         plank: Expect::Is(
-            "sound 915 source 7 at (4, -480, 4) volume 0.2 | slot w0 s13 #36 2 oak_log",
+            "sound 654 source 7 at (4, -480, 4) volume 0.2 | slot w0 s13 #36 2 oak_log",
         ),
         why: WHY_GIVE,
     },
@@ -429,10 +429,10 @@ const KNOWN_RECIPES: &[Known] = &[
     Known {
         label: "rcon: give Alpha minecraft:oak_log 3 @Alpha",
         paper: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | sound 915 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3] | slot w0 s5 #36 3 oak_log | entity_data E1 [8=1 oak_log] | remove [E1]",
+            "add_entity E1 type 74 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | sound 654 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3] | slot w0 s5 #36 3 oak_log | entity_data E1 [8=1 oak_log] | remove [E1]",
         ),
         plank: Expect::Is(
-            "sound 915 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3] | slot w0 s5 #36 3 oak_log",
+            "sound 654 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3] | slot w0 s5 #36 3 oak_log",
         ),
         why: WHY_GIVE,
     },

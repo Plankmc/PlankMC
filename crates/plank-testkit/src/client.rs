@@ -42,14 +42,14 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use plank_protocol::crypto::{Cfb8, random_bytes, server_hash, sign_sha256};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
-use plank_protocol::ids;
+use plank_protocol::ids_26_3 as ids;
 use plank_protocol::packets::configuration::{
     ClientInformation, ClientInformationPacket, FinishConfigurationAck, KeepAliveResponse,
     SelectKnownPacksRequest, SelectKnownPacksResponse,
 };
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::login::{
-    self, CustomQuery, CustomQueryAnswer, EncryptionRequest, Hello, Key, LoginAcknowledged,
+    self, CustomQuery, CustomQueryAnswer, EncryptionRequest, Hello, Key, LoginAcknowledged, v26_4,
 };
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, ArgumentSignatures, Chat, ChatCommand, ChatCommandSigned,
@@ -58,8 +58,12 @@ use plank_protocol::packets::play::{
     PlayerLoaded, ProfilePublicKeyData, RemoteChatSessionData, TickingState, TickingStep,
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
+use plank_protocol::session_crypto::{
+    PublicPeerInfo, SessionCommonInfo, SessionKeyPair, SessionKeys, Side,
+};
 use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
-use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet};
+use plank_protocol::version::VersionAdapter;
+use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet, version_ids};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::rand_core::OsRng;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
@@ -79,19 +83,20 @@ pub struct Captured {
 }
 
 impl Captured {
-    /// The vanilla packet name, for readable diffs.
+    /// The vanilla packet name in the default 26.3 tables, for readable diffs.
     pub fn name(&self) -> &'static str {
-        let names: &[&str] = match self.state {
-            State::Status => ids::status::clientbound::NAMES,
-            State::Login => ids::login::clientbound::NAMES,
-            State::Configuration => ids::configuration::clientbound::NAMES,
-            State::Play => ids::play::clientbound::NAMES,
-            State::Handshake => &[],
-        };
-        usize::try_from(self.id)
-            .ok()
-            .and_then(|i| names.get(i).copied())
-            .unwrap_or("unknown")
+        self.name_for(plank_data::GameVersion::V26_3)
+    }
+
+    /// The vanilla packet name in `version`'s tables.
+    pub fn name_for(&self, version: plank_data::GameVersion) -> &'static str {
+        version_ids::table(
+            version.name(),
+            plank_protocol::version::state_name(self.state),
+            "clientbound",
+        )
+        .and_then(|table| table.name_of(self.id))
+        .unwrap_or("unknown")
     }
 }
 
@@ -136,9 +141,14 @@ pub enum VelocityAnswer {
 pub struct LoginOptions {
     /// Handshake host string. In `BungeeCord` mode this is the part before the first NUL.
     pub host: String,
+    /// The protocol version the client speaks.
+    pub version: plank_data::GameVersion,
     /// Answer an encryption request and put CFB8 on every later read and write. When false,
     /// an encryption request is an error (offline servers never send one).
     pub encryption: bool,
+    /// Fixed X25519 secret for a 26.4 key exchange, for deterministic captures. `None` uses
+    /// the OS random source.
+    pub client_key: Option<[u8; 32]>,
     /// How to answer a Velocity `velocity:player_info` query, if the server asks.
     pub velocity: Option<VelocityAnswer>,
     /// `BungeeCord` forwarding suffix. When set, the handshake host becomes
@@ -163,6 +173,28 @@ impl LoginOptions {
             host: host.into(),
             ..Self::default()
         }
+    }
+
+    /// Offline options for `addr` speaking `version`.
+    pub fn for_version(addr: SocketAddr, version: plank_data::GameVersion) -> Self {
+        Self {
+            version,
+            ..Self::offline(addr.ip().to_string())
+        }
+    }
+
+    /// The same options, speaking `version`.
+    #[must_use]
+    pub fn with_version(mut self, version: plank_data::GameVersion) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// The same options, with a fixed X25519 secret for a deterministic capture.
+    #[must_use]
+    pub fn with_client_key(mut self, secret: [u8; 32]) -> Self {
+        self.client_key = Some(secret);
+        self
     }
 
     /// Online-mode options with an explicit handshake host.
@@ -255,6 +287,8 @@ pub struct StatusResult {
 pub struct JoinTrace {
     /// Every packet received, in order.
     pub packets: Vec<Captured>,
+    /// The protocol version the client spoke.
+    pub version: plank_data::GameVersion,
     /// The final profile UUID from `login_finished`.
     pub uuid: Option<Uuid>,
     /// Number of chunks received.
@@ -281,15 +315,37 @@ impl JoinTrace {
             .filter(move |p| p.state == State::Play && p.id == id)
     }
 
+    /// The first packet of `state` with the given vanilla name, in the version this trace was
+    /// captured with.
+    pub fn first_named(&self, state: State, name: &str) -> Option<&Captured> {
+        self.packets
+            .iter()
+            .find(|p| p.state == state && p.name_for(self.version) == name)
+    }
+
+    /// Play packets with the given vanilla name at or after index `from`, in the
+    /// version this trace was captured with.
+    pub fn play_since_name(
+        &self,
+        from: usize,
+        name: &'static str,
+    ) -> impl Iterator<Item = &Captured> {
+        let version = self.version;
+        self.packets
+            .iter()
+            .skip(from)
+            .filter(move |p| p.state == State::Play && p.name_for(version) == name)
+    }
+
     /// The player's own entity id, from the play `login` packet (its first field).
     pub fn own_entity_id(&self) -> Option<i32> {
-        let login = self.first(State::Play, ids::play::clientbound::LOGIN)?;
+        let login = self.play_since_name(0, "minecraft:login").next()?;
         Some(i32::from_be_bytes(login.body.get(0..4)?.try_into().ok()?))
     }
 
     /// Every `system_chat` received at or after index `from`, in order.
     pub fn system_chats_since(&self, from: usize) -> Result<Vec<SystemMessage>> {
-        self.play_since(from, ids::play::clientbound::SYSTEM_CHAT)
+        self.play_since_name(from, "minecraft:system_chat")
             .map(|p| SystemMessage::from_body(&p.body))
             .collect()
     }
@@ -301,7 +357,7 @@ impl JoinTrace {
 
     /// Every `commands` tree received, in order (one per join, op change, respawn...).
     pub fn commands_trees(&self) -> Result<Vec<Commands>> {
-        self.decode_all(ids::play::clientbound::COMMANDS)
+        self.decode_all_name("minecraft:commands")
     }
 
     /// The last `commands` tree received, if any.
@@ -311,7 +367,7 @@ impl JoinTrace {
 
     /// Every `entity_event` received (any entity), in order.
     pub fn entity_events(&self) -> Result<Vec<EntityEvent>> {
-        self.decode_all(ids::play::clientbound::ENTITY_EVENT)
+        self.decode_all_name("minecraft:entity_event")
     }
 
     /// The permission level (0-4) of the last permission entity event (24-28) about the
@@ -335,18 +391,18 @@ impl JoinTrace {
 
     /// Every `ticking_state` received, in order.
     pub fn ticking_states(&self) -> Result<Vec<TickingState>> {
-        self.decode_all(ids::play::clientbound::TICKING_STATE)
+        self.decode_all_name("minecraft:ticking_state")
     }
 
     /// Every `ticking_step` received, in order.
     pub fn ticking_steps(&self) -> Result<Vec<TickingStep>> {
-        self.decode_all(ids::play::clientbound::TICKING_STEP)
+        self.decode_all_name("minecraft:ticking_step")
     }
 
     /// The positions of the `minecraft:neighbor_updates` `debug/event`s received at or after
     /// index `from`, in order (events of other subscriptions are skipped).
     pub fn neighbor_updates_since(&self, from: usize) -> Result<Vec<plank_types::BlockPos>> {
-        self.play_since(from, ids::play::clientbound::DEBUG_EVENT)
+        self.play_since_name(from, "minecraft:debug/event")
             .map(|p| decode_exact::<DebugEvent>(&p.body).context("decoding debug/event"))
             .filter_map(|event| event.map(|e| e.neighbor_update_pos()).transpose())
             .collect()
@@ -354,7 +410,7 @@ impl JoinTrace {
 
     /// Every `command_suggestions` answer received, in order.
     pub fn suggestions(&self) -> Result<Vec<CommandSuggestions>> {
-        self.decode_all(ids::play::clientbound::COMMAND_SUGGESTIONS)
+        self.decode_all_name("minecraft:command_suggestions")
     }
 
     /// The answer to suggestion request `id`, if it arrived.
@@ -364,13 +420,14 @@ impl JoinTrace {
 
     /// The play `disconnect` received, if any (a kick).
     pub fn disconnect(&self) -> Option<Kicked> {
-        self.first(State::Play, ids::play::clientbound::DISCONNECT)
+        self.play_since_name(0, "minecraft:disconnect")
+            .next()
             .map(|p| Kicked::from_body(State::Play, &p.body))
     }
 
-    fn decode_all<T: Decode>(&self, id: i32) -> Result<Vec<T>> {
-        self.play_since(0, id)
-            .map(|p| decode_exact(&p.body).with_context(|| format!("decoding {}", p.name())))
+    fn decode_all_name<T: Decode>(&self, name: &'static str) -> Result<Vec<T>> {
+        self.play_since_name(0, name)
+            .map(|p| decode_exact(&p.body).with_context(|| format!("decoding {name}")))
             .collect()
     }
 }
@@ -634,6 +691,18 @@ pub struct TestClient {
     cipher: Option<Cfb8>,
     addr: SocketAddr,
     buf: Vec<u8>,
+    /// The connection state, which selects the session packet id tables when sending.
+    state: State,
+    /// Canonical <-> session translation at the session boundary (ids and payload).
+    adapter: VersionAdapter,
+    /// The protocol version this client speaks.
+    version: plank_data::GameVersion,
+    /// Session keys after a 26.4 key exchange, until the options are applied.
+    pending_keys: Option<SessionKeys>,
+    /// Compression threshold announced by 26.4's setup-compression.
+    pending_compression: Option<usize>,
+    /// The player name sent in `hello`, used as the client's peer name in 26.4's key derivation.
+    player_name: String,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -646,6 +715,10 @@ const TELEPORT_CONFIRM_DELAY: Duration = Duration::from_millis(100);
 impl TestClient {
     /// Connects to `addr`.
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
+        // Stack components in session packets need the component length measure to decode
+        // before they can be translated to the canonical wire, and the translator itself.
+        crate::stacks::install();
+        plank_app::install_protocol_hooks();
         let stream = tokio::time::timeout(TIMEOUT, TcpStream::connect(addr))
             .await
             .context("connect timed out")??;
@@ -657,6 +730,12 @@ impl TestClient {
             cipher: None,
             addr,
             buf: vec![0; 16 * 1024],
+            state: State::Handshake,
+            adapter: VersionAdapter::new(plank_data::GameVersion::V26_3),
+            version: plank_data::GameVersion::V26_3,
+            pending_keys: None,
+            pending_compression: None,
+            player_name: String::new(),
         })
     }
 
@@ -677,9 +756,19 @@ impl TestClient {
     }
 
     pub(crate) async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
+        let packet = self.session_packet(packet)?;
         let mut frame = Vec::new();
-        self.encoder.encode(&encode_packet(packet)?, &mut frame)?;
+        self.encoder.encode(&packet, &mut frame)?;
         self.write_frame(frame).await
+    }
+
+    /// The packet as the session's version writes it: the canonical packet is encoded and
+    /// passed through the version adapter (id table and payload ids) to the 26.3 session.
+    fn session_packet<P: Packet + Encode>(&self, packet: &P) -> Result<Vec<u8>> {
+        let canonical = encode_packet(packet)?;
+        Ok(self
+            .adapter
+            .serverbound_to_session(self.state, &canonical)?)
     }
 
     /// Sends `packets` in one socket write, so the server reads them together (and handles
@@ -687,7 +776,8 @@ impl TestClient {
     pub(crate) async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         let mut frames = Vec::new();
         for packet in packets {
-            self.encoder.encode(&encode_packet(packet)?, &mut frames)?;
+            self.encoder
+                .encode(&self.session_packet(packet)?, &mut frames)?;
         }
         // The cipher is a stream cipher: one call over the frames equals one call per frame.
         self.write_frame(frames).await
@@ -713,6 +803,38 @@ impl TestClient {
         self.write_frame(frame).await
     }
 
+    /// The vanilla name of a clientbound packet in the current state and version.
+    fn packet_name(&self, state: State, id: i32) -> Option<&'static str> {
+        version_ids::table(
+            self.version.name(),
+            plank_protocol::version::state_name(state),
+            "clientbound",
+        )
+        .and_then(|table| table.name_of(id))
+    }
+
+    /// Sends a packet by its vanilla name and raw body, using the session's id table.
+    async fn send_named(&mut self, name: &str, body: &[u8]) -> Result<()> {
+        let state = plank_protocol::version::state_name(self.state);
+        let id = version_ids::table(self.version.name(), state, "serverbound")
+            .and_then(|table| table.id_of(name))
+            .with_context(|| {
+                format!("{} has no serverbound {state} packet {name}", self.version)
+            })?;
+        let mut packet = Vec::with_capacity(body.len() + 5);
+        VarInt(id).encode(&mut packet)?;
+        packet.extend_from_slice(body);
+        let mut frame = Vec::new();
+        self.encoder.encode(&packet, &mut frame)?;
+        self.write_frame(frame).await
+    }
+
+    /// Turns compression on for both directions.
+    fn enable_compression(&mut self, threshold: usize) {
+        self.decoder.set_compression(Some(threshold));
+        self.encoder.set_compression(Some(threshold));
+    }
+
     /// Reads the next packet as `(id, body)`.
     ///
     /// Cancel safe: it only awaits the socket read, which loses no data when dropped, and
@@ -721,6 +843,37 @@ impl TestClient {
         loop {
             if let Some(packet) = self.decoder.next_packet()? {
                 let (id, body) = split_packet_id(&packet)?;
+                // Play packets the 26.3 session receives are normalized to the canonical tables
+                // (the tests and trace readers work in canonical ids); the wire id stays the
+                // session's so `Captured::name` and the trace filters see what 26.3 saw.
+                if self.state == State::Play && !self.adapter.is_identity() {
+                    let name = version_ids::table("26.3", "play", "clientbound")
+                        .and_then(|table| table.name_of(id))
+                        .unwrap_or("unknown");
+                    if let Ok(translated) =
+                        self.adapter.clientbound_from_session(State::Play, &packet)
+                    {
+                        let (_, canonical_body) = split_packet_id(&translated)?;
+                        return Ok((id, canonical_body.to_vec()));
+                    }
+                    // A container holding a locked stack cannot be decoded component by
+                    // component; normalize the stacks that do translate and keep the locked
+                    // bytes raw.
+                    if name == "minecraft:container_set_content"
+                        && let Some(canonical) = crate::stacks::normalize_container_set_content(
+                            body,
+                            self.adapter.session(),
+                            self.adapter.canonical(),
+                        )
+                    {
+                        return Ok((id, canonical));
+                    }
+                    // A packet family outside the modelled set (for example a particle option
+                    // Plank does not model) stays in its session bytes for the trace; tests that
+                    // inspect it decode it themselves. `name` keeps the packet name available
+                    // to debuggers.
+                    let _ = name;
+                }
                 return Ok((id, body.to_vec()));
             }
             let n = tokio::time::timeout(TIMEOUT, self.stream.read(&mut self.buf))
@@ -740,13 +893,20 @@ impl TestClient {
     }
 
     async fn handshake_with(&mut self, intent: Intent, login: &LoginOptions) -> Result<()> {
+        self.version = login.version;
+        self.adapter = VersionAdapter::new(login.version);
         self.send(&Intention {
-            protocol_version: VarInt(plank_data::version::PROTOCOL),
+            protocol_version: VarInt(self.version.protocol()),
             host: BoundedString(login.handshake_host()),
             port: self.addr.port(),
             intent,
         })
-        .await
+        .await?;
+        self.state = match intent {
+            Intent::Status => State::Status,
+            Intent::Login | Intent::Transfer => State::Login,
+        };
+        Ok(())
     }
 
     /// Performs a server list ping.
@@ -798,6 +958,12 @@ impl TestClient {
     ) -> Result<JoinTrace> {
         let login = LoginOptions::for_addr(addr);
         Self::join_with_login(addr, name, chunks, known_packs, &login).await
+    }
+
+    /// Joins a 26.4 server offline, echoing the offered known packs.
+    pub async fn join_26_4(addr: SocketAddr, name: &str, chunks: usize) -> Result<JoinTrace> {
+        let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+        Self::join_with_login(addr, name, chunks, KnownPacks::Echo, &login).await
     }
 
     /// Joins with explicit [`LoginOptions`] (online-mode encryption, Velocity/`BungeeCord`
@@ -902,6 +1068,8 @@ impl TestClient {
             client.send_proxy_header(header).await?;
         }
         client.handshake_with(Intent::Login, login).await?;
+        trace.version = client.version;
+        client.player_name = name.to_owned();
         client
             .send(&Hello {
                 name: BoundedString(name.to_owned()),
@@ -924,6 +1092,9 @@ impl TestClient {
         login: &LoginOptions,
         observer: &mut (dyn FnMut(&LoginObservation) + Send),
     ) -> Result<()> {
+        if self.version == plank_data::GameVersion::V26_4 {
+            return self.login_26_4(trace, login, observer).await;
+        }
         let client = self;
         loop {
             let (id, body) = client.read().await?;
@@ -960,6 +1131,7 @@ impl TestClient {
                     let finished: login::LoginFinished = decode_exact(&body)?;
                     trace.uuid = Some(finished.profile.id);
                     client.send(&LoginAcknowledged).await?;
+                    client.state = State::Configuration;
                     return Ok(());
                 }
                 ids::login::clientbound::LOGIN_DISCONNECT => {
@@ -968,6 +1140,109 @@ impl TestClient {
                 other => bail!("unexpected login packet {other:#04x}"),
             }
         }
+    }
+
+    /// The 26.4 login: key exchange, options, compression and the final profile.
+    async fn login_26_4(
+        &mut self,
+        trace: &mut JoinTrace,
+        login: &LoginOptions,
+        observer: &mut (dyn FnMut(&LoginObservation) + Send),
+    ) -> Result<()> {
+        loop {
+            let (id, body) = self.read().await?;
+            trace.packets.push(Captured {
+                state: State::Login,
+                id,
+                body: body.clone(),
+            });
+            match self.packet_name(State::Login, id) {
+                Some("minecraft:key") => {
+                    if !login.encryption {
+                        bail!(
+                            "the server asked for a 26.4 key exchange but LoginOptions.encryption is false"
+                        );
+                    }
+                    let request: v26_4::KeyRequest = decode_exact(&body)?;
+                    let pair = match login.client_key {
+                        Some(secret) => SessionKeyPair::from_secret(secret),
+                        None => SessionKeyPair::generate()?,
+                    };
+                    let server = PublicPeerInfo::from_der("server", &request.public_key.0)?;
+                    let client = PublicPeerInfo {
+                        name: self.player_name.clone(),
+                        public_key: pair.public_key(),
+                    };
+                    let shared = pair.shared_secret(&server.public_key);
+                    let keys = SessionKeys::derive(
+                        &shared,
+                        SessionCommonInfo {
+                            protocol_version: self.version.protocol(),
+                            salt: request.salt,
+                            authentication_requested: request.should_authenticate,
+                        },
+                        server,
+                        client,
+                    )?;
+                    observer(&LoginObservation {
+                        server_hash: keys.authentication_digest(),
+                        server_id: request.server_id.0.clone(),
+                        public_key_len: request.public_key.0.len(),
+                        handshake_host: login.handshake_host(),
+                    });
+                    let response = v26_4::Serverbound::Key(v26_4::KeyResponse {
+                        client_key: BoundedByteArray(pair.public_key_der()),
+                        signature: keys.integrity_digest(),
+                    });
+                    self.send_named(response.name(), &response.body()?).await?;
+                    self.pending_keys = Some(keys);
+                }
+                Some("minecraft:custom_query") => {
+                    let query: CustomQuery = decode_exact(&body)?;
+                    self.answer_custom_query(login, &query).await?;
+                }
+                Some("minecraft:setup_compression") => {
+                    let setup: v26_4::SetupCompression = decode_exact(&body)?;
+                    self.pending_compression = usize::try_from(setup.threshold.0).ok();
+                }
+                Some("minecraft:apply_options") => {
+                    let apply: v26_4::ApplyOptions = decode_exact(&body)?;
+                    self.send_named("minecraft:options_applied", &[]).await?;
+                    self.apply_options(apply.options)?;
+                }
+                Some("minecraft:login_finished") => {
+                    let finished: v26_4::LoginFinished = decode_exact(&body)?;
+                    trace.uuid = Some(finished.profile.id);
+                    self.send_named("minecraft:login_acknowledged", &[]).await?;
+                    self.apply_options(finished.options)?;
+                    self.state = State::Configuration;
+                    return Ok(());
+                }
+                Some("minecraft:login_disconnect") => {
+                    return Err(Kicked::from_login_body(&body).into());
+                }
+                Some(other) => bail!("unexpected 26.4 login packet {other}"),
+                None => bail!("unknown 26.4 login packet {id:#04x}"),
+            }
+        }
+    }
+
+    /// Applies the options a 26.4 server enabled after the acknowledgement was sent.
+    fn apply_options(&mut self, options: v26_4::Options) -> Result<()> {
+        if options.is_encryption() {
+            let keys = self
+                .pending_keys
+                .take()
+                .context("encryption was enabled before the key exchange")?;
+            self.cipher = Some(keys.connection_cipher(Side::Client));
+        }
+        if options.is_compression() {
+            let threshold = self
+                .pending_compression
+                .context("compression was enabled before setup_compression")?;
+            self.enable_compression(threshold);
+        }
+        Ok(())
     }
 
     /// Answers a login custom query (Velocity's `velocity:player_info` and any other channel).
@@ -1106,6 +1381,7 @@ impl TestClient {
 
     async fn configure(&mut self, trace: &mut JoinTrace, known_packs: KnownPacks) -> Result<()> {
         let client = self;
+        client.state = State::Configuration;
         client
             .send(&ClientInformationPacket(ClientInformation {
                 language: BoundedString("en_us".into()),
@@ -1126,8 +1402,8 @@ impl TestClient {
                 id,
                 body: body.clone(),
             });
-            match id {
-                ids::configuration::clientbound::SELECT_KNOWN_PACKS => {
+            match client.packet_name(State::Configuration, id) {
+                Some("minecraft:select_known_packs") => {
                     let offered: SelectKnownPacksRequest = decode_exact(&body)?;
                     let packs = match known_packs {
                         KnownPacks::Echo => offered.packs,
@@ -1135,15 +1411,16 @@ impl TestClient {
                     };
                     client.send(&SelectKnownPacksResponse { packs }).await?;
                 }
-                ids::configuration::clientbound::KEEP_ALIVE => {
+                Some("minecraft:keep_alive") => {
                     let id: i64 = decode_exact(&body)?;
                     client.send(&KeepAliveResponse { id }).await?;
                 }
-                ids::configuration::clientbound::FINISH_CONFIGURATION => {
+                Some("minecraft:finish_configuration") => {
                     client.send(&FinishConfigurationAck).await?;
+                    client.state = State::Play;
                     return Ok(());
                 }
-                ids::configuration::clientbound::DISCONNECT => {
+                Some("minecraft:disconnect") => {
                     return Err(Kicked::from_body(State::Configuration, &body).into());
                 }
                 _ => {}
@@ -1157,6 +1434,7 @@ impl TestClient {
         chunks: usize,
         idle_until: Option<tokio::time::Instant>,
     ) -> Result<()> {
+        self.state = State::Play;
         let mut responder = Responder::default();
         let keep_going = |trace: &JoinTrace| {
             trace.chunks < chunks || idle_until.is_some_and(|t| tokio::time::Instant::now() < t)
@@ -1226,15 +1504,14 @@ impl Responder {
         id: i32,
         body: Vec<u8>,
     ) -> Result<()> {
-        use ids::play::clientbound as cb;
-        match id {
-            cb::KEEP_ALIVE => {
+        match client.packet_name(State::Play, id) {
+            Some("minecraft:keep_alive") => {
                 let keep_alive: i64 = decode_exact(&body)?;
                 client
                     .send(&play::KeepAliveResponse { id: keep_alive })
                     .await?;
             }
-            cb::PLAYER_POSITION => {
+            Some("minecraft:player_position") => {
                 let p: play::PlayerPosition = decode_exact(&body)?;
                 self.position = Some(teleported(self.position, &p));
                 tokio::time::sleep(TELEPORT_CONFIRM_DELAY).await;
@@ -1250,8 +1527,8 @@ impl Responder {
                     .await?;
                 self.confirmed_teleport = true;
             }
-            cb::LEVEL_CHUNK_WITH_LIGHT => trace.chunks += 1,
-            cb::SET_HEALTH => {
+            Some("minecraft:level_chunk_with_light") => trace.chunks += 1,
+            Some("minecraft:set_health") => {
                 // A player saved dead joins on the death screen; Paper sends no chunks until
                 // the client asks to respawn (`client_command` 0, "perform respawn"), as the
                 // vanilla client's respawn button does.
@@ -1260,24 +1537,22 @@ impl Responder {
                     .and_then(|b| b.try_into().ok())
                     .is_some_and(|b| f32::from_be_bytes(b) <= 0.0);
                 if dead {
-                    client
-                        .send_raw(ids::play::serverbound::CLIENT_COMMAND, &[0])
-                        .await?;
+                    client.send_named("minecraft:client_command", &[0]).await?;
                 }
             }
-            cb::CHUNK_BATCH_FINISHED => {
+            Some("minecraft:chunk_batch_finished") => {
                 client
                     .send(&ChunkBatchReceived {
                         desired_chunks_per_tick: 64.0,
                     })
                     .await?;
             }
-            cb::GAME_EVENT => {
+            Some("minecraft:game_event") => {
                 if body.first() == Some(&play::game_event::LEVEL_CHUNKS_LOAD_START) {
                     self.load_start_seen = true;
                 }
             }
-            cb::DISCONNECT => {
+            Some("minecraft:disconnect") => {
                 let kicked = Kicked::from_body(State::Play, &body);
                 trace.packets.push(Captured {
                     state: State::Play,
@@ -1624,7 +1899,9 @@ impl Session {
             sequence: 0,
             arrivals,
         };
-        let play_login = ids::play::clientbound::LOGIN;
+        let play_login = version_ids::table(session.client.version.name(), "play", "clientbound")
+            .and_then(|table| table.id_of("minecraft:login"))
+            .context("the session version has no play login packet")?;
         let logged_in = session
             .pump_until(LOGIN_TIMEOUT, &mut |t| {
                 t.first(State::Play, play_login).is_some()
@@ -1647,7 +1924,18 @@ impl Session {
     /// player's own entity (entity event 24 + level). Fails when either does not happen within
     /// 30 s.
     pub async fn join_op(addr: SocketAddr, name: &str, level: u8) -> Result<Self> {
-        let mut session = Self::join(addr, name).await?;
+        let login = LoginOptions::for_version(addr, plank_data::GameVersion::default());
+        Self::join_op_login(addr, name, level, &login).await
+    }
+
+    /// [`Session::join_op`] speaking the login's version.
+    pub async fn join_op_login(
+        addr: SocketAddr,
+        name: &str,
+        level: u8,
+        login: &LoginOptions,
+    ) -> Result<Self> {
+        let mut session = Self::join_login(addr, name, login).await?;
         session.wait_ready().await?;
         let mut granted = None;
         session
@@ -2010,7 +2298,7 @@ impl Session {
 pub fn chunk_positions(trace: &JoinTrace) -> BTreeSet<(i32, i32)> {
     trace
         .in_state(State::Play)
-        .filter(|p| p.id == ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT)
+        .filter(|p| p.name_for(trace.version) == "minecraft:level_chunk_with_light")
         .filter_map(|p| {
             let x = p.body.get(0..4)?.try_into().ok()?;
             let z = p.body.get(4..8)?.try_into().ok()?;
@@ -2037,6 +2325,12 @@ pub fn decode<T: Decode>(packet: &Captured) -> Result<T> {
     Ok(decode_exact(&packet.body)?)
 }
 
+/// Decodes a captured packet as `version` encodes it, for packets whose wire form differs by
+/// version (the play `login` and `respawn` spawn info, which lost two fields in 26.4).
+pub fn decode_in<T: Decode>(version: plank_data::GameVersion, packet: &Captured) -> Result<T> {
+    plank_protocol::types::with_stack_decode_version(Some(version), || decode(packet))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -2057,6 +2351,7 @@ mod tests {
 
     use super::*;
     use crate::harness::start_plank;
+    use plank_protocol::encode_packet;
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -2144,6 +2439,7 @@ mod tests {
                     body: vec![0; 8],
                 },
             ],
+            version: plank_data::GameVersion::V26_3,
             uuid: None,
             chunks: 2,
         };
@@ -2180,6 +2476,7 @@ mod tests {
                 play(cb::TICKING_STEP, vec![5]),
                 play(cb::COMMAND_SUGGESTIONS, vec![3, 1, 0, 0]),
             ],
+            version: plank_data::GameVersion::V26_3,
             uuid: None,
             chunks: 0,
         };
@@ -2400,7 +2697,7 @@ mod tests {
             };
             let encoded = encode_packet(&packet).expect("encode player_chat");
             let (id, encoded_body) = split_packet_id(&encoded).expect("split player_chat");
-            assert_eq!(id, ids::play::clientbound::PLAYER_CHAT);
+            assert_eq!(id, plank_protocol::ids::play::clientbound::PLAYER_CHAT);
             let decoded: PlayerChat = decode_exact(encoded_body).expect("decode player_chat");
             assert_eq!(decoded.body.last_seen, [expected]);
         }
@@ -3118,10 +3415,8 @@ mod tests {
 
         let options = LoginOptions {
             host: "127.0.0.1".into(),
-            encryption: false,
             velocity: Some(answer),
-            bungee: None,
-            proxy_header: None,
+            ..LoginOptions::default()
         };
         let mut client = TestClient::connect(addr).await?;
         client.handshake_with(Intent::Login, &options).await?;
@@ -3259,10 +3554,7 @@ mod tests {
             .block_on(async {
                 let plain = handshake_host(LoginOptions {
                     host: "example.test".into(),
-                    encryption: false,
-                    velocity: None,
-                    bungee: None,
-                    proxy_header: None,
+                    ..LoginOptions::default()
                 })
                 .await?;
                 anyhow::ensure!(plain == "example.test");
@@ -3270,10 +3562,8 @@ mod tests {
                 let suffix = "203.0.113.7\u{0}123e4567-e89b-12d3-a456-426614174000\u{0}[]";
                 let forwarded = handshake_host(LoginOptions {
                     host: "example.test".into(),
-                    encryption: false,
-                    velocity: None,
                     bungee: Some(suffix.into()),
-                    proxy_header: None,
+                    ..LoginOptions::default()
                 })
                 .await?;
                 anyhow::ensure!(forwarded == format!("example.test\0{suffix}"));

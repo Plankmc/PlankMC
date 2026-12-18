@@ -63,6 +63,8 @@ aes = "0.9"
 cfb8 = "0.9"
 sha1 = { version = "0.10", features = ["oid"] }
 hmac = "0.12"
+hkdf = "0.12"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 getrandom = "0.4"
 subtle = "2"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }

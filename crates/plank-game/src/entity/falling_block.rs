@@ -284,14 +284,11 @@ fn move_and_touch(world: &mut dyn BlockWorld, id: i32) {
     let facts = MoveFacts::for_kind(MotionKind::FallingBlock, base.no_gravity);
     let motion = base.motion;
     let mut state = std::mem::take(&mut base.physics);
-    let outcome = movement::move_with(world, id, &mut state, &facts, MoverType::SelfMove, motion);
+    movement::move_with(world, id, &mut state, &facts, MoverType::SelfMove, motion);
     let Some((base, _)) = falling_mut(world, id) else {
         return;
     };
     base.physics = state;
-    if let Some(landing) = outcome.landing {
-        cause_fall_damage(world, id, landing.damage.distance);
-    }
     let Some((base, _)) = falling_mut(world, id) else {
         return;
     };
@@ -302,6 +299,8 @@ fn move_and_touch(world: &mut dyn BlockWorld, id: i32) {
         .into_iter()
         .map(|m| (m.from, m.to))
         .collect();
+    // The block effects pass: the 26.4 fall step runs there (the move already ran it in
+    // 26.3); its landing runs `FallingBlockEntity.causeFallDamage` inside.
     inside::apply_effects_from_blocks(world, EntityRef::Stored(id), &movements);
 }
 

@@ -84,14 +84,14 @@ pub struct StriderData {
 }
 
 impl StriderData {
-    /// `readAdditionalSaveData`'s species part (none).
+    /// `readAdditionalSaveData`'s species part: the on-a-stick boost (26.4).
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        super::super::steer::load(&mut self.boost, nbt);
     }
 
-    /// `addAdditionalSaveData`'s species part (none).
+    /// `addAdditionalSaveData`'s species part: the on-a-stick boost (26.4).
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        super::super::steer::save(&self.boost, out);
     }
 }
 

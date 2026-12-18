@@ -760,3 +760,96 @@ fn conditions_entity_and_damage_source() {
     // Unknown condition types fail decoding.
     assert!(decode_effect_condition(&json!({"type": "minecraft:nonsense"})).is_err());
 }
+
+/// Frost Walker freezes water sources only: 26.3 names the `water` fluid type, 26.4 asks for
+/// the `source` state of the fluid.
+fn frost_walker_leaves_flowing_water(version: plank_data::GameVersion) {
+    plank_data::game_data::with_version(version, || {
+        let mut world = MemoryWorld::new();
+        let source = state("minecraft:water");
+        let flowing = plank_data::blocks::block("minecraft:water")
+            .unwrap()
+            .state_with(&[("level", "1")])
+            .unwrap();
+        let (still_at, flowing_at) = (BlockPos::new(1, 63, 0), BlockPos::new(-1, 63, 0));
+        world.put(still_at, source);
+        world.put(flowing_at, flowing);
+        let boots = equipment(vec![(
+            EquipmentSlot::Feet,
+            tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
+        )]);
+        run_location_changed(
+            &mut world,
+            &walker(true, Vec3::new(0.5, 64.0, 0.5)),
+            &boots,
+            &mut LocationEffectState::default(),
+            &mut JavaRandom::new(29),
+        );
+        assert_eq!(
+            world.state(still_at),
+            state("minecraft:frosted_ice"),
+            "{version}: the source freezes"
+        );
+        assert_eq!(
+            world.state(flowing_at),
+            flowing,
+            "{version}: flowing water stays"
+        );
+    });
+}
+
+#[test]
+fn frost_walker_leaves_flowing_water_in_26_3() {
+    frost_walker_leaves_flowing_water(plank_data::GameVersion::V26_3);
+}
+
+#[test]
+fn frost_walker_leaves_flowing_water_in_26_4() {
+    frost_walker_leaves_flowing_water(plank_data::GameVersion::V26_4);
+}
+
+/// MV-B2: in 26.4 a mob's `replace_disk` (Frost Walker on the sulfur cube's body item) is
+/// skipped when `mob_griefing` is off; a player's and an armor stand's still run, and 26.3
+/// never checks. The facts come from the world (`facts_from_world`), as the server builds them.
+#[test]
+fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    // `None`: an armor stand (a stored living entity that is not a Mob).
+    let run = |mob_name: Option<&str>, griefing: bool| {
+        let mut world = MemoryWorld::new();
+        let water = state("minecraft:water");
+        for x in -8..=8 {
+            for z in -8..=8 {
+                world.put(BlockPos::new(x, 63, z), water);
+            }
+        }
+        world.context().rules.mob_griefing = griefing;
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let id = if let Some(name) = mob_name {
+            world.add_mob(name, at)
+        } else {
+            let raw = crate::entity::static_entity::armor_stand::new_raw(at, 0.0, None);
+            crate::entity::static_entity::place::spawn(&mut world, raw).unwrap()
+        };
+        world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+        let facts =
+            crate::enchant::location::facts_from_world(&world, EntityRef::Stored(id)).unwrap();
+        let boots = equipment(vec![(
+            EquipmentSlot::Feet,
+            tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
+        )]);
+        let mut random = JavaRandom::new(29);
+        let mut active = LocationEffectState::default();
+        run_location_changed(&mut world, &facts, &boots, &mut active, &mut random);
+        world.state(BlockPos::new(0, 63, 0)) == state("minecraft:frosted_ice")
+    };
+
+    // 26.3: the mob freezes the water whatever the rule.
+    assert!(run(Some("minecraft:cow"), false));
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(!run(Some("minecraft:cow"), false), "a mob, griefing off");
+        assert!(run(Some("minecraft:cow"), true), "a mob, griefing on");
+        assert!(run(None, false), "an armor stand is not a Mob");
+    });
+}

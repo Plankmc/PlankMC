@@ -133,13 +133,13 @@ impl DensityCompiler {
     }
 
     /// Number of extracted density-function definitions.
-    pub const fn density_function_count(&self) -> usize {
-        worldgen::DENSITY_FUNCTIONS.len()
+    pub fn density_function_count(&self) -> usize {
+        worldgen::current_tables().density_functions.len()
     }
 
     /// Number of extracted noise parameter definitions.
-    pub const fn noise_count(&self) -> usize {
-        worldgen::NOISES.len()
+    pub fn noise_count(&self) -> usize {
+        worldgen::current_tables().noises.len()
     }
 
     /// Compiles one named normal-noise stack with the settings' random algorithm.
@@ -165,7 +165,7 @@ impl DensityCompiler {
 
         // Compile every extracted definition once. Besides warming the memo, this makes unknown
         // node forms and broken references fail at startup rather than in a distant chunk.
-        for (name, _) in worldgen::DENSITY_FUNCTIONS {
+        for (name, _) in worldgen::current_tables().density_functions {
             builder.named(name)?;
         }
 
@@ -220,7 +220,14 @@ impl DensityCompiler {
             min_y,
             height,
             sea_level: i32_field(object, "sea_level")?,
-            default_block: string_field(object, "default_block")?.to_owned(),
+            // 26.4 no longer serializes `default_block`: its material rule ends in a block for
+            // every dimension, so the fallback below is never the visible terrain (ADR 0030
+            // amendment A1).
+            default_block: object
+                .get("default_block")
+                .and_then(Value::as_str)
+                .unwrap_or("minecraft:stone")
+                .to_owned(),
             default_fluid: string_field(object, "default_fluid")?.to_owned(),
             legacy_random_source,
             seed: self.seed,
@@ -525,15 +532,15 @@ impl NoiseGenerator {
     /// (`NoiseBasedChunkGenerator.iterateNoiseColumn`): the state the noise and the aquifer of
     /// this single column give each Y (stone, the default fluid, lava or air), before surfaces,
     /// carvers and structures, and without the beardifier. The heights are the settings'
-    /// clamped to `min_y..min_y + height`. `visit` gets each Y and state and stops the walk by
-    /// returning `true`; returns the Y it stopped at.
+    /// clamped to `min_y..min_y + height`. `visit` gets each Y, state and entry kind and stops
+    /// the walk by returning `true`; returns the Y it stopped at.
     pub fn walk_base_column(
         &self,
         x: i32,
         z: i32,
         min_y: i32,
         height: i32,
-        mut visit: impl FnMut(i32, u16) -> bool,
+        mut visit: impl FnMut(i32, u16, BaseColumnKind) -> bool,
     ) -> Option<i32> {
         let settings = &self.settings;
         let bottom = settings.min_y.max(min_y);
@@ -550,13 +557,13 @@ impl NoiseGenerator {
             let pos = DensityPos::new(x, y, z);
             let density = densities[volume.index(0, index, 0)];
             let (substance, _) = noise.compute_substance(pos, density);
-            let state = match substance {
-                None => self.default_block,
-                Some(Fluid::Default) => self.default_fluid,
-                Some(Fluid::Lava) => self.lava,
-                Some(Fluid::Air) => air,
+            let (state, kind) = match substance {
+                None => (self.default_block, BaseColumnKind::Solid),
+                Some(Fluid::Default) => (self.default_fluid, BaseColumnKind::Fluid),
+                Some(Fluid::Lava) => (self.lava, BaseColumnKind::Fluid),
+                Some(Fluid::Air) => (air, BaseColumnKind::Air),
             };
-            if visit(y, state) {
+            if visit(y, state, kind) {
                 return Some(y);
             }
         }
@@ -871,6 +878,19 @@ impl ClimateSampler<'_> {
             at(5),
         ))
     }
+}
+
+/// What one entry of a base noise column is, before surfaces and carvers: the three kinds the
+/// 26.4 `NoiseColumn` distinguishes (a solid density entry with no state yet, an air entry, and
+/// a fluid entry with its state). 26.3 fills the column with concrete states only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseColumnKind {
+    /// A solid density entry (`SOLID`): the material rule decides the block later.
+    Solid,
+    /// An air entry.
+    Air,
+    /// A fluid entry (the default fluid or lava), with its state in the column.
+    Fluid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1743,11 +1763,37 @@ impl Builder {
             "minecraft:blend_density" => {
                 return self.input(object);
             }
+            // 26.4 renamed `interpolated` to `upscale` and moved the cell sizes into per-axis
+            // objects with an interpolation mode (ADR 0030 amendment A1).
             "minecraft:interpolated" => Node::Interpolated {
                 input: self.input(object)?,
                 cell_size_xz: i32_field(object, "cell_size_xz")?,
                 cell_size_y: i32_field(object, "cell_size_y")?,
             },
+            "minecraft:upscale" => {
+                let axis = |name: &str| -> Result<(i32, &str), DensityError> {
+                    let value = object_field(object, name)?;
+                    Ok((i32_field(value, "cell_size")?, string_field(value, "mode")?))
+                };
+                let (cell_size_x, mode_x) = axis("x")?;
+                let (cell_size_y, mode_y) = axis("y")?;
+                let (cell_size_z, mode_z) = axis("z")?;
+                if cell_size_x != cell_size_z || mode_x != mode_z {
+                    return Err(DensityError::new(
+                        "upscale x and z must share a cell size and mode",
+                    ));
+                }
+                if mode_x != "interpolate_linear" || mode_y != "interpolate_linear" {
+                    return Err(DensityError::new(
+                        "unsupported upscale mode (only interpolate_linear)",
+                    ));
+                }
+                Node::Interpolated {
+                    input: self.input(object)?,
+                    cell_size_xz: cell_size_x,
+                    cell_size_y,
+                }
+            }
             "minecraft:clamp" => Node::Clamp {
                 input: self.input(object)?,
                 min: f32_field(object, "min")?,

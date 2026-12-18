@@ -441,31 +441,31 @@ fn fall_damage_per_s13() {
     // Three −1 moves in the air, then a −1 landing move: the landing delta counts (4 → 1).
     let mut distance = 0.0;
     for _ in 0..3 {
-        let FallCheck::Falling(next) = check_fall(distance, -1.0, false, false, false) else {
+        let FallCheck::Falling(next) = check_fall(distance, -1.0, false, false, false, 1.0) else {
             panic!("no landing in the air");
         };
         distance = next;
     }
     assert_eq!(
-        check_fall(distance, -1.0, true, false, false),
+        check_fall(distance, -1.0, true, false, false, 1.0),
         FallCheck::Landed(4.0)
     );
     // Moving up keeps the distance; water, flying and slow falling reset it.
     assert_eq!(
-        check_fall(2.0, 0.5, false, false, false),
+        check_fall(2.0, 0.5, false, false, false, 1.0),
         FallCheck::Falling(2.0)
     );
     assert_eq!(
-        check_fall(5.0, -1.0, false, true, false),
+        check_fall(5.0, -1.0, false, true, false, 1.0),
         FallCheck::Falling(0.0)
     );
     assert_eq!(
-        check_fall(5.0, -1.0, true, false, true),
+        check_fall(5.0, -1.0, true, false, true, 1.0),
         FallCheck::Falling(0.0)
     );
     // Landing without a fall asks nothing.
     assert_eq!(
-        check_fall(0.0, 0.0, true, false, false),
+        check_fall(0.0, 0.0, true, false, false, 1.0),
         FallCheck::Falling(0.0)
     );
     // `fall_damage false` and creative refuse in the pipeline; the sound follows the damage.
@@ -563,4 +563,246 @@ fn health_clamped_to_a_lower_maximum() {
     let (_, events) = rig.tick();
     assert_eq!(rig.state.health, 10.0);
     assert!(events.contains(&LivingEvent::HealthChanged));
+}
+
+/// MV-B2: 26.4 drops the non-air support gate of the frozen speed penalty; 26.3 keeps it.
+#[test]
+fn mv_b2_frozen_speed_penalty_needs_no_support_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    assert!(!super::applies_frozen_speed_penalty(true, 5), "26.3");
+    assert!(super::applies_frozen_speed_penalty(false, 5));
+    assert!(!super::applies_frozen_speed_penalty(true, 0));
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(super::applies_frozen_speed_penalty(true, 5));
+        assert!(super::applies_frozen_speed_penalty(false, 5));
+        assert!(!super::applies_frozen_speed_penalty(true, 0));
+    });
+}
+
+/// The stats `FallAwards` records: `(player, stat, amount)` rows behind a lock.
+type FallStats = std::sync::Arc<std::sync::Mutex<Vec<(i32, &'static str, i32)>>>;
+
+/// An award sink recording the stats the fall rule awards.
+#[derive(Debug, Default)]
+struct FallAwards {
+    stats: FallStats,
+}
+
+impl crate::award::AwardSink for FallAwards {
+    fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.push((player, stat, amount));
+        }
+    }
+}
+
+/// R4: `Player.causeFallDamage` refuses everything with `mayfly`: no statistic, no sound, no
+/// hurt.
+#[test]
+fn mv_b2_a_player_fall_with_may_fly_does_nothing() {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
+    let awards = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    world.context().award = Box::new(FallAwards {
+        stats: awards.clone(),
+    });
+    let mut state = LivingState::new_player();
+    let mut ctx = Ctx {
+        world: &mut world,
+        equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+        abilities: Abilities {
+            may_fly: true,
+            ..Abilities::default()
+        },
+        events: LivingEvents::new(),
+    };
+    let mut fall = FallDamage::plain(9.0);
+    assert_eq!(
+        cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0),
+        (0, false)
+    );
+    assert_eq!(state.health, 20.0);
+    assert!(ctx.events.take().is_empty());
+    assert!(awards.lock().is_ok_and(|stats| stats.is_empty()));
+}
+
+/// R4: the fall statistic is the fall distance before the impulse, in centimetres, from 2.0.
+#[test]
+fn mv_b2_a_player_fall_awards_the_fall_statistic() {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
+    let awards = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    world.context().award = Box::new(FallAwards {
+        stats: awards.clone(),
+    });
+    let mut state = LivingState::new_player();
+    let mut ctx = Ctx {
+        world: &mut world,
+        equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+        abilities: Abilities::default(),
+        events: LivingEvents::new(),
+    };
+    let mut fall = FallDamage::plain(9.0);
+    assert_eq!(cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0).0, 6);
+    assert_eq!(
+        awards
+            .lock()
+            .map_or_else(|_| Vec::new(), |stats| stats.clone()),
+        [(ID, crate::award::stat::FALL_ONE_CM, 900)]
+    );
+    // Below 2.0 there is no statistic.
+    let mut ctx = Ctx {
+        world: &mut world,
+        equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+        abilities: Abilities::default(),
+        events: LivingEvents::new(),
+    };
+    let mut fall = FallDamage::plain(1.9);
+    let _ = cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
+    assert_eq!(awards.lock().map_or(0, |stats| stats.len()), 1);
+}
+
+/// A refused hurt (`fall_damage false` or the damage cooldown) plays no fall sound and no
+/// block fall sound: Paper hurts first and stays silent when the hurt does not go through.
+#[test]
+fn mv_b2_a_refused_player_fall_hurt_plays_no_fall_sounds() {
+    for cooldown in [false, true] {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
+        if !cooldown {
+            world.context().rules.fall_damage = false;
+        }
+        let mut state = LivingState::new_player();
+        if cooldown {
+            state.damage_cooldown = 11;
+            state.last_hurt = 100.0;
+        }
+        let mut ctx = Ctx {
+            world: &mut world,
+            equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+            abilities: Abilities::default(),
+            events: LivingEvents::new(),
+        };
+        let mut fall = FallDamage::plain(10.0);
+        assert_eq!(
+            cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0),
+            (7, false),
+            "cooldown={cooldown}"
+        );
+        assert_eq!(state.health, 20.0, "cooldown={cooldown}");
+        let events = ctx.events.take();
+        assert!(
+            events.is_empty(),
+            "cooldown={cooldown}: refused hurt events {events:?}"
+        );
+    }
+}
+
+/// With the hurt going through, the hurt's own events come first, then the fall sound and
+/// the block's fall sound (the order Paper sends them to other players).
+#[test]
+fn mv_b2_player_fall_sounds_come_after_the_hurt() {
+    let big = crate::blocks::sign::sound_id("minecraft:entity.player.big_fall").unwrap();
+    let stone_fall = plank_data::physics::state(state_of("minecraft:stone"))
+        .unwrap()
+        .sound_type()
+        .fall_sound;
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
+    let mut state = LivingState::new_player();
+    let mut ctx = Ctx {
+        world: &mut world,
+        equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+        abilities: Abilities::default(),
+        events: LivingEvents::new(),
+    };
+    let mut fall = FallDamage::plain(10.0);
+    assert_eq!(
+        cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0),
+        (7, true)
+    );
+    let events = ctx.events.take();
+    let at = |want: &dyn Fn(&LivingEvent) -> bool| {
+        events
+            .iter()
+            .position(want)
+            .unwrap_or_else(|| panic!("no matching event in {events:?}"))
+    };
+    let hurt_at = at(&|event| matches!(event, LivingEvent::HealthChanged));
+    let big_at =
+        at(&|event| matches!(event, LivingEvent::OthersSound { sound, .. } if *sound == big));
+    let stone_at = at(
+        &|event| matches!(event, LivingEvent::OthersSound { sound, .. } if *sound == stone_fall),
+    );
+    assert!(
+        hurt_at < big_at && big_at < stone_at,
+        "hurt {hurt_at}, fall sound {big_at}, block sound {stone_at}: {events:?}"
+    );
+}
+
+/// The freezing effect alone freezes a player to 140 and hurts for 1.5 every 40 ticks (26.4).
+#[test]
+fn the_freezing_effect_freezes_the_player_and_deals_one_and_a_half() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let feet = Vec3::new(0.5, 0.0, 0.5);
+        let mut rig = Rig::new(feet);
+        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
+        rig.state
+            .effects
+            .add(crate::living::effects::MobEffectInstance::new(
+                u32::from(freezing),
+                400,
+                0,
+            ));
+        let hurts = rig.hurts(200);
+        assert_eq!(rig.state.ticks_frozen, 140, "capped at 140");
+        assert_eq!(
+            hurts,
+            [
+                (160, "minecraft:freeze".to_owned(), 1.5),
+                (200, "minecraft:freeze".to_owned(), 1.5)
+            ]
+        );
+    });
+}
+
+/// The fire gate of `canFreeze` is 26.4-only: an in-powder-snow player keeps its frozen ticks
+/// in 26.3 but loses them in 26.4. The fire comes from `igniteForTicks`.
+#[test]
+fn fire_melts_frozen_players_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let feet = Vec3::new(0.5, 0.0, 0.5);
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut rig = Rig::new(feet);
+            rig.state.ticks_frozen = 50;
+            ignite_for_ticks(&mut rig.state, 100);
+            rig.body.is_in_powder_snow = true;
+            let mut report = TickReport::default();
+            let mut ctx = Ctx {
+                world: &mut rig.world,
+                equipment: rig.equipment.clone(),
+                abilities: rig.abilities,
+                events: LivingEvents::new(),
+            };
+            super::tick_freezing(
+                &mut rig.state,
+                &mut rig.body,
+                &mut ctx,
+                &rig.input,
+                &rig.equipment,
+                &mut report,
+            );
+            let expected = if version == GameVersion::V26_3 {
+                50
+            } else {
+                48
+            };
+            assert_eq!(rig.state.ticks_frozen, expected, "{version:?}");
+        });
+    }
 }

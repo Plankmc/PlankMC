@@ -485,6 +485,11 @@ impl Tracking {
         // ([`Tracking::send_motion_after_travel`]).
         let impulse = body.sync_motion && body.marks_before_phase.1;
         let motion = body.motion;
+        // `Entity.needsSync` as the entity phase found it (`marks_before_phase`'s rule):
+        // the pass runs off the update interval, and 26.4 starts the first position step
+        // at once.
+        let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+        let needs_sync = body.needs_sync_before_phase;
 
         // `updateTracking`.
         tracked.ticks_since_last_step += 1;
@@ -494,7 +499,8 @@ impl Tracking {
             || !tracked.effect_dirty.is_empty()
             || tracked.attributes.initial_due
             || std::mem::take(&mut tracked.data_sent_early)
-            || impulse;
+            || impulse
+            || needs_sync;
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut to_self: Vec<Bytes> = Vec::new();
         if gate {
@@ -509,10 +515,15 @@ impl Tracking {
             let ticks = tracked.ticks_since_last_step;
             tracked.ticks_since_last_step = 0;
             let path = if ticks > 0 {
-                PositionPath::Stepped(vec![PositionStep {
-                    position: current,
-                    tick_offset: VarInt(ticks),
-                }])
+                // `SteppedInterpolationTracker.getPositionPath`: `entity.needsSync` is the
+                // start-immediately flag (26.4's wire; 26.3 has no flag).
+                PositionPath::Stepped {
+                    steps: vec![PositionStep {
+                        position: current,
+                        tick_offset: VarInt(ticks),
+                    }],
+                    start_immediately: modern && needs_sync,
+                }
             } else {
                 PositionPath::Linear(current)
             };
@@ -527,23 +538,30 @@ impl Tracking {
                 position_changed || tracked.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
 
             // `createMovePacket`: (packet, has position, has rotation).
+            let head_yaw = tracked.head_yaw;
             let sync = |path: PositionPath| EntityPositionSync {
                 entity_id: VarInt(tracked.entity_id),
                 position: path,
                 yaw,
                 pitch,
+                head_yaw,
                 on_ground,
             };
+            let mut sent_sync = false;
             let packet: Option<(Option<Bytes>, bool, bool)> = if tracked.force_resync
                 || tracked.teleport_delay > FORCED_TELEPORT_PERIOD
                 || tracked.was_on_ground != on_ground
             {
                 tracked.was_on_ground = on_ground;
                 tracked.teleport_delay = 0;
+                sent_sync = true;
                 Some((encode(&sync(path)), true, true))
             } else if should_send_position {
                 match encode_delta(tracked.base, &path) {
-                    None => Some((encode(&sync(path)), true, true)),
+                    None => {
+                        sent_sync = true;
+                        Some((encode(&sync(path)), true, true))
+                    }
                     Some(delta) if should_send_rotation => Some((
                         encode(&MoveEntityPosRot {
                             entity_id: VarInt(tracked.entity_id),
@@ -585,14 +603,21 @@ impl Tracking {
                 if has_position {
                     tracked.base = current;
                 }
+                if sent_sync
+                    && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+                {
+                    // Only 26.4's sync carries the head yaw: no `rotate_head` follows there.
+                    tracked.last_head_yaw = pack_degrees(head_yaw);
+                }
                 if has_rotation {
                     tracked.last_yaw = yaw_packed;
                     tracked.last_pitch = pitch_packed;
                 }
             }
-            // `hasImpulse` (a knockback, M10 D37 amendment): the motion to the viewers only,
-            // when it moved away from the last one sent this way (or stopped).
-            if impulse {
+            // `hasImpulse` (a knockback, M10 D37 amendment) or `needsSync` (a bed's zero
+            // motion, a load): the motion to the viewers only, when it moved away from the
+            // last one sent this way (or stopped).
+            if impulse || needs_sync {
                 let last = tracked.last_motion;
                 let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
                 let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
@@ -649,6 +674,9 @@ impl Tracking {
                 body.marks_after_travel.0 = true;
             }
             body.marks_before_phase = (false, false);
+            // `ServerEntity.sendChanges` clears `needsSync` at the end of the pass; the
+            // latched copy is the one it read, the live mark may hold a newer one.
+            body.needs_sync_before_phase = false;
             if body.hurt_marked {
                 body.hurt_marked = false;
                 if let Some(bytes) = encode(&SetEntityMotion {

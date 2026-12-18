@@ -15,6 +15,7 @@ use crate::interaction::place_context::Hand;
 use crate::inventory::use_state::{self, FLAG_USING};
 use crate::living::effects::effect_id;
 use crate::living::{Abilities, LivingEvents};
+use crate::util::java_random::JavaRandom;
 use crate::world::PlayerFacts;
 use crate::world::memory::MemoryWorld;
 
@@ -464,4 +465,66 @@ fn swap_stops_use() {
     bread.tick();
     assert!(!bread.state.use_state.is_using());
     assert_eq!(bread.state.food.food_level, 10);
+}
+
+/// A missing sound draws no random numbers: vanilla draws the consume volume, pitch and
+/// seed only when the holder is present.
+#[test]
+fn a_missing_sound_draws_no_random_numbers() {
+    let apple = stack("apple", 1);
+    let consumable = consumable(&apple).unwrap().as_ref().clone();
+    let no_sound = Consumable {
+        sound: None,
+        ..consumable.clone()
+    };
+    let with_sound = consumable;
+    let food = food(&apple).unwrap().as_ref().clone();
+
+    let mut world = MemoryWorld::new();
+    world.context().entity_random = JavaRandom::new(99);
+    let mut ctx = Ctx {
+        world: &mut world,
+        main: apple,
+        off: ItemStack::EMPTY,
+        empty: ItemStack::EMPTY,
+        abilities: Abilities::default(),
+        events: LivingEvents::new(),
+    };
+
+    // The use-tick sound.
+    let before = ctx.world.context().entity_random.state();
+    emit_sound(&mut ctx, &no_sound);
+    assert_eq!(
+        ctx.world.context().entity_random.state(),
+        before,
+        "no sound on the use tick draws nothing"
+    );
+    emit_sound(&mut ctx, &with_sound);
+    assert_ne!(
+        ctx.world.context().entity_random.state(),
+        before,
+        "a present sound draws"
+    );
+
+    // The consume sound of eating (the burp below it is always drawn in this player Ctx).
+    let mut state = hungry();
+    let before = ctx.world.context().entity_random.clone();
+    eat_food(&mut state, &mut ctx, &no_sound, &food);
+    let mut expected = before;
+    let _ = expected.next_float(); // the burp's pitch
+    assert_eq!(
+        ctx.world.context().entity_random.state(),
+        expected.state(),
+        "no sound when eating draws nothing beyond the burp"
+    );
+    let before = ctx.world.context().entity_random.clone();
+    eat_food(&mut state, &mut ctx, &with_sound, &food);
+    let mut expected = before;
+    let _ = triangle(&mut expected, 1.0, 0.4);
+    let _ = expected.next_float(); // the burp's pitch
+    assert_eq!(
+        ctx.world.context().entity_random.state(),
+        expected.state(),
+        "a present sound when eating draws its pitch"
+    );
 }

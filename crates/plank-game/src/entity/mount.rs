@@ -843,6 +843,7 @@ fn vehicle_attachment(passenger: &Entity, vehicle: &Entity) -> Vec3 {
         Some(
             "minecraft:zombie"
             | "minecraft:husk"
+            | "minecraft:frostbite"
             | "minecraft:drowned"
             | "minecraft:zombified_piglin"
             // M11c1 PG: the piglin's baby dimensions.

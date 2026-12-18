@@ -851,3 +851,69 @@ fn a_cart_push_marks_the_motion_for_the_tracker() {
         "both motions changed: {a_motion:?} {b_motion:?}"
     );
 }
+
+/// The removed local `Mth.sin`/`Mth.cos` copies computed the table value inline; over every
+/// index they agree with `util::mth` bit for bit.
+#[test]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "the index arithmetic of the old copy"
+)]
+fn mth_sin_cos_match_the_shared_table() {
+    const SCALE: f64 = 10_430.378_350_470_453;
+    for index in 0..65_536_i64 {
+        let value = index as f64 / SCALE;
+        let old_index = ((value * SCALE) as i64 & 65535) as f64;
+        let old_sin = f64::from((old_index / SCALE).sin() as f32);
+        assert_eq!(
+            f64::from(crate::util::mth::sin(value)),
+            old_sin,
+            "sin {index}"
+        );
+        let old_index = ((value * SCALE + 16_384.0) as i64 & 65535) as f64;
+        let old_cos = f64::from((old_index / SCALE).sin() as f32);
+        assert_eq!(
+            f64::from(crate::util::mth::cos(value)),
+            old_cos,
+            "cos {index}"
+        );
+    }
+}
+
+/// 26.4 keeps the minecart's fall step: the effects call at the position adds nothing and its
+/// own `updateFallDistanceAndCheckFallDamage` counts the real move, like 26.3.
+#[test]
+fn mv_b2_cart_off_a_rail_falls_like_26_3() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::entity::players::NoPlayers;
+
+    let fall = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = spawn(
+                &mut world,
+                MinecartKind::Rideable,
+                Vec3::new(0.5, 70.0, 0.5),
+                Vec3::ZERO,
+            )
+            .expect("a cart");
+            let mut players = NoPlayers;
+            for _ in 0..10 {
+                crate::entity::vehicle::tick::tick(&mut world, &mut players, id);
+            }
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .unwrap()
+                .base
+                .fall_distance
+        })
+    };
+    let old = fall(GameVersion::V26_3);
+    let new = fall(GameVersion::V26_4);
+    assert!(old > 0.0, "the cart fell: {old}");
+    assert!((old - new).abs() < 0.5, "26.3 {old}, 26.4 {new}");
+}

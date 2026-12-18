@@ -21,7 +21,8 @@
 //!   frosted neighbours. Its random tick (never run: frosted ice does not tick at random) would
 //!   be the ice's.
 //!
-//! Game events are not modelled (sculk, M11).
+//! The game events the melt paths send (`BLOCK_CHANGE` on an age step in 26.4, `BLOCK_DESTROY`
+//! with the old state) go to the level's listeners.
 
 use plank_types::BlockPos;
 
@@ -30,6 +31,7 @@ use crate::blocks::reactor::{Reactor, reactor};
 use crate::loot::random::RandomSource;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::light::{block_light, max_local_raw_brightness};
 use crate::world::random::SimpleRandom;
 use crate::world::ticks::schedule_block_tick;
@@ -82,15 +84,21 @@ pub fn random_tick(
         Reactor::Ice | Reactor::FrostedIce
             if block_light(world, pos) > ICE_MELT_LIGHT - dampening(state) =>
         {
-            melt(world, pos);
+            melt(world, state, pos);
         }
         _ => {}
     }
 }
 
 /// `IceBlock.melt`: removed where water evaporates (flags 3), else a water source
-/// (`setBlockAndUpdate`) told of its own change so that it flows.
-pub fn melt(world: &mut dyn BlockWorld, pos: BlockPos) {
+/// (`setBlockAndUpdate`) told of its own change so that it flows. 26.4 sends `BLOCK_DESTROY`
+/// with the old state first and on both branches; 26.3 sends it after the block write and the
+/// neighbour change, and only when the water stays.
+pub fn melt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let v26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if v26_4 {
+        post_block_destroy(world, state, pos);
+    }
     if world.context_ref().environment.water_evaporates {
         remove_block(world, pos, false);
         return;
@@ -100,6 +108,18 @@ pub fn melt(world: &mut dyn BlockWorld, pos: BlockPos) {
     };
     world.set_block_default(pos, water, UpdateFlags::ALL);
     updater::neighbor_changed(world, pos, block_id(water));
+    if !v26_4 {
+        post_block_destroy(world, state, pos);
+    }
+}
+
+/// `level.gameEvent(GameEvent.BLOCK_DESTROY, pos, GameEvent.Context.of(state))`.
+fn post_block_destroy(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    world.post_game_event(
+        GameEvent::BLOCK_DESTROY,
+        block_center(pos),
+        &GameEventContext::default().with_state(state),
+    );
 }
 
 /// The scheduled tick of frosted ice; see the module documentation.
@@ -136,16 +156,24 @@ fn schedule_again(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
     schedule_block_tick(world, pos, state, delay);
 }
 
-/// `FrostedIceBlock.slightlyMelt`: below age 3 the age goes up (flags 2) and `false`; at age 3
-/// it melts ([`melt`]) and `true`.
+/// `CrackingIceBlock.slightlyMelt`: below age 3 the age goes up (flags 2) and `false`; at age 3
+/// it melts ([`melt`]) and `true`. 26.4 sends `BLOCK_CHANGE` with the old state after each age
+/// step; 26.3 sends nothing there.
 fn slightly_melt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     let age = get_int(state, "age").unwrap_or(0);
     if age < FROSTED_ICE_MAX_AGE {
         let older = with_int(state, "age", age + 1);
         world.set_block_default(pos, older, UpdateFlags::CLIENTS);
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            world.post_game_event(
+                GameEvent::BLOCK_CHANGE,
+                block_center(pos),
+                &GameEventContext::default().with_state(state),
+            );
+        }
         false
     } else {
-        melt(world, pos);
+        melt(world, state, pos);
         true
     }
 }
@@ -192,7 +220,7 @@ pub fn neighbor_changed(
     let _ = moved_by_piston;
     let frosted = block_id(state);
     if source_block == frosted && fewer_neighbours_than(world, frosted, pos, NEIGHBOURS_TO_MELT) {
-        melt(world, pos);
+        melt(world, state, pos);
     }
 }
 
@@ -321,6 +349,63 @@ mod tests {
             world.set_block_light(I, 15);
             random_tick(&mut world, s(name), I, &mut SimpleRandom::new(1));
             assert_eq!(world.state(I), s(name));
+        }
+    }
+
+    /// The melt's `BLOCK_DESTROY`: 26.4 sends it on both branches (first, before the write);
+    /// 26.3 only when the water stays, after the write and the neighbour change.
+    #[test]
+    fn melt_sends_block_destroy_per_version() {
+        use plank_data::GameVersion;
+
+        for (version, water_evaporates, expected) in [
+            (GameVersion::V26_3, false, true),
+            (GameVersion::V26_3, true, false),
+            (GameVersion::V26_4, false, true),
+            (GameVersion::V26_4, true, true),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = floor_world();
+                world.listen(I, 16);
+                world.context().environment.water_evaporates = water_evaporates;
+                world.put(I, s("ice"));
+                melt(&mut world, s("ice"), I);
+                let events = world.take_game_events();
+                assert_eq!(
+                    events.len(),
+                    usize::from(expected),
+                    "{version:?} evaporates {water_evaporates}"
+                );
+                if expected {
+                    assert_eq!(events[0].event, GameEvent::BLOCK_DESTROY);
+                    assert_eq!(events[0].context.affected_state, Some(s("ice")));
+                }
+            });
+        }
+    }
+
+    /// An age step sends `BLOCK_CHANGE` with the old state in 26.4 only.
+    #[test]
+    fn frosted_age_step_sends_block_change_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = floor_world();
+                world.listen(I, 16);
+                world.put(I, frosted(0));
+                world.take_game_events();
+                assert!(!slightly_melt(&mut world, frosted(0), I));
+                assert_eq!(world.state(I), frosted(1));
+                let events = world.take_game_events();
+                if version == GameVersion::V26_4 {
+                    assert_eq!(events.len(), 1);
+                    assert_eq!(events[0].event, GameEvent::BLOCK_CHANGE);
+                    assert_eq!(events[0].context.affected_state, Some(frosted(0)));
+                } else {
+                    assert!(events.is_empty());
+                }
+            });
         }
     }
 

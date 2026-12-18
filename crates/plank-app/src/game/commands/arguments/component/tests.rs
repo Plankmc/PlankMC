@@ -192,7 +192,9 @@ fn suggestions_come_from_the_grammar() {
 #[test]
 fn wire_names() {
     let wire = ArgumentType::<CommandSource>::wire(&ComponentArgument).unwrap();
-    assert_eq!(parser_id(&wire.parser), Some(18));
+    assert_eq!(wire.parser, "minecraft:component");
+    assert_eq!(parser_id(&wire.parser), parser_id("minecraft:component"));
     let wire = ArgumentType::<CommandSource>::wire(&StyleArgument).unwrap();
-    assert_eq!(parser_id(&wire.parser), Some(19));
+    assert_eq!(wire.parser, "minecraft:style");
+    assert_eq!(parser_id(&wire.parser), parser_id("minecraft:style"));
 }

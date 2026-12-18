@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use plank_protocol::ids::play::{clientbound as cb, serverbound as sb};
+use plank_protocol::ids_26_3::play::{clientbound as cb, serverbound as sb};
 use plank_protocol::packets::play::{
     Chat, LastSeenUpdate, PlayerChat, PlayerInfoRemove, PlayerInfoUpdate, SystemChat,
 };

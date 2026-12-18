@@ -9,7 +9,7 @@
 //! enchantability-modified cost, the list of affordable enchantments in holder-set order, the
 //! weighted pick and the compatible follow-up loop. Draw order is part of the result.
 
-use std::sync::OnceLock;
+use plank_data::game_data::PerVersion;
 
 use crate::loot::random::RandomSource;
 
@@ -114,7 +114,7 @@ impl Enchantments {
 ///
 /// When a registry entry does not decode, which the tests catch first.
 pub fn enchantments() -> &'static Enchantments {
-    static ENCHANTMENTS: OnceLock<Enchantments> = OnceLock::new();
+    static ENCHANTMENTS: PerVersion<Enchantments> = PerVersion::new();
     ENCHANTMENTS.get_or_init(|| {
         let entries =
             plank_data::registry::registry_data("minecraft:enchantment").unwrap_or_default();

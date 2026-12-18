@@ -73,6 +73,17 @@ pub enum EntityEvent {
         /// The count reported.
         amount: i32,
     },
+    /// `swing_animation` of a mob's hand to its viewers (`Mob.swingForAttack`).
+    SwingAnimation {
+        /// The entity id.
+        id: i32,
+        /// The hand (`InteractionHand` id).
+        hand: i32,
+        /// The `SwingAnimationType` id.
+        kind: i32,
+        /// The duration in ticks.
+        duration: i32,
+    },
     /// `entity_event` (`Level.broadcastEntityEvent`).
     EntityEvent {
         /// The entity id.
@@ -136,6 +147,15 @@ pub enum EntityEvent {
         source: DamageSource,
         /// The amount before the pipeline.
         amount: f32,
+    },
+    /// The fall damage of a player passenger of a landing vehicle (`causeFallDamage`
+    /// propagated by `Entity.propagateFallToPassengers`): the application computes the
+    /// player's own damage from the fall and runs its pipeline.
+    PlayerFall {
+        /// The player's entity id.
+        target: i32,
+        /// The landing's fall.
+        fall: crate::entity::physics::movement::FallDamage,
     },
     /// Push a player (`Entity.push`, explosions and pistons), with `hurtMarked`.
     PlayerPush {

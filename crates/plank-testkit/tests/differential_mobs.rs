@@ -50,7 +50,7 @@ use plank_game::entity::EntityKind;
 use plank_game::world::BlockWorld;
 use plank_game::world::memory::MemoryWorld;
 use plank_nbt::Tag;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     Attack, Interact, InteractionHand, PlayerInput, Punch, RotateHead, SetEntityLink,
     SetPassengers, UpdateAttributes,

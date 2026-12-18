@@ -115,3 +115,33 @@ fn a_cancelled_interaction_keeps_the_egg() {
     assert_ne!(h.world.state(EGG), 0);
     assert_eq!(goal.ticks_since_reached_goal, 62);
 }
+
+/// Gates audit: a silent zombie still makes the stamping and the break sounds in 26.3 and none
+/// in 26.4 (`Zombie.ZombieAttackTurtleEggGoal`); the egg breaks either way.
+#[test]
+fn gates_a_silent_zombie_breaks_eggs_quietly_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let heard = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut h = harness("zombie", Vec3::new(2.5, 64.4375, 0.5));
+            let id = h.id;
+            h.world.context().entities.get_mut(id).unwrap().base.silent = true;
+            let mut goal = RemoveBlockGoal::zombie_turtle_egg(1.0, 3);
+            h.world.put(EGG, egg());
+            assert!(h.run(|cx| goal.can_use(cx)));
+            h.run(|cx| goal.start(cx));
+            for _ in 0..62 {
+                h.run(|cx| goal.tick(cx));
+            }
+            assert_eq!(h.world.state(EGG), 0, "the egg is gone");
+            h.world
+                .context()
+                .events
+                .drain()
+                .filter(|event| matches!(event, WorldEvent::Sound { .. }))
+                .count()
+        })
+    });
+    assert_eq!(heard, [12, 0], "sounds (26.3, 26.4)");
+}

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::behaviour::{TickAction, names_of, should_apply_tick, tick_action};
@@ -22,6 +22,7 @@ struct Ctx {
     events: LivingEvents,
     abilities: Abilities,
     kind: &'static str,
+    head: Option<ItemStack>,
 }
 
 impl Ctx {
@@ -31,6 +32,7 @@ impl Ctx {
             events: LivingEvents::new(),
             abilities: Abilities::default(),
             kind: "minecraft:player",
+            head: None,
         }
     }
 
@@ -61,8 +63,10 @@ impl LivingCtx for Ctx {
 
     fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
         static EMPTY: OnceLock<ItemStack> = OnceLock::new();
-        let _ = slot;
-        EMPTY.get_or_init(|| ItemStack::EMPTY)
+        match (&self.head, slot) {
+            (Some(head), EquipmentSlot::Head) => head,
+            _ => EMPTY.get_or_init(|| ItemStack::EMPTY),
+        }
     }
 
     fn abilities(&self) -> Abilities {
@@ -76,6 +80,13 @@ impl LivingCtx for Ctx {
 
 fn id(name: &str) -> u32 {
     effect_id(&format!("minecraft:{name}"))
+}
+
+/// The id of a particle type, looked up by name (ids are the canonical tables').
+fn particle(name: &str) -> u32 {
+    plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of(name))
+        .unwrap()
 }
 
 fn instance(name: &str, duration: i32, amplifier: i32) -> MobEffectInstance {
@@ -552,8 +563,18 @@ fn particles_and_ambience_data() {
         changes.particles.unwrap(),
         [
             EffectParticle::Colored(0x26D9_C043),
-            EffectParticle::Simple(63)
+            EffectParticle::Simple(particle("minecraft:item_cobweb"))
         ]
+    );
+    // 26.3's literal particle id, from the 26.3 registry.
+    assert_eq!(
+        plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:particle_type"
+        )
+        .unwrap()
+        .id_of("minecraft:item_cobweb"),
+        Some(63)
     );
     assert_eq!(changes.ambient, Some(false));
     // Every effect gone: an empty list, the ambience left as it was.
@@ -730,8 +751,23 @@ fn m11_effects_inert() {
         "nothing spawned or placed"
     );
     assert_eq!(names_of::RAID_OMEN, "minecraft:raid_omen");
-    // Every vanilla effect exists.
-    assert_eq!(plank_data::effects::MOB_EFFECTS.len(), 40);
+    // Every vanilla effect exists, as many as the registry has.
+    assert_eq!(
+        plank_data::effects::MOB_EFFECTS.len(),
+        plank_data::registry::static_registry("minecraft:mob_effect")
+            .unwrap()
+            .len()
+    );
+    // 26.3's literal count, from the 26.3 registry.
+    assert_eq!(
+        plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:mob_effect"
+        )
+        .unwrap()
+        .len(),
+        40
+    );
 }
 
 #[test]
@@ -763,6 +799,65 @@ fn dig_speed_from_haste_and_fatigue() {
             fatigue: 0.0027
         }
     );
+}
+
+#[test]
+fn the_freezing_effect_freezes_every_tick_up_to_the_cap() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+    assert!(should_apply_tick(id("freezing"), 100, 0));
+    assert!(add_effect(
+        &mut state,
+        &mut ctx,
+        instance("freezing", 100, 0)
+    ));
+    ticks(&mut state, &mut ctx, 3);
+    assert_eq!(state.ticks_frozen, 3);
+    state.ticks_frozen = crate::living::tick::TICKS_REQUIRED_TO_FREEZE;
+    ticks(&mut state, &mut ctx, 1);
+    assert_eq!(
+        state.ticks_frozen,
+        crate::living::tick::TICKS_REQUIRED_TO_FREEZE
+    );
+}
+
+#[test]
+fn the_freezing_effect_is_refused_for_immune_entities() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        use super::behaviour;
+        assert!(behaviour::immune_to_freezing("minecraft:zombie"));
+        assert!(behaviour::immune_to_freezing("minecraft:frostbite"));
+        assert!(!behaviour::immune_to_freezing("minecraft:cow"));
+        let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+        ctx.kind = "minecraft:zombie";
+        assert!(!add_effect(
+            &mut state,
+            &mut ctx,
+            instance("freezing", 100, 0)
+        ));
+        ctx.kind = "minecraft:cow";
+        assert!(add_effect(
+            &mut state,
+            &mut ctx,
+            instance("freezing", 100, 0)
+        ));
+    });
+}
+
+#[test]
+fn freeze_immune_wearables_stop_the_freezing_effect() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+    let leather = plank_items::ItemId::from_name("minecraft:leather_helmet").unwrap();
+    ctx.head = Some(ItemStack::of(leather, 1));
+    assert!(add_effect(
+        &mut state,
+        &mut ctx,
+        instance("freezing", 100, 0)
+    ));
+    ticks(&mut state, &mut ctx, 2);
+    assert_eq!(state.ticks_frozen, 0, "the leather helmet stops it");
+    ctx.head = None;
+    ticks(&mut state, &mut ctx, 2);
+    assert_eq!(state.ticks_frozen, 2);
 }
 
 fn takes(kind: &'static str, effect: &str) -> bool {
@@ -836,4 +931,26 @@ fn effects_read_from_a_save_are_not_filtered() {
     assert!(loaded.has(id("poison")));
     // And the same instance is refused when it is added now.
     assert!(!takes("minecraft:zombie", "poison"));
+}
+
+#[test]
+fn an_effect_only_the_other_version_has_is_dropped_from_a_save() {
+    // 26.4 added freezing; a 26.3 server's registry codec has no entry for it.
+    let freezing = id("freezing");
+    let mut nbt = Compound::new();
+    nbt.insert(
+        KEY,
+        Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("id", "minecraft:freezing")
+                .with("duration", Tag::Int(100))
+                .with("amplifier", Tag::Byte(0)),
+        )]),
+    );
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        assert!(!Effects::from_nbt(&nbt).has(freezing));
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert!(Effects::from_nbt(&nbt).has(freezing));
+    });
 }

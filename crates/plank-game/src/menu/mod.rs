@@ -415,10 +415,11 @@ pub fn on_equip_item(
     }
     if let Some(equippable) = equippable(new)
         && equippable.slot == slot
+        && let Some(sound) = &equippable.equip_sound
     {
         out.equip_sounds.push(EquipSound {
             slot,
-            sound: equippable.equip_sound.clone(),
+            sound: sound.clone(),
             at: out.packets.len(),
         });
     }
@@ -1370,4 +1371,42 @@ pub fn drop_or_place_in_inventory(
 /// Whether two stacks are equal for synchronisation purposes (re-exported for the app).
 pub fn same_stack(a: &ItemStack, b: &ItemStack) -> bool {
     stacks_match(a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use plank_items::components::equippable::{EquipmentSlot as Slot, Equippable};
+    use plank_items::components::{ComponentType, ComponentValue};
+    use plank_items::{ItemId, ItemStack};
+
+    use super::*;
+
+    /// An equippable without a sound plays nothing (26.4 leaves the field empty).
+    #[test]
+    fn an_equippable_without_a_sound_is_silent() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let mut stack = ItemStack::of(ItemId::from_name("minecraft:diamond_boots").unwrap(), 1);
+            stack.set(
+                ComponentType::EQUIPPABLE,
+                ComponentValue::Equippable(Arc::new(Equippable {
+                    slot: Slot::Feet,
+                    equip_sound: None,
+                    asset_id: None,
+                    camera_overlay: None,
+                    allowed_entities: None,
+                    dispensable: true,
+                    swappable: true,
+                    damage_on_hurt: true,
+                    equip_on_interact: false,
+                    can_be_sheared: false,
+                    shearing_sound: None,
+                })),
+            );
+            let mut out = MenuOutput::default();
+            on_equip_item(Slot::Feet, &ItemStack::EMPTY, &stack, &mut out);
+            assert!(out.equip_sounds.is_empty(), "no sound, nothing played");
+        });
+    }
 }

@@ -85,9 +85,18 @@ pub struct RecipeManager {
 ///
 /// If the embedded `recipes.json` does not decode (a codegen bug caught by the tests).
 pub fn manager() -> &'static RecipeManager {
-    static MANAGER: OnceLock<RecipeManager> = OnceLock::new();
-    MANAGER.get_or_init(|| {
-        RecipeManager::from_json(crate::embedded::RECIPES_JSON)
+    manager_of(plank_data::game_data::current())
+}
+
+/// The vanilla recipe manager of `version`, decoded on first use.
+pub fn manager_of(version: plank_data::GameVersion) -> &'static RecipeManager {
+    static MANAGERS: [OnceLock<RecipeManager>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &MANAGERS[0],
+        plank_data::GameVersion::V26_4 => &MANAGERS[1],
+    };
+    slot.get_or_init(|| {
+        RecipeManager::from_json(crate::embedded::recipes_json(version))
             .unwrap_or_else(|e| panic!("recipes.json: {e}"))
     })
 }

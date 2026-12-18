@@ -54,7 +54,7 @@ mod tests {
             },
         };
         let bytes = encode_packet(&packet).unwrap();
-        assert_eq!(bytes[0], 49);
+        assert_eq!(bytes[0], 50);
         // x, z, then the masks: sky {5}, block {}, empty sky {}, empty block {0, 9}.
         assert_eq!(
             bytes[1..13],

@@ -37,7 +37,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -238,6 +238,9 @@ impl LaunchConfig {
             light: light_settings(&plank),
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
             max_fluid_ticks: tick_cap(plank.ticks.max_fluid_ticks),
+            game_version: plank.world.game_version,
+            status_contact_details: Some(props.status_contact_details.clone())
+                .filter(|text| !text.is_empty()),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -248,6 +251,8 @@ impl LaunchConfig {
             accepts_transfers: props.accepts_transfers,
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            game_version: plank.world.game_version,
+            allowed_connection_ids: props.allowed_connection_ids.clone(),
         };
         // Vanilla listens on `server-ip` (0.0.0.0 when empty) and refuses port 0; an empty
         // password is refused when the listener starts.
@@ -362,6 +367,7 @@ pub struct RunningServer {
     rcon_stop: Option<tokio::sync::oneshot::Sender<()>>,
     rcon_task: Option<tokio::task::JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
+    dropped_packets: Arc<AtomicU64>,
 }
 
 impl RunningServer {
@@ -380,11 +386,18 @@ impl RunningServer {
         self.rcon_addr
     }
 
+    /// Clientbound play packets the version adapter dropped because it could not translate them.
+    pub fn dropped_packets(&self) -> u64 {
+        self.dropped_packets.load(Ordering::Relaxed)
+    }
+
     /// Stops accepting connections, kicks every player, saves the world, stops the game loop
     /// and the network, and waits for all of it. When this returns, every accepted write is
-    /// on disk (or reported) and the world's `session.lock` is released.
-    pub fn shutdown(mut self) {
+    /// on disk (or reported) and the world's `session.lock` is released. Returns the number of
+    /// clientbound play packets the version adapter dropped.
+    pub fn shutdown(mut self) -> u64 {
         self.stop();
+        self.dropped_packets.load(Ordering::Relaxed)
     }
 
     /// The stop order of §5 (R77, G12):
@@ -458,10 +471,11 @@ fn load_game_assets(config: &LaunchConfig) -> Result<()> {
     let assets = plank_mojang::Assets::ensure(plank_mojang::current(), &cache)
         .context("preparing the official Minecraft server jar")?;
     plank_data::lang::install(assets.lang_subset()?);
+    let tables = plank_data::worldgen::current_tables();
     let templates = assets.templates(&plank_mojang::TemplateSelection {
-        features: plank_data::worldgen::FEATURES,
-        template_pools: plank_data::worldgen::TEMPLATE_POOLS,
-        structures: plank_data::worldgen::STRUCTURES,
+        features: tables.features,
+        template_pools: tables.template_pools,
+        structures: tables.structures,
     })?;
     plank_data::worldgen::install_structure_templates(templates);
     Ok(())
@@ -476,6 +490,8 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.max_block_ticks = tick_cap(config.plank.ticks.max_block_ticks);
     config.settings.max_fluid_ticks = tick_cap(config.plank.ticks.max_fluid_ticks);
     config.world.allow_end &= config.plank.levels.allow_end;
+    config.settings.game_version = config.plank.world.game_version;
+    config.net.game_version = config.plank.world.game_version;
     config
 }
 
@@ -549,15 +565,20 @@ fn app_ports(
 ///
 /// Any reason to refuse the world (held lock, refused or unreadable `level.dat`, orphaned
 /// data, a storage failure during pregeneration) is an error.
+#[allow(clippy::too_many_lines, reason = "the startup sequence in order")]
 pub fn launch_cancellable(
     config: LaunchConfig,
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
     let config = apply_plank_settings(config);
+    // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
+    plank_app::install_protocol_hooks();
+    // One version per server process: every versioned data lookup reads this version.
+    plank_data::game_data::install(config.settings.game_version);
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
-        plank_data::version::NAME
+        config.settings.game_version.name()
     );
     info!(
         "Default game type: {}",
@@ -630,6 +651,7 @@ pub fn launch_cancellable(
         .block_on(NetServer::bind(config.net.clone(), ports))
         .with_context(|| format!("starting the network on {}", config.net.bind))?;
     let addr = net.local_addr()?;
+    let dropped_packets = net.dropped_packets();
     let (net_stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let net_task = runtime.spawn(net.run(async {
         let _ = stopped.await;
@@ -663,6 +685,7 @@ pub fn launch_cancellable(
         rcon_stop,
         rcon_task,
         runtime: Some(runtime),
+        dropped_packets,
     }))
 }
 
@@ -1247,6 +1270,8 @@ mod tests {
                 accepts_transfers: false,
                 proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
+                game_version: plank_data::GameVersion::default(),
+                allowed_connection_ids: String::new(),
             },
             plank,
             world: WorldConfig {

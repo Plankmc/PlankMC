@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use plank_protocol::State;
-use plank_protocol::ids::{configuration::clientbound as cfg, play::clientbound as play};
+use plank_protocol::ids_26_3::{configuration::clientbound as cfg, play::clientbound as play};
 use plank_protocol::packets::play::{Login, PlayerPosition};
-use plank_testkit::client::{KnownPacks, TestClient, decode};
-use plank_testkit::harness::start_plank;
+use plank_testkit::client::{Kicked, KnownPacks, LoginOptions, TestClient, decode, decode_in};
+use plank_testkit::harness::{start_plank, start_plank_for_version};
 use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_testkit::trace::packet_names;
 
@@ -28,11 +28,9 @@ fn status_ping_answers_like_vanilla() {
         .block_on(TestClient::status(server.local_addr()))
         .unwrap();
     assert!(status.pong_matches);
-    assert_eq!(
-        status.json["version"]["protocol"],
-        plank_data::version::PROTOCOL
-    );
-    assert_eq!(status.json["version"]["name"], plank_data::version::NAME);
+    let version = plank_data::GameVersion::default();
+    assert_eq!(status.json["version"]["protocol"], version.protocol());
+    assert_eq!(status.json["version"]["name"], version.name());
     assert_eq!(status.json["players"]["max"], 20);
     assert_eq!(status.json["players"]["online"], 0);
     assert_eq!(status.json["description"], "A Minecraft Server");
@@ -47,6 +45,102 @@ fn vanilla_view_10() -> BTreeSet<(i32, i32)> {
         .flat_map(|x| (-11..=11).map(move |z| (x, z)))
         .filter(|&(x, z)| axis(x).pow(2) + axis(z).pow(2) < 100)
         .collect()
+}
+
+#[test]
+fn client_26_4_joins_plank() {
+    let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
+    let trace = runtime()
+        .block_on(TestClient::join_26_4(server.local_addr(), "Plank264", 1))
+        .unwrap();
+    assert_eq!(trace.version, plank_data::GameVersion::V26_4);
+    assert_eq!(trace.uuid, Some(plank_types::offline_uuid("Plank264")));
+    assert!(trace.chunks >= 1);
+    let configuration: Vec<_> = trace
+        .in_state(State::Configuration)
+        .map(|packet| packet.name_for(trace.version))
+        .collect();
+    for expected in [
+        "minecraft:select_known_packs",
+        "minecraft:registry_data",
+        "minecraft:update_tags",
+        "minecraft:finish_configuration",
+    ] {
+        assert!(
+            configuration.contains(&expected),
+            "configuration sent {expected}"
+        );
+    }
+    let login_packet = trace
+        .in_state(State::Play)
+        .find(|packet| packet.name_for(trace.version) == "minecraft:login")
+        .expect("play login");
+    let login = decode_in::<Login>(trace.version, login_packet).unwrap();
+    assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
+    server.shutdown();
+}
+
+/// A client of the other version is refused right after the handshake with Paper's login
+/// disconnect, not left hanging: 26.3 against a 26.4 server and 26.4 against a 26.3 server.
+/// Paper 26.3 sends its configured sentences; Paper 26.4 sends the vanilla translation keys
+/// (measured against both reference servers).
+#[test]
+fn wrong_version_clients_get_the_paper_disconnect() {
+    for (server_version, client_version) in [
+        (
+            plank_data::GameVersion::V26_4,
+            plank_data::GameVersion::V26_3,
+        ),
+        (
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ),
+    ] {
+        let server = start_plank_for_version(None, server_version).unwrap();
+        let addr = server.local_addr();
+        let error = runtime()
+            .block_on(TestClient::join_with_login(
+                addr,
+                "WrongVersion",
+                1,
+                KnownPacks::Echo,
+                &LoginOptions::for_version(addr, client_version),
+            ))
+            .expect_err("a client of another version cannot join");
+        let kicked = error
+            .downcast_ref::<Kicked>()
+            .unwrap_or_else(|| panic!("expected a login disconnect, got {error:#}"));
+        assert_eq!(
+            kicked.state,
+            State::Login,
+            "{client_version} on {server_version}"
+        );
+        let json: serde_json::Value = serde_json::from_str(
+            kicked
+                .json
+                .as_deref()
+                .expect("a login disconnect carries JSON text"),
+        )
+        .unwrap();
+        match server_version {
+            plank_data::GameVersion::V26_3 => {
+                // A newer client: Paper 26.3's second case.
+                let text = "Outdated server! I'm still on 26.3";
+                assert_eq!(kicked.reason, text);
+                assert_eq!(json, serde_json::json!(text));
+            }
+            plank_data::GameVersion::V26_4 => {
+                // An older client: Paper 26.4's first case.
+                assert_eq!(
+                    kicked.reason,
+                    "multiplayer.disconnect.outdated_client[26.4]"
+                );
+                assert_eq!(json["translate"], "multiplayer.disconnect.outdated_client");
+                assert_eq!(json["with"], serde_json::json!(["26.4"]));
+            }
+        }
+        server.shutdown();
+    }
 }
 
 #[test]

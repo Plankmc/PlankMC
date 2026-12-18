@@ -353,7 +353,9 @@ fn pour(
     let container = hold::is_container(state);
     // Every container refuses lava (`SimpleWaterloggedBlock.canPlaceLiquid` wants water, and a
     // barrier asks it for creative players).
-    let accepts = container && content == WATER && hold::can_place_liquid(state, content, creative);
+    let accepts = container
+        && content == WATER
+        && hold::can_place_liquid(state, FluidState::source(content), creative);
     let can_place = plank_data::blocks::is_air(state)
         || ((may_replace || accepts) && (!sneaking || hit.is_none()));
     if !can_place {

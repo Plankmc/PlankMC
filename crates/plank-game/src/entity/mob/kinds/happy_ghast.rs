@@ -716,9 +716,11 @@ fn equip_harness(cx: &mut MobCtx<'_>, item: ItemId) {
     if cx.base().silent {
         return;
     }
-    let _seed = cx.e().next_long();
-    if let Some(equippable) = crate::menu::slot::equippable(&stack) {
-        let sound = match &equippable.equip_sound {
+    if let Some(equippable) = crate::menu::slot::equippable(&stack)
+        && let Some(holder) = equippable.equip_sound.as_ref()
+    {
+        let _seed = cx.e().next_long();
+        let sound = match holder {
             plank_items::registry::Holder::Reference(sound) => Some(sound.id()),
             plank_items::registry::Holder::Direct(direct) => {
                 crate::interaction::consume::named_sound(&direct.sound_id.to_string())
@@ -1017,7 +1019,8 @@ fn scale(v: Vec3, factor: f64) -> Vec3 {
 /// `getControllingPassenger() instanceof Player`: wearing a harness and not on the still
 /// timeout (the shared rule takes the first passenger when it is a player).
 pub fn player_controls(mob: &Mob) -> bool {
-    !mob.mob.equipment.get(EquipmentSlot::Body).is_empty() && !is_on_still_timeout(mob)
+    can_equip_harness(mob.mob.equipment.get(EquipmentSlot::Body).item())
+        && !is_on_still_timeout(mob)
 }
 
 /// `getRiddenInput(controller, selfInput)`: the strafe, the pitch-look forward and up, the

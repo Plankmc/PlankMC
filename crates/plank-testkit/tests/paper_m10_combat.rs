@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_testkit::combat_cases::{
     Act, CombatRecord, CombatScript, CombatServer, CombatSetup, Kind, healths,
 };

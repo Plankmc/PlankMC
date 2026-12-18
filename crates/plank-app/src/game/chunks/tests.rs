@@ -104,22 +104,57 @@ impl Harness {
     /// ticks.
     fn deliver(&mut self) {
         for completion in self.sink.drain() {
-            match completion {
-                IoCompletion::ChunkLoaded {
-                    key, result, poi, ..
-                } => {
-                    let entities = plank_ports::EntityLoadResult::Missing;
-                    self.chunks
-                        .on_loaded_with_records(key.pos, result, entities, poi, self.now);
-                }
-                IoCompletion::ChunkSaveFailed { key, error } => {
-                    self.chunks.on_save_failed(key.pos, &error);
-                }
-                IoCompletion::ChunkGenerated { key, chunk } => {
-                    self.chunks.on_generated(key.pos, chunk, self.now);
-                }
-                _ => {}
+            self.deliver_one(completion);
+        }
+    }
+
+    /// Delivers one completion, like the game loop does between ticks.
+    fn deliver_one(&mut self, completion: IoCompletion) {
+        match completion {
+            IoCompletion::ChunkLoaded {
+                key, result, poi, ..
+            } => {
+                let entities = plank_ports::EntityLoadResult::Missing;
+                self.chunks
+                    .on_loaded_with_records(key.pos, result, entities, poi, self.now);
             }
+            IoCompletion::ChunkSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                self.chunks.on_save_failed(key.pos, request, &error);
+            }
+            IoCompletion::EntitySaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                self.chunks.on_entity_save_failed(key.pos, request, &error);
+            }
+            IoCompletion::PoiSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                self.chunks.on_poi_save_failed(key.pos, request, &error);
+            }
+            IoCompletion::ChunkGenerated {
+                key,
+                request,
+                chunk,
+            } => {
+                self.chunks.on_generated(key.pos, request, chunk, self.now);
+            }
+            IoCompletion::RetrogenUpscaled {
+                key,
+                request,
+                values,
+            } => {
+                self.chunks
+                    .on_retrogen_upscaled(key.pos, request, values, self.now);
+            }
+            _ => {}
         }
     }
 
@@ -146,7 +181,29 @@ impl Harness {
                 return;
             }
         }
-        panic!("the lifecycle did not settle");
+        let stuck: Vec<(ChunkPos, String)> = self
+            .chunks
+            .holders
+            .iter()
+            .filter(|(_, holder)| !matches!(holder.state, HolderState::Ready { .. }))
+            .map(|(pos, holder)| {
+                let name = match &holder.state {
+                    HolderState::Queued => "queued",
+                    HolderState::Loading { .. } => "loading",
+                    HolderState::Generating {
+                        retrogen: Some(_), ..
+                    } => "generating retrogen",
+                    HolderState::Generating { .. } => "generating",
+                    HolderState::GenerationPending {
+                        retrogen: Some(_), ..
+                    } => "pending retrogen",
+                    HolderState::GenerationPending { .. } => "pending",
+                    HolderState::Ready { .. } => "ready",
+                };
+                (*pos, name.to_owned())
+            })
+            .collect();
+        panic!("the lifecycle did not settle: {stuck:?}");
     }
 
     fn loads(&self) -> Vec<ChunkPos> {
@@ -181,6 +238,40 @@ impl Harness {
             other => panic!("{pos} is not ready: {other:?}"),
         }
     }
+}
+
+/// Ticks the harness with `generator` instead of its own: the retrogen tests need a
+/// generator whose biomes step reads the stored noise.
+fn tick_with(h: &mut Harness, generator: &dyn ChunkGenerator) {
+    h.now += 1;
+    let now = h.now;
+    let ctx = ChunkCtx {
+        storage: &h.storage,
+        generator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    };
+    h.chunks.tick(now, &ctx);
+}
+
+/// [`Harness::settle`] with another generator.
+fn settle_with(h: &mut Harness, generator: &dyn ChunkGenerator) {
+    for _ in 0..1000 {
+        tick_with(h, generator);
+        h.complete_all();
+        // The generation workers run in their own threads.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let busy = h.chunks.holders.values().any(|holder| {
+            matches!(
+                holder.state,
+                HolderState::Queued | HolderState::Loading { .. } | HolderState::Generating { .. }
+            )
+        });
+        if !busy {
+            return;
+        }
+    }
+    panic!("the lifecycle did not settle");
 }
 
 fn square(center: ChunkPos, radius: i32) -> Vec<ChunkPos> {
@@ -960,6 +1051,7 @@ fn queued_tick(x: i32, trigger: i64) -> plank_world::ScheduledTick {
         trigger_tick: trigger,
         priority: 0,
         sub_tick_order: 0,
+        flowing: false,
     }
 }
 
@@ -972,6 +1064,7 @@ fn stored_with_ticks(pos: ChunkPos) -> Box<Chunk> {
             pos: plank_types::BlockPos::new(pos.min_block_x(), -60, pos.min_block_z()),
             delay: 5,
             priority: 0,
+            flowing: false,
         }]);
     chunk
 }
@@ -1345,5 +1438,1212 @@ fn m11e_br_bed_ticket_survives_save_and_reload() {
         reload.chunks.poi.free_tickets(bed),
         Some(0),
         "the taken ticket survived the region round trip"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// N1-N3: the 26.4 retrogen must not depend on the load order
+// ---------------------------------------------------------------------------------------------
+
+/// The id of a synced biome.
+fn biome_id(name: &str) -> u32 {
+    plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of(name)
+        .unwrap()
+}
+
+/// The biome a chunk without stored noise answers from the generator's source.
+fn source_biome() -> u32 {
+    biome_id("minecraft:swamp")
+}
+
+/// A stored chunk with a 26.4 `retrogen` record: `block` everywhere in its block biomes and
+/// `noise` everywhere in its 64-cell noise biomes.
+fn retrogen_chunk(pos: ChunkPos, status: &str, noise: &str, block: &str) -> Chunk {
+    let mut chunk = Chunk::empty_for(
+        plank_data::GameVersion::V26_4,
+        pos,
+        overworld(),
+        biome_id(block),
+    );
+    for index in 0..chunk.sections().len() {
+        chunk
+            .section_mut(index)
+            .unwrap()
+            .fill_biome(biome_id(block));
+    }
+    let low = chunk.min_section_y();
+    let count = i32::try_from(chunk.sections().len()).unwrap();
+    chunk.carried_mut().insert_root("status", status);
+    chunk.carried_mut().insert_root(
+        "retrogen",
+        Compound::new()
+            .with("target_status", "minecraft:full")
+            .with(
+                "statuses_to_rerun",
+                Tag::List(vec![Tag::from("minecraft:biomes")]),
+            ),
+    );
+    let root = chunk.carried().root().clone();
+    let sections = (low..low + count)
+        .map(|y| {
+            (
+                y,
+                Compound::new().with(
+                    "noise_biomes",
+                    Compound::new().with("palette", Tag::List(vec![Tag::from(noise)])),
+                ),
+            )
+        })
+        .collect();
+    *chunk.carried_mut() = plank_world::CarriedData::new(root, sections);
+    chunk
+}
+
+/// The 26.4 biomes step as a pure function of the noise cells: each block takes the noise
+/// biome of its cell, or the source where that neighbour has no noise. No interpolation, so
+/// the stored block biomes show exactly which noise every block read. Records the thread of
+/// every step, to show that a generation pool runs it off the tick thread.
+#[derive(Default)]
+struct CellGenerator {
+    step_threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ChunkGenerator for CellGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        Chunk::empty_for(
+            plank_data::GameVersion::V26_4,
+            pos,
+            dimension,
+            source_biome(),
+        )
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+
+    fn persistent(&self) -> bool {
+        true
+    }
+
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        self.step_threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        let (low, high) = (sections.start * 4, sections.end * 4 - 1);
+        let source = source_biome();
+        Some(
+            sections
+                .map(|section_y| {
+                    let mut blocks = vec![0u32; plank_world::ContainerKind::BlockBiomes.size()];
+                    for y in 0..16i32 {
+                        for z in 0..16i32 {
+                            for x in 0..16i32 {
+                                let cell = (
+                                    pos.x * 4 + (x >> 2),
+                                    (section_y * 4 + (y >> 2)).clamp(low, high),
+                                    pos.z * 4 + (z >> 2),
+                                );
+                                let biome = stored_noise(cell.0, cell.1, cell.2).unwrap_or(source);
+                                blocks[plank_world::ContainerKind::BlockBiomes.index(
+                                    usize::try_from(x).unwrap(),
+                                    usize::try_from(y).unwrap(),
+                                    usize::try_from(z).unwrap(),
+                                )] = biome;
+                            }
+                        }
+                    }
+                    blocks
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The block biomes of every section of `chunk`, bottom first.
+fn block_biomes(chunk: &Chunk) -> Vec<Vec<u32>> {
+    chunk
+        .sections()
+        .iter()
+        .map(|section| {
+            assert_eq!(
+                section.biomes().kind(),
+                plank_world::ContainerKind::BlockBiomes,
+                "the step wrote one biome per block"
+            );
+            (0..plank_world::ContainerKind::BlockBiomes.size())
+                .map(|at| section.biomes().get(at))
+                .collect()
+        })
+        .collect()
+}
+
+/// The block biomes [`CellGenerator`] makes for `pos`, given the noise biome of each chunk in
+/// `noise`; any other chunk answers the source.
+fn cell_biomes(pos: ChunkPos, noise: &[(ChunkPos, u32)]) -> Vec<Vec<u32>> {
+    let sections = overworld().min_section_y()
+        ..overworld().min_section_y() + i32::try_from(overworld().section_count()).unwrap();
+    let source = source_biome();
+    sections
+        .map(|_section_y| {
+            let mut blocks = vec![0u32; plank_world::ContainerKind::BlockBiomes.size()];
+            for y in 0..16i32 {
+                for z in 0..16i32 {
+                    for x in 0..16i32 {
+                        let qx = pos.x * 4 + (x >> 2);
+                        let qz = pos.z * 4 + (z >> 2);
+                        let at = ChunkPos::new(qx >> 2, qz >> 2);
+                        let biome = noise
+                            .iter()
+                            .find(|(chunk, _)| *chunk == at)
+                            .map_or(source, |(_, biome)| *biome);
+                        blocks[plank_world::ContainerKind::BlockBiomes.index(
+                            usize::try_from(x).unwrap(),
+                            usize::try_from(y).unwrap(),
+                            usize::try_from(z).unwrap(),
+                        )] = biome;
+                    }
+                }
+            }
+            blocks
+        })
+        .collect()
+}
+
+/// N1: a chunk that owes the biomes step and asked while its neighbour was still loading is
+/// woken by that neighbour's load, and reads the neighbour's stored noise.
+#[test]
+fn a_retrogen_waiting_chunk_is_woken_by_the_load_of_its_neighbour() {
+    let generator = CellGenerator::default();
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let mut h = Harness::new(0, unthrottled());
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    let plains = biome_id("minecraft:plains");
+    let desert = biome_id("minecraft:desert");
+    h.storage.script_chunk(
+        key(a),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            a,
+            "minecraft:noise_biomes",
+            "minecraft:plains",
+            "minecraft:badlands",
+        ))),
+    );
+    // The neighbour already ran its step: it becomes ready at once, keeping its noise.
+    h.storage.script_chunk(
+        key(b),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            b,
+            "minecraft:biomes",
+            "minecraft:desert",
+            "minecraft:badlands",
+        ))),
+    );
+    h.chunks.add_player(1, a, h.now);
+    tick_with(&mut h, &generator);
+    h.storage.complete_all();
+    let mut completions = h.sink.drain();
+    let b_at = completions
+        .iter()
+        .position(
+            |completion| matches!(completion, IoCompletion::ChunkLoaded { key: k, .. } if k.pos == b),
+        )
+        .expect("B was loaded");
+    let b_load = completions.remove(b_at);
+    // Every other chunk arrives first; A waits for B after each of them.
+    for completion in completions {
+        h.deliver_one(completion);
+        tick_with(&mut h, &generator);
+    }
+    assert!(
+        matches!(
+            h.chunks.state(a),
+            Some(HolderState::Generating {
+                retrogen: Some(_),
+                ..
+            })
+        ),
+        "A waits for B: {:?}",
+        h.chunks.state(a)
+    );
+    h.deliver_one(b_load);
+    tick_with(&mut h, &generator);
+    assert_eq!(
+        block_biomes(h.chunks.get(a).expect("A was woken and became ready")),
+        cell_biomes(a, &[(a, plains), (b, desert)]),
+        "A read B's stored noise"
+    );
+}
+
+/// N2: a neighbour outside the view but present in the file is read once for its answer;
+/// the chunk does not wait for a holder that never comes.
+#[test]
+fn a_retrogen_reads_an_out_of_view_neighbour_from_the_file() {
+    let generator = CellGenerator::default();
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let mut h = Harness::new(0, unthrottled());
+    // The view of (0, 0) is 5 x 5: B at x = 3 has no holder.
+    let a = ChunkPos::new(2, 0);
+    let b = ChunkPos::new(3, 0);
+    let plains = biome_id("minecraft:plains");
+    let desert = biome_id("minecraft:desert");
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:desert")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    settle_with(&mut h, &generator);
+    assert_eq!(
+        block_biomes(h.chunks.get(a).expect("A became ready")),
+        cell_biomes(a, &[(a, plains), (b, desert)]),
+        "A read B's stored noise from the file"
+    );
+    assert!(h.chunks.state(b).is_none(), "the read left no holder");
+}
+
+/// How a load-order test schedules the loads of the 5 x 5 group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Schedule {
+    /// Every chunk at once, in the nearest-first order.
+    Straight,
+    /// A few steps, then everything unloads and loads again.
+    Unloads,
+    /// A few steps, then the world stops and a new manager reads the files.
+    Restart,
+}
+
+/// One distinct noise biome per chunk of the 5 x 5 group, so every neighbour's answer is
+/// visible in the stored biomes. Index `(x + 2) * 5 + (z + 2)`.
+const GROUP_BIOMES: [&str; 25] = [
+    "minecraft:plains",
+    "minecraft:desert",
+    "minecraft:swamp",
+    "minecraft:jungle",
+    "minecraft:forest",
+    "minecraft:taiga",
+    "minecraft:savanna",
+    "minecraft:badlands",
+    "minecraft:beach",
+    "minecraft:ocean",
+    "minecraft:river",
+    "minecraft:birch_forest",
+    "minecraft:dark_forest",
+    "minecraft:cherry_grove",
+    "minecraft:mangrove_swamp",
+    "minecraft:snowy_plains",
+    "minecraft:ice_spikes",
+    "minecraft:mushroom_fields",
+    "minecraft:windswept_hills",
+    "minecraft:sunflower_plains",
+    "minecraft:flower_forest",
+    "minecraft:old_growth_pine_taiga",
+    "minecraft:stony_shore",
+    "minecraft:dripstone_caves",
+    "minecraft:lush_caves",
+];
+
+/// The 25 positions of the group, in [`GROUP_BIOMES`] order.
+fn group() -> Vec<ChunkPos> {
+    (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| ChunkPos::new(x, z)))
+        .collect()
+}
+
+/// The stored noise biome of a group chunk.
+fn group_biome(pos: ChunkPos) -> &'static str {
+    GROUP_BIOMES[usize::try_from((pos.x + 2) * 5 + (pos.z + 2)).unwrap()]
+}
+
+/// Few generations per tick, so a schedule can interrupt the group halfway.
+fn few_generations() -> StorageTuning {
+    StorageTuning {
+        max_generations_per_tick: 2,
+        ..unthrottled()
+    }
+}
+
+/// Loads the 5 x 5 group (one chunk missing in the file) under `schedule`, stores every
+/// chunk and returns the block biomes of the 25 saved chunks.
+fn run_group(schedule: Schedule) -> Vec<Vec<Vec<u32>>> {
+    let generator = CellGenerator::default();
+    let group = group();
+    let hole = ChunkPos::new(2, 2);
+    let mut h = Harness::new(0, few_generations());
+    for pos in &group {
+        if *pos == hole {
+            continue;
+        }
+        h.storage.script_chunk(
+            key(*pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                *pos,
+                "minecraft:noise_biomes",
+                group_biome(*pos),
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    match schedule {
+        Schedule::Straight => settle_with(&mut h, &generator),
+        Schedule::Unloads => {
+            for _ in 0..4 {
+                tick_with(&mut h, &generator);
+                h.complete_all();
+            }
+            h.chunks.remove_player(1, h.now);
+            for _ in 0..200 {
+                if h.chunks.loaded_count() == 0 {
+                    break;
+                }
+                tick_with(&mut h, &generator);
+                h.complete_all();
+            }
+            assert_eq!(h.chunks.loaded_count(), 0, "everything unloaded");
+            h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+            settle_with(&mut h, &generator);
+        }
+        Schedule::Restart => {
+            for _ in 0..4 {
+                tick_with(&mut h, &generator);
+                h.complete_all();
+            }
+            h.save_all();
+            h.complete_all();
+            h.chunks = ChunkManager::new(LevelId::OVERWORLD, overworld(), 0, &few_generations());
+            h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+            settle_with(&mut h, &generator);
+        }
+    }
+    assert!(
+        group.iter().all(|pos| h.chunks.is_ready(*pos)),
+        "{schedule:?}: every chunk of the view is ready"
+    );
+    h.save_all();
+    h.complete_all();
+    group
+        .iter()
+        .map(|pos| block_biomes(&h.storage.chunk(key(*pos)).expect("the chunk was stored")))
+        .collect()
+}
+
+/// The block biomes the group must end with: every neighbour answers its stored noise, the
+/// missing chunk and everything outside the group answer the source.
+fn expected_group() -> Vec<Vec<Vec<u32>>> {
+    let group = group();
+    let hole = ChunkPos::new(2, 2);
+    let noise: Vec<(ChunkPos, u32)> = group
+        .iter()
+        .filter(|pos| **pos != hole)
+        .map(|pos| (*pos, biome_id(group_biome(*pos))))
+        .collect();
+    group.iter().map(|pos| cell_biomes(*pos, &noise)).collect()
+}
+
+/// N3: the stored biomes of the group are a function of the files and the seed only: the
+/// same after a straight load, after unloads in between and after a stop and restart.
+#[test]
+fn a_retrogen_group_stores_the_same_biomes_in_every_order() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let expected = expected_group();
+    let straight = run_group(Schedule::Straight);
+    assert_eq!(straight, expected, "the plain order");
+    assert_eq!(
+        run_group(Schedule::Unloads),
+        straight,
+        "unloads in between change nothing"
+    );
+    assert_eq!(
+        run_group(Schedule::Restart),
+        straight,
+        "a stop and restart change nothing"
+    );
+}
+
+/// T6: with a generation pool the 26.4 biomes step runs on a worker thread, not on the tick
+/// thread, and the stored biomes are the same.
+#[test]
+fn the_retrogen_step_runs_on_a_generation_worker() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let generator = Arc::new(CellGenerator::default());
+    let dynamic: Arc<dyn ChunkGenerator> = generator.clone();
+    let mut h = Harness::new(0, few_generations());
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:desert")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    let sink: Arc<dyn plank_ports::IoCompletionSink> = h.sink.clone();
+    let pool = super::GenerationPool::new(&sink, 2);
+    h.chunks.offload_generation(pool.queue(&dynamic));
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    settle_with(&mut h, &*dynamic);
+    let threads = generator.step_threads.lock().unwrap();
+    assert!(!threads.is_empty(), "the step ran");
+    let main = std::thread::current().id();
+    assert!(
+        threads.iter().all(|id| *id != main),
+        "every step ran off the tick thread: {threads:?}"
+    );
+}
+
+/// A generation worker's retrogen step that can be held once: the first call signals
+/// `entered` and blocks until `release` receives a token. Later calls run at once.
+struct GatedStep {
+    entered: flume::Sender<()>,
+    release: flume::Receiver<()>,
+    armed: std::sync::atomic::AtomicBool,
+    /// Read the west neighbour's noise (else the east neighbour's) for every block.
+    west: bool,
+    step_threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ChunkGenerator for GatedStep {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        Chunk::empty_for(
+            plank_data::GameVersion::V26_4,
+            pos,
+            dimension,
+            source_biome(),
+        )
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+
+    fn persistent(&self) -> bool {
+        true
+    }
+
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        self.step_threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = self.entered.send(());
+            let _ = self.release.recv();
+        }
+        let source = source_biome();
+        let cell_x = pos.x * 4 + if self.west { -1 } else { 4 };
+        Some(
+            sections
+                .map(|section_y| {
+                    let biome = stored_noise(cell_x, section_y * 4, pos.z * 4).unwrap_or(source);
+                    vec![biome; plank_world::ContainerKind::BlockBiomes.size()]
+                })
+                .collect(),
+        )
+    }
+}
+
+fn install_pool(h: &mut Harness, generator: &Arc<GatedStep>) {
+    let dynamic: Arc<dyn ChunkGenerator> = generator.clone();
+    let sink: Arc<dyn plank_ports::IoCompletionSink> = h.sink.clone();
+    let pool = super::GenerationPool::new(&sink, 2);
+    h.chunks.offload_generation(pool.queue(&dynamic));
+}
+
+fn wait_entered(entered: &flume::Receiver<()>) {
+    for _ in 0..2000 {
+        if entered.try_recv().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the retrogen step never reached the worker");
+}
+
+/// R1: a late retrogen result from before an unload and reload must not count for the
+/// reloaded chunk: the player's edit is still there and is saved.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one interleaving of an unload and a late retrogen result"
+)]
+fn a_late_retrogen_result_does_not_replace_a_reloaded_chunk() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let (entered_tx, entered_rx) = flume::bounded(1);
+    let (release_tx, release_rx) = flume::bounded(1);
+    let generator = Arc::new(GatedStep {
+        entered: entered_tx,
+        release: release_rx,
+        armed: std::sync::atomic::AtomicBool::new(true),
+        west: true,
+        step_threads: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let a = ChunkPos::new(0, 0);
+    let y = overworld().min_y;
+    h.storage.script_chunk(
+        key(a),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            a,
+            "minecraft:noise_biomes",
+            "minecraft:plains",
+            "minecraft:desert",
+        ))),
+    );
+    install_pool(&mut h, &generator);
+    h.chunks.add_player(1, a, h.now);
+    h.tick();
+    h.complete_all();
+    h.tick();
+    wait_entered(&entered_rx);
+    assert!(matches!(
+        h.chunks.state(a),
+        Some(HolderState::GenerationPending {
+            retrogen: Some(_),
+            ..
+        })
+    ));
+    // Unload while the step is on the worker, then make the stored form ready on reload.
+    h.storage.script_chunk(
+        key(a),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            a,
+            "minecraft:biomes",
+            "minecraft:plains",
+            "minecraft:desert",
+        ))),
+    );
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..40 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.state(a).is_none() {
+            break;
+        }
+    }
+    assert!(h.chunks.state(a).is_none(), "the holder unloaded");
+    h.chunks.add_player(1, a, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.is_ready(a) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(h.chunks.is_ready(a), "the reloaded chunk is ready");
+    let gold = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    h.chunks.get_mut(a).unwrap().set_block(0, y, 0, gold);
+
+    release_tx.send(()).unwrap();
+    let mut delivered = false;
+    for _ in 0..2000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let completions = h.sink.drain();
+        if completions.is_empty() {
+            continue;
+        }
+        for completion in completions {
+            if matches!(
+                &completion,
+                IoCompletion::RetrogenUpscaled { key: k, .. } if k.pos == a
+            ) {
+                delivered = true;
+            }
+            h.deliver_one(completion);
+        }
+        if delivered {
+            break;
+        }
+    }
+    assert!(delivered, "the late result arrived");
+    assert!(
+        h.chunks.is_ready(a),
+        "the late result left the reloaded holder {:?}",
+        h.chunks.state(a)
+    );
+    assert_eq!(h.chunks.get(a).unwrap().block(0, y, 0), gold);
+    let now = h.now;
+    h.chunks.save_all(&ChunkCtx {
+        storage: &h.storage,
+        generator: &*generator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    h.storage.complete_all();
+    assert_eq!(
+        h.storage.chunk(key(a)).unwrap().block(0, y, 0),
+        gold,
+        "the edit is saved"
+    );
+}
+
+/// R2: a neighbour that unloads while the other chunk's step is on a worker still owes its
+/// step on disk: the finished chunk keeps its noise and the later load reads it.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one interleaving of a neighbour unload during the biomes step"
+)]
+fn a_retrogen_neighbour_that_unloads_during_the_step_still_answers_its_noise() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let (entered_tx, entered_rx) = flume::bounded(1);
+    let (release_tx, release_rx) = flume::bounded(1);
+    let generator = Arc::new(GatedStep {
+        entered: entered_tx,
+        release: release_rx,
+        armed: std::sync::atomic::AtomicBool::new(true),
+        west: true,
+        step_threads: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            max_generations_per_tick: 1,
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    let plains = biome_id("minecraft:plains");
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:savanna")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    install_pool(&mut h, &generator);
+    h.chunks.add_player(1, a, h.now);
+    h.tick();
+    h.complete_all();
+    h.tick();
+    wait_entered(&entered_rx);
+    assert!(matches!(
+        h.chunks.state(a),
+        Some(HolderState::GenerationPending {
+            retrogen: Some(_),
+            ..
+        })
+    ));
+
+    // Unload B only (the view moves two chunks west: A stays at its east edge).
+    h.chunks.tuning.max_generations_per_tick = 0;
+    h.chunks.move_player(1, ChunkPos::new(-2, 0), h.now);
+    for _ in 0..40 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.state(b).is_none() {
+            break;
+        }
+    }
+    assert!(h.chunks.state(b).is_none(), "B unloaded");
+    release_tx.send(()).unwrap();
+    let mut delivered = false;
+    for _ in 0..2000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let completions = h.sink.drain();
+        if completions.is_empty() {
+            continue;
+        }
+        for completion in completions {
+            if matches!(
+                &completion,
+                IoCompletion::RetrogenUpscaled { key: k, .. } if k.pos == a
+            ) {
+                delivered = true;
+            }
+            h.deliver_one(completion);
+        }
+        if delivered {
+            break;
+        }
+    }
+    assert!(delivered, "A's step finished");
+    // Let the check read B's stored form back if it asks.
+    for _ in 0..20 {
+        h.tick();
+        h.complete_all();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    h.chunks.tuning.max_generations_per_tick = 10_000;
+    h.chunks.move_player(1, a, h.now);
+    for _ in 0..1000 {
+        h.tick();
+        h.complete_all();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if h.chunks.is_ready(a)
+            && h.chunks.is_ready(b)
+            && !h.chunks.retrogen_noise.contains_key(&a)
+            && !h.chunks.retrogen_noise.contains_key(&b)
+        {
+            break;
+        }
+    }
+    let uniform = |biome| vec![vec![biome; 4096]; overworld().section_count()];
+    assert_eq!(
+        block_biomes(h.chunks.get(a).expect("A is ready")),
+        uniform(source_biome()),
+        "A's biomes"
+    );
+    assert_eq!(
+        block_biomes(h.chunks.get(b).expect("B is ready")),
+        uniform(plains),
+        "B still read A's noise"
+    );
+}
+
+/// R3: a neighbour whose load is in flight and is then doomed still wakes the chunk waiting
+/// for it; the waiting chunk asks again and becomes ready.
+#[test]
+fn a_doomed_neighbour_load_wakes_the_retrogen_waiting_for_it() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let (entered_tx, _entered_rx) = flume::unbounded();
+    let (_release_tx, release_rx) = flume::unbounded();
+    let generator = GatedStep {
+        entered: entered_tx,
+        release: release_rx,
+        armed: std::sync::atomic::AtomicBool::new(false),
+        west: false,
+        step_threads: std::sync::Mutex::new(Vec::new()),
+    };
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    let savanna = biome_id("minecraft:savanna");
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:savanna")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, a, h.now);
+    tick_with(&mut h, &generator);
+    h.storage.complete_all();
+    let mut b_load = None;
+    for completion in h.sink.drain() {
+        if matches!(&completion, IoCompletion::ChunkLoaded { key: k, .. } if k.pos == b) {
+            b_load = Some(completion);
+        } else {
+            h.deliver_one(completion);
+        }
+    }
+    let b_load = b_load.expect("B's load completed");
+    // A asks for B, which is still loading.
+    tick_with(&mut h, &generator);
+    assert!(matches!(
+        h.chunks.state(a),
+        Some(HolderState::Generating {
+            retrogen: Some(_),
+            ..
+        })
+    ));
+    // Unload B while its load is in flight, then let the doomed load complete.
+    h.chunks.move_player(1, ChunkPos::new(-2, 0), h.now);
+    for _ in 0..40 {
+        tick_with(&mut h, &generator);
+        h.complete_all();
+        if matches!(
+            h.chunks.state(b),
+            Some(HolderState::Loading { doomed: true })
+        ) {
+            break;
+        }
+    }
+    assert!(matches!(
+        h.chunks.state(b),
+        Some(HolderState::Loading { doomed: true })
+    ));
+    h.deliver_one(b_load);
+    assert!(h.chunks.state(b).is_none(), "the doomed holder left");
+    for _ in 0..200 {
+        tick_with(&mut h, &generator);
+        h.complete_all();
+        if h.chunks.is_ready(a) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        h.chunks.is_ready(a),
+        "A was woken by the doomed completion: {:?}",
+        h.chunks.state(a)
+    );
+    assert_eq!(
+        block_biomes(h.chunks.get(a).unwrap()),
+        vec![vec![savanna; 4096]; overworld().section_count()],
+        "A's step read B's stored noise"
+    );
+}
+
+/// R4: retrogen bookkeeping is released with the chunks: 26.3 keeps nothing at all, and a
+/// probe's noise goes when the last chunk that could ask for it unloads.
+#[test]
+fn retrogen_state_is_released_when_chunks_unload() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let mut h = Harness::new(1, unthrottled());
+        h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+        h.settle();
+        assert!(h.chunks.retrogen_noise.is_empty());
+        assert!(h.chunks.retrogen_resolved.is_empty());
+        assert!(h.chunks.retrogen_waiting.is_empty());
+        assert!(h.chunks.retrogen_waiting_for.is_empty());
+        h.chunks.remove_player(1, h.now);
+        for _ in 0..200 {
+            h.tick();
+            h.complete_all();
+            if h.chunks.loaded_count() == 0 {
+                break;
+            }
+        }
+        assert_eq!(h.chunks.loaded_count(), 0);
+        assert!(h.chunks.retrogen_noise.is_empty());
+        assert!(h.chunks.retrogen_resolved.is_empty());
+        assert!(h.chunks.retrogen_waiting.is_empty());
+        assert!(h.chunks.retrogen_waiting_for.is_empty());
+    });
+
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let generator = CellGenerator::default();
+    let mut h = Harness::new(0, unthrottled());
+    // A is at the east edge of the view of (0, 0); B is outside it and read as a probe.
+    let a = ChunkPos::new(2, 0);
+    let b = ChunkPos::new(3, 0);
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:savanna")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    settle_with(&mut h, &generator);
+    assert!(h.chunks.is_ready(a));
+    assert!(h.chunks.state(b).is_none(), "B was only read as a probe");
+    assert!(h.chunks.retrogen_noise.contains_key(&b));
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        tick_with(&mut h, &generator);
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    assert!(h.chunks.retrogen_noise.is_empty());
+    assert!(h.chunks.retrogen_resolved.is_empty());
+    assert!(h.chunks.retrogen_waiting.is_empty());
+    assert!(h.chunks.retrogen_waiting_for.is_empty());
+    assert!(h.chunks.retrogen_checks.is_empty());
+}
+
+/// The cost of retrogen bookkeeping per load does not depend on how many chunks are loaded:
+/// nothing at all while the five collections are empty, and only the 3 x 3 around the
+/// position that changes otherwise.
+#[test]
+fn retrogen_pruning_work_does_not_grow_with_loaded_chunks() {
+    let load_steps = |version, extra: usize| -> u64 {
+        plank_data::game_data::install(version);
+        let mut h = Harness::new(0, unthrottled());
+        let active = ChunkPos::new(0, 0);
+        if version == plank_data::GameVersion::V26_4 {
+            let mut holder = ChunkHolder::queued(0);
+            holder.state = HolderState::Ready {
+                chunk: Box::new(Chunk::empty(active, overworld(), 0)),
+                persistence: Persistence::Persistent,
+                intent: SaveIntent::Update,
+            };
+            h.chunks.holders.insert(active, holder);
+            h.chunks.retrogen_noise.insert(
+                active,
+                RetrogenNoise {
+                    noise: std::sync::Arc::new(vec![vec![0; 64]; 24]),
+                    stepped: true,
+                },
+            );
+        }
+        for i in 0..extra {
+            let pos = ChunkPos::new(1000 + i32::try_from(i).unwrap(), 1000);
+            h.chunks.holders.insert(pos, ChunkHolder::queued(0));
+        }
+        // A normal chunk completes its load far from the active retrogen chunk.
+        let changed = ChunkPos::new(-100, -100);
+        let mut holder = ChunkHolder::queued(0);
+        holder.state = HolderState::Loading { doomed: false };
+        h.chunks.holders.insert(changed, holder);
+        h.chunks.retrogen_prune_steps = 0;
+        h.chunks.on_loaded(
+            changed,
+            ChunkLoadResult::Loaded(Box::new(Chunk::empty(changed, overworld(), 0))),
+            1,
+        );
+        if version == plank_data::GameVersion::V26_4 {
+            assert!(h.chunks.retrogen_noise.contains_key(&active));
+        }
+        h.chunks.retrogen_prune_steps
+    };
+    // 26.3 has no retrogen bookkeeping: no work at all.
+    assert_eq!(load_steps(plank_data::GameVersion::V26_3, 10_000), 0);
+    // With 100 and with 10 000 loaded chunks the per-load work is the same.
+    let small = load_steps(plank_data::GameVersion::V26_4, 100);
+    let large = load_steps(plank_data::GameVersion::V26_4, 10_000);
+    assert!(small > 0, "the retrogen neighbourhood is checked");
+    assert_eq!(
+        small, large,
+        "the work per load does not grow with loaded chunks"
+    );
+}
+
+/// A chunk save failure of an earlier holder (its request is old) must not make the holder
+/// loaded at the same position now volatile; a failure of the current holder still does.
+#[test]
+fn a_chunk_save_failure_only_counts_for_the_holder_that_asked() {
+    let pos = ChunkPos::new(0, 0);
+    let mut h = Harness::new(0, unthrottled());
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(1).contains(&pos));
+    h.storage.complete_all();
+    let stale: Vec<IoCompletion> = h
+        .sink
+        .drain()
+        .into_iter()
+        .filter(|c| matches!(c, IoCompletion::ChunkSaveFailed { key, .. } if key.pos == pos))
+        .collect();
+    assert!(!stale.is_empty(), "the old holder's save failed");
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    assert_eq!(h.ready(pos).0, Persistence::Persistent);
+    for completion in stale {
+        h.deliver_one(completion);
+    }
+    assert_eq!(
+        h.ready(pos).0,
+        Persistence::Persistent,
+        "the old holder's failure did not touch the new holder"
+    );
+
+    // The same failure for the current holder is still applied.
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(2).contains(&pos));
+    h.storage.complete_all();
+    h.deliver();
+    assert_eq!(
+        h.ready(pos).0,
+        Persistence::Volatile(VolatileReason::SaveTooLarge)
+    );
+}
+
+/// An entity save failure of an earlier holder must not close the new holder's entity slot;
+/// a failure of the current holder still does.
+#[test]
+fn an_entity_save_failure_only_counts_for_the_holder_that_asked() {
+    let pos = ChunkPos::new(0, 0);
+    let mut h = Harness::new(0, unthrottled());
+    h.generator.villagers = true;
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    assert!(
+        h.chunks.holders[&pos]
+            .entities
+            .as_ref()
+            .is_some_and(|slot| slot.writable)
+    );
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(1).contains(&pos));
+    h.storage.complete_all();
+    let stale: Vec<IoCompletion> = h
+        .sink
+        .drain()
+        .into_iter()
+        .filter(|c| matches!(c, IoCompletion::EntitySaveFailed { key, .. } if key.pos == pos))
+        .collect();
+    assert!(!stale.is_empty(), "the old holder's entity save failed");
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    assert!(
+        h.chunks.holders[&pos]
+            .entities
+            .as_ref()
+            .is_some_and(|slot| slot.writable)
+    );
+    for completion in stale {
+        h.deliver_one(completion);
+    }
+    assert!(
+        h.chunks.holders[&pos]
+            .entities
+            .as_ref()
+            .is_some_and(|slot| slot.writable),
+        "the old holder's failure did not close the new entity slot"
+    );
+
+    // The same failure for the current holder is still applied.
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(2).contains(&pos));
+    h.storage.complete_all();
+    h.deliver();
+    assert!(
+        !h.chunks.holders[&pos].entities.as_ref().unwrap().writable,
+        "the current holder's failure stops its entity slot"
+    );
+}
+
+/// Marks the POI section of `pos` dirty with a newly placed bed at `x`.
+fn make_poi_dirty(h: &mut Harness, pos: ChunkPos, x: i32) {
+    let bed = plank_data::blocks::block_of_state(
+        plank_data::blocks::default_state("minecraft:red_bed").unwrap(),
+    )
+    .unwrap()
+    .state_with(&[("part", "head")])
+    .unwrap();
+    let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+    h.chunks.poi.on_block_changed(
+        plank_types::BlockPos::new(pos.x * 16 + x, 0, pos.z * 16),
+        air,
+        bed,
+    );
+}
+
+/// A POI save failure of an earlier holder must not stop the new holder's POI writes; a
+/// failure of the current holder stops them.
+#[test]
+fn a_poi_save_failure_only_counts_for_the_holder_that_asked() {
+    let pos = ChunkPos::new(0, 0);
+    let mut h = Harness::new(0, unthrottled());
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    h.chunks.reconcile_poi(pos);
+    make_poi_dirty(&mut h, pos, 1);
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(1).contains(&pos));
+    h.storage.complete_all();
+    let stale: Vec<IoCompletion> = h
+        .sink
+        .drain()
+        .into_iter()
+        .filter(|c| matches!(c, IoCompletion::PoiSaveFailed { key, .. } if key.pos == pos))
+        .collect();
+    assert!(!stale.is_empty(), "the old holder's POI save failed");
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    h.chunks.reconcile_poi(pos);
+    for completion in stale {
+        h.deliver_one(completion);
+    }
+    // The new holder's POI record is still written.
+    h.storage.fail_saves(None);
+    make_poi_dirty(&mut h, pos, 2);
+    assert!(h.save_dirty_at(2).contains(&pos));
+    h.storage.complete_all();
+    assert!(
+        h.storage.requests().contains(&Request::SavePoi(key(pos))),
+        "the old holder's failure did not stop the new holder's POI save"
+    );
+    h.deliver();
+
+    // A failure for the current holder stops its further POI writes.
+    make_poi_dirty(&mut h, pos, 3);
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    h.save_dirty_at(3);
+    h.storage.complete_all();
+    h.deliver();
+    h.storage.clear_requests();
+    h.storage.fail_saves(None);
+    make_poi_dirty(&mut h, pos, 4);
+    h.save_dirty_at(4);
+    h.storage.complete_all();
+    assert!(
+        !h.storage.requests().contains(&Request::SavePoi(key(pos))),
+        "the current holder's failure stopped further POI writes"
     );
 }

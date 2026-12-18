@@ -164,6 +164,16 @@ impl SpawnGroupData {
     }
 }
 
+/// `LivingEntity`'s constructor yaw from the drawn float: `nextFloat() * (float) (Math.PI * 2)`
+/// in 26.3 (a radians number stored as the degrees field), `nextFloat() * 360.0F` in 26.4.
+pub(crate) fn spawn_yaw(draw: f32) -> f32 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        draw * 360.0
+    } else {
+        draw * TAU
+    }
+}
+
 /// The new mob `id` of type `type_id` at `pos` with its constructor draws from `e` (design
 /// D5): see the module documentation. Not added to the level.
 pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity {
@@ -174,7 +184,7 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if let Species::ZombieVillager(data) = &mut species {
         data.villager.profession = super::kinds::zombie_villager::random_profession(e);
     }
-    let yaw = e.next_float() * TAU;
+    let yaw = spawn_yaw(e.next_float());
     let (width, height, _) = dimensions(type_id, &species, false);
     let mut base = EntityBase::new(id, uuid, type_id, pos, width, height);
     base.yaw = yaw;
@@ -425,7 +435,7 @@ fn finalize_inner<'r>(
             fin.ageable(group);
             fin.mob_part();
         }
-        Species::Zombie(_) => fin.zombie(group, pos, yaw),
+        Species::Zombie(_) | Species::Frostbite(_) => fin.zombie(group, pos, yaw),
         Species::Husk(_) => {
             fin.zombie(group, pos, yaw);
             fin.husk(group, block, pos, yaw);
@@ -725,6 +735,12 @@ impl Finalize<'_, '_> {
                 // ZF: the drowned's and the zombified piglin's own
                 // `populateDefaultEquipmentSlots` (no armour).
                 Species::Drowned(_) => super::kinds::drowned::populate_equipment(self),
+                Species::Frostbite(_) => {
+                    // `Frostbite.populateDefaultEquipmentSlots`: only the ice ball, 25%.
+                    if self.l().next_float() > 0.75 {
+                        self.equip(EquipmentSlot::Mainhand, "minecraft:ice_ball");
+                    }
+                }
                 Species::ZombifiedPiglin(_) => {
                     super::kinds::zombified_piglin::populate_equipment(self);
                 }

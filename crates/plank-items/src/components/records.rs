@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use plank_data::GameVersion;
 use plank_types::Identifier;
 
 use crate::codec::{
@@ -15,8 +16,8 @@ use crate::components::text::Text;
 use crate::ops::Ops;
 use crate::record;
 use crate::registry::{
-    DamageTypes, Enchantments as EnchantmentRegistry, EntityTypes, Holder, HolderSet, Items, Ref,
-    SoundEvents,
+    DamageTypes, Enchantments as EnchantmentRegistry, EntityTypes, Holder, HolderSet, Items,
+    LegacyDirect, Ref, SoundEvents,
 };
 use crate::stack::ItemStackTemplate;
 use crate::wire::{Bool, Float, List, Opt, Reader, Same, Str, VarInt, Wire, Writer};
@@ -80,15 +81,53 @@ impl Wire for Rgb {
 }
 
 record! {
-    /// `tooltip_display`: whether the tooltip is hidden, and which components it leaves out.
+    /// `tooltip_display`: whether the tooltip is split into lines, whether it is hidden, and
+    /// which components it leaves out.
     pub struct TooltipDisplay {
+        /// Split the tooltip into one line per component (26.4; absent means true).
+        pub split_lines: bool => def "split_lines" = true,
         /// Hide the whole tooltip.
         pub hide_tooltip: bool => def "hide_tooltip" = false,
         /// Components whose tooltip lines are hidden (a set in insertion order).
         pub hidden_components: Vec<ComponentType> => def "hidden_components" = Vec::new(),
     }
 }
-wire_record!(TooltipDisplay { hide_tooltip: Bool, hidden_components: List<Same> });
+
+/// Whether the network form being written carries `split_lines`: 26.4 added it as the first
+/// field, 26.3's form has no such field.
+fn writes_split_lines(w: &Writer<'_>) -> bool {
+    w.translation()
+        .is_none_or(|translation| translation.to().at_least(GameVersion::V26_4))
+}
+
+/// Whether the network form being read carries `split_lines`.
+fn reads_split_lines(r: &Reader<'_>) -> bool {
+    r.translation()
+        .is_none_or(|translation| translation.from().at_least(GameVersion::V26_4))
+}
+
+impl Wire for TooltipDisplay {
+    fn write(&self, w: &mut Writer<'_>) -> Result<()> {
+        if writes_split_lines(w) {
+            <Bool as crate::wire::WireAs<bool>>::write(&self.split_lines, w)?;
+        }
+        <Bool as crate::wire::WireAs<bool>>::write(&self.hide_tooltip, w)?;
+        <List<Same> as crate::wire::WireAs<Vec<ComponentType>>>::write(&self.hidden_components, w)
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let split_lines = if reads_split_lines(r) {
+            <Bool as crate::wire::WireAs<bool>>::read(r)?
+        } else {
+            true
+        };
+        Ok(Self {
+            split_lines,
+            hide_tooltip: <Bool as crate::wire::WireAs<bool>>::read(r)?,
+            hidden_components: <List<Same> as crate::wire::WireAs<Vec<ComponentType>>>::read(r)?,
+        })
+    }
+}
 
 fn check_use_cooldown(v: &UseCooldown) -> Result<()> {
     check_positive_float(v.seconds).map_err(|e| e.at("seconds"))
@@ -471,7 +510,7 @@ impl Codec for Enchantments {
         let r = MapReader::new(ops, value)?;
         let mut levels = BTreeMap::new();
         for (key, value) in r.entries() {
-            let enchantment = Ref::<EnchantmentRegistry>::from_name(key)
+            let enchantment = Ref::<EnchantmentRegistry>::from_name_in_version(key)
                 .ok_or_else(|| Error::invalid(format!("unknown enchantment {key}")))?;
             let level = i32::decode(ops, value).map_err(|e| e.at(key))?;
             check_int(level, 1, 255).map_err(|e| e.at(key))?;
@@ -584,6 +623,23 @@ impl Codec for SoundEventDirect {
 }
 wire_record!(SoundEventDirect { sound_id: Str, range: Opt<Float> });
 
+impl LegacyDirect for SoundEventDirect {
+    fn from_legacy(entry: &str) -> Option<Self> {
+        if entry != plank_data::translation::SILENT_SOUND {
+            return None;
+        }
+        Identifier::parse(entry).ok().map(|sound_id| Self {
+            sound_id,
+            range: None,
+        })
+    }
+
+    fn legacy_entry(&self) -> Option<&'static str> {
+        (self.sound_id.as_str() == plank_data::translation::SILENT_SOUND && self.range.is_none())
+            .then_some(plank_data::translation::SILENT_SOUND)
+    }
+}
+
 /// A sound event holder (`break_sound`, instrument sounds).
 pub type SoundHolder = Holder<SoundEvents, SoundEventDirect>;
 
@@ -617,6 +673,8 @@ wire_record!(InstrumentDirect {
     description: Same,
 });
 
+impl LegacyDirect for InstrumentDirect {}
+
 record! {
     /// An inline trim material (vanilla `TrimMaterial` direct form).
     pub struct TrimMaterialDirect {
@@ -630,6 +688,8 @@ wire_record!(TrimMaterialDirect {
     palette_id: Str,
     description: Same
 });
+
+impl LegacyDirect for TrimMaterialDirect {}
 
 // =============================================================================================
 // Signs, pots, sulfur cubes
@@ -749,3 +809,62 @@ wire_record!(PotDecorations {
     right: Opt<Same>,
     front: Opt<Same>,
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::JsonOps;
+    use crate::registry::IdTranslation;
+    use serde_json::json;
+
+    fn display(split_lines: bool) -> TooltipDisplay {
+        TooltipDisplay {
+            split_lines,
+            hide_tooltip: false,
+            hidden_components: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tooltip_display_network_forms_differ_by_version() {
+        // 26.4 (canonical, no translation): split_lines is the first field.
+        let mut out = Vec::new();
+        display(true).write(&mut Writer::new(&mut out)).unwrap();
+        assert_eq!(out, [1, 0, 0]);
+
+        // 26.3: no split_lines field.
+        let mut out = Vec::new();
+        let mut w = Writer::with_translation(
+            &mut out,
+            IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
+        );
+        display(true).write(&mut w).unwrap();
+        assert_eq!(out, [0, 0]);
+
+        // Reading the 26.3 form defaults split_lines to true, the 26.4 form keeps false.
+        let mut r = Reader::with_translation(
+            &[0, 0],
+            IdTranslation::new(GameVersion::V26_3, GameVersion::V26_4),
+        );
+        assert_eq!(TooltipDisplay::read(&mut r).unwrap(), display(true));
+        let mut r = Reader::new(&[0, 0, 0]);
+        assert!(!TooltipDisplay::read(&mut r).unwrap().split_lines);
+    }
+
+    #[test]
+    fn tooltip_display_saved_form_omits_the_default_split_lines() {
+        assert_eq!(display(true).encode(&JsonOps).unwrap(), json!({}));
+        assert_eq!(
+            display(false).encode(&JsonOps).unwrap(),
+            json!({"split_lines": false})
+        );
+        assert_eq!(
+            TooltipDisplay::decode(&JsonOps, &json!({"hide_tooltip": true})).unwrap(),
+            TooltipDisplay {
+                split_lines: true,
+                hide_tooltip: true,
+                hidden_components: Vec::new(),
+            }
+        );
+    }
+}

@@ -27,8 +27,62 @@ pub use game::{GameLoop, Inbound};
 pub use inbox::GameInbox;
 pub use settings::{ServerSettings, StorageTuning};
 
+/// The byte length of one component value at the start of `value` (the
+/// [`plank_protocol::types::ComponentValueLength`] measure), read with the component's
+/// `plank-items` stream codec. `None` for an unknown type or a value `plank-items` cannot read
+/// (a type not modelled yet, or malformed bytes).
+pub fn component_value_length(component_type: i32, value: &[u8]) -> Option<usize> {
+    let ty = plank_items::ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
+    let canonical = plank_data::translation::canonical_version();
+    let from = plank_protocol::types::stack_decode_version().unwrap_or(canonical);
+    let mut reader = if from == canonical {
+        plank_items::wire::Reader::new(value)
+    } else {
+        plank_items::wire::Reader::with_translation(
+            value,
+            plank_items::registry::IdTranslation::new(from, canonical),
+        )
+    };
+    reader
+        .nested(|r| plank_items::components::ComponentValue::read_wire(ty, r))
+        .ok()?;
+    Some(value.len() - reader.remaining().len())
+}
+
+/// Installs the item-stack translator and the component length measure that the protocol
+/// version adapter calls to rewrite stacks between versions (26.4 canonical wire and a 26.3
+/// session).
+pub fn install_protocol_hooks() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        fn translate(
+            form: plank_protocol::types::StackForm,
+            stack: &[u8],
+            from: plank_data::GameVersion,
+            to: plank_data::GameVersion,
+        ) -> Result<Vec<u8>, String> {
+            use plank_items::translate as items;
+            let result = match form {
+                plank_protocol::types::StackForm::Optional => {
+                    items::optional_stack(stack, from, to)
+                }
+                plank_protocol::types::StackForm::Template => {
+                    items::stack_template(stack, from, to)
+                }
+                plank_protocol::types::StackForm::ItemCost => items::item_cost(stack, from, to),
+                plank_protocol::types::StackForm::Delimited => {
+                    items::delimited_stack(stack, from, to)
+                }
+            };
+            result.map_err(|e| e.to_string())
+        }
+        let _ = plank_protocol::types::install_component_value_length(component_value_length);
+        let _ = plank_protocol::types::install_stack_translate(translate);
+    });
+}
+
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use plank_game::hooks::GameHooks;
 use plank_ports::{

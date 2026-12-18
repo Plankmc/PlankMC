@@ -21,7 +21,9 @@ use plank_items::{ComponentType, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::condition::{EffectContext, EntityFacts, PlayerFactsPart, block_containing};
-use super::effects::{BlockTest, EntityEffect, LocationEffect, ReplaceDisk};
+use super::effects::{
+    BlockTest, EntityEffect, LocationEffect, ReplaceDisk, fluid_properties_match,
+};
 use super::equipment_enchantments;
 use super::value::{EffectRandom, float_to_int};
 use crate::attribute::AttributeModifier;
@@ -301,7 +303,18 @@ fn entity_effect(
                 });
             }
         }
-        EntityEffect::ReplaceDisk(disk) => replace_disk(world, disk, item.level, facts.pos),
+        EntityEffect::ReplaceDisk(disk) => {
+            // 26.4: a mob's disk replacement obeys `mob_griefing` (Frost Walker on a mob,
+            // the sulfur cube's archetypes); a player's or another living entity's does not.
+            // 26.3 has no such check.
+            let mob = facts.mob;
+            if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+                || !mob
+                || world.context_ref().rules.mob_griefing
+            {
+                replace_disk(world, disk, item.level, facts.pos);
+            }
+        }
         EntityEffect::PlaySound(sound) => {
             if !facts.silent && !sound.sounds.is_empty() {
                 let last = sound.sounds.len() - 1;
@@ -381,11 +394,23 @@ pub fn block_test(world: &dyn BlockWorld, test: &BlockTest, pos: BlockPos) -> bo
         BlockTest::MatchingBlocks { offset, blocks } => {
             index(world.state(shifted(offset))).is_some_and(|id| blocks.contains(id))
         }
-        BlockTest::MatchingFluids { offset, fluids } => {
-            let state = world.state(shifted(offset));
-            let fluid = plank_data::physics::state(state)
-                .map_or(plank_data::physics::Fluid::Empty, |p| p.fluid);
-            fluid_id(fluid).is_some_and(|id| fluids.contains(id))
+        BlockTest::MatchingFluids {
+            offset,
+            fluids,
+            state: properties,
+        } => {
+            let block_state = world.state(shifted(offset));
+            let fluid = crate::fluids::state::fluid_state(block_state);
+            let id_matches = if plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+                // 26.3's fluid types are separate (water, flowing water, ...): the old
+                // type-based match is kept for 26.3 sessions.
+                let kind = plank_data::physics::state(block_state)
+                    .map_or(plank_data::physics::Fluid::Empty, |p| p.fluid);
+                fluid_id(kind).is_some_and(|id| fluids.contains(id))
+            } else {
+                fluids.contains(fluid.fluid)
+            };
+            id_matches && fluid_properties_match(fluid, properties)
         }
         BlockTest::Unobstructed { offset } => {
             let at = shifted(offset);
@@ -440,6 +465,7 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.tick_count = base.tick_count;
             facts.in_water = base.physics.in_water;
             if let crate::entity::EntityKind::Mob(mob) = &stored.kind {
+                facts.mob = true;
                 // M11a: a mob's baby flag and equipment (Smite and Bane match its type, loot
                 // conditions its fire, hands and age).
                 facts.baby = mob.is_baby();

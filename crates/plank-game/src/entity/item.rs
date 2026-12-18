@@ -390,7 +390,26 @@ impl ItemEntity {
         if stack.is_empty() {
             return None;
         }
-        Some(Self {
+        Some(Self::read_keys(entity, stack))
+    }
+
+    /// The `/data` load path (`Entity.load` on the live entity, not the chunk decoder): a
+    /// missing or unreadable `Item` is the empty stack, as `ItemEntity.readAdditionalSaveData`
+    /// reads it; the caller discards an entity whose stack is empty. `None` for another type.
+    pub fn loaded_from_nbt(entity: &Compound) -> Option<Self> {
+        if entity.string("id").is_some_and(|id| id != "minecraft:item") {
+            return None;
+        }
+        let stack = entity
+            .compound("Item")
+            .and_then(|nbt| ItemStack::from_nbt(nbt).ok())
+            .unwrap_or(ItemStack::EMPTY);
+        Some(Self::read_keys(entity, stack))
+    }
+
+    /// The kind's keys over `stack`, with `readAdditionalSaveData`'s defaults.
+    fn read_keys(entity: &Compound, stack: ItemStack) -> Self {
+        Self {
             stack,
             age: i32::from(entity.short("Age").unwrap_or(0)),
             pickup_delay: i32::from(entity.short("PickupDelay").unwrap_or(0)),
@@ -398,7 +417,7 @@ impl ItemEntity {
             owner: read_uuid(entity, "Owner"),
             thrower: read_uuid(entity, "Thrower"),
             data_dirty: false,
-        })
+        }
     }
 }
 

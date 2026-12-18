@@ -38,25 +38,27 @@ pub mod particle_type {
     /// `minecraft:explosion` (no option): the small explosion.
     pub const EXPLOSION: i32 = 30;
     /// `minecraft:gust` (no option).
-    pub const GUST: i32 = 31;
+    pub const GUST: i32 = 32;
     /// `minecraft:small_gust` (no option): wind charged.
-    pub const SMALL_GUST: i32 = 32;
+    pub const SMALL_GUST: i32 = 33;
     /// `minecraft:gust_emitter_large` (no option).
-    pub const GUST_EMITTER_LARGE: i32 = 33;
+    pub const GUST_EMITTER_LARGE: i32 = 34;
     /// `minecraft:gust_emitter_small` (no option).
-    pub const GUST_EMITTER_SMALL: i32 = 34;
+    pub const GUST_EMITTER_SMALL: i32 = 35;
     /// `minecraft:fishing` (no option): a fish's wake at a fishing hook.
-    pub const FISHING: i32 = 38;
+    pub const FISHING: i32 = 39;
     /// `minecraft:infested` (no option): infested.
-    pub const INFESTED: i32 = 40;
+    pub const INFESTED: i32 = 41;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
-    pub const TRAIL: i32 = 59;
+    pub const TRAIL: i32 = 60;
     /// `minecraft:vibration` (`VibrationParticle`): the signal flying to a listener.
-    pub const VIBRATION: i32 = 58;
+    pub const VIBRATION: i32 = 59;
     /// `minecraft:item_slime` (no option): oozing.
-    pub const ITEM_SLIME: i32 = 62;
+    pub const ITEM_SLIME: i32 = 63;
     /// `minecraft:item_cobweb` (no option): weaving.
-    pub const ITEM_COBWEB: i32 = 63;
+    pub const ITEM_COBWEB: i32 = 64;
+    /// `minecraft:note` (no option): a jukebox's note.
+    pub const NOTE: i32 = 68;
     /// `minecraft:poof` (no option).
     pub const POOF: i32 = 69;
     /// `minecraft:smoke` (no option).
@@ -69,9 +71,13 @@ pub mod particle_type {
     pub const RAID_OMEN: i32 = 123;
     /// `minecraft:trial_omen` (no option).
     pub const TRIAL_OMEN: i32 = 124;
+    /// `minecraft:current_down`: no option in 26.3, a radius in 26.4.
+    pub const CURRENT_DOWN: i32 = 83;
+    /// `minecraft:bubble_column_up`: no option in 26.3, a pop chance in 26.4.
+    pub const BUBBLE_COLUMN_UP: i32 = 84;
 
     /// The option-less (`SimpleParticleType`) ids above.
-    pub const SIMPLE: [i32; 20] = [
+    pub const SIMPLE: [i32; 21] = [
         BUBBLE,
         FISHING,
         SPLASH,
@@ -87,6 +93,7 @@ pub mod particle_type {
         INFESTED,
         ITEM_SLIME,
         ITEM_COBWEB,
+        NOTE,
         POOF,
         SMOKE,
         SWEEP_ATTACK,
@@ -200,6 +207,10 @@ pub enum ParticleOptions {
     /// A type without an option: only its id is written. The id must be one of
     /// [`particle_type::SIMPLE`]; encoding any other id is an error.
     Simple(i32),
+    /// `minecraft:current_down` (26.4): the water current's radius (no option in 26.3).
+    CurrentDown(f32),
+    /// `minecraft:bubble_column_up` (26.4): the bubble's pop chance (no option in 26.3).
+    BubbleColumnUp(f32),
 }
 
 impl ParticleOptions {
@@ -224,6 +235,8 @@ impl ParticleOptions {
             Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
             Self::Block(_) => particle_type::BLOCK,
             Self::Power(id, _) | Self::Simple(id) => *id,
+            Self::CurrentDown(_) => particle_type::CURRENT_DOWN,
+            Self::BubbleColumnUp(_) => particle_type::BUBBLE_COLUMN_UP,
         }
     }
 }
@@ -232,30 +245,79 @@ fn is_simple(id: i32) -> bool {
     particle_type::SIMPLE.contains(&id)
 }
 
+/// Whether the particle being written carries its 26.4 option (26.3's wire has none for the
+/// types that gained one).
+fn writes_particle_option() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the particle being read carries its 26.4 option.
+fn reads_particle_option() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Writes a particle type id, translated to the wire version when a payload is being encoded
+/// for a session of another version.
+fn encode_particle_type(id: i32, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let id = match crate::types::packet_encode_version() {
+        Some(to) if to != plank_data::translation::canonical_version() => {
+            plank_data::translation::map_id(
+                "minecraft:particle_type",
+                id,
+                plank_data::translation::canonical_version(),
+                to,
+            )
+            .ok_or(EncodeError::InvalidValue(
+                "particle type has no wire id in this version",
+            ))?
+        }
+        _ => id,
+    };
+    VarInt(id).encode(out)
+}
+
 impl Encode for ParticleOptions {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
             Self::Trail(trail) => {
-                VarInt(particle_type::TRAIL).encode(out)?;
+                encode_particle_type(particle_type::TRAIL, out)?;
                 trail.encode(out)
             }
             Self::Vibration(vibration) => {
-                VarInt(particle_type::VIBRATION).encode(out)?;
+                encode_particle_type(particle_type::VIBRATION, out)?;
                 vibration.encode(out)
             }
             Self::EntityEffect(argb) => {
-                VarInt(particle_type::ENTITY_EFFECT).encode(out)?;
+                encode_particle_type(particle_type::ENTITY_EFFECT, out)?;
                 argb.cast_signed().encode(out)
             }
             Self::Block(state) => {
-                VarInt(particle_type::BLOCK).encode(out)?;
+                encode_particle_type(particle_type::BLOCK, out)?;
                 state.encode(out)
             }
             Self::Power(id, power) => {
-                VarInt(*id).encode(out)?;
+                encode_particle_type(*id, out)?;
                 power.encode(out)
             }
-            Self::Simple(id) if is_simple(*id) => VarInt(*id).encode(out),
+            Self::CurrentDown(radius) => {
+                encode_particle_type(particle_type::CURRENT_DOWN, out)?;
+                if writes_particle_option() {
+                    radius.encode(out)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::BubbleColumnUp(pop_chance) => {
+                encode_particle_type(particle_type::BUBBLE_COLUMN_UP, out)?;
+                if writes_particle_option() {
+                    pop_chance.encode(out)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::Simple(id) if is_simple(*id) => encode_particle_type(*id, out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
             )),
@@ -265,7 +327,23 @@ impl Encode for ParticleOptions {
 
 impl Decode for ParticleOptions {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        match VarInt::decode(input)?.0 {
+        let raw = VarInt::decode(input)?.0;
+        // The particle type registry ids shift between versions; the option shape belongs to
+        // the canonical type.
+        let id = match crate::types::stack_decode_version() {
+            Some(from) => plank_data::translation::map_id(
+                "minecraft:particle_type",
+                raw,
+                from,
+                plank_data::translation::canonical_version(),
+            )
+            .ok_or(DecodeError::InvalidValue {
+                what: "particle type (not modelled)",
+                value: raw.into(),
+            })?,
+            None => raw,
+        };
+        match id {
             particle_type::TRAIL => Ok(Self::Trail(TrailParticle::decode(input)?)),
             particle_type::VIBRATION => Ok(Self::Vibration(VibrationParticle::decode(input)?)),
             particle_type::ENTITY_EFFECT => {
@@ -276,6 +354,19 @@ impl Decode for ParticleOptions {
                 particle_type::DRAGON_BREATH,
                 f32::decode(input)?,
             )),
+            particle_type::CURRENT_DOWN => Ok(Self::CurrentDown(if reads_particle_option() {
+                f32::decode(input)?
+            } else {
+                // 26.3's client has no option and uses its own constant.
+                0.5
+            })),
+            particle_type::BUBBLE_COLUMN_UP => {
+                Ok(Self::BubbleColumnUp(if reads_particle_option() {
+                    f32::decode(input)?
+                } else {
+                    0.0
+                }))
+            }
             id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
                 what: "particle type (not modelled)",
@@ -353,6 +444,51 @@ mod tests {
     use super::*;
     use crate::{decode_exact, encode_packet};
 
+    #[test]
+    fn current_down_and_bubble_column_up_options_are_26_4_only() {
+        use plank_data::GameVersion;
+
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+
+        for (particle, id, value) in [
+            (
+                ParticleOptions::CurrentDown(0.25),
+                particle_type::CURRENT_DOWN,
+                0.25f32,
+            ),
+            (
+                ParticleOptions::BubbleColumnUp(0.75),
+                particle_type::BUBBLE_COLUMN_UP,
+                0.75,
+            ),
+        ] {
+            // 26.4: the type id then the option.
+            let mut modern = Vec::new();
+            particle.encode(&mut modern).unwrap();
+            let mut expected = Vec::new();
+            VarInt(id).encode(&mut expected).unwrap();
+            value.encode(&mut expected).unwrap();
+            assert_eq!(modern, expected);
+            assert_eq!(
+                ParticleOptions::decode(&mut modern.as_slice()).unwrap(),
+                particle
+            );
+
+            // 26.3: the type id only; the option is not on the wire.
+            let mut older = Vec::new();
+            with_packet_encode_version(Some(GameVersion::V26_3), || particle.encode(&mut older))
+                .unwrap();
+            let mut expected = Vec::new();
+            VarInt(id).encode(&mut expected).unwrap();
+            assert_eq!(older, expected);
+            let decoded = with_stack_decode_version(Some(GameVersion::V26_3), || {
+                ParticleOptions::decode(&mut older.as_slice())
+            })
+            .unwrap();
+            assert_eq!(decoded.type_id(), id);
+        }
+    }
+
     fn trail() -> LevelParticles {
         LevelParticles::single(
             ParticleOptions::Trail(TrailParticle {
@@ -371,8 +507,8 @@ mod tests {
         let packet = trail();
         let bytes = encode_packet(&packet).unwrap();
         // Packet id, then the particle type and the trail's target, color and duration.
-        assert_eq!(bytes[0], 48);
-        assert_eq!(bytes[1], 59);
+        assert_eq!(bytes[0], 49);
+        assert_eq!(bytes[1], 60);
         assert_eq!(bytes[2..10], 4.75f64.to_be_bytes());
         assert_eq!(bytes[10..18], (-58.5f64).to_be_bytes());
         assert_eq!(bytes[18..26], 4.25f64.to_be_bytes());
@@ -389,14 +525,14 @@ mod tests {
 
     #[test]
     fn m11c2_particles_vibration_layout() {
-        // The particle id 58, the position source type 0, the packed block long, the ticks.
+        // The particle id 59, the position source type 0, the packed block long, the ticks.
         let block = ParticleOptions::Vibration(VibrationParticle {
             destination: PositionSource::Block(plank_types::BlockPos::new(1, 2, 3).pack()),
             arrival_ticks: VarInt(40),
         });
         let mut out = Vec::new();
         block.encode(&mut out).unwrap();
-        let mut expected = vec![58, 0];
+        let mut expected = vec![59, 0];
         expected.extend_from_slice(&plank_types::BlockPos::new(1, 2, 3).pack().to_be_bytes());
         expected.push(40);
         assert_eq!(out, expected);
@@ -412,7 +548,7 @@ mod tests {
         });
         let mut out = Vec::new();
         entity.encode(&mut out).unwrap();
-        assert_eq!(out, [58, 1, 7, 0x3F, 0x00, 0x00, 0x00, 3]);
+        assert_eq!(out, [59, 1, 7, 0x3F, 0x00, 0x00, 0x00, 3]);
         assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), entity);
         assert_eq!(entity.type_id(), particle_type::VIBRATION);
     }
@@ -425,7 +561,7 @@ mod tests {
         packet.x_max_speed = 0.2;
         let bytes = encode_packet(&packet).unwrap();
         // The id alone, then the two flags straight away.
-        assert_eq!(bytes[..4], [48, 14, 0, 0]);
+        assert_eq!(bytes[..4], [49, 14, 0, 0]);
         assert_eq!(bytes.len(), 1 + 1 + 2 + 24 + 24 + 2);
         assert_eq!(decode_exact::<LevelParticles>(&bytes[1..]).unwrap(), packet);
         for id in particle_type::SIMPLE {

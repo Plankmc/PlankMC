@@ -133,8 +133,16 @@ pub(crate) fn state(text: &str) -> u16 {
     crate::entity::nbt::parse_state(text).unwrap_or_else(|| panic!("unknown state {text}"))
 }
 
+/// Properties 26.4 added to blocks 26.3 already had: the 26.3 oracle's state name omits them.
+const ADDED_IN_26_4: &[(&str, &str)] = &[("minecraft:jukebox", "playlist_mode")];
+
 /// The oracle's `stateName`: the block id and its `name=value` properties sorted as strings.
 pub(crate) fn state_name(state: u16) -> String {
+    state_name_without(state, &[])
+}
+
+/// [`state_name`] without the properties `skip` (the ones the oracle's version lacks).
+fn state_name_without(state: u16, skip: &[&str]) -> String {
     let Some(block) = plank_data::blocks::block_of_state(state) else {
         return format!("?{state}");
     };
@@ -142,6 +150,7 @@ pub(crate) fn state_name(state: u16) -> String {
         .property_values(state)
         .unwrap_or_default()
         .into_iter()
+        .filter(|(k, _)| !skip.contains(k))
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
     props.sort();
@@ -866,8 +875,25 @@ fn put(world: &mut MemoryWorld, cache: &mut PathTypeCache, pos: BlockPos, state:
     cache.invalidate(pos);
 }
 
+/// The id the oracle numbers `state` with: the canonical id, or its 26.3 counterpart when the
+/// server runs 26.3 (the digest's oracle is the 26.3 jar, ADR 0030 amendment A1).
+fn oracle_state(state: u16) -> u16 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        plank_data::translation::BLOCK_STATES
+            .to_26_3(u32::from(state))
+            .and_then(|id| u16::try_from(id).ok())
+            .unwrap_or(u16::MAX)
+    } else {
+        state
+    }
+}
+
 /// The `B` lines of every block state with `probes`, grouped per block: key `<prefix><block>`
 /// and the block's lines.
+#[allow(
+    clippy::too_many_lines,
+    reason = "both versions' state space in one walk"
+)]
 pub(crate) fn pathtype_state_lines(probes: &mut [Probe], prefix: &str) -> Vec<(String, String)> {
     let mut world = MemoryWorld::new();
     let mut cache = PathTypeCache::default();
@@ -875,6 +901,79 @@ pub(crate) fn pathtype_state_lines(probes: &mut [Probe], prefix: &str) -> Vec<(S
     let p = probe_cell();
     let below = BlockPos::new(p.x, p.y - 1, p.z);
     let stone = state("stone");
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        // The oracle lists 26.3's own state space: every 26.3 id, with the canonical state it
+        // became (26.4-only blocks and properties do not exist for a 26.3 client).
+        let mut pairs: Vec<(usize, u16)> = Vec::new();
+        let mut unpaired: Vec<usize> = Vec::new();
+        for (old, canonical) in plank_data::translation::BLOCK_STATES
+            .from_26_3
+            .iter()
+            .enumerate()
+        {
+            match canonical.and_then(|canonical| u16::try_from(canonical).ok()) {
+                Some(canonical) => pairs.push((old, canonical)),
+                None => unpaired.push(old),
+            }
+        }
+        // A block that gained a property has old states without an exact counterpart: pair
+        // them, in order, with the canonical states that keep the 26.3 property set.
+        for (block_name, property) in ADDED_IN_26_4 {
+            if unpaired.is_empty() {
+                break;
+            }
+            let Some(block) = plank_data::blocks::block(block_name) else {
+                continue;
+            };
+            let default =
+                plank_data::blocks::default_state(block_name).unwrap_or(block.default_state);
+            let value = crate::blocks::families::state::get(default, property);
+            let candidates: Vec<u16> = (0..block.state_count())
+                .filter_map(|offset| u16::try_from(usize::from(block.first_state) + offset).ok())
+                .filter(|state| crate::blocks::families::state::get(*state, property) == value)
+                .collect();
+            let take = unpaired.len().min(candidates.len());
+            for (old, canonical) in unpaired
+                .drain(..take)
+                .zip(candidates.into_iter().take(take))
+            {
+                pairs.push((old, canonical));
+            }
+        }
+        pairs.sort_unstable();
+        let mut grouped: std::collections::BTreeMap<&'static str, String> =
+            std::collections::BTreeMap::new();
+        for (old, s) in pairs {
+            let Some(block) = plank_data::blocks::block_of_state(s) else {
+                continue;
+            };
+            put(&mut world, &mut cache, below, stone);
+            put(&mut world, &mut cache, p, s);
+            let at = probe_text(&world, &mut cache, &mut arena, probes);
+            put(&mut world, &mut cache, below, s);
+            put(&mut world, &mut cache, p, 0);
+            let floor = probe_text(&world, &mut cache, &mut arena, probes);
+            put(&mut world, &mut cache, below, 0);
+            let skip: Vec<&str> = ADDED_IN_26_4
+                .iter()
+                .filter(|(b, _)| *b == block.name)
+                .map(|(_, property)| *property)
+                .collect();
+            let lines = grouped.entry(block.name).or_default();
+            if !lines.is_empty() {
+                lines.push('\n');
+            }
+            let _ = write!(
+                lines,
+                "B {old} {} at={at} floor={floor}",
+                state_name_without(s, &skip)
+            );
+        }
+        return grouped
+            .into_iter()
+            .map(|(name, lines)| (format!("{prefix}{name}"), lines))
+            .collect();
+    }
     let mut out: Vec<(String, String)> = Vec::new();
     for block in plank_data::blocks::BLOCKS {
         let mut lines = String::new();
@@ -892,7 +991,12 @@ pub(crate) fn pathtype_state_lines(probes: &mut [Probe], prefix: &str) -> Vec<(S
             if !lines.is_empty() {
                 lines.push('\n');
             }
-            let _ = write!(lines, "B {s} {} at={at} floor={floor}", state_name(s));
+            let _ = write!(
+                lines,
+                "B {} {} at={at} floor={floor}",
+                oracle_state(s),
+                state_name(s)
+            );
         }
         out.push((format!("{prefix}{}", block.name), lines));
     }

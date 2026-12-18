@@ -348,7 +348,7 @@ fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3
     } else {
         ydd
     };
-    body.motion.y += clamped_y * 0.01;
+    body.motion.y += vertical_push(clamped_y);
     body.yaw = wrap_degrees_f32(body.yaw);
     let aim = normalize(Vec3::new(xdd, ydd, zdd));
     let yaw_rad = body.yaw * DEG;
@@ -399,6 +399,16 @@ fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3
         body.motion.y * f64::from(0.91_f32),
         body.motion.z * slide,
     );
+}
+
+/// The vertical push toward the phase's target: `ydd * 0.01` in 26.3, ten times stronger
+/// (`ydd * 0.1`, through `addDeltaMovement`) in 26.4.
+pub(super) fn vertical_push(clamped_y: f64) -> f64 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        clamped_y * 0.1
+    } else {
+        clamped_y * 0.01
+    }
 }
 
 /// `Entity.moveRelative(speed, input)`.

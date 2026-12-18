@@ -57,6 +57,50 @@ pub fn schedule_tick(
     delay: i32,
     priority: TickPriority,
 ) -> bool {
+    let flowing = kind == TickKind::Fluid
+        && plank_data::game_data::current() == plank_data::GameVersion::V26_3
+        && {
+            let fluid = crate::fluids::state::fluid_state(world.state(pos));
+            !fluid.is_empty() && !fluid.is_source()
+        };
+    schedule_tick_inner(world, kind, pos, type_id, delay, priority, flowing)
+}
+
+/// `scheduleTick(pos, fluid, delay)` of the liquid block state `state`: the fluid tick type
+/// and whether it is flowing come from `state`, not from a lookup of the world (which can
+/// already hold a converted block during a shape update).
+pub fn schedule_fluid_tick(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    delay: i32,
+    priority: TickPriority,
+) -> bool {
+    let fluid = crate::fluids::state::fluid_state(state);
+    let type_id = crate::fluids::state::fluid_type(state);
+    let flowing = plank_data::game_data::current() == plank_data::GameVersion::V26_3
+        && !fluid.is_empty()
+        && !fluid.is_source();
+    schedule_tick_inner(
+        world,
+        TickKind::Fluid,
+        pos,
+        type_id,
+        delay,
+        priority,
+        flowing,
+    )
+}
+
+fn schedule_tick_inner(
+    world: &mut dyn BlockWorld,
+    kind: TickKind,
+    pos: BlockPos,
+    type_id: u32,
+    delay: i32,
+    priority: TickPriority,
+    flowing: bool,
+) -> bool {
     let trigger_tick = world.game_time().saturating_add(i64::from(delay));
     let context = world.context();
     let sub_tick_order = context.sub_tick;
@@ -71,6 +115,7 @@ pub fn schedule_tick(
         trigger_tick,
         priority: priority as i32,
         sub_tick_order,
+        flowing,
     });
     if !added {
         return false;
@@ -170,11 +215,17 @@ mod tests {
         ));
         assert!(has_scheduled_tick(&world, TickKind::Block, pos, sand()));
         assert!(!has_scheduled_tick(&world, TickKind::Fluid, pos, sand()));
+        assert!(has_scheduled_tick(
+            &world,
+            TickKind::Fluid,
+            pos,
+            fluids::WATER
+        ));
         assert!(!has_scheduled_tick(
             &world,
             TickKind::Fluid,
             pos,
-            fluids::FLOWING_WATER
+            fluids::LAVA
         ));
         assert!(!will_tick_this_tick(&world, TickKind::Block, pos, sand()));
         let ticks = world.ticks(pos).unwrap();

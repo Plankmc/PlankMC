@@ -1516,3 +1516,28 @@ fn strider_hooks_and_path_facts() {
         (malus.get(crate::entity::ai::path::types::PathType::Water) + 1.0).abs() < f32::EPSILON
     );
 }
+
+/// A strider in lava only resets its fall (no `fallOn`, no hurt), in both versions: the
+/// reset is the fall step's, not a filter after the landing.
+#[test]
+fn mv_b2_strider_in_lava_only_resets_the_fall() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut h = strider_at(Vec3::new(0.5, 63.2, 0.5));
+            h.world.put(BlockPos::new(0, 63, 0), lava());
+            base_mut(&mut h.world, h.id).tick_count = 5;
+            h.mob(strider::pre_tick);
+            assert!(strider::in_lava(&h.world, h.id));
+            base_mut(&mut h.world, h.id).fall_distance = 9.0;
+            let health = mob(&h.world, h.id).living.health;
+            crate::entity::mob::tick::tick(&mut h.world, &mut NoPlayers, h.id);
+            assert!(
+                base(&h.world, h.id).fall_distance.abs() < f64::EPSILON,
+                "{version:?}"
+            );
+            assert_eq!(mob(&h.world, h.id).living.health, health, "{version:?}");
+        });
+    }
+}

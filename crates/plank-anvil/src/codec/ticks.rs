@@ -10,10 +10,13 @@
 //! then the queued ticks by sub-tick with `t = trigger − now`.
 //!
 //! Tick types are numeric in memory: an id names a `minecraft:block` registry entry in
-//! `block_ticks` and a `minecraft:fluid` entry in `fluid_ticks` (`flowing_water` 1 and
-//! `water` 2 are different types). Names exist only here: [`read`] maps each name to its
-//! registry id (unknown names are dropped, as vanilla drops them) and [`write()`] maps the ids
-//! back (an id with no name is left out).
+//! `block_ticks` and a `minecraft:fluid` entry in `fluid_ticks`. Both names follow the running
+//! version's registry. The canonical 26.4 fluid table has one water and one lava entry; the
+//! 26.3 saved names `flowing_water`/`flowing_lava` read as their canonical water/lava ids only
+//! in a 26.3 session (the fluid state decides source vs flowing), and 26.4 treats them as
+//! unknown. Names exist only here: [`read`] maps each name to its registry id (unknown names
+//! are dropped, as vanilla drops them) and [`write()`] maps the ids back (an id with no name
+//! is left out).
 //!
 //! The stored lists also stay in the chunk's carried root, normalised to what vanilla would
 //! load; they are never written back: [`store`] replaces both keys with the containers' packs.
@@ -57,13 +60,30 @@ impl TickKind {
         }
     }
 
-    /// The registry id of `name` (canonical) in this kind's registry.
+    /// The registry id of `name` (canonical) in this kind's registry, when the running
+    /// version knows it.
     pub fn id_of(self, name: &str) -> Option<u32> {
         match self {
-            Self::Block => plank_data::blocks::block(name)
+            Self::Block => plank_data::blocks::block_in_version(name)
                 .and_then(|b| plank_data::blocks::block_index(b.default_state))
                 .and_then(|index| u32::try_from(index).ok()),
-            Self::Fluid => static_registry("minecraft:fluid").and_then(|r| r.id_of(name)),
+            Self::Fluid => {
+                let registry = static_registry("minecraft:fluid")?;
+                if let Some(id) = registry.id_of(name) {
+                    return Some(id);
+                }
+                if plank_data::game_data::current() != plank_data::GameVersion::V26_3 {
+                    return None;
+                }
+                // 26.3 stored `flowing_water`/`flowing_lava`; 26.4 folded them into the
+                // source fluid entry and carries the level in the state.
+                let canonical = plank_data::translation::LEGACY
+                    .iter()
+                    .find(|entry| entry.registry == "minecraft:fluid" && entry.entry == name)?
+                    .canonical
+                    .first()?;
+                registry.id_of(canonical)
+            }
         }
     }
 
@@ -97,7 +117,9 @@ pub fn read(tag: Option<&Tag>, pos: ChunkPos, kind: TickKind) -> Vec<SavedTick> 
         .iter()
         .filter_map(Tag::as_compound)
         .filter_map(|tick| {
-            let id = kind.id_of(&parse_identifier(tick.string("i")?)?)?;
+            let name = parse_identifier(tick.string("i")?)?;
+            let id = kind.id_of(&name)?;
+            let flowing = kind == TickKind::Fluid && is_legacy_flowing(&name);
             let at = BlockPos::new(
                 tick.int("x").unwrap_or(0),
                 tick.int("y").unwrap_or(0),
@@ -108,6 +130,7 @@ pub fn read(tag: Option<&Tag>, pos: ChunkPos, kind: TickKind) -> Vec<SavedTick> 
                 pos: at,
                 delay: tick.int("t").unwrap_or(0),
                 priority: tick.int("p").unwrap_or(0).clamp(MIN_PRIORITY, MAX_PRIORITY),
+                flowing,
             })
         })
         .collect()
@@ -116,11 +139,16 @@ pub fn read(tag: Option<&Tag>, pos: ChunkPos, kind: TickKind) -> Vec<SavedTick> 
 /// A tick list of `kind` as vanilla's `SavedTick.save` writes it. A tick whose id names no
 /// entry of the kind's registry cannot be named and is left out (vanilla could not load it).
 pub fn write(ticks: &[SavedTick], kind: TickKind) -> Tag {
+    let legacy = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
     Tag::List(
         ticks
             .iter()
             .filter_map(|tick| {
-                let name = kind.name_of(tick.kind)?;
+                let name = match kind {
+                    TickKind::Fluid if legacy => legacy_fluid_name(tick.kind, tick.flowing)
+                        .or_else(|| kind.name_of(tick.kind))?,
+                    TickKind::Fluid | TickKind::Block => kind.name_of(tick.kind)?,
+                };
                 Some(Tag::Compound(
                     Compound::new()
                         .with("i", name)
@@ -133,6 +161,24 @@ pub fn write(ticks: &[SavedTick], kind: TickKind) -> Tag {
             })
             .collect(),
     )
+}
+
+/// The 26.3 fluid tick name (which has separate source and flowing entries); `None` when the
+/// canonical id is not water or lava.
+fn legacy_fluid_name(id: u32, flowing: bool) -> Option<&'static str> {
+    if !flowing {
+        return TickKind::Fluid.name_of(id);
+    }
+    match TickKind::Fluid.name_of(id)? {
+        "minecraft:water" => Some("minecraft:flowing_water"),
+        "minecraft:lava" => Some("minecraft:flowing_lava"),
+        _ => None,
+    }
+}
+
+/// Whether `name` (a stored fluid tick id) is one of 26.3's flowing entries.
+fn is_legacy_flowing(name: &str) -> bool {
+    matches!(name, "minecraft:flowing_water" | "minecraft:flowing_lava")
 }
 
 /// The tick containers of a stored chunk root found in the slot of `pos`: both lists read
@@ -203,28 +249,69 @@ mod tests {
                     pos: BlockPos::new(1, 64, 2),
                     delay: 3,
                     priority: 0,
+                    flowing: false,
                 },
                 SavedTick {
                     kind: block("minecraft:sand"),
                     pos: BlockPos::new(15, -64, 15),
                     delay: 0,
                     priority: 3,
+                    flowing: false,
                 },
                 SavedTick {
                     kind: block("minecraft:water"),
                     pos: BlockPos::new(1, 64, 2),
                     delay: 1,
                     priority: 0,
+                    flowing: false,
                 },
             ]
         );
         let fluids = read(Some(&list), ChunkPos::new(0, 0), TickKind::Fluid);
         assert_eq!(fluids.len(), 1, "only minecraft:water is a fluid");
-        // `minecraft:water` is fluid 2 (`flowing_water` is 1).
-        assert_eq!(fluids[0].kind, 2);
-        assert_eq!(TickKind::Fluid.name_of(1), Some("minecraft:flowing_water"));
+        let water = TickKind::Fluid.id_of("minecraft:water").unwrap();
+        let lava = TickKind::Fluid.id_of("minecraft:lava").unwrap();
+        assert_eq!(fluids[0].kind, water);
+        assert_eq!(TickKind::Fluid.name_of(water), Some("minecraft:water"));
+        assert_eq!(TickKind::Fluid.name_of(lava), Some("minecraft:lava"));
+        // The 26.3 flowing names read as the canonical source entries.
+        assert_eq!(
+            TickKind::Fluid.id_of("minecraft:flowing_water"),
+            Some(water)
+        );
+        assert_eq!(TickKind::Fluid.id_of("minecraft:flowing_lava"), Some(lava));
         assert!(read(None, ChunkPos::new(0, 0), TickKind::Block).is_empty());
         assert!(read(Some(&Tag::Int(1)), ChunkPos::new(0, 0), TickKind::Block).is_empty());
+    }
+
+    /// A block only 26.4 has is an unknown tick in a 26.3 session; the flowing fluid names
+    /// are 26.3-only and unknown in 26.4, as in the official registries.
+    #[test]
+    fn tick_names_follow_the_running_version() {
+        use plank_data::GameVersion;
+        use plank_data::game_data::with_version;
+
+        with_version(GameVersion::V26_3, || {
+            assert_eq!(TickKind::Block.id_of("minecraft:brittle_ice"), None);
+            assert!(TickKind::Block.id_of("minecraft:sand").is_some());
+            let water = TickKind::Fluid.id_of("minecraft:water").unwrap();
+            let lava = TickKind::Fluid.id_of("minecraft:lava").unwrap();
+            assert_eq!(
+                TickKind::Fluid.id_of("minecraft:flowing_water"),
+                Some(water)
+            );
+            assert_eq!(TickKind::Fluid.id_of("minecraft:flowing_lava"), Some(lava));
+        });
+        with_version(GameVersion::V26_4, || {
+            assert!(TickKind::Block.id_of("minecraft:brittle_ice").is_some());
+            assert_eq!(TickKind::Fluid.id_of("minecraft:flowing_water"), None);
+            assert_eq!(TickKind::Fluid.id_of("minecraft:flowing_lava"), None);
+            let legacy = Tag::List(vec![tick("minecraft:flowing_water", 1, 64, 2, 1, 0)]);
+            assert!(
+                read(Some(&legacy), ChunkPos::new(0, 0), TickKind::Fluid).is_empty(),
+                "26.4 does not know the flowing fluid names"
+            );
+        });
     }
 
     #[test]
@@ -274,18 +361,22 @@ mod tests {
     #[test]
     fn store_writes_packs_at_the_game_time() {
         let mut ticks = ScheduledTicks::new();
+        let water = TickKind::Fluid.id_of("minecraft:water").unwrap();
+        let lava = TickKind::Fluid.id_of("minecraft:lava").unwrap();
         ticks.fluids = TickList::from_saved(vec![SavedTick {
-            kind: 2,
+            kind: water,
             pos: BlockPos::new(1, 2, 3),
             delay: 4,
             priority: 0,
+            flowing: false,
         }]);
         ticks.fluids.schedule(ScheduledTick {
-            kind: 1,
+            kind: lava,
             pos: BlockPos::new(1, 2, 4),
             trigger_tick: 100,
             priority: 0,
             sub_tick_order: 7,
+            flowing: false,
         });
         let mut root = Compound::new().with(FLUID_TICKS, 5i32).with("other", 1i32);
         store(&mut root, &ticks, 90);
@@ -296,7 +387,7 @@ mod tests {
             root.get(FLUID_TICKS),
             Some(&Tag::List(vec![
                 tick("minecraft:water", 1, 2, 3, 4, 0),
-                tick("minecraft:flowing_water", 1, 2, 4, 10, 0),
+                tick("minecraft:lava", 1, 2, 4, 10, 0),
             ]))
         );
     }

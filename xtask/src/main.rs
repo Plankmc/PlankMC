@@ -10,6 +10,7 @@
 mod affected;
 mod arch;
 mod codegen;
+mod export;
 mod extract;
 mod extract_game;
 mod fixtures;
@@ -23,7 +24,12 @@ mod util;
 use clap::{Parser, Subcommand};
 
 /// The Minecraft version Plank currently targets.
-pub const TARGET_VERSION: &str = "26.3";
+pub const TARGET_VERSION: &str = "26.4";
+
+/// Every Minecraft version whose data Plank embeds (ADR 0030 amendment A1): the canonical
+/// tables come from [`TARGET_VERSION`], the runtime game data of each version is kept so a
+/// session can select it by `plank_data::GameVersion`.
+pub const SUPPORTED_VERSIONS: &[&str] = &["26.3", "26.4"];
 
 /// Data-driven registries sent to the client during configuration, in vanilla's send order
 /// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
@@ -61,6 +67,21 @@ pub const SYNCED_REGISTRIES: &[&str] = &[
     "minecraft:block_transformer",
     "minecraft:worldgen/block_state_provider",
 ];
+
+/// The synchronized registries added after 26.3, in vanilla's send order (they follow the
+/// shared list): 26.4 synchronizes the block sound sets and the dispense behaviours.
+pub const SYNCED_REGISTRIES_26_4: &[&str] =
+    &["minecraft:block_sound_set", "minecraft:dispense_behavior"];
+
+/// Every synchronized registry of `version`, in vanilla's send order
+/// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
+pub fn synced_registries(version: &str) -> impl Iterator<Item = &'static str> {
+    let extra: &'static [&'static str] = match version {
+        "26.4" => SYNCED_REGISTRIES_26_4,
+        _ => &[],
+    };
+    SYNCED_REGISTRIES.iter().chain(extra).copied()
+}
 
 /// Fields of a biome that vanilla's `Biome.NETWORK_CODEC` sends (generation settings such as
 /// features and spawners stay on the server).
@@ -110,6 +131,19 @@ enum Command {
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
     },
+    /// Compile and run one of Plank's worldgen probes against the official server jar in
+    /// Docker (the bundler jar's own libraries) and print its output.
+    WorldgenProbe {
+        /// Minecraft version to probe.
+        #[arg(long, default_value = TARGET_VERSION)]
+        version: String,
+        /// Probe source, relative to the workspace root.
+        #[arg(long, default_value = "xtask/probe/BiomeCases.java")]
+        source: String,
+        /// A Java system property for the probe, `name=value` (repeatable).
+        #[arg(long = "property")]
+        properties: Vec<String>,
+    },
     /// Run only the vanilla data generator (Java, in Docker where available) and cache its
     /// output tree for `extract-data`. On a machine without Docker the equivalent Java command
     /// is run elsewhere and its output copied into the cache directory.
@@ -144,9 +178,23 @@ enum Command {
         /// Fail when any recorded packet does not decode.
         #[arg(long)]
         strict: bool,
+        /// Write official encodings of every serverbound packet instead of reading frames.
+        #[arg(long)]
+        serverbound: bool,
         /// Minecraft version to run the oracle against.
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
+    },
+    /// Checks every packet of the corpus and of real sessions with the official codecs of 26.3
+    /// and 26.4: fails on a decode error, left-over bytes, a wrong name, a re-encode difference
+    /// or a packet the server dropped.
+    PacketCheck {
+        /// Only this Minecraft version.
+        #[arg(long)]
+        version: Option<String>,
+        /// Directory for the recorded frames.
+        #[arg(long, default_value = "target/packet-check")]
+        frames: std::path::PathBuf,
     },
     /// Runs a cargo command with the clientbound packet tap on (frames in `--frames`), keeping
     /// the frames even when the command fails.
@@ -178,6 +226,14 @@ enum Command {
     },
     /// Enforce the hexagonal dependency rules between workspace crates.
     CheckArch,
+    /// Print the working-tree diff (or the named files) gzip-compressed and base64-encoded
+    /// between markers, with the SHA-256 of the plain bytes: the way a run in a sandbox whose
+    /// only output is the log brings its results back.
+    Export {
+        /// Files to print (relative to the workspace root); with none, the working-tree diff.
+        #[arg(value_name = "PATH")]
+        paths: Vec<std::path::PathBuf>,
+    },
     /// List what a diff can break (the crates it touches plus their reverse dependencies, the
     /// Docker suites and the policy gates) and print the clippy and nextest selections. Work
     /// packages run only that; the full suite runs once per batch.
@@ -226,6 +282,15 @@ fn main() -> anyhow::Result<()> {
             let out = util::workspace_root().join("data").join(&version);
             probe::run(&dir, &version, &out, force)
         }
+        Command::WorldgenProbe {
+            version,
+            source,
+            properties,
+        } => {
+            let path = probe::run_standalone(&version, &source, "probe.txt", &properties)?;
+            print!("{}", std::fs::read_to_string(path)?);
+            Ok(())
+        }
         Command::Datagen { version, force } => {
             extract::run_datagen(&version, force)?;
             Ok(())
@@ -237,13 +302,40 @@ fn main() -> anyhow::Result<()> {
             out,
             reencode,
             strict,
+            serverbound,
             version,
-        } => packet_oracle::run(&version, &frames, out.as_deref(), reencode, strict),
+        } => packet_oracle::run(
+            &version,
+            &frames,
+            out.as_deref(),
+            reencode,
+            strict,
+            if serverbound {
+                packet_oracle::Mode::Serverbound
+            } else {
+                packet_oracle::Mode::Frames
+            },
+        ),
+        Command::PacketCheck { version, frames } => {
+            let versions = version.map_or_else(
+                || vec!["26.3".to_owned(), "26.4".to_owned()],
+                |version| vec![version],
+            );
+            let mut failed = Vec::new();
+            for version in versions {
+                if let Err(error) = packet_oracle::check(&frames, &version) {
+                    failed.push(format!("{error:#}"));
+                }
+            }
+            anyhow::ensure!(failed.is_empty(), "{}", failed.join("; "));
+            Ok(())
+        }
         Command::PacketAudit { frames, command } => packet_oracle::audit(&frames, &command),
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
         Command::CheckArch => arch::run(),
+        Command::Export { paths } => export::run(&paths),
         Command::Affected { base, print } => affected::run(&base, print),
         Command::Fixtures { action, staging } => fixtures::run(action, staging),
     }

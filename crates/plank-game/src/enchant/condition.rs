@@ -64,6 +64,9 @@ pub struct EntityFacts {
     pub baby: bool,
     /// `isSilent()`.
     pub silent: bool,
+    /// `instanceof Mob` (a stored mob; false for a player or another living entity such as an
+    /// armor stand).
+    pub mob: bool,
     /// `getKnownMovement()`.
     pub known_movement: Vec3,
     /// `fallDistance`.
@@ -106,6 +109,7 @@ impl EntityFacts {
             in_water: false,
             baby: false,
             silent: false,
+            mob: false,
             known_movement: Vec3::new(0.0, 0.0, 0.0),
             fall_distance: 0.0,
             tick_count: 0,

@@ -716,3 +716,28 @@ fn facts_from_record() {
     assert!(!read.is_arrow);
     assert!(facts(&world, &players, 12345, pos, None, survival).is_none());
 }
+
+/// Gates audit: the trident rule belongs to every speleothem, so 26.4's icicle breaks under a
+/// fast trident too (`SpeleothemBlock.onProjectileHit`).
+#[test]
+fn gates_a_fast_trident_breaks_an_icicle() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = world();
+        let pos = p(0, 64, 0);
+        world.put(p(0, 65, 0), s("packed_ice"));
+        world.put(
+            pos,
+            sw(
+                "icicle",
+                &[("vertical_direction", "down"), ("thickness", "tip")],
+            ),
+        );
+        let trident = ProjectileFacts {
+            type_id: types::type_id("minecraft:trident").unwrap(),
+            speed: 2.0,
+            ..plain(true)
+        };
+        react(&mut world, &centre_hit(pos, Direction::Down), &trident);
+        assert_eq!(world.state(pos), 0, "the icicle broke");
+    });
+}

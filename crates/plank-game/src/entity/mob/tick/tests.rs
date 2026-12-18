@@ -328,6 +328,127 @@ fn a_dying_mob_drops_its_ai() {
     assert!(world.context_ref().entities.get(id).is_none());
 }
 
+/// 26.4 `Entity.canFreeze` refuses an entity on fire; 26.3 has no such rule. The fire is set
+/// by the sunburn path, never by writing the living mirror.
+#[test]
+fn a_burning_mob_does_not_freeze_in_26_4() {
+    use plank_data::GameVersion;
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = sun_world(true);
+            let id = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            world.context().entity_random.set_seed(3);
+            run_sunburn(&mut world, id, 400);
+            world.put(
+                BlockPos::new(0, 64, 0),
+                plank_data::blocks::default_state("minecraft:powder_snow").unwrap(),
+            );
+            assert!(
+                world
+                    .context_ref()
+                    .entities
+                    .get(id)
+                    .unwrap()
+                    .base
+                    .remaining_fire_ticks
+                    > 0,
+                "the sunburn path set the base on fire"
+            );
+            let entity = world.context().entities.get_mut(id).unwrap();
+            entity.base.ticks_frozen = 140;
+            entity.base.tick_count = 40;
+            let before = mob(&world, id).living.health;
+            freezing(&mut world, id);
+            let after = mob(&world, id).living.health;
+            let frozen = world
+                .context_ref()
+                .entities
+                .get(id)
+                .unwrap()
+                .base
+                .ticks_frozen;
+            if version == GameVersion::V26_4 {
+                assert_eq!(frozen, 138, "the burning mob melts");
+                assert_eq!(after, before, "no freeze damage");
+            } else {
+                assert_eq!(frozen, 140, "26.3 keeps freezing");
+                assert!(after < before, "26.3 takes the freeze damage");
+            }
+        });
+    }
+    // Fire-immune types are never on fire.
+    assert!(!super::on_fire(type_of("blaze"), 100));
+    assert!(super::on_fire(type_of("zombie"), 100));
+}
+
+/// Gates audit: `LivingEntity.canBeAffected` for stored mobs, through the path every effect
+/// source takes: undead take no poison or regeneration, a silverfish is never infested and a
+/// slime never oozes, in both versions.
+#[test]
+fn gates_mobs_refuse_the_effects_they_are_immune_to() {
+    use crate::living::effects::{MobEffectInstance, add_effect};
+    use plank_data::{GameVersion, game_data};
+
+    let mut wrong = Vec::new();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for (name, effect) in [
+                ("zombie", "poison"),
+                ("zombie", "regeneration"),
+                ("silverfish", "infested"),
+                ("slime", "oozing"),
+            ] {
+                let mut world = floor_world();
+                let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |_| {});
+                let effect_id =
+                    plank_data::effects::mob_effect_id(&format!("minecraft:{effect}")).unwrap();
+                super::super::living::with_living(&mut world, id, |state, ctx| {
+                    add_effect(
+                        state,
+                        ctx,
+                        MobEffectInstance::new(u32::from(effect_id), 200, 0),
+                    );
+                });
+                if mob(&world, id).living.effects.has(u32::from(effect_id)) {
+                    wrong.push(format!("{version:?}: {name} took {effect}"));
+                }
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Gates audit: the frozen slowdown needs a block under the mob in 26.3 only; 26.4 applies it
+/// in the air too (`LivingEntity.updateFrozenEffectMovementSpeedPenalty`).
+#[test]
+fn gates_a_frozen_mob_in_the_air_is_slowed_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let slowed = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = add(&mut world, "cow", Vec3::new(0.5, 80.0, 0.5), |_| {});
+            let speed = |world: &MemoryWorld| {
+                mob(world, id)
+                    .living
+                    .attributes
+                    .value("minecraft:movement_speed")
+            };
+            let before = speed(&world);
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .ticks_frozen = 100;
+            freezing(&mut world, id);
+            speed(&world) < before
+        })
+    });
+    assert_eq!(slowed, [false, true], "slowed in the air (26.3, 26.4)");
+}
+
 /// Gates audit: `LivingEntity.canBeAffected` for stored mobs, through the path every effect
 /// source takes: undead take no poison or regeneration, a silverfish is never infested and a
 /// slime never oozes, in 26.3.
@@ -357,4 +478,442 @@ fn mobs_refuse_the_effects_they_are_immune_to_in_26_3() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The landing damage is the same in both versions: 26.3 applies it from the move, 26.4
+/// from the block effects pass.
+#[test]
+fn mv_b2_landing_damage_matches_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let hurt = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = floor_world();
+            let zombie = add(&mut world, "zombie", Vec3::new(0.5, 74.0, 0.5), |_| {});
+            world.step(40);
+            mob(&world, zombie).living.health
+        })
+    };
+    let old = hurt(GameVersion::V26_3);
+    let new = hurt(GameVersion::V26_4);
+    assert!(old < 20.0, "{old}");
+    assert!(new < 20.0, "{new}");
+    assert!((old - new).abs() <= 1.0, "26.3 {old}, 26.4 {new}");
+}
+
+/// A mob landing on farmland tramples it (a fall of more than 0.5 always draws under the
+/// threshold): the landing reaches the block in both versions.
+#[test]
+fn mv_b2_landing_tramples_farmland_in_both_versions() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let farmland = plank_data::blocks::default_state("minecraft:farmland").unwrap();
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    world.put(BlockPos::new(x, 63, z), farmland);
+                }
+            }
+            add(&mut world, "zombie", Vec3::new(0.5, 70.0, 0.5), |_| {});
+            world.step(40);
+            let below = world.state(BlockPos::new(0, 63, 0));
+            assert_eq!(
+                crate::blocks::families::state::name(below),
+                "minecraft:dirt",
+                "{version:?}"
+            );
+        });
+    }
+}
+
+/// A landing passes the fall to the passengers (`Entity.propagateFallToPassengers`) inside
+/// `fall_step`, so a caller that drops the landing still propagates: a cow riding a zombie
+/// takes its own fall damage in both versions, an immune chicken does not.
+#[test]
+fn mv_b2_a_landing_passes_the_fall_to_its_passengers() {
+    use crate::entity::physics::movement::{
+        FallContext, FallKind, MovementEmissionFacts, fall_step,
+    };
+
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = floor_world();
+            let vehicle = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            let chicken = add(&mut world, "chicken", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            for rider in [cow, chicken] {
+                world
+                    .context()
+                    .entities
+                    .get_mut(vehicle)
+                    .unwrap()
+                    .base
+                    .passenger_ids
+                    .push(rider);
+                world
+                    .context()
+                    .entities
+                    .get_mut(rider)
+                    .unwrap()
+                    .base
+                    .vehicle = Some(vehicle);
+            }
+            let cow_before = mob(&world, cow).living.health;
+            let chicken_before = mob(&world, chicken).living.health;
+            let context = FallContext {
+                pos: Vec3::new(0.5, 64.0, 0.5),
+                on_ground: true,
+                effect_pos: BlockPos::new(0, 63, 0),
+                effect_state: stone(),
+                support: None,
+                emission: MovementEmissionFacts::default(),
+                kind: FallKind::Entity,
+                is_passenger: false,
+            };
+            let mut fall = 5.0;
+            let landing = fall_step(
+                &mut world,
+                EntityRef::Stored(vehicle),
+                &mut fall,
+                -5.0,
+                &context,
+                false,
+                1.0,
+            );
+            assert!(landing.is_some(), "{version:?}");
+            assert!(mob(&world, cow).living.health < cow_before, "{version:?}");
+            assert_eq!(
+                mob(&world, chicken).living.health,
+                chicken_before,
+                "{version:?}"
+            );
+        });
+    }
+}
+
+/// Puts `rider` on `vehicle` (both links).
+fn ride_on(world: &mut MemoryWorld, vehicle: i32, rider: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(vehicle)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(rider);
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(vehicle);
+}
+
+/// A landing of the stored `id` on the stone floor with the fall distance already `fall`.
+fn land_from(world: &mut MemoryWorld, id: i32, fall: f64) {
+    use crate::entity::physics::movement::{
+        FallContext, FallKind, MovementEmissionFacts, fall_step,
+    };
+
+    let context = FallContext {
+        pos: Vec3::new(0.5, 64.0, 0.5),
+        on_ground: true,
+        effect_pos: BlockPos::new(0, 63, 0),
+        effect_state: stone(),
+        support: None,
+        emission: MovementEmissionFacts::default(),
+        kind: FallKind::Entity,
+        is_passenger: false,
+    };
+    let mut fall = fall;
+    fall_step(
+        world,
+        EntityRef::Stored(id),
+        &mut fall,
+        0.0,
+        &context,
+        false,
+        1.0,
+    );
+}
+
+/// The health of the stored mob `id`.
+fn health(world: &MemoryWorld, id: i32) -> f32 {
+    mob(world, id).living.health
+}
+
+/// The sounds the world queued, as `(sound, volume, pitch)`.
+fn queued_sounds(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound {
+                sound,
+                volume,
+                pitch,
+                ..
+            } => Some((*sound, *volume, *pitch)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// AbstractHorse.causeFallDamage: the horse's own hurt comes first, and the passengers are
+/// passed the fall only when the horse's damage is above 0. A 5-block fall is under the
+/// horse's safe distance (6), so its cow rider gets nothing; an 8-block fall gives both.
+#[test]
+fn mv_b2_a_horse_hurts_itself_before_its_passengers() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = floor_world();
+            let horse = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            ride_on(&mut world, horse, cow);
+            let (horse_before, cow_before) = (health(&world, horse), health(&world, cow));
+            // The horse's damage is 0: no hurt, no passenger pass.
+            land_from(&mut world, horse, 5.0);
+            assert_eq!(health(&world, horse), horse_before, "{version:?}");
+            assert_eq!(health(&world, cow), cow_before, "{version:?}");
+            // From the horse's safe distance on, the horse is hurt and then the cow.
+            land_from(&mut world, horse, 8.0);
+            assert!(health(&world, horse) < horse_before, "{version:?}");
+            assert!(health(&world, cow) < cow_before, "{version:?}");
+        });
+    }
+}
+
+/// The contrast: a zombie (`LivingEntity`) passes the fall to its passengers BEFORE its own
+/// hurt, so its cow rider is hurt in the same step.
+#[test]
+fn mv_b2_a_plain_mob_passes_the_fall_before_its_own_hurt() {
+    let mut world = floor_world();
+    let zombie = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, zombie, cow);
+    let cow_before = health(&world, cow);
+    land_from(&mut world, zombie, 5.0);
+    assert!(health(&world, cow) < cow_before);
+}
+
+/// Llama.causeFallDamage: nothing below 6 blocks (even with damage), the own hurt and then
+/// the passengers from 6, the block fall sound whenever damage was asked.
+#[test]
+fn mv_b2_a_llama_hurts_its_passengers_only_from_six_blocks() {
+    let mut world = floor_world();
+    let llama = add(&mut world, "llama", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, llama, cow);
+    let (llama_before, cow_before) = (health(&world, llama), health(&world, cow));
+    // 5 blocks: the llama's damage is 0, nothing at all.
+    land_from(&mut world, llama, 5.0);
+    assert_eq!(
+        (health(&world, llama), health(&world, cow)),
+        (llama_before, cow_before)
+    );
+    // 8 blocks: the llama takes 1 (its fall multiplier is 0.5) and the cow its own 5.
+    land_from(&mut world, llama, 8.0);
+    assert!(health(&world, llama) < llama_before);
+    assert!(health(&world, cow) < cow_before);
+}
+
+/// The horse plays its land sound above one block (0.4, 1.0).
+#[test]
+fn mv_b2_a_horse_plays_its_land_sound_above_one_block() {
+    let mut world = floor_world();
+    let horse = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let land = super::super::sounds::sound_id("minecraft:entity.horse.land").unwrap();
+    land_from(&mut world, horse, 1.0);
+    assert!(queued_sounds(&world).is_empty());
+    land_from(&mut world, horse, 2.0);
+    assert_eq!(queued_sounds(&world), [(land, 0.4, 1.0)]);
+}
+
+/// A bare oak boat at `pos`.
+fn add_boat(world: &mut MemoryWorld, pos: Vec3) -> i32 {
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(pos.x),
+                plank_nbt::Tag::Double(pos.y),
+                plank_nbt::Tag::Double(pos.z),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![1, 2, 3, 4]));
+    let (mut base, vehicle) =
+        crate::entity::vehicle::nbt::decode_with_base(&stored).expect("a boat");
+    let id = world.context().entity_ids.next();
+    base.id = id;
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: EntityKind::Vehicle(vehicle),
+    });
+    id
+}
+
+/// The fall goes on through a passenger that is not a mob: a boat carrying a cow passes the
+/// fall to it (`Entity.propagateFallToPassengers`), one level deeper than a mob's rule.
+#[test]
+fn mv_b2_the_fall_goes_on_through_a_non_mob_passenger() {
+    let mut world = floor_world();
+    let zombie = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let boat = add_boat(&mut world, Vec3::new(0.5, 64.0, 0.5));
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, zombie, boat);
+    ride_on(&mut world, boat, cow);
+    let cow_before = health(&world, cow);
+    land_from(&mut world, zombie, 5.0);
+    assert!(health(&world, cow) < cow_before);
+}
+
+/// A dying mob (health 0, not removed) is still affected by blocks: `isAffectedByBlocks` is
+/// about the removal, not the health, so its landing still tramples farmland.
+#[test]
+fn mv_b2_a_dying_mob_still_tramples_farmland() {
+    let mut world = MemoryWorld::new();
+    let farmland = plank_data::blocks::default_state("minecraft:farmland").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), farmland);
+        }
+    }
+    add(&mut world, "zombie", Vec3::new(0.5, 66.0, 0.5), |m| {
+        m.living.health = 0.0;
+    });
+    world.step(15);
+    assert_eq!(
+        crate::blocks::families::state::name(world.state(BlockPos::new(0, 63, 0))),
+        "minecraft:dirt"
+    );
+}
+
+/// A TNT minecart at `pos`, with its fuse primed when `primed`.
+fn add_tnt_cart(world: &mut MemoryWorld, pos: Vec3, primed: bool) -> i32 {
+    let id = crate::entity::vehicle::minecart::spawn(
+        world,
+        crate::entity::vehicle::record::MinecartKind::Tnt,
+        pos,
+        Vec3::ZERO,
+    )
+    .expect("a TNT cart");
+    if primed {
+        crate::entity::vehicle::tnt_minecart::prime(world, id);
+    }
+    id
+}
+
+/// R1: `MinecartTNT.causeFallDamage` explodes first, and `explode` discards the cart;
+/// `setRemoved` makes every passenger stop riding, so the `super.causeFallDamage` after it
+/// finds none. A cart that is not removed (TNT explosions off, not primed) still passes the
+/// fall on.
+#[test]
+fn mv_b2_a_removed_tnt_minecart_passes_no_fall_to_its_passengers() {
+    for (primed, removed, rider_hurt) in [(true, true, false), (false, false, true)] {
+        let mut world = floor_world();
+        let cart = add_tnt_cart(&mut world, Vec3::new(0.5, 64.0, 0.5), primed);
+        world.context().rules.tnt_explodes = false;
+        let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+        ride_on(&mut world, cart, cow);
+        let before = health(&world, cow);
+        land_from(&mut world, cart, 5.0);
+        assert_eq!(
+            world.context_ref().entities.get(cart).is_none(),
+            removed,
+            "primed={primed}: the cart removed"
+        );
+        assert_eq!(
+            health(&world, cow) < before,
+            rider_hurt,
+            "primed={primed}: the rider's fall"
+        );
+    }
+}
+
+/// R2: a lethal fall leaves the dead horse in the level until its death timer removes it, so
+/// the rider is still a passenger when the fall is passed on (Plank does not take a dead
+/// animal's riders off early).
+#[test]
+fn mv_b2_a_dead_horse_keeps_its_rider_for_the_fall_pass() {
+    let mut world = floor_world();
+    let horse = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.living.health = 0.01;
+    });
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, horse, cow);
+    let before = health(&world, cow);
+    land_from(&mut world, horse, 10.0);
+    assert!(mob(&world, horse).living.dead);
+    assert!(world.context_ref().entities.get(horse).is_some());
+    assert!(health(&world, cow) < before);
+}
+
+/// R5: every stored living entity sends `LivingEntity.checkFallDamage`'s landing dust before
+/// the block's `fallOn`: the block's particles at the feet, the count from the fall power and
+/// the shared formula, speed 0.15.
+#[test]
+fn mv_b2_a_stored_living_landing_sends_landing_dust() {
+    let mut world = floor_world();
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let safe = mob(&world, cow)
+        .living
+        .attributes
+        .value("minecraft:safe_fall_distance");
+    world.context().events.drain().for_each(drop);
+    land_from(&mut world, cow, 5.0);
+    let dusts: Vec<_> = world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::Particles {
+                particle: crate::world::events::Particle::Block(state),
+                pos,
+                count,
+                max_speed,
+                dist,
+                override_limiter,
+                always_show,
+            } => Some((
+                *state,
+                *pos,
+                *count,
+                *max_speed,
+                *dist,
+                *override_limiter,
+                *always_show,
+            )),
+            _ => None,
+        })
+        .collect();
+    let power = (5.0 + 1.0E-6 - safe).floor().max(0.0);
+    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let expected = (150.0 * scale) as i32;
+    assert_eq!(
+        dusts,
+        [(
+            stone(),
+            [0.5, 64.0, 0.5],
+            expected,
+            [0.15, 0.15, 0.15],
+            [0.0, 0.0, 0.0],
+            false,
+            false
+        )]
+    );
 }

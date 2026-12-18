@@ -14,8 +14,7 @@
 //! parsed. The application's `world_state/timelines.rs` keeps the clock time markers `/time`
 //! uses.
 
-use std::sync::OnceLock;
-
+use plank_data::game_data::PerVersion;
 use serde_json::Value as Json;
 
 use super::attributes::{self, Argument, Kind, Op, Value, json_f32};
@@ -268,7 +267,7 @@ impl Timeline {
 
 /// Every timeline of the registry data, in registry order.
 pub fn timelines() -> &'static [Timeline] {
-    static TIMELINES: OnceLock<Vec<Timeline>> = OnceLock::new();
+    static TIMELINES: PerVersion<Vec<Timeline>> = PerVersion::new();
     TIMELINES.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:timeline")
             .unwrap_or_default()
@@ -415,6 +414,29 @@ mod tests {
 
     /// The periodic wrap: the day's sky light factor between 22330 and 133 of the next day
     /// interpolates across the period boundary; the keyframes themselves are exact.
+    #[test]
+    fn timelines_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let samples = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                timelines()
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.id.clone(),
+                            t.clock.clone(),
+                            t.period_ticks,
+                            t.tracks.len(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(samples[0], samples[1]);
+        assert!(!samples[0].is_empty());
+    }
+
     #[test]
     fn periodic_segments_wrap() {
         let track = timeline("minecraft:day")

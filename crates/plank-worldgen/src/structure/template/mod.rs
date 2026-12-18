@@ -29,7 +29,7 @@ use serde_json::Value;
 use plank_game::fluids::state::fluid_state;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::Direction;
-use plank_nbt::{Compound, Tag};
+use plank_nbt::Compound;
 use plank_types::BlockPos;
 
 use crate::feature::blockset::block_index;
@@ -443,13 +443,13 @@ pub(crate) fn place_in_world(
         if let Some(nbt) = info.nbt
             && let Some(entity) = level.block_entity_mut(pos)
         {
-            load_block_entity(&mut entity.nbt, nbt, random);
+            load_block_entity(entity, nbt, random);
         }
         if let Some(previous_fluid) = previous_fluid {
             if fluid_state(state).is_source() {
                 locked.push(pos);
             } else if is_liquid_container(state) {
-                place_liquid(level, pos, state, previous_fluid.fluid);
+                place_liquid(level, pos, state, previous_fluid);
                 if !previous_fluid.is_source() {
                     to_fill.push(pos);
                 }
@@ -482,7 +482,7 @@ pub(crate) fn place_in_world(
             if fluid.is_source() {
                 let state = level.block(pos);
                 if is_liquid_container(state) {
-                    place_liquid(level, pos, state, fluid.fluid);
+                    place_liquid(level, pos, state, fluid);
                     filled = true;
                     to_fill.remove(index);
                     continue;
@@ -590,33 +590,27 @@ const RANDOMIZABLE: [&str; 9] = [
 ];
 
 /// Loads template NBT into a placed block entity (`loadWithComponents`), after drawing the
-/// `LootTableSeed` of a randomizable container from the placement random. The saved form keeps
-/// the entity's own `id` and position and takes every other template key; a randomizable
-/// container with a loot table saves the table (and a non-zero seed) instead of its items,
-/// one without a table ignores the seed.
-fn load_block_entity(entity: &mut Compound, mut nbt: Compound, random: &mut Random) {
+/// `LootTableSeed` of a randomizable container from the placement random, and saves the
+/// entity's own state: the type's `loadAdditional` defaults plus its `saveAdditional` keys and
+/// types, with the template's `components` (empty when absent).
+fn load_block_entity(
+    entity: &mut plank_world::BlockEntity,
+    mut nbt: Compound,
+    random: &mut Random,
+) {
     let randomizable = entity
+        .nbt
         .string("id")
         .is_some_and(|id| RANDOMIZABLE.contains(&id));
     if randomizable {
         nbt.insert("LootTableSeed", random.next_long());
     }
-    for (key, value) in nbt.iter() {
-        if !matches!(key, "id" | "x" | "y" | "z") {
-            entity.insert(key, value.clone());
-        }
-    }
-    if randomizable {
-        if matches!(entity.get("LootTable"), Some(Tag::String(_))) {
-            entity.remove("Items");
-            if entity.long("LootTableSeed") == Some(0) {
-                entity.remove("LootTableSeed");
-            }
-        } else {
-            entity.remove("LootTable");
-            entity.remove("LootTableSeed");
-        }
-    }
+    let pos = BlockPos::new(
+        entity.nbt.int("x").unwrap_or_default(),
+        entity.nbt.int("y").unwrap_or_default(),
+        entity.nbt.int("z").unwrap_or_default(),
+    );
+    entity.nbt = plank_game::block_entity::template::saved_template_entity(entity.kind, &nbt, pos);
 }
 
 /// The data markers among `blocks` (structure blocks whose NBT `mode` is `DATA`): each
@@ -661,10 +655,28 @@ fn is_liquid_container(state: u16) -> bool {
 }
 
 /// `SimpleWaterloggedBlock.placeLiquid`: a dry block in a water source becomes waterlogged and
-/// schedules its water tick.
-fn place_liquid(level: &mut FeatureLevel<'_>, pos: BlockPos, state: u16, fluid: u32) {
-    if property(state, "waterlogged") == Some("false") && fluid == plank_game::fluids::WATER {
-        level.set_block(pos, with_property(state, "waterlogged", "true"), 3);
+/// schedules its water tick. 26.4 has one water fluid, so the state (a full, non-falling
+/// amount), not the id, tells a source from flowing water. A double slab never takes water
+/// (`SlabBlock.placeLiquid` refuses it), and a lit candle or campfire is put out.
+fn place_liquid(
+    level: &mut FeatureLevel<'_>,
+    pos: BlockPos,
+    state: u16,
+    fluid: plank_game::fluids::state::FluidState,
+) {
+    let double_slab = property(state, "type") == Some("double")
+        && plank_data::blocks::block_of_state(state)
+            .is_some_and(|block| block.name.ends_with("_slab"));
+    if property(state, "waterlogged") == Some("false")
+        && !double_slab
+        && fluid.is_source()
+        && fluid.is_same(plank_game::fluids::WATER)
+    {
+        let mut state = with_property(state, "waterlogged", "true");
+        if property(state, "lit") == Some("true") {
+            state = with_property(state, "lit", "false");
+        }
+        level.set_block(pos, state, 3);
         level.schedule_fluid_tick(pos, plank_game::fluids::WATER, WATER_DELAY);
     }
 }
@@ -858,6 +870,7 @@ mod tests {
     use rustc_hash::FxHashMap;
 
     use plank_data::dimension::dimension_type;
+    use plank_nbt::Tag;
     use plank_types::ChunkPos;
     use plank_world::Chunk;
 
@@ -1063,6 +1076,62 @@ mod tests {
     }
 
     #[test]
+    fn a_double_slab_takes_no_water_and_a_lit_candle_goes_out() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let water = state("minecraft:water");
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                for (block, expected) in [
+                    (
+                        r#"{"id":"minecraft:oak_slab","properties":{"type":"double","waterlogged":"false"}}"#,
+                        ("false", None),
+                    ),
+                    (
+                        r#"{"id":"minecraft:candle","properties":{"candles":"1","lit":"true","waterlogged":"false"}}"#,
+                        ("true", Some("false")),
+                    ),
+                ] {
+                    let template = decode(&format!(
+                        r#"{{"size":[1,1,1],"palettes":[[{block}]],"grid":"!"}}"#
+                    ));
+                    let mut map = chunks();
+                    let fallback = |_: i32, _: i32, _: i32| 0;
+                    let mut level =
+                        FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+                    let position = BlockPos::new(2, 60, 2);
+                    level.set_block(position, water, 2);
+                    let settings = PlaceSettings {
+                        known_shape: true,
+                        ..PlaceSettings::default()
+                    };
+                    let mut random = Random::legacy(1);
+                    place_in_world(
+                        &mut level,
+                        &template,
+                        position,
+                        position,
+                        &settings,
+                        &mut random,
+                        2,
+                    );
+                    let placed = level.block(position);
+                    assert_eq!(
+                        property(placed, "waterlogged"),
+                        Some(expected.0),
+                        "{version}: {block}"
+                    );
+                    if let Some(lit) = expected.1 {
+                        assert_eq!(property(placed, "lit"), Some(lit), "{version}: {block}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
     fn mirror_and_pivot_move_blocks_and_boxes() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let settings = PlaceSettings {
@@ -1118,5 +1187,150 @@ mod tests {
                 .iter()
                 .all(|jigsaw| jigsaw.pool.starts_with("minecraft:"))
         );
+    }
+
+    fn check_template_block_entities(version: plank_data::GameVersion, fixture: &str) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let expected: BTreeMap<String, (usize, u64)> = fixture
+            .lines()
+            .filter_map(|line| {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                (parts.len() == 4 && parts[0] == "K").then(|| {
+                    (
+                        parts[1].to_owned(),
+                        (parts[2].parse().unwrap(), parts[3].parse().unwrap()),
+                    )
+                })
+            })
+            .collect();
+        let mut ids: Vec<&str> = plank_data::worldgen::structure_template_ids().collect();
+        ids.sort_unstable();
+        let mut by_kind: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for id in ids {
+            let decoded = template(id).unwrap();
+            let Some(palette) = decoded.palettes.first() else {
+                continue;
+            };
+            for block in palette {
+                let Some(nbt) = &block.nbt else {
+                    continue;
+                };
+                let kind_name = nbt.string("id").expect("template block entity id");
+                let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+                    .and_then(|registry| registry.id_of(kind_name))
+                    .expect("a block entity type");
+                let mut saved =
+                    plank_game::block_entity::template::saved_template_entity(kind, nbt, block.pos);
+                saved.remove("x");
+                saved.remove("y");
+                saved.remove("z");
+                let text = format!(
+                    "{id} {} {} {} {}",
+                    block.pos.x,
+                    block.pos.y,
+                    block.pos.z,
+                    crate::structure::nbt::canonical_snbt(&Tag::Compound(saved))
+                );
+                by_kind.entry(kind_name.to_owned()).or_default().push(text);
+            }
+        }
+        let actual: BTreeMap<String, (usize, u64)> = by_kind
+            .into_iter()
+            .map(|(kind, mut lines)| {
+                lines.sort_unstable();
+                (
+                    kind,
+                    (
+                        lines.len(),
+                        crate::structure::nbt::fnv1a_64(lines.join("\n").as_bytes()),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            expected,
+            "{} template block entity kinds differ from the official probe",
+            version.name()
+        );
+    }
+
+    #[test]
+    fn template_block_entities_match_the_26_3_probe() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            check_template_block_entities(
+                plank_data::GameVersion::V26_3,
+                include_str!(
+                    "../../../../../tests/fixtures/26.3/worldgen/template_block_entities.txt"
+                ),
+            );
+        });
+    }
+
+    #[test]
+    fn template_block_entities_match_the_26_4_probe() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            check_template_block_entities(
+                plank_data::GameVersion::V26_4,
+                include_str!(
+                    "../../../../../tests/fixtures/26.4/worldgen/template_block_entities.txt"
+                ),
+            );
+        });
+    }
+    /// The placed block entity is loaded through its own type and saved in that state:
+    /// defaults appear and owned keys survive (the old raw copy left the template form).
+    #[test]
+    fn placed_block_entities_are_loaded_and_saved_by_their_type() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let template = decode(
+            r#"{"size":[3,1,1],"palettes":[[{"id":"minecraft:beehive"},{"id":"minecraft:crafter"},{"id":"minecraft:command_block"}]],"grid":"!#$",
+                "block_entities":[
+                    [0,0,0,{"id":"minecraft:beehive"}],
+                    [1,0,0,{"id":"minecraft:crafter","crafting_ticks_remaining":5,"disabled_slots":{"@I":[2]},"triggered":1}],
+                    [2,0,0,{"id":"minecraft:command_block","Command":"say hi","SuccessCount":2}]]}"#,
+        );
+        let mut map = chunks();
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+        let position = BlockPos::new(4, 70, 4);
+        let settings = PlaceSettings {
+            known_shape: true,
+            ..PlaceSettings::default()
+        };
+        let mut random = Random::legacy(0);
+        let placement = place_in_world(
+            &mut level,
+            &template,
+            position,
+            position,
+            &settings,
+            &mut random,
+            2,
+        );
+        assert!(placement.placed);
+
+        let beehive = level.block_entity_mut(position).unwrap();
+        assert_eq!(beehive.nbt.string("id"), Some("minecraft:beehive"));
+        assert_eq!(beehive.nbt.list("bees").map(<[Tag]>::len), Some(0));
+        assert!(!beehive.nbt.contains_key("flower_pos"));
+        assert_eq!(beehive.nbt.int("x"), Some(4));
+
+        let crafter = level.block_entity_mut(BlockPos::new(5, 70, 4)).unwrap();
+        assert_eq!(crafter.nbt.string("id"), Some("minecraft:crafter"));
+        assert_eq!(crafter.nbt.int("crafting_ticks_remaining"), Some(5));
+        assert_eq!(crafter.nbt.int_array("disabled_slots"), Some(&[2][..]));
+        assert_eq!(crafter.nbt.int("triggered"), Some(1));
+        assert!(crafter.nbt.contains_key("Items"));
+
+        let command = level.block_entity_mut(BlockPos::new(6, 70, 4)).unwrap();
+        assert_eq!(command.nbt.string("id"), Some("minecraft:command_block"));
+        assert_eq!(command.nbt.string("Command"), Some("say hi"));
+        assert_eq!(command.nbt.int("SuccessCount"), Some(2));
+        assert_eq!(command.nbt.boolean("TrackOutput"), Some(true));
+        assert_eq!(command.nbt.boolean("powered"), Some(false));
+        assert_eq!(command.nbt.boolean("conditionMet"), Some(false));
+        assert_eq!(command.nbt.boolean("auto"), Some(false));
+        assert!(!command.nbt.contains_key("LastExecution"));
     }
 }

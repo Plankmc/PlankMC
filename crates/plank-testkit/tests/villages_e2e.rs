@@ -23,7 +23,7 @@
 
 use anyhow::{Context, Result, ensure};
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
     BossBarOverlay, BossEvent, BossEventOperation, Interact, InteractionHand, OpenScreen,

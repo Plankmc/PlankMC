@@ -15,6 +15,14 @@ use crate::model::ChunkCoord;
 pub const DEFAULT_IMAGE: &str = "itzg/minecraft-server:java25";
 /// Minecraft version the containers run (`VERSION`).
 pub const MINECRAFT_VERSION: &str = "26.3";
+
+/// The experimental Paper 26.4 build used as the 26.4 oracle (Paper's downloads API,
+/// `fill.papermc.io/v3`; ALPHA channel). Bump deliberately with every 26.4 suite re-run.
+pub const PAPER_26_4_BUILD: &str = "67";
+
+/// SHA-256 of `paper-26.4-67.jar`, from Paper's downloads API.
+pub const PAPER_26_4_SHA256: &str =
+    "ad51e20a08f65ba808db3a7d22e39c780a6e26c948232262a23ffcd7715e7215";
 /// The dimension compared by default.
 pub const OVERWORLD: &str = "minecraft:overworld";
 /// The seed of the reference worlds (same as `docker/paper/compose.yml`).
@@ -103,6 +111,8 @@ pub fn parse_dimension(text: &str) -> Option<&'static str> {
 /// What to generate: the world settings and the square of chunks to look at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldSpec {
+    /// The Minecraft release both sides generate (Paper's `--version` in `run`).
+    pub version: String,
     /// Level type.
     pub level_type: LevelType,
     /// World seed.
@@ -118,6 +128,11 @@ pub struct WorldSpec {
 }
 
 impl WorldSpec {
+    /// The release as a [`plank_data::GameVersion`].
+    pub fn game_version(&self) -> plank_data::GameVersion {
+        plank_data::GameVersion::parse(&self.version).unwrap_or_default()
+    }
+
     /// Whether `pos` lies in the square.
     pub fn contains(&self, pos: ChunkCoord) -> bool {
         let r = i64::from(self.radius);
@@ -162,7 +177,10 @@ pub enum PregenStrategy {
 pub struct PaperOptions {
     /// Docker image (`itzg/minecraft-server:<tag>`).
     pub image: String,
-    /// `PAPER_BUILD`; `None` takes the latest build of [`MINECRAFT_VERSION`].
+    /// Minecraft version (`VERSION`), [`MINECRAFT_VERSION`] by default. 26.4 needs an
+    /// experimental Paper build, pinned with [`PaperOptions::paper_build`].
+    pub version: String,
+    /// `PAPER_BUILD`; `None` takes the latest build of [`PaperOptions::version`].
     pub paper_build: Option<String>,
     /// JVM heap (`MEMORY`), e.g. `2G`.
     pub memory: String,
@@ -175,10 +193,25 @@ pub struct PaperOptions {
     pub startup_timeout: Duration,
 }
 
+impl PaperOptions {
+    /// The options for `version`, pinning the experimental Paper build for 26.4
+    /// ([`PAPER_26_4_BUILD`]) and leaving 26.3 on the latest build (the reference container's
+    /// pin lives in `docker/paper/compose.yml`).
+    #[must_use]
+    pub fn for_version(version: &str) -> Self {
+        Self {
+            version: version.to_owned(),
+            paper_build: (version == "26.4").then(|| PAPER_26_4_BUILD.to_owned()),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for PaperOptions {
     fn default() -> Self {
         Self {
             image: DEFAULT_IMAGE.to_owned(),
+            version: MINECRAFT_VERSION.to_owned(),
             paper_build: None,
             memory: "2G".to_owned(),
             view_distance: 6,
@@ -197,6 +230,10 @@ pub struct DiffOptions {
     pub compare_light: bool,
     /// Compare block entities.
     pub compare_block_entities: bool,
+    /// Blocks that must appear on both sides of a disk comparison (a lab assertion).
+    pub expected_blocks: Vec<String>,
+    /// Biomes that must appear on both sides of a disk comparison (a lab assertion).
+    pub expected_biomes: Vec<String>,
 }
 
 impl Default for DiffOptions {
@@ -205,6 +242,8 @@ impl Default for DiffOptions {
             max_examples: 20,
             compare_light: true,
             compare_block_entities: true,
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
         }
     }
 }
@@ -316,6 +355,7 @@ mod tests {
 
     fn spec(radius: u32) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: DEFAULT_SEED,
             generator_settings: None,
@@ -344,6 +384,17 @@ mod tests {
         }
         assert!(LevelType::Flat.preset().is_none());
         assert!(LevelType::Amplified.is_noise() && !LevelType::Debug.is_noise());
+    }
+
+    #[test]
+    fn version_pins_the_experimental_paper_build_only_for_26_4() {
+        assert_eq!(
+            PaperOptions::for_version("26.4").paper_build.as_deref(),
+            Some(PAPER_26_4_BUILD)
+        );
+        assert_eq!(PaperOptions::for_version("26.3").paper_build, None);
+        assert_eq!(PaperOptions::default().version, MINECRAFT_VERSION);
+        assert_eq!(PaperOptions::default().paper_build, None);
     }
 
     #[test]

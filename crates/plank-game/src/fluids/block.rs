@@ -25,12 +25,12 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
 
 use super::hold::{self, Holder};
-use super::state::{AMOUNT_FULL, fluid_state, is_liquid_block};
+use super::state::{fluid_state, is_liquid_block};
 use super::{WATER, bubble, flow, lava};
 use crate::blocks::families::state::{default_of, get_bool, has, name, with_bool};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
-use crate::world::ticks::{self, TickKind, TickPriority};
+use crate::world::ticks::{self, TickPriority};
 use crate::world::{BlockWorld, Direction, destroy_block, relative};
 
 /// The delay of the bubble-column check a water source schedules over soul sand or magma.
@@ -165,8 +165,31 @@ pub(crate) fn filled(name: &str) -> Option<ItemStack> {
 }
 
 /// `shouldSpreadLiquid`: `false` when lava at `pos` turned into obsidian, cobblestone or
-/// basalt (the write with flags 3, then level event 1501); always `true` for water.
+/// basalt (the write with flags 3, then level event 1501), or when water next to blue ice
+/// turned into brittle ice (26.4; no level event); `true` otherwise.
 fn should_spread_liquid(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
+    if fluid_state(state).is_water() {
+        // 26.4 only: water touching blue ice becomes brittle ice (in 26.3 it stays water
+        // and schedules its tick).
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return true;
+        }
+        for direction in Direction::ALL {
+            if !matches!(
+                direction,
+                Direction::North | Direction::South | Direction::East | Direction::West
+            ) {
+                continue;
+            }
+            if name(world.state(relative(pos, direction.opposite()))) == "minecraft:blue_ice" {
+                if let Some(brittle) = default_of("minecraft:brittle_ice") {
+                    world.set_block_default(pos, brittle, UpdateFlags::ALL);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
     if !fluid_state(state).is_lava() {
         return true;
     }
@@ -196,21 +219,14 @@ fn should_spread_liquid(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) -
 fn schedule_own_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let fluid = fluid_state(state).fluid;
     let delay = flow::tick_delay(world.as_dyn(), fluid);
-    ticks::schedule_tick(
-        world,
-        TickKind::Fluid,
-        pos,
-        fluid,
-        delay,
-        TickPriority::Normal,
-    );
+    ticks::schedule_fluid_tick(world, pos, state, delay, TickPriority::Normal);
 }
 
 /// `shouldBubbleColumnOccupy`: the state holds a full water source (`#bubble_column_can_occupy`
 /// is the water source): only a water block at level 0.
 fn hosts_bubble_column(state: u16) -> bool {
     let fluid = fluid_state(state);
-    fluid.fluid == WATER && fluid.amount == AMOUNT_FULL
+    fluid.fluid == WATER && fluid.is_source()
 }
 
 /// `tryScheduleBubbleBlockColumn`: over soul sand or magma, the block tick (typed by the
@@ -229,6 +245,7 @@ mod tests {
     use crate::fluids::{FLOWING_LAVA, FLOWING_WATER, LAVA};
     use crate::world::events::WorldEvent;
     use crate::world::memory::MemoryWorld;
+    use crate::world::ticks::TickKind;
     use crate::world::ticks::has_scheduled_tick;
 
     const P: BlockPos = BlockPos::new(0, 64, 0);
@@ -466,6 +483,30 @@ mod tests {
             assert_eq!(world.state(P), s("lava"));
             assert!(fizzes(&mut world).is_empty());
         }
+        // 26.4: water next to blue ice becomes brittle ice (no fizz); packed ice does not.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for direction in [
+                Direction::North,
+                Direction::East,
+                Direction::South,
+                Direction::West,
+            ] {
+                let mut world = MemoryWorld::new();
+                world.put(relative(P, direction), s("blue_ice"));
+                world.set_block_default(P, s("water"), UpdateFlags::ALL);
+                assert_eq!(world.state(P), s("brittle_ice"), "{direction:?}");
+                assert!(fizzes(&mut world).is_empty());
+            }
+            let mut world = MemoryWorld::new();
+            world.put(relative(P, Direction::North), s("packed_ice"));
+            world.set_block_default(P, s("water"), UpdateFlags::ALL);
+            assert_eq!(world.state(P), s("water"));
+        });
+        // 26.3: water beside blue ice stays water.
+        let mut world = MemoryWorld::new();
+        world.put(relative(P, Direction::North), s("blue_ice"));
+        world.set_block_default(P, s("water"), UpdateFlags::ALL);
+        assert_eq!(world.state(P), s("water"));
         // Packed ice is not blue ice.
         let mut world = MemoryWorld::new();
         world.put(relative(P, Direction::Down), s("soul_soil"));

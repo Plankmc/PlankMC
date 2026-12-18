@@ -36,6 +36,7 @@ use tracing::info;
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LevelsConfig,
     LightConfig, PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig, WorldCopyPolicy,
+    WorldSettings,
 };
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};
@@ -193,6 +194,13 @@ pub struct ServerProperties {
     /// `allow-nether`: whether the nether level is loaded at all (Paper's `enable-nether`).
     /// See [`ALLOW_NETHER_KEY`].
     pub allow_nether: bool,
+    /// `allowed-connection-ids`: the raw comma list of connection ids (`_id` in the handshake
+    /// host's query) that may connect; empty means everybody (26.4's
+    /// `DedicatedServer.acceptsConnection`).
+    pub allowed_connection_ids: String,
+    /// `status-contact-details`: contact text in the status answer; empty means no
+    /// `contact` field (26.4's `ServerStatus`).
+    pub status_contact_details: String,
 }
 
 /// The nether switch. Vanilla 26.3 no longer has this key and Paper moves it into its global
@@ -385,6 +393,8 @@ impl ServerProperties {
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
                 .is_none_or(|value| value == "true"),
+            allowed_connection_ids: get("allowed-connection-ids"),
+            status_contact_details: get("status-contact-details"),
         })
     }
 
@@ -430,6 +440,17 @@ mod tests {
         assert!(!props.accepts_transfers);
         assert_eq!(props.spawn_protection, 16);
         assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
+        assert!(props.allowed_connection_ids.is_empty());
+    }
+
+    #[test]
+    fn allowed_connection_ids_are_a_comma_list() {
+        let mut props = Properties::default();
+        props.set("allowed-connection-ids", "abc,def,,ghi");
+        props.set("status-contact-details", "admin@example.org");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        assert_eq!(parsed.allowed_connection_ids, "abc,def,,ghi");
+        assert_eq!(parsed.status_contact_details, "admin@example.org");
     }
 
     #[test]

@@ -155,10 +155,9 @@ fn try_to_setup_siege(world: &mut dyn BlockWorld, siege: &mut Siege) -> bool {
         }
         for _ in 0..SETUP_ATTEMPTS {
             let angle = world.context().random.next_float() * std::f32::consts::TAU;
-            // `Mth.cos`/`Mth.sin` are `(float) Math.cos(double)`, then `Mth.floor` of the
-            // float product.
-            let x = center.x + floor_f32(cos(angle) * SPAWN_DISTANCE);
-            let z = center.z + floor_f32(sin(angle) * SPAWN_DISTANCE);
+            // `Mth.cos`/`Mth.sin` are the sine table, then `Mth.floor` of the float product.
+            let x = center.x + floor_f32(crate::util::mth::cos(angle) * SPAWN_DISTANCE);
+            let z = center.z + floor_f32(crate::util::mth::sin(angle) * SPAWN_DISTANCE);
             siege.spawn = BlockPos::new(x, center.y, z);
             if find_random_spawn_pos(world, siege.spawn).is_some() {
                 siege.next_spawn_time = 0;
@@ -178,24 +177,6 @@ fn try_to_setup_siege(world: &mut dyn BlockWorld, siege: &mut Siege) -> bool {
 )]
 fn floor_f32(value: f32) -> i32 {
     value.floor() as i32
-}
-
-/// `Mth.cos`: `(float) Math.cos((double) value)`.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "(float) of a double result"
-)]
-fn cos(value: f32) -> f32 {
-    f64::from(value).cos() as f32
-}
-
-/// `Mth.sin`: `(float) Math.sin((double) value)`.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "(float) of a double result"
-)]
-fn sin(value: f32) -> f32 {
-    f64::from(value).sin() as f32
 }
 
 /// `VillageSiege.trySpawn`: one zombie at a found position, finalized before its snap.

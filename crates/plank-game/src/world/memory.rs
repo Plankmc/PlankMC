@@ -40,8 +40,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, ChunkPos, GameMode, SectionPos, Vec3};
 use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
 use plank_world::{
-    BlockEntity, BlockWrite, Chunk, ChunkLight, ContainerKind, LightLayer, LightNibble, LocalPos,
-    ScheduledTicks,
+    BlockEntity, BlockWrite, Chunk, ChunkLight, LightLayer, LightNibble, LocalPos, ScheduledTicks,
 };
 
 use super::be_tickers::{self, Ticker};
@@ -405,20 +404,51 @@ impl MemoryWorld {
         self.context.environment.sea_level = sea_level;
     }
 
-    /// Fills every biome cell of the created chunks with `biome` (a `minecraft:worldgen/biome`
-    /// id), and of the chunks created later.
+    /// Fills every biome entry of the created chunks with `biome` (a `minecraft:worldgen/biome`
+    /// id), and of the chunks created later: the 64 cells of a noise container or the 4096
+    /// blocks of a 26.4 section.
     pub fn fill_biome(&mut self, biome: u32) {
         self.biome = biome;
         for chunk in self.chunks.values_mut() {
             for index in 0..chunk.sections().len() {
                 // `section_mut` marks the heightmaps stale; they are primed again below.
                 if let Some(section) = chunk.section_mut(index) {
-                    for cell in 0..ContainerKind::Biomes.size() {
-                        section.set_biome(cell & 3, cell >> 4, (cell >> 2) & 3, biome);
-                    }
+                    section.fill_biome(biome);
                 }
             }
             chunk.prime_heightmaps(&plank_world::HeightmapKind::FINAL);
+        }
+    }
+
+    /// Puts `chunk` at its position, replacing any chunk there (test setup), and registers
+    /// its scheduled ticks like a chunk created on first use.
+    pub fn insert_chunk(&mut self, chunk: Chunk) {
+        let pos = chunk.pos();
+        let ticks = chunk.scheduled_ticks();
+        self.context.block_ticks.register_chunk(pos, &ticks.blocks);
+        self.context.fluid_ticks.register_chunk(pos, &ticks.fluids);
+        self.chunks.insert(pos, chunk);
+    }
+
+    /// Sets the biome of the block at `pos`, the chunk created on first use (test setup):
+    /// a block entry of a 26.4 section, a cell of a noise one.
+    pub fn set_biome(&mut self, pos: BlockPos, biome: u32) {
+        if let Some(chunk) = self.chunk_mut(pos) {
+            let offset = i64::from(pos.y) - i64::from(chunk.min_y());
+            let Ok(offset) = usize::try_from(offset) else {
+                return;
+            };
+            if offset >= chunk.height() {
+                return;
+            }
+            if let Some(section) = chunk.section_mut(offset >> 4) {
+                section.set_biome(
+                    usize::try_from(pos.x & 15).unwrap_or(0),
+                    offset & 15,
+                    usize::try_from(pos.z & 15).unwrap_or(0),
+                    biome,
+                );
+            }
         }
     }
 
@@ -1234,14 +1264,14 @@ impl BlockWorld for MemoryWorld {
 
     fn poi_find_closest(
         &self,
-        kind: crate::village::poi::PoiKind,
+        matches: &dyn Fn(crate::village::poi::PoiKind) -> bool,
         center: BlockPos,
         radius: i32,
         occupancy: crate::village::poi::Occupancy,
-    ) -> Option<BlockPos> {
+    ) -> Option<(crate::village::poi::PoiKind, BlockPos)> {
         self.poi
             .as_ref()?
-            .find_closest(|k| k == kind, center, radius, occupancy)
+            .find_closest_with_type(matches, center, radius, occupancy)
     }
 
     fn poi_sections_to_village(&self, pos: SectionPos) -> i32 {

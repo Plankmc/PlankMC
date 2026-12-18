@@ -42,7 +42,7 @@ impl<T: Any + PartialEq> DynEq for T {
 /// name (`minecraft:command_argument_type`) and its encoded properties.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ArgumentWire {
-    /// Registry name of the parser, such as `brigadier:integer`.
+    /// Registry name of the parser, such as `minecraft:integer`.
     pub parser: Cow<'static, str>,
     /// The parser's properties, already encoded for the wire.
     pub properties: Vec<u8>,
@@ -225,7 +225,7 @@ impl<S> ArgumentType<S> for BoolArgumentType {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("brigadier:bool"))
+        Some(ArgumentWire::new("minecraft:bool"))
     }
 }
 
@@ -312,7 +312,7 @@ impl<S> ArgumentType<S> for IntegerArgumentType {
         let min = (self.minimum != i32::MIN).then(|| self.minimum.to_be_bytes());
         let max = (self.maximum != i32::MAX).then(|| self.maximum.to_be_bytes());
         Some(ArgumentWire::with_properties(
-            "brigadier:integer",
+            "minecraft:integer",
             numeric_properties(min, max),
         ))
     }
@@ -401,7 +401,7 @@ impl<S> ArgumentType<S> for LongArgumentType {
         let min = (self.minimum != i64::MIN).then(|| self.minimum.to_be_bytes());
         let max = (self.maximum != i64::MAX).then(|| self.maximum.to_be_bytes());
         Some(ArgumentWire::with_properties(
-            "brigadier:long",
+            "minecraft:long",
             numeric_properties(min, max),
         ))
     }
@@ -501,7 +501,7 @@ impl<S> ArgumentType<S> for FloatArgumentType {
         let min = (self.minimum != -f32::MAX).then(|| self.minimum.to_be_bytes());
         let max = (self.maximum != f32::MAX).then(|| self.maximum.to_be_bytes());
         Some(ArgumentWire::with_properties(
-            "brigadier:float",
+            "minecraft:float",
             numeric_properties(min, max),
         ))
     }
@@ -601,7 +601,7 @@ impl<S> ArgumentType<S> for DoubleArgumentType {
         let min = (self.minimum != -f64::MAX).then(|| self.minimum.to_be_bytes());
         let max = (self.maximum != f64::MAX).then(|| self.maximum.to_be_bytes());
         Some(ArgumentWire::with_properties(
-            "brigadier:double",
+            "minecraft:double",
             numeric_properties(min, max),
         ))
     }
@@ -708,10 +708,13 @@ impl<S> ArgumentType<S> for StringArgumentType {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::with_properties(
-            "brigadier:string",
-            vec![self.string_type.ordinal()],
-        ))
+        // 26.4 split `brigadier:string` into one parser per flavour, without properties.
+        let name = match self.string_type {
+            StringType::SingleWord => "minecraft:word",
+            StringType::QuotablePhrase => "minecraft:quoted_string",
+            StringType::GreedyPhrase => "minecraft:greedy_string",
+        };
+        Some(ArgumentWire::new(name))
     }
 }
 

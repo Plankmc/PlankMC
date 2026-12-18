@@ -256,3 +256,131 @@ fn living_move_facts() {
     assert!(facts.living);
     assert!(!facts.suppresses_bounce);
 }
+
+/// Gates audit: a mob pushed against a wall in a fluid climbs out in 26.3; in 26.4 only while
+/// it jumps, swims or has a controlling passenger (`LivingEntity.jumpOutOfFluid`).
+#[test]
+fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let climbs = |version, drive: Drive| {
+        game_data::with_version(version, || {
+            let (mut world, id) = zombie_on_floor();
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            world.put(BlockPos::new(68, 64, 67), stone);
+            let entity = world.context().entities.get_mut(id).unwrap();
+            entity.base.pos = Vec3::new(67.5, 64.6, 67.5);
+            entity.base.motion = Vec3::new(0.4, 0.0, 0.0);
+            let fluids = FluidHeights {
+                in_water: true,
+                water: 0.4,
+                ..FluidHeights::default()
+            };
+            let input = TravelInput::for_mob(entity, fluids, drive);
+            let travel = travel_stored(&mut world, id, &input).unwrap();
+            travel.state.motion.y == f64::from(0.3_f32)
+        })
+    };
+    let seen = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        [
+            climbs(version, Drive::default()),
+            climbs(
+                version,
+                Drive {
+                    jumping: true,
+                    ..Drive::default()
+                },
+            ),
+            climbs(
+                version,
+                Drive {
+                    swimming: true,
+                    ..Drive::default()
+                },
+            ),
+            climbs(
+                version,
+                Drive {
+                    mob_ridden: true,
+                    ..Drive::default()
+                },
+            ),
+            climbs(
+                version,
+                Drive {
+                    player_ridden: true,
+                    ..Drive::default()
+                },
+            ),
+        ]
+    });
+    assert_eq!(
+        seen,
+        [[true; 5], [false, true, true, true, true]],
+        "climbs (plain, jumping, swimming, mob-ridden, player-ridden) in 26.3 and 26.4"
+    );
+}
+
+/// The production source of `Drive::mob_ridden`: a controlling mob passenger, and none for a
+/// `NoAI` mount.
+#[test]
+fn a_controlling_mob_rider_and_no_ai() {
+    use crate::entity::mount::controlling_passenger;
+
+    let (mut world, id) = zombie_on_floor();
+    let rider = world.add_mob("minecraft:skeleton", Vec3::new(67.5, 64.0, 67.5));
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(id);
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(rider);
+    assert_eq!(controlling_passenger(&world, id), Some(rider));
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(id).unwrap().kind
+    {
+        mob.mob.no_ai = true;
+    }
+    assert_eq!(controlling_passenger(&world, id), None, "NoAI");
+}
+
+/// The swimming flag is the drowned's only: a zombie with the same target in water is not
+/// swimming, so 26.4 does not let it climb out.
+#[test]
+fn only_a_drowned_swims() {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for x in 0..4 {
+        for z in 0..4 {
+            for y in [64, 65] {
+                world.put(BlockPos::new(x, y, z), water);
+            }
+        }
+    }
+    let target = world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 1.5));
+    // The fluid pass sets the target's in-water flag, as the server does.
+    crate::entity::physics::fluid::update_fluid_state(
+        &mut world,
+        crate::entity::EntityRef::Stored(target),
+    );
+    let drowned = world.add_mob("minecraft:drowned", Vec3::new(0.5, 64.0, 0.5));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(2.5, 64.0, 0.5));
+    for id in [drowned, zombie] {
+        if let crate::entity::EntityKind::Mob(mob) =
+            &mut world.context().entities.get_mut(id).unwrap().kind
+        {
+            mob.mob.target = Some(crate::entity::EntityRef::Stored(target));
+        }
+    }
+    assert!(crate::entity::mob::kinds::drowned::swims(&world, drowned));
+    assert!(!crate::entity::mob::kinds::drowned::swims(&world, zombie));
+}

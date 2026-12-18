@@ -27,7 +27,7 @@ mod end;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
 /// The nether and the end beside the overworld (M12).
-mod levels;
+pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 /// Plugin hooks and channels (ADR 0022).
@@ -76,6 +76,27 @@ impl ChunkGenerator for TestGenerator {
 
     fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
         -60
+    }
+
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        _pos: ChunkPos,
+        _dimension: &'static plank_data::dimension::DimensionType,
+        sections: std::ops::Range<i32>,
+        _stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")?
+            .id_of("minecraft:plains")?;
+        let count = usize::try_from(sections.end - sections.start).ok()?;
+        Some(vec![
+            vec![
+                plains;
+                plank_world::ContainerKind::BlockBiomes.size()
+            ];
+            count
+        ])
     }
 }
 
@@ -1260,6 +1281,8 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     let sleep = state.players.get(&1).unwrap().sleeping().unwrap();
     assert_eq!(sleep.pos, head_pos);
+    // `LivingEntity.startSleeping`: `needsSync` (the tracking pass reads it next tick).
+    assert!(state.players.get(&1).unwrap().vitals().body.needs_sync);
     // Starting to sleep restarts the time since rest (the phantom spawner's insomnia) and
     // counts the sleep statistic.
     assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);

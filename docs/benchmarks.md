@@ -5008,3 +5008,64 @@ The exploration is the workload the split ranks: player facts are 14.3 % of its 
 against 1.8 % in `mobs-2200`, so the same relative win inside the build moves far less of
 the mobs tick. Nothing else was changed: tick threading, snapshots, SIMD and the other
 workers' rows stay as they are.
+
+## 2026-12-17 - Section biome containers, 26.3 (64 cells) against 26.4 (4096 blocks)
+
+`crates/plank-world/tests/biome_cost.rs` (run with `nextest run --release -p plank-world
+--test biome_cost --run-ignored all`), on a boat sandbox: 24 sections of an overworld chunk,
+each filled with 16 distinct biomes, then every entry read back; 100 rounds. Heap is the
+packed longs plus the indirect palette's capacity. The 26.3 row is the same test at the base
+commit `de681a55` (before) and on this branch (after).
+
+| Version | Biome container | Heap per loaded chunk | Fill + read per chunk |
+|---|---|---:|---:|
+| 26.3 | 64 cells, 16 biomes (4-7 bits) | 1,536 B | 3.60 ms before, 3.39 ms after |
+| 26.4 | 4096 blocks, 16 biomes (4 bits) | 50,880 B | 5.13 ms |
+
+- A 26.4 section pays for 4096 entries: 33x the biome memory of a 26.3 chunk in this mixed
+  pattern (up to ~100 KiB per chunk at 8 bits), and about 1.5x the fill+read time.
+- 26.3 is unchanged: the two runs differ by less than the sandbox's run-to-run noise.
+- This is the container's own cost, not whole chunk generation: the 26.4 generation step that
+  fills the 4096 entries from the noise biomes is wired in `plank-worldgen`, and a full
+  generated-chunk timing follows once it is.
+
+## 2026-12-17 - The 26.4 biomes step (`biome_step_cost`)
+
+`crates/plank-worldgen/tests/biome_step_cost.rs`, debug test profile, nine overworld chunks around (0, 0), seed 1234567890, on a boat sandbox: the base commit `de681a55` (no upscale; sections keep the 64 noise biomes) against this branch (each section upscaled to 4096 block biomes).
+
+| Variant | Seconds for 9 chunks | Per chunk |
+|---|---:|---:|
+| base `de681a55` | 6.42 | 713 ms |
+| this branch, run 1 | 6.61 | 735 ms |
+| this branch, run 2 | 6.46 | 718 ms |
+
+The step costs at most a few ms per generated chunk, inside the sandbox's run-to-run noise; the 4096 containers themselves cost 50,880 bytes per mixed chunk (the section table above).
+
+## 2026-12-18 - The 26.4 upgrade biomes step in release, and tick time on a first flyover
+
+`crates/plank-worldgen/tests/biome_step_cost.rs` (`upgrading_a_stored_chunk`), release build
+from a cold cache, seed 1234567890: one stored overworld chunk (24 sections, 98,304 blocks)
+through the generator entry the chunk manager's retrogen work calls. The stored noise cells
+are prepared before the timing, the way the manager has them from the decoded containers
+when the pool work starts, so the number is the zoom itself. Three rounds over disjoint 3x3
+groups (a stored chunk's cells are answered once in a real upgrade):
+
+| Round | 9 chunks | Per chunk |
+|---|---|---:|
+| 1 | 2.42 ms | 0.27 ms |
+| 2 | 5.39 ms | 0.60 ms |
+| 3 | 6.95 ms | 0.77 ms |
+
+The spread is the uniform-corner shortcut: where a section's neighbouring cells all carry
+the same biome the nearest-corner search is skipped. Full 26.4 generation of the same nine
+chunks measured 83 ms per chunk in the same build, so the step is about one percent of
+generating a chunk and runs in the generation pool, off the tick thread.
+
+Tick time while a player first crosses an upgraded world: a release server in 26.4 mode on
+an upgraded 26.3 world (view distance 3), a creative player teleported in 32-block hops from
+x=-64 to x=80 at z=0, five seconds at each stop, `/plank tps` read after every hop. The
+reported tick times stayed at 0.5-0.6 ms average (min 0.4 ms) with the worst single tick in
+each 5 s window between 1.1 ms and 4.6 ms, against a standing-still baseline of 0.6 ms
+average in the same session; TPS stayed 20.0 throughout. The still-owing and kept-form
+chunks at the edge of the view do not stall the tick: they are answered from the pool and
+the file, not by polling on the tick thread.

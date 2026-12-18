@@ -100,7 +100,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
     Act, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind, KnownCombat,
@@ -896,8 +896,12 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     act(s, r, "axe unraised", &hit(v)).await?;
     heal_for(s, &[V], 1600).await?;
 
-    // The block delay: a hit 2 ticks after raising is not blocked.
-    let mut steps = raise(V, off, 90.0, 100);
+    // The block delay: once the client has seen the raised shield, the hit is one tick
+    // later, well under the 5-tick block delay, and is not blocked.
+    let mut steps = vec![
+        Act::use_item(V, off, 90.0, 0.0),
+        Act::wait_entity_data(O, v, 8, 0x01, 1000),
+    ];
     steps.extend(hit(v));
     act(s, r, "block delay 2 ticks", &steps).await?;
     act(s, r, "release", &[Act::release(V)]).await?;

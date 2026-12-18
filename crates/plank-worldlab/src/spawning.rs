@@ -322,7 +322,7 @@ pub fn is_natural_kind(id: &str) -> bool {
                     }
                 }
             }
-            for (_, source) in plank_data::worldgen::STRUCTURES {
+            for (_, source) in plank_data::worldgen::current_tables().structures {
                 if let Some(overrides) =
                     parse(source).and_then(|j| j.get("spawn_overrides").cloned())
                 {
@@ -1133,6 +1133,7 @@ pub fn build_world(scenario: &SpawnScenario, out: &Path) -> Result<SpawnPlan> {
     let _ = std::fs::remove_dir_all(out.join("locate"));
     let (center, radius) = pregen_square(&located, scenario.radius)?;
     let spec = crate::settings::WorldSpec {
+        version: "26.3".to_owned(),
         level_type: LevelType::Normal,
         seed: scenario.seed,
         generator_settings: None,

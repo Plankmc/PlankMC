@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::NewWorldOptions;
 use crate::error::OpenError;
-use crate::gate::{self, DATA_VERSION, DataKind, Gate};
+use crate::gate::{self, DataKind, Gate};
 use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
 
@@ -170,7 +170,7 @@ pub(super) fn is_regular_file(path: &Path) -> bool {
 /// Wraps a saved-data payload as Plank writes it: `{DataVersion: 5023, data}`.
 pub(super) fn wrap(data: Compound) -> Compound {
     Compound::new()
-        .with("DataVersion", DATA_VERSION)
+        .with("DataVersion", gate::current_data_version())
         .with("data", data)
 }
 

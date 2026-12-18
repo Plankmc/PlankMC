@@ -142,7 +142,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use plank_nbt::{Compound, Tag};
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{BlockUpdate, SectionBlocksUpdate, SetHealth};
 use plank_testkit::client::JoinTrace;
 use plank_testkit::living_cases::LivingCrew;
@@ -825,6 +825,7 @@ impl EntityScenario {
             .area
             .map_or((self.anchor_chunk(), 0), |a| (a.center(), a.radius));
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: self.seed,
             generator_settings: None,

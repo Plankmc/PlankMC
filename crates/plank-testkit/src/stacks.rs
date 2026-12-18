@@ -19,33 +19,23 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use plank_items::components::ComponentValue;
-use plank_items::wire::{Reader, decode_optional_stack};
-use plank_items::{ComponentType, ItemId, ItemStack};
+use plank_data::GameVersion;
+use plank_items::wire::decode_optional_stack;
+use plank_items::{ItemId, ItemStack};
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ContainerSetContent, ContainerSetSlot, EquipmentEntry, SetCursorItem, SetEquipment,
     SetPlayerInventory,
 };
 use plank_protocol::types::{
     DelimitedComponent, DelimitedItem, DelimitedStack, EncodedStack, HashedComponent, HashedItem,
-    HashedStack, VarInt, install_component_value_length,
+    HashedStack, VarInt, install_component_value_length, with_stack_decode_version,
 };
 use plank_protocol::{Decode, decode_exact};
 
 use crate::client::{Captured, JoinTrace};
 
-/// The byte length of one component value at the start of `value` (the
-/// [`plank_protocol::types::ComponentValueLength`] measure), read with the component's
-/// `plank-items` stream codec. `None` for an unknown type or a value `plank-items` cannot read
-/// (a type not modelled yet, or malformed bytes).
-pub fn component_value_length(component_type: i32, value: &[u8]) -> Option<usize> {
-    let ty = ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
-    let mut reader = Reader::new(value);
-    reader.nested(|r| ComponentValue::read_wire(ty, r)).ok()?;
-    Some(value.len() - reader.remaining().len())
-}
+pub use plank_app::component_value_length;
 
 /// Installs [`component_value_length`] as the process-wide measure of `plank-protocol`, so the
 /// `Decode` impls of packets with nested stacks (entity data, recipe displays) work. Returns
@@ -58,6 +48,12 @@ pub fn install() -> bool {
 /// Reads one optional stack from `input`, measuring components with `plank-items`.
 pub fn read_stack(input: &mut &[u8]) -> Result<EncodedStack> {
     EncodedStack::read_with(input, Some(component_value_length)).context("reading a stack")
+}
+
+/// Reads one optional stack as `version` encodes it (component type ids are translated to the
+/// canonical tables while measuring each component).
+pub fn read_stack_in(version: plank_data::GameVersion, input: &mut &[u8]) -> Result<EncodedStack> {
+    plank_protocol::types::with_stack_decode_version(Some(version), || read_stack(input))
 }
 
 /// Decodes a pre-encoded stack into an [`ItemStack`] (the patch normalised against the item's
@@ -233,6 +229,32 @@ pub fn decode_set_equipment(body: &[u8]) -> Result<SetEquipment> {
     finish(input, SetEquipment { entity_id, entries }, "set_equipment")
 }
 
+/// Decodes a `container_set_content` body as `version` encodes its stacks.
+pub fn decode_container_set_content_in(
+    version: GameVersion,
+    body: &[u8],
+) -> Result<ContainerSetContent> {
+    with_stack_decode_version(Some(version), || decode_container_set_content(body))
+}
+
+/// Decodes a `container_set_slot` body as `version` encodes its stack.
+pub fn decode_container_set_slot_in(version: GameVersion, body: &[u8]) -> Result<ContainerSetSlot> {
+    with_stack_decode_version(Some(version), || decode_container_set_slot(body))
+}
+
+/// Decodes a `set_cursor_item` body as `version` encodes its stack.
+pub fn decode_set_cursor_item_in(version: GameVersion, body: &[u8]) -> Result<SetCursorItem> {
+    with_stack_decode_version(Some(version), || decode_set_cursor_item(body))
+}
+
+/// Decodes a `set_player_inventory` body as `version` encodes its stack.
+pub fn decode_set_player_inventory_in(
+    version: GameVersion,
+    body: &[u8],
+) -> Result<SetPlayerInventory> {
+    with_stack_decode_version(Some(version), || decode_set_player_inventory(body))
+}
+
 /// Decodes a captured body with its packet's `Decode` impl (nested stacks need [`install`]).
 pub fn decode_body<T: Decode>(body: &[u8]) -> Result<T> {
     Ok(decode_exact(body)?)
@@ -278,10 +300,10 @@ impl MenuView {
     pub fn from_trace(trace: &JoinTrace) -> Result<Self> {
         let mut view = Self::default();
         for packet in trace.in_state(State::Play) {
-            if let Err(e) = view.apply(packet) {
+            if let Err(e) = view.apply_for(packet, trace.version) {
                 if matches!(
-                    packet.id,
-                    cb::CONTAINER_SET_CONTENT | cb::CONTAINER_SET_SLOT
+                    packet.name_for(trace.version),
+                    "minecraft:container_set_content" | "minecraft:container_set_slot"
                 ) {
                     let mut input = packet.body.as_slice();
                     if let (Ok(id), Ok(state_id)) = (varint(&mut input), varint(&mut input)) {
@@ -294,13 +316,22 @@ impl MenuView {
         Ok(view)
     }
 
-    /// Applies one captured packet (packets that do not touch menus are ignored).
+    /// Applies one captured packet of a 26.3 session (packets that do not touch menus are
+    /// ignored).
     pub fn apply(&mut self, packet: &Captured) -> Result<()> {
+        self.apply_for(packet, GameVersion::V26_3)
+    }
+
+    /// Applies one captured packet of a `version` session: the packet is recognised by its
+    /// name in that version. Its stacks are read in the canonical form, because the client
+    /// normalizes a session's play packets before the trace stores them (see
+    /// [`crate::client::TestClient`]).
+    pub fn apply_for(&mut self, packet: &Captured, version: GameVersion) -> Result<()> {
         if packet.state != State::Play {
             return Ok(());
         }
-        match packet.id {
-            cb::OPEN_SCREEN => {
+        match packet.name_for(version) {
+            "minecraft:open_screen" => {
                 let mut input = packet.body.as_slice();
                 let id = varint(&mut input)?.0;
                 let menu_type = varint(&mut input)?.0;
@@ -316,14 +347,14 @@ impl MenuView {
                 );
                 self.open = Some(id);
             }
-            cb::CONTAINER_CLOSE => {
+            "minecraft:container_close" => {
                 let id = decode_exact::<VarInt>(&packet.body)?.0;
                 if self.open == Some(id) {
                     self.open = None;
                     self.menus.remove(&id);
                 }
             }
-            cb::CONTAINER_SET_CONTENT => {
+            "minecraft:container_set_content" => {
                 let content = decode_container_set_content(&packet.body)?;
                 let menu = self.menus.entry(content.container_id.0).or_default();
                 menu.state_id = content.state_id.0;
@@ -334,7 +365,7 @@ impl MenuView {
                     .collect::<Result<_>>()?;
                 self.carried = decode_stack(&content.carried)?;
             }
-            cb::CONTAINER_SET_SLOT => {
+            "minecraft:container_set_slot" => {
                 let set = decode_container_set_slot(&packet.body)?;
                 let stack = decode_stack(&set.stack)?;
                 match set.container_id.0 {
@@ -351,10 +382,10 @@ impl MenuView {
                     }
                 }
             }
-            cb::SET_CURSOR_ITEM => {
+            "minecraft:set_cursor_item" => {
                 self.carried = decode_stack(&decode_set_cursor_item(&packet.body)?.stack)?;
             }
-            cb::SET_PLAYER_INVENTORY => {
+            "minecraft:set_player_inventory" => {
                 let set = decode_set_player_inventory(&packet.body)?;
                 let menu_slot = inventory_to_menu_slot(set.slot.0)
                     .with_context(|| format!("inventory slot {}", set.slot.0))?;
@@ -364,7 +395,7 @@ impl MenuView {
                 }
                 menu.slots[menu_slot] = decode_stack(&set.stack)?;
             }
-            cb::SET_HELD_SLOT => {
+            "minecraft:set_held_slot" => {
                 self.selected = decode_exact::<VarInt>(&packet.body)?.0;
             }
             _ => {}
@@ -404,8 +435,10 @@ pub fn inventory_to_menu_slot(index: i32) -> Option<usize> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use plank_items::ComponentType;
     use plank_items::components::ComponentValue;
     use plank_protocol::Encode;
+    use plank_protocol::ids_26_3::play::clientbound as cb;
 
     use super::*;
 
@@ -561,5 +594,142 @@ mod tests {
         .unwrap();
         assert_eq!(view.open, None);
         assert!(!view.menus.contains_key(&3));
+    }
+}
+
+/// The source stack at `offset`: its translated canonical bytes and its encoded length.
+fn normal_stack(
+    bytes: &[u8],
+    offset: usize,
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+) -> Option<(Vec<u8>, usize)> {
+    let mut probe = &bytes[offset..];
+    let before = probe.len();
+    let stack = read_stack_in(from, &mut probe).ok()?;
+    let len = before - probe.len();
+    let canonical = plank_items::translate::optional_stack(stack.as_bytes(), from, to).ok()?;
+    Some((canonical, len))
+}
+
+/// The translated bytes of every remaining stack when they all translate (no locked stack).
+fn all_normal_stacks(
+    bytes: &[u8],
+    offset: usize,
+    remaining: usize,
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+) -> Option<Vec<Vec<u8>>> {
+    let mut at = offset;
+    let mut out = Vec::with_capacity(remaining);
+    for index in 0..remaining {
+        let (canonical, len) = normal_stack(bytes, at, from, to)?;
+        at += len;
+        out.push(canonical);
+        if index + 1 == remaining && at != bytes.len() {
+            return None;
+        }
+    }
+    (at == bytes.len()).then_some(out)
+}
+
+fn solve_stacks(
+    bytes: &[u8],
+    offset: usize,
+    remaining: usize,
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+    failed: &mut std::collections::HashSet<(usize, usize)>,
+) -> Option<Vec<Vec<u8>>> {
+    if remaining == 0 {
+        return (offset == bytes.len()).then(Vec::new);
+    }
+    if failed.contains(&(offset, remaining)) || offset >= bytes.len() {
+        return None;
+    }
+    if let Some((canonical, len)) = normal_stack(bytes, offset, from, to)
+        && let Some(mut rest) = solve_stacks(bytes, offset + len, remaining - 1, from, to, failed)
+    {
+        rest.insert(0, canonical);
+        return Some(rest);
+    }
+    // A stack with an unmodelled component cannot be translated: keep its bytes raw and
+    // find the split whose suffix translates. Trying the all-normal suffix first keeps a
+    // wrong split from claiming interior bytes as further raw stacks.
+    for len in 1..=bytes.len() - offset {
+        if let Some(mut rest) = all_normal_stacks(bytes, offset + len, remaining - 1, from, to) {
+            rest.insert(0, bytes[offset..offset + len].to_vec());
+            return Some(rest);
+        }
+    }
+    failed.insert((offset, remaining));
+    None
+}
+
+/// Normalizes a `container_set_content` body from `from` ids to `to` ids when a stack cannot be
+/// decoded (a locked stack component, or any component `plank-items` does not model). Every
+/// stack that translates is rewritten; an untranslatable stack keeps its raw bytes and the
+/// search finds the split that lets all the other stacks decode. Returns `None` if no split
+/// works.
+pub fn normalize_container_set_content(
+    body: &[u8],
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+) -> Option<Vec<u8>> {
+    let mut input = body;
+    let _container = VarInt::decode(&mut input).ok()?;
+    let _state = VarInt::decode(&mut input).ok()?;
+    let count = usize::try_from(VarInt::decode(&mut input).ok()?.0).ok()?;
+    let prefix_len = body.len() - input.len();
+    let total = count.checked_add(1)?;
+    let out_stacks = solve_stacks(
+        input,
+        0,
+        total,
+        from,
+        to,
+        &mut std::collections::HashSet::new(),
+    )?;
+    let mut out = Vec::with_capacity(body.len());
+    out.extend_from_slice(&body[..prefix_len]);
+    for stack in out_stacks {
+        out.extend_from_slice(&stack);
+    }
+    Some(out)
+}
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    /// The 63 stacks of the Paper-saved chest Y: a locked stack at index 0, then decodable
+    /// stacks (session 26.3 wire bytes).
+    const PAPER_CHEST_Y: &str = "010101000f010102090000000101040800067b613a31627d0201000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000019a08020003090d0121020da301000003010100060a010004626f6c6401080005636f6c6f7200037265640800047465787400035265640001f709010035010d00000001dc0a0100390154000141000108000170000002f10a0100470201020100ff0000000000010101001001030a706c616e6b3a746573744000000000000000000100000000";
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn locked_stack_is_kept_raw_while_the_rest_translate() {
+        let stacks = unhex(PAPER_CHEST_Y);
+        let mut body = vec![2, 1, 63];
+        body.extend_from_slice(&stacks);
+        let out = normalize_container_set_content(
+            &body,
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        )
+        .expect("the chest normalizes");
+        assert_eq!(&out[..3], &body[..3]);
+        assert_ne!(out, body, "the decodable stacks are translated");
+        assert_eq!(&out[3..27], &body[3..27], "the locked stack stays raw");
+        let mut probe = &out[27..];
+        for index in 0..63 {
+            read_stack(&mut probe).unwrap_or_else(|e| panic!("canonical stack {index}: {e:#}"));
+        }
+        assert!(probe.is_empty());
     }
 }

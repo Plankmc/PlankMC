@@ -55,6 +55,7 @@ fn write(report: &RunReport, dir: &std::path::Path) {
 fn relight_noise_interior_matches_paper() {
     let out = out_dir("relight");
     let square = WorldSpec {
+        version: "26.3".to_owned(),
         level_type: LevelType::Normal,
         seed: DEFAULT_SEED,
         generator_settings: None,

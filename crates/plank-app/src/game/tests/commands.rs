@@ -355,3 +355,239 @@ fn pending_commands_finish_on_completion() {
     // A second completion for the same token is ignored.
     state.complete_command(crate::game::commands::PendingToken(1), Box::new(8_i32));
 }
+
+/// The body of the last `id` packet sent to `client`, as the network boundary writes it for a
+/// session of `version`.
+fn session_body(client: &Recorder, id: i32, version: plank_data::GameVersion) -> Vec<u8> {
+    crate::install_protocol_hooks();
+    let (_, body) = packets(client)
+        .into_iter()
+        .rev()
+        .find(|(sent, _)| *sent == id)
+        .expect("the packet was sent");
+    let mut packet = Vec::new();
+    plank_protocol::Encode::encode(&VarInt(id), &mut packet).unwrap();
+    packet.extend_from_slice(&body);
+    let wire = plank_protocol::version::VersionAdapter::new(version)
+        .clientbound(plank_protocol::State::Play, &packet)
+        .unwrap();
+    plank_protocol::frame::split_packet_id(&wire)
+        .unwrap()
+        .1
+        .to_vec()
+}
+
+/// The parser names of the registry arguments in the tree a client of `version` receives:
+/// 26.3 tells an element that must exist from a bare key, 26.4 has one parser for both.
+fn registry_argument_parsers(version: plank_data::GameVersion, expected: [(&str, &str); 5]) {
+    use plank_protocol::packets::play::command::CommandNodeKind;
+    plank_data::game_data::with_version(version, || {
+        let (mut state, storage, rx) = state(2);
+        let client = join(&mut state, &storage, &rx, 1, "Alex");
+        // The whole tree: an operator's.
+        state.handle(
+            Inbound::Console {
+                line: "op Alex".to_owned(),
+            },
+            Instant::now(),
+        );
+        let body = session_body(&client, cb::COMMANDS, version);
+        let tree = Commands::decode_for(version, &mut body.as_slice()).unwrap();
+        let parser = |path: &str| {
+            let mut node = &tree.nodes[usize::try_from(tree.root_index.0).unwrap()];
+            for step in path.split(' ') {
+                node = node
+                    .children
+                    .iter()
+                    .map(|child| &tree.nodes[usize::try_from(*child).unwrap()])
+                    .find(|child| match &child.kind {
+                        CommandNodeKind::Literal { name }
+                        | CommandNodeKind::Argument { name, .. } => name == step,
+                        CommandNodeKind::Root => false,
+                    })
+                    .unwrap_or_else(|| panic!("no {step} in {path}"));
+            }
+            let CommandNodeKind::Argument { parser, .. } = &node.kind else {
+                panic!("{path} is not an argument");
+            };
+            plank_data::translation::entry_name(
+                "minecraft:command_argument_type",
+                version,
+                parser.id,
+            )
+            .unwrap()
+        };
+        let sent = expected.map(|(path, _)| (path, parser(path)));
+        assert_eq!(sent, expected, "{version}");
+    });
+}
+
+#[test]
+fn registry_arguments_keep_their_26_3_parsers() {
+    registry_argument_parsers(
+        plank_data::GameVersion::V26_3,
+        [
+            ("summon entity", "minecraft:resource"),
+            ("effect give targets effect", "minecraft:resource"),
+            ("locate biome biome", "minecraft:resource_or_tag"),
+            ("place structure structure", "minecraft:resource_key"),
+            (
+                "locate structure structure",
+                "minecraft:resource_or_tag_key",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn registry_arguments_use_the_26_4_parsers() {
+    registry_argument_parsers(
+        plank_data::GameVersion::V26_4,
+        [
+            ("summon entity", "minecraft:resource"),
+            ("effect give targets effect", "minecraft:resource_or_tag"),
+            ("locate biome biome", "minecraft:resource_or_tag"),
+            ("place structure structure", "minecraft:resource"),
+            ("locate structure structure", "minecraft:resource_or_tag"),
+        ],
+    );
+}
+
+/// The statistics packet names blocks, items and entity types by the ids of the client's
+/// version.
+fn statistics_use_the_session_ids(version: plank_data::GameVersion) {
+    use plank_game::stat::{StatKey, StatKind};
+    use plank_protocol::packets::play::{AwardStats, ClientCommand, ClientCommandAction};
+    plank_data::game_data::with_version(version, || {
+        let (mut state, storage, rx) = state(2);
+        let client = join(&mut state, &storage, &rx, 1, "Alex");
+        let keys = [
+            StatKey::new(StatKind::Mined, "minecraft:cactus"),
+            StatKey::new(StatKind::Crafted, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Used, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Broken, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::PickedUp, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Dropped, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Killed, "minecraft:zombie"),
+            StatKey::new(StatKind::KilledBy, "minecraft:zombie"),
+            StatKey::new(StatKind::Custom, "minecraft:walk_one_cm"),
+        ];
+        // An item 26.3 does not have: its statistic is sent in 26.4 mode only.
+        let only_26_4 = StatKey::new(StatKind::Used, "minecraft:ice_ball");
+        let player = state.players.get_mut(&1).unwrap();
+        player.stats_mut().take_dirty();
+        for key in keys.iter().chain(std::slice::from_ref(&only_26_4)) {
+            player.stats_mut().award(key.clone(), 1);
+        }
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: Serverbound::ClientCommand(ClientCommand {
+                    action: ClientCommandAction::RequestStats,
+                }),
+            },
+            Instant::now(),
+        );
+        let body = session_body(&client, cb::AWARD_STATS, version);
+        let mut sent: Vec<String> = AwardStats::decode(&mut body.as_slice())
+            .unwrap()
+            .stats
+            .iter()
+            .filter_map(|stat| {
+                let name = |registry: &str, id: VarInt| {
+                    plank_data::translation::entry_name(registry, version, id.0)
+                };
+                let kind = StatKind::from_name(name("minecraft:stat_type", stat.stat_type)?)?;
+                let value = name(kind.value_registry(), stat.value).unwrap_or("an unknown id");
+                Some(format!("{} {value}", kind.name()))
+            })
+            .collect();
+        sent.sort();
+        let mut expected: Vec<String> = keys
+            .iter()
+            .map(|key| format!("{} {}", key.kind.name(), key.value))
+            .collect();
+        if version == plank_data::GameVersion::V26_4 {
+            expected.push(format!("{} {}", only_26_4.kind.name(), only_26_4.value));
+        }
+        expected.sort();
+        assert_eq!(sent, expected, "{version}");
+        // A 26.4 session's bytes are the packet's own encoding.
+        if version == plank_data::GameVersion::V26_4 {
+            let raw = packets(&client)
+                .into_iter()
+                .rev()
+                .find(|(sent, _)| *sent == cb::AWARD_STATS)
+                .unwrap()
+                .1;
+            assert_eq!(body, raw, "the 26.4 wire form is the packet's own encoding");
+        }
+    });
+}
+
+#[test]
+fn statistics_use_the_26_3_ids() {
+    statistics_use_the_session_ids(plank_data::GameVersion::V26_3);
+}
+
+#[test]
+fn statistics_use_the_26_4_ids() {
+    statistics_use_the_session_ids(plank_data::GameVersion::V26_4);
+}
+
+/// Runs `command` on the console and returns its answer.
+fn console(state: &mut ServerState, command: &str) -> String {
+    rcon(state, command).recv().unwrap_or_default()
+}
+
+/// Runs `command` with `execute store result` into the `effect` objective and returns the
+/// stored result and the command's answer.
+fn effect_result(state: &mut ServerState, command: &str) -> (i32, String) {
+    let answer = console(
+        state,
+        &format!("execute store result score #result effect run {command}"),
+    );
+    let result = state
+        .scoreboard
+        .board
+        .score("effect", "#result")
+        .map_or(i32::MIN, |score| score.value);
+    (result, answer)
+}
+
+/// The result number and the one message of `/effect give` and the clears, in both versions:
+/// the tracker counts what really changed, and the single message names the target that did.
+#[test]
+fn effect_results_and_messages_follow_the_tracker() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _boss = join(&mut state, &storage, &rx, 1, "Boss");
+            let _alex = join(&mut state, &storage, &rx, 2, "Alex");
+            console(&mut state, "scoreboard objectives add effect dummy");
+
+            // One effect on one target.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear Boss minecraft:speed");
+            assert_eq!(result, 1, "{version}: one cleared effect");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+
+            // Two targets, one has the effect: the single message names it.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear @a minecraft:speed");
+            assert_eq!(result, 1, "{version}: one target changed");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+            assert!(!answer.contains("Alex"), "{version}: {answer}");
+
+            // Clear everything, one target changed.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear @a");
+            assert_eq!(result, 1, "{version}: one target cleared");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+            assert!(!answer.contains("Alex"), "{version}: {answer}");
+        });
+    }
+}

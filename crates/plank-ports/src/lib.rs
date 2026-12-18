@@ -73,6 +73,7 @@ pub use world_data::{
 };
 
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -355,7 +356,8 @@ pub trait ChunkGenerator: Send + Sync {
 
     /// `/locate biome`: the first position in vanilla's spiral around `origin` whose biome is
     /// one of `biomes` (registry ids), sampling every `horizontal` blocks in a column and
-    /// every `vertical` blocks in Y, within `radius` blocks. The default knows no biomes.
+    /// every `vertical` blocks in Y, within `radius` blocks, and that biome. The default knows
+    /// no biomes.
     fn locate_biome(
         &self,
         biomes: &[Identifier],
@@ -363,7 +365,7 @@ pub trait ChunkGenerator: Send + Sync {
         radius: i32,
         horizontal: i32,
         vertical: i32,
-    ) -> Option<BlockPos> {
+    ) -> Option<(BlockPos, Identifier)> {
         let _ = (biomes, origin, radius, horizontal, vertical);
         None
     }
@@ -388,6 +390,28 @@ pub trait ChunkGenerator: Send + Sync {
     /// The default knows no biomes.
     fn biome_at(&self, pos: BlockPos) -> Option<Identifier> {
         let _ = pos;
+        None
+    }
+
+    /// 26.4's biomes step of a retrogen chunk (`ChunkStatusTasks.upscaleBiomes`): the 4096
+    /// block biomes of every section of `sections` (lowest first), one id per block in the
+    /// container's index order.
+    ///
+    /// `stored_noise` answers the stored noise cell of a neighbour that still has its noise
+    /// biomes, at absolute quart coordinates; `finished` answers the chunk of a finished
+    /// neighbour (already full), whose block at the cell's corner is read. Both return `None`
+    /// when they do not have the neighbour, and the generator's own noise source answers
+    /// instead. The height rules (clamp the cell, clamp the block) are the generator's.
+    /// The default cannot run the step.
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+        sections: Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let _ = (pos, dimension, sections, stored_noise, finished);
         None
     }
 

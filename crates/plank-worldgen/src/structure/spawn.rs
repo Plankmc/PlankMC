@@ -527,8 +527,12 @@ fn pick<'v>(random: &mut Random, values: &[&'v str]) -> &'v str {
 
 /// Whether the biome with network id `biome` is in biome tag `tag`.
 fn biome_in(biome: u32, tag: &str) -> bool {
-    plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
-        .is_some_and(|tag| tag.contains(biome))
+    plank_data::tags::canonical_tag_contains(
+        plank_data::game_data::current(),
+        "minecraft:worldgen/biome",
+        tag,
+        biome,
+    )
 }
 
 /// The farm-animal climate of a biome: warm, cold or temperate.

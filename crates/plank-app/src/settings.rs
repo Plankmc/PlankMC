@@ -1,5 +1,6 @@
 //! Application settings (mapped from `server.properties` by the composition root).
 
+use plank_data::game_version::GameVersion;
 use plank_game::world::ticks::level::DEFAULT_MAX_TICKS;
 use plank_types::{Difficulty, GameMode, TextComponent};
 
@@ -92,6 +93,12 @@ pub struct ServerSettings {
     /// of `/lockstep begin` are written to. With it set the server registers the test-only
     /// `/lockstep` command; nothing in normal play reads it.
     pub lockstep: Option<std::path::PathBuf>,
+    /// The Minecraft release this server speaks (M15): its protocol is accepted in the
+    /// handshake and advertised in the status. Default 26.3.
+    pub game_version: GameVersion,
+    /// `status-contact-details`: contact text in the status answer; empty or absent leaves
+    /// the `contact` field out.
+    pub status_contact_details: Option<String>,
 }
 
 impl Default for ServerSettings {
@@ -129,6 +136,8 @@ impl Default for ServerSettings {
             max_block_ticks: DEFAULT_MAX_TICKS,
             max_fluid_ticks: DEFAULT_MAX_TICKS,
             lockstep: None,
+            game_version: GameVersion::default(),
+            status_contact_details: None,
         }
     }
 }

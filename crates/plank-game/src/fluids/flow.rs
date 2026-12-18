@@ -35,7 +35,7 @@ use super::{FLOWING_LAVA, FLOWING_WATER, LAVA, WATER, hold, lava, wall};
 use crate::blocks;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
-use crate::world::ticks::{self, TickKind, TickPriority};
+use crate::world::ticks::{self, TickPriority};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `Direction.Plane.HORIZONTAL`, the order sides are read and evaluated in: N, E, S, W.
@@ -168,14 +168,7 @@ pub fn tick(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) {
             // The write's `onPlace` schedules first; for lava it wins over the ×4 delay below,
             // which the per-position dedupe then drops (SP1).
             world.set_block_default(pos, state, UpdateFlags::ALL);
-            ticks::schedule_tick(
-                world,
-                TickKind::Fluid,
-                pos,
-                new.fluid,
-                delay,
-                TickPriority::Normal,
-            );
+            ticks::schedule_fluid_tick(world, pos, state, delay, TickPriority::Normal);
         }
     }
     spread(world, kind, pos, state, fluid);
@@ -259,7 +252,7 @@ fn spread(world: &mut dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16, flu
     ) {
         let new = new_liquid(world.as_dyn(), kind, below, below_state);
         if below_fluid.can_be_replaced_with(world.as_dyn(), below, new.fluid, Direction::Down)
-            && hold::can_hold_fluid(world.as_dyn(), below, below_state, new.fluid)
+            && hold::can_hold_fluid(world.as_dyn(), below, below_state, new)
         {
             spread_to(world, kind, below, below_state, Direction::Down, new);
             if source_neighbour_count(world.as_dyn(), kind, pos) >= 3 {
@@ -333,7 +326,7 @@ pub fn spread_targets(
             continue;
         }
         let new = new_liquid(world, kind, target, target_state);
-        if !hold::can_hold_fluid(world, target, target_state, new.fluid) {
+        if !hold::can_hold_fluid(world, target, target_state, new) {
             continue;
         }
         let context = context.get_or_insert_with(|| SpreadContext::new(pos));
@@ -458,7 +451,12 @@ fn can_pass_through(
         target,
         target_state,
         target_fluid,
-    ) && hold::can_hold_fluid(world, target, target_state, kind.flowing())
+    ) && hold::can_hold_fluid(
+        world,
+        target,
+        target_state,
+        FluidState::flowing(kind.flowing(), 7, false),
+    )
 }
 
 /// `isWaterHole(level, top, topState, bottom, bottomState)`: fluid at `top` could fall into
@@ -475,7 +473,12 @@ fn is_hole(
         return false;
     }
     fluid_state(bottom_state).is_same(kind.source())
-        || hold::can_hold(world, bottom, bottom_state, kind.flowing())
+        || hold::can_hold(
+            world,
+            bottom,
+            bottom_state,
+            FluidState::flowing(kind.flowing(), 7, false),
+        )
 }
 
 /// `sourceNeighborCount`: side neighbours holding a source of this fluid (no wall test).
@@ -708,7 +711,7 @@ fn is_solid_face(world: &dyn BlockWorld, fluid: u32, pos: BlockPos, side: Direct
         return true;
     }
     let ice = plank_data::physics::block_of_state(state)
-        .is_some_and(|b| matches!(b.class, "IceBlock" | "FrostedIceBlock"));
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
     !ice && blocks::families::state::sturdy(state, side)
 }
 
@@ -733,6 +736,7 @@ mod tests {
     use crate::blocks::families::state::get_bool;
     use crate::loot::random::{LegacyRandom, RandomSource};
     use crate::world::memory::MemoryWorld;
+    use crate::world::ticks::TickKind;
 
     const Y: i32 = 64;
 
@@ -1481,5 +1485,20 @@ mod tests {
         // Beside ice it does not.
         wall.put(p(1, 0), s("ice"));
         assert_eq!(flow_vector(&wall, p(0, 0), falling), Vec3::ZERO);
+    }
+
+    /// Gates audit: 26.4's brittle ice is an ice block, so falling water beside it is not
+    /// pulled down (`FlowingFluid.isSolidFace`); stone beside it pulls.
+    #[test]
+    fn gates_brittle_ice_does_not_pull_falling_water_down() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for (name, pulls) in [("stone", true), ("ice", false), ("brittle_ice", false)] {
+                let mut world = MemoryWorld::new();
+                world.put(p(0, 0), water(8));
+                world.put(p(1, 0), s(name));
+                let flow = flow_vector(&world, p(0, 0), world.state(p(0, 0)));
+                assert_eq!(flow.y < 0.0, pulls, "{name}: {flow:?}");
+            }
+        });
     }
 }

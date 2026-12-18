@@ -41,7 +41,6 @@ pub(super) fn read(tag: Option<Tag>, pos: ChunkPos, ctx: &CodecContext<'_>) -> B
     let Some(Tag::List(items)) = tag else {
         return entities;
     };
-    let registry = types();
     for item in items {
         let Tag::Compound(nbt) = item else {
             continue;
@@ -62,9 +61,9 @@ pub(super) fn read(tag: Option<Tag>, pos: ChunkPos, ctx: &CodecContext<'_>) -> B
             continue;
         }
         let id = nbt.string("id");
-        let kind = id
-            .and_then(parse_identifier)
-            .and_then(|name| registry.and_then(|r| r.id_of(&name)));
+        let kind = id.and_then(parse_identifier).and_then(|name| {
+            plank_data::registry::id_in_version("minecraft:block_entity_type", &name)
+        });
         if let Some(kind) = kind {
             entities.insert(LocalPos::from_block(x, y, z), BlockEntity { kind, nbt });
         } else {

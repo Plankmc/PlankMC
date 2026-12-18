@@ -7,9 +7,9 @@
 //! ([`crate::fluids::flow::flow_vector`]) summed (each scaled by the height found so far while
 //! it is under 0.4) and counted. A non-zero sum is averaged, normalised for non-players,
 //! scaled (water 0.014; lava 0.0023333333333333335, or 0.007 where the dimension has
-//! `fast_lava`) and stretched to 0.0045 when both lateral motions are under 0.003 and it is
-//! shorter; then added to the motion. An entity touching an unloaded chunk (its box grown by
-//! one) sees no fluid.
+//! `fast_lava`) and, when the lateral motion plus the push is still under 0.003 long, the
+//! push is between 1e-5 and 0.0045, stretched to exactly 0.0045; then added to the motion. An
+//! entity touching an unloaded chunk (its box grown by one) sees no fluid.
 //!
 //! Touching water resets the fall distance and, on entering (not on the first tick), plays the
 //! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
@@ -93,7 +93,23 @@ pub fn update_body(
     first_tick: bool,
 ) -> FluidHeights {
     let mut heights = FluidHeights::default();
-    if let Some(water) = push(world, body, true, WATER_PUSH) {
+    // 26.4 keeps one accumulator per fluid type and sums every impulse before the minimum
+    // test; 26.3 applies each fluid's current on its own.
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if in_26_4 {
+        // The fluid update resets the touched-fluid marks (`Tracker.reset`).
+        body.touched_water = false;
+    }
+    let mut impulse = Vec3::ZERO;
+    let water = if in_26_4 {
+        push_impulse(world, body, true, WATER_PUSH).map(|(height, push)| {
+            impulse = add(impulse, push);
+            height
+        })
+    } else {
+        push(world, body, true, WATER_PUSH)
+    };
+    if let Some(water) = water {
         heights.water = water;
         heights.in_water = true;
         if !body.in_water && !first_tick {
@@ -124,11 +140,79 @@ pub fn update_body(
     } else {
         LAVA_PUSH
     };
-    if let Some(lava) = push(world, body, false, lava_scale) {
+    let lava = if in_26_4 {
+        push_impulse(world, body, false, lava_scale).map(|(height, push)| {
+            impulse = add(impulse, push);
+            height
+        })
+    } else {
+        push(world, body, false, lava_scale)
+    };
+    if let Some(lava) = lava {
         heights.lava = lava;
         heights.in_lava = !first_tick;
     }
+    if in_26_4 {
+        apply_impulse(body, impulse);
+    }
+    // The heights stay on the body for the 26.4 fall multiplier (the next update replaces
+    // them).
+    body.fluid_heights = heights;
     heights
+}
+
+/// `applyCurrentsTo`: the summed impulse is stretched to 0.0045 when the lateral motion plus
+/// it is under 0.003 long and it is between 1e-5 and 0.0045, then added once.
+fn apply_impulse(body: &mut ContactBody, impulse: Vec3) {
+    if impulse == Vec3::ZERO {
+        return;
+    }
+    let motion = body.motion;
+    let (combined_x, combined_z) = (motion.x + impulse.x, motion.z + impulse.z);
+    let length = length(impulse);
+    let impulse = if combined_x * combined_x + combined_z * combined_z < 9.0e-6
+        && length > f64::from(1.0e-5_f32)
+        && length < MIN_PUSH
+    {
+        mul(normalize(impulse), MIN_PUSH)
+    } else {
+        impulse
+    };
+    body.motion = Vec3::new(
+        motion.x + impulse.x,
+        motion.y + impulse.y,
+        motion.z + impulse.z,
+    );
+}
+
+/// The sum of two vectors.
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+/// `Vec3.lengthSqr`.
+fn length_sqr(v: Vec3) -> f64 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+/// The 26.4 impulse of one fluid type: its accumulator's flow normalised (or averaged for a
+/// player) and scaled, zero for an empty or tiny accumulator.
+fn push_impulse(
+    world: &dyn BlockWorld,
+    body: &ContactBody,
+    water: bool,
+    scale: f64,
+) -> Option<(f64, Vec3)> {
+    let (height, flow, count) = scan(world, body, water)?;
+    if count == 0 || length_sqr(flow) < f64::from(1.0e-5_f32) {
+        return Some((height, Vec3::ZERO));
+    }
+    let flow = if body.entity.is_player() {
+        mul(flow, 1.0 / f64::from(count))
+    } else {
+        normalize(flow)
+    };
+    Some((height, mul(flow, scale)))
 }
 
 /// The height of the lava over the box bottom of the stored entity `id` (`None` when it is not
@@ -143,6 +227,11 @@ pub fn lava_height(world: &dyn BlockWorld, id: i32) -> Option<f64> {
 /// (`None` otherwise), the push added to the body's motion.
 fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64) -> Option<f64> {
     let (height, flow, count) = scan(world, body, water)?;
+    // `CurrentAccumulator.applyTo`: an accumulated current shorter than 1e-5 (squared) is
+    // skipped (26.4's `getImpulse` has the same test).
+    if length_sqr(flow) < f64::from(1.0e-5_f32) {
+        return Some(height);
+    }
     if length(flow) > 0.0 {
         let mut flow = if count > 0 {
             mul(flow, 1.0 / f64::from(count))
@@ -154,6 +243,9 @@ fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64)
         }
         flow = mul(flow, scale);
         let motion = body.motion;
+        // 26.3: each lateral axis of the old motion under 0.003 and the impulse under 0.0045:
+        // stretched to exactly 0.0045. (26.4 tests the length of the sum, see
+        // [`apply_impulse`].)
         if motion.x.abs() < 0.003 && motion.z.abs() < 0.003 && length(flow) < MIN_PUSH {
             flow = mul(normalize(flow), MIN_PUSH);
         }
@@ -238,7 +330,7 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
 }
 
 /// `touchingUnloadedChunk`: some chunk under the box grown by one is not loaded.
-fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
+pub(crate) fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
     let (x0, x1) = (floor(b[0] - 1.0) >> 4, ceil(b[3] + 1.0) >> 4);
     let (z0, z1) = (floor(b[2] - 1.0) >> 4, ceil(b[5] + 1.0) >> 4);
     let y = world.min_y();
@@ -357,6 +449,13 @@ mod tests {
             .unwrap()
     }
 
+    fn lava(level: u8) -> u16 {
+        plank_data::blocks::block("minecraft:lava")
+            .unwrap()
+            .state_with(&[("level", &level.to_string())])
+            .unwrap()
+    }
+
     fn item_type() -> i32 {
         i32::from(plank_data::entities::entity_type_id("minecraft:item").unwrap())
     }
@@ -389,6 +488,99 @@ mod tests {
         world.put(BlockPos::new(0, 1, 0), water(0));
         world.put(BlockPos::new(1, 1, 0), water(1));
         world
+    }
+
+    /// MV-B2: 26.4 keeps one accumulator per fluid type, so source and flowing water are
+    /// averaged together for a player (both are the one water type).
+    #[test]
+    fn mv_b2_fluid_accumulator_per_type_in_26_4() {
+        use crate::fluids::flow::flow_vector;
+        use plank_data::{GameVersion, game_data};
+
+        let mut world = stream();
+        let source_pos = BlockPos::new(0, 1, 0);
+        let flowing_pos = BlockPos::new(1, 1, 0);
+        let source = flow_vector(&world, source_pos, world.state(source_pos));
+        let flowing = flow_vector(&world, flowing_pos, world.state(flowing_pos));
+        assert!(source.x + flowing.x > 0.0, "{source:?} {flowing:?}");
+        // A player box over both cells, deep enough that the height does not scale the flow.
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 1.0,
+            height: 1.8,
+            pos: Vec3::new(1.0, 1.0, 0.5),
+            ..ContactBody::default()
+        };
+        game_data::with_version(GameVersion::V26_4, || {
+            update_body(&mut world, &mut body, false);
+        });
+        // One accumulator: the average divides by both cells.
+        let expected = f64::midpoint(source.x, flowing.x) * WATER_PUSH;
+        assert!(
+            (body.motion.x - expected).abs() < 1e-12,
+            "{} vs {expected}",
+            body.motion.x
+        );
+    }
+
+    /// MV-B2: 26.4 sums every fluid type's impulse before the minimum test, so water plus
+    /// lava is stretched once; 26.3 stretches each on its own.
+    #[test]
+    fn mv_b2_water_and_lava_impulses_sum_before_the_minimum_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        fn mixed() -> MemoryWorld {
+            let mut world = MemoryWorld::new();
+            // A source of each fluid with a lower neighbour of the same fluid: a flow.
+            world.put(BlockPos::new(0, 1, 0), water(0));
+            world.put(BlockPos::new(0, 1, 1), water(7));
+            world.put(BlockPos::new(1, 1, 0), lava(0));
+            world.put(BlockPos::new(1, 1, 1), lava(7));
+            world
+        }
+        let pushed = |version: Option<GameVersion>| {
+            let mut world = mixed();
+            let surface = 1.0 + f64::from(7.0_f32 / 9.0);
+            let mut body = ContactBody {
+                entity: EntityRef::Player(77),
+                width: 1.0,
+                height: 1.8,
+                pos: Vec3::new(1.0, surface - 0.02, 0.5),
+                ..ContactBody::default()
+            };
+            match version {
+                Some(version) => {
+                    game_data::with_version(version, || {
+                        update_body(&mut world, &mut body, false);
+                    });
+                }
+                None => {
+                    update_body(&mut world, &mut body, false);
+                }
+            }
+            body.motion
+        };
+        let old = pushed(None);
+        let new = pushed(Some(GameVersion::V26_4));
+        assert!(old.z > new.z, "26.3 {old:?}, 26.4 {new:?}");
+    }
+
+    /// A current whose accumulated length squared is under 1e-5 is skipped, not stretched to
+    /// the minimum (a box barely touching the surface).
+    #[test]
+    fn tiny_current_is_skipped() {
+        let mut world = stream();
+        let surface = 1.0 + f64::from(7.0_f32 / 9.0);
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 0.6,
+            height: 1.8,
+            pos: Vec3::new(1.5, surface - 1.0e-6, 0.5),
+            in_water: true,
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        assert_eq!(body.motion, Vec3::ZERO);
     }
 
     #[test]
@@ -440,6 +632,34 @@ mod tests {
             "{:?}",
             body.motion
         );
+        // Both axes under 0.003 but the combined lateral motion over it: 26.3 stretches
+        // (each axis is tested), 26.4 does not (the length of the sum).
+        let pushed_x = |version: Option<plank_data::GameVersion>| {
+            let mut world = stream();
+            let mut body = ContactBody {
+                entity: EntityRef::Player(77),
+                width: 0.6,
+                height: 1.8,
+                pos: Vec3::new(1.5, surface - 0.02, 0.5),
+                motion: Vec3::new(0.0029, 0.0, 0.0029),
+                in_water: true,
+                ..ContactBody::default()
+            };
+            match version {
+                Some(version) => {
+                    plank_data::game_data::with_version(version, || {
+                        update_body(&mut world, &mut body, false);
+                    });
+                }
+                None => {
+                    update_body(&mut world, &mut body, false);
+                }
+            }
+            body.motion.x
+        };
+        let old = pushed_x(None);
+        let new = pushed_x(Some(plank_data::GameVersion::V26_4));
+        assert!(old > new, "26.3 stretches ({old}), 26.4 does not ({new})");
         // Touching water resets the fall distance; a still source pushes nothing.
         let mut world = MemoryWorld::new();
         world.put(BlockPos::new(0, 0, 0), st("minecraft:stone"));

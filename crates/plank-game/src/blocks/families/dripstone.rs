@@ -24,7 +24,7 @@
 
 use plank_types::BlockPos;
 
-use super::state::{get, get_dir, in_tag, same_block, sturdy, with, with_dir};
+use super::state::{get, get_dir, in_tag, same_block, sturdy, with, with_bool, with_dir};
 use crate::blocks::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
 use crate::world::flags::UPDATE_LIMIT;
@@ -106,11 +106,17 @@ pub fn state_for_placement(
         .find(|tip| holds(world, state, pos, *tip))?;
     let merge = !context.is_secondary_use_active();
     let state = with_dir(state, TIP_DIRECTION, tip);
-    Some(with(
-        state,
-        THICKNESS,
-        thickness(world, state, pos, tip, merge),
-    ))
+    let state = with(state, THICKNESS, thickness(world, state, pos, tip, merge));
+    // Icicle: attached when it is a stalactite or stalagmite start (a property only the
+    // icicle state has; `with_bool` leaves other speleothems alone).
+    let attached = if tip == Direction::Down {
+        !same_block(world.state(relative(pos, Direction::Up)), state)
+    } else if tip == Direction::Up {
+        !same_block(world.state(relative(pos, Direction::Down)), state)
+    } else {
+        false
+    };
+    Some(with_bool(state, "attached", attached))
 }
 
 /// `canSurvive`: the base side holds (`holds`).

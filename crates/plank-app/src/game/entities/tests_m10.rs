@@ -531,7 +531,20 @@ fn items_unchanged_on_the_wire() {
         ]
     );
     let add: AddEntity = decode(&sent[1].1);
-    assert_eq!(add.entity_type, golden_add.entity_type);
+    let item_type = plank_data::registry::static_registry("minecraft:entity_type")
+        .unwrap()
+        .id_of("minecraft:item")
+        .unwrap();
+    assert_eq!(add.entity_type.0, i32::try_from(item_type).unwrap());
+    assert_eq!(
+        plank_data::translation::entry_name(
+            "minecraft:entity_type",
+            plank_data::GameVersion::V26_3,
+            golden_add.entity_type.0,
+        ),
+        Some("minecraft:item")
+    );
+    assert_eq!(golden_add.entity_type.0, 72, "M7 fixture is 26.3");
     assert_eq!(add.data, golden_add.data);
     let data: SetEntityData = decode(&sent[2].1);
     assert_eq!(data.items.len(), golden_data.items.len());

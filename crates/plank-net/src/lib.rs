@@ -21,6 +21,8 @@
 #![forbid(unsafe_code)]
 
 mod connection;
+
+pub use connection::{DROPPED_PACKET_LOG, dropped_packet_line};
 mod login;
 mod proxy;
 pub mod rcon;
@@ -32,6 +34,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use plank_data::game_version::GameVersion;
 use plank_ports::{
     Authenticator, ConfigurationSource, GameGateway, LoginGate, ProxyForwarding, StatusProvider,
 };
@@ -76,6 +79,12 @@ pub struct NetSettings {
     pub proxy_protocol: bool,
     /// The slow-login deadline covering the login exchange.
     pub login_timeout: Duration,
+    /// The Minecraft release this server speaks: its protocol is accepted in the handshake
+    /// and advertised in the status.
+    pub game_version: GameVersion,
+    /// `allowed-connection-ids`: the raw comma list of connection ids (`_id` in the handshake
+    /// host's query) that may connect; empty means everybody.
+    pub allowed_connection_ids: String,
 }
 
 /// The application ports the network adapter drives.
@@ -106,6 +115,8 @@ pub(crate) struct Shared {
     pub server_key: ServerKey,
     /// Bounds concurrent session-server calls; permits are held inside the blocking closure.
     pub auth_slots: Arc<Semaphore>,
+    /// Clientbound play packets the version adapter could not translate and dropped.
+    pub(crate) dropped_packets: Arc<AtomicU64>,
 }
 
 impl Shared {
@@ -138,6 +149,7 @@ impl NetServer {
                 session_id: Uuid::new_v4(),
                 server_key,
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
+                dropped_packets: Arc::new(AtomicU64::new(0)),
             }),
             next_id: AtomicU64::new(1),
         })
@@ -146,6 +158,11 @@ impl NetServer {
     /// The address actually bound (useful with port 0 in tests).
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
+    }
+
+    /// The counter of clientbound play packets the version adapter dropped.
+    pub fn dropped_packets(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.shared.dropped_packets)
     }
 
     /// Accepts connections until `shutdown` completes.

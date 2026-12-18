@@ -1,5 +1,6 @@
 //! Reading a stored chunk root (R10-R19, R30; untrusted light is left unlit, M8 D34).
 
+use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{ChunkLoadResult, PendingUpgrade};
 use plank_types::ChunkPos;
@@ -17,7 +18,7 @@ use crate::gate::{self, DataKind, Gate};
 
 /// The nine generation statuses before FULL in 26.3 (V `ChunkStatus.java:21-29`): a chunk
 /// stored at one of them is a proto chunk.
-const PROTO_STATUSES: [&str; 9] = [
+const PROTO_STATUSES_26_3: [&str; 9] = [
     "minecraft:empty",
     "minecraft:structure_starts",
     "minecraft:structure_references",
@@ -29,14 +30,48 @@ const PROTO_STATUSES: [&str; 9] = [
     "minecraft:spawn",
 ];
 
+/// The ten generation statuses before FULL in 26.4: `noise_biomes` is inserted after
+/// `structure_references`.
+const PROTO_STATUSES_26_4: [&str; 10] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:noise_biomes",
+    "minecraft:biomes",
+    "minecraft:terrain",
+    "minecraft:features",
+    "minecraft:initialize_light",
+    "minecraft:light",
+    "minecraft:spawn",
+];
+
+/// The proto statuses of `version`.
+fn proto_statuses(version: GameVersion) -> &'static [&'static str] {
+    match version {
+        GameVersion::V26_3 => &PROTO_STATUSES_26_3,
+        GameVersion::V26_4 => &PROTO_STATUSES_26_4,
+    }
+}
+
+/// The root key that stores the chunk status: `Status` in 26.3, `status` in 26.4.
+pub(super) fn status_key(version: GameVersion) -> &'static str {
+    match version {
+        GameVersion::V26_3 => "Status",
+        GameVersion::V26_4 => "status",
+    }
+}
+
 /// See [`super::decode_chunk`].
 pub(super) fn decode(
     mut root: Compound,
     slot: ChunkPos,
     ctx: &CodecContext<'_>,
 ) -> ChunkLoadResult {
-    // R10: no data fixer, so only the 26.3 format is read.
-    if let Gate::Refuse { found } = gate::gate(DataKind::Chunk, gate::data_version(&root)) {
+    let version = plank_data::game_data::current();
+    // R10: only the configured version's stored form is read.
+    if let Gate::Refuse { found } =
+        gate::gate_for(version, DataKind::Chunk, gate::data_version(&root))
+    {
         return ChunkLoadResult::Refused {
             data_version: found,
         };
@@ -44,11 +79,25 @@ pub(super) fn decode(
 
     // R11: vanilla reads the status through the registry codec; an unknown id becomes `empty`
     // and the chunk is regenerated, which would overwrite data, so Plank calls it corrupt.
-    let status = match root.get("Status") {
+    let key = status_key(version);
+    let other = status_key(match version {
+        GameVersion::V26_3 => GameVersion::V26_4,
+        GameVersion::V26_4 => GameVersion::V26_3,
+    });
+    let status = match root.get(key) {
         Some(Tag::String(status)) => status.clone(),
+        _ if root.get(other).is_some() => {
+            return ChunkLoadResult::Corrupt {
+                reason: format!(
+                    "the chunk is stored with '{other}' but this server reads '{key}' \
+                     (DataVersion {}); run the world upgrade instead of opening it",
+                    version.data_version()
+                ),
+            };
+        }
         _ => {
             return ChunkLoadResult::Corrupt {
-                reason: "the Status tag is missing or not a string".to_owned(),
+                reason: format!("the {key} tag is missing or not a string"),
             };
         }
     };
@@ -57,8 +106,8 @@ pub(super) fn decode(
     // creature pass.
     let (full, creature_pass) = match parse_identifier(&status) {
         Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
-        Some(id) if id == LIGHT_STATUS => (true, !still_upgrading(&root)),
-        Some(id) if PROTO_STATUSES.contains(&id.as_str()) => (false, false),
+        Some(id) if id == LIGHT_STATUS => (true, !still_upgrading(&root, version)),
+        Some(id) if proto_statuses(version).contains(&id.as_str()) => (false, false),
         _ => {
             return ChunkLoadResult::Corrupt {
                 reason: format!("unknown chunk status '{status}'"),
@@ -68,8 +117,17 @@ pub(super) fn decode(
 
     // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
     // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
-    if !full && root.contains_key(BELOW_ZERO_RETROGEN) {
-        return ChunkLoadResult::PendingUpgrade(PendingUpgrade::BelowZeroRetrogen);
+    // Each version knows only its own key: 26.3 `below_zero_retrogen`, 26.4 `retrogen`.
+    // Readable or not, a chunk that still has one is protected on purpose, except
+    // 26.4's biomes-only record, which the app finishes from the stored noise biomes.
+    // Present but unreadable protects the chunk too.
+    let retrogen_key = retrogen_key(version);
+    let finishes_biomes = !full && version == GameVersion::V26_4 && finishes_biomes(&status, &root);
+    if !full && root.contains_key(retrogen_key) && !finishes_biomes {
+        return ChunkLoadResult::PendingUpgrade(match version {
+            GameVersion::V26_3 => PendingUpgrade::BelowZeroRetrogen,
+            GameVersion::V26_4 => PendingUpgrade::Retrogen,
+        });
     }
     // The same for a chunk from before 1.13 whose terrain was there but whose light was not
     // finished. New chunks have no `UpgradeData`, and before `terrain` there are no blocks.
@@ -92,7 +150,7 @@ pub(super) fn decode(
     }
     let inhabited_time = root.long("InhabitedTime").unwrap_or(0);
 
-    if !full {
+    if !full && !finishes_biomes {
         // R19: only what a replacement adopts survives; the rest is terrain Plank replaces.
         let keep = split_off(&mut root, |key| PROTO_KEEP_KEYS.contains(&key));
         return ChunkLoadResult::NotFull(Box::new(ProtoCarry {
@@ -123,17 +181,146 @@ pub(super) fn decode(
             chunk.mark_saved();
             ChunkLoadResult::Loaded(Box::new(chunk))
         }
-        Err(reason) => ChunkLoadResult::Corrupt { reason },
+        // A 26.4 biome container Plank cannot read yet is a pending upgrade, not damage:
+        // the chunk is valid 26.4 data and must never be written over.
+        Err(sections::SectionError::NoiseBiomes) => {
+            ChunkLoadResult::PendingUpgrade(PendingUpgrade::NoiseBiomes)
+        }
+        Err(sections::SectionError::Corrupt(reason)) => ChunkLoadResult::Corrupt { reason },
     }
 }
 
 /// Whether vanilla takes a chunk at `light` as still upgrading from 1.17 (`isUpgrading`), and so
 /// skips its creature pass: the retrogen is readable and its target status comes after `light`.
-fn still_upgrading(root: &Compound) -> bool {
-    root.compound(BELOW_ZERO_RETROGEN)
-        .and_then(|retrogen| retrogen.string("target_status"))
+fn still_upgrading(root: &Compound, version: GameVersion) -> bool {
+    let Some(retrogen) = root.compound(retrogen_key(version)) else {
+        return false;
+    };
+    // An unreadable record is no record at all to the official codec: the pass runs.
+    if !retrogen_is_readable(retrogen, version) {
+        return false;
+    }
+    // Called for a `light` chunk: only a target after light keeps the pass waiting.
+    retrogen
+        .string("target_status")
         .and_then(parse_identifier)
         .is_some_and(|target| target == SPAWN_STATUS || target == FULL_STATUS)
+}
+
+/// The retrogen key of `version`: 26.4 renamed it.
+fn retrogen_key(version: GameVersion) -> &'static str {
+    match version {
+        GameVersion::V26_3 => BELOW_ZERO_RETROGEN,
+        GameVersion::V26_4 => "retrogen",
+    }
+}
+
+/// Whether the official codec would read this retrogen record: a known, non-empty
+/// `target_status`; `statuses_to_rerun` a list of known, non-empty statuses; and
+/// `has_below_zero_retrogen`, when present, a boolean. `missing_bedrock` is read leniently by
+/// vanilla, so any value is readable.
+fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
+    let known = |status: &str| {
+        proto_statuses(version).contains(&status) || status == SPAWN_STATUS || status == FULL_STATUS
+    };
+    let Some(target) = retrogen.string("target_status").and_then(parse_identifier) else {
+        return false;
+    };
+    if target == "minecraft:empty" || !known(&target) {
+        return false;
+    }
+    match version {
+        // BelowZeroRetrogen: target_status and, leniently, missing_bedrock.
+        GameVersion::V26_3 => true,
+        // RetroGen: also a list of known, non-empty statuses and an optional boolean.
+        GameVersion::V26_4 => {
+            let Some(Tag::List(rerun)) = retrogen.get("statuses_to_rerun") else {
+                return false;
+            };
+            for entry in rerun {
+                let Some(status) = entry.as_str().and_then(parse_identifier) else {
+                    return false;
+                };
+                if status == "minecraft:empty" || !known(&status) {
+                    return false;
+                }
+            }
+            match retrogen.get("has_below_zero_retrogen") {
+                None => true,
+                // NbtOps reads a boolean from any number (non-zero is true); only a
+                // non-number makes the record unreadable.
+                Some(value) => matches!(
+                    value,
+                    Tag::Byte(_)
+                        | Tag::Short(_)
+                        | Tag::Int(_)
+                        | Tag::Long(_)
+                        | Tag::Float(_)
+                        | Tag::Double(_)
+                ),
+            }
+        }
+    }
+}
+
+/// Whether a chunk of 26.4 stored at `noise_biomes`, `biomes` or `features` carries a retrogen
+/// record that only reruns the biomes step (see [`supported_retrogen`]). `features` is the
+/// kept form Plank writes (and `biomes` the older form): the step ran, the block biomes are
+/// stored, and nothing reruns.
+fn finishes_biomes(status: &str, root: &Compound) -> bool {
+    matches!(
+        status,
+        "minecraft:noise_biomes" | "minecraft:biomes" | "minecraft:features"
+    ) && root
+        .compound(retrogen_key(GameVersion::V26_4))
+        .is_some_and(supported_retrogen)
+}
+
+/// Whether a readable 26.4 `retrogen` record only reruns the biomes step, which the app
+/// finishes from the stored noise biomes: target `full`, `biomes` the only status to rerun,
+/// no below-zero retrogen and no bedrock holes. Every other record stays protected.
+fn supported_retrogen(record: &Compound) -> bool {
+    if !retrogen_is_readable(record, GameVersion::V26_4) {
+        return false;
+    }
+    let target = record.string("target_status").and_then(parse_identifier);
+    if target.as_deref() != Some(FULL_STATUS) {
+        return false;
+    }
+    let Some(Tag::List(rerun)) = record.get("statuses_to_rerun") else {
+        return false;
+    };
+    let rerun: Vec<&str> = rerun.iter().filter_map(Tag::as_str).collect();
+    if rerun != ["minecraft:biomes"] {
+        return false;
+    }
+    // NbtOps reads a boolean from any number: non-zero is true.
+    if record
+        .get("has_below_zero_retrogen")
+        .and_then(nbt_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    // `missing_bedrock` is a lenient optional bitset; a readable non-empty one has holes.
+    !record.get("missing_bedrock").is_some_and(|tag| match tag {
+        Tag::LongArray(values) => !values.is_empty(),
+        Tag::List(values) => !values.is_empty(),
+        _ => false,
+    })
+}
+
+/// An NBT boolean as the official ops read it: any number, non-zero is true.
+fn nbt_bool(tag: &Tag) -> Option<bool> {
+    Some(match tag {
+        Tag::Byte(value) => *value != 0,
+        Tag::Short(value) => *value != 0,
+        Tag::Int(value) => *value != 0,
+        Tag::Long(value) => *value != 0,
+        Tag::Float(value) => *value != 0.0,
+        Tag::Double(value) => *value != 0.0,
+        _ => return None,
+    })
 }
 
 /// The `PostProcessing` lists of a chunk root when they hold at least one position and have
@@ -169,7 +356,7 @@ fn decode_full(
     pos: ChunkPos,
     inhabited_time: i64,
     ctx: &CodecContext<'_>,
-) -> Result<Chunk, String> {
+) -> Result<Chunk, sections::SectionError> {
     let dimension = ctx.dimension;
     let trusted = light::is_trusted(&root);
     let decoded = sections::read(root.remove(SECTIONS), pos, ctx, trusted)?;

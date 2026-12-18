@@ -780,6 +780,22 @@ fn if_predicate_evaluates_inline_conditions() {
 }
 
 #[test]
+fn predicates_follow_the_running_version() {
+    let mut levels = levels();
+    let pos = BlockPos::new(18, 64, 18);
+    let command = "execute if predicate {type:\"minecraft:any_of\",terms:[{type:\"minecraft:survives_explosion\"},{type:\"minecraft:match_tool\",predicate:{items:\"minecraft:ice_ball\"}}]} run setblock 18 64 18 minecraft:stone";
+    // 26.3 does not know the 26.4-only item in the predicate: the command fails to parse.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        levels.rcon(command);
+    });
+    assert_ne!(levels.block_in(LevelId::OVERWORLD, pos), stone());
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        levels.rcon(command);
+    });
+    assert_eq!(levels.block_in(LevelId::OVERWORLD, pos), stone());
+}
+
+#[test]
 fn if_blocks_compares_regions() {
     let mut levels = levels();
     levels.rcon("fill 0 64 0 1 64 1 minecraft:stone");

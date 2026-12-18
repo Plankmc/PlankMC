@@ -226,6 +226,7 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
         InteractionResult::Success(SwingSource::Client)
     );
     assert_eq!(cat_data(&mut h).collar_color, 5, "lime");
+    assert!(dye_sounds(&h.world).is_empty(), "26.3 has no dye sound");
 
     // An empty hand then toggles the ordered sit.
     h.world.set_players(vec![PlayerFacts::standing(
@@ -243,6 +244,42 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
         InteractionResult::Success(SwingSource::Server)
     );
     assert!(!cat_data(&mut h).tame.sitting);
+}
+
+/// The `except` of every dye-use sound event queued in `world`.
+fn dye_sounds(world: &crate::world::memory::MemoryWorld) -> Vec<Option<i32>> {
+    let dye = crate::entity::mob::sounds::sound_id("minecraft:item.dye.use").unwrap();
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound { sound, except, .. } if *sound == dye => {
+                Some(*except)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 26.4 plays `item.dye.use` when a collar is dyed, heard by everyone; 26.3 is silent.
+#[test]
+fn mv_b2_cat_collar_dye_plays_the_sound_in_26_4() {
+    let mut h = harness();
+    edit(&mut h, |data| {
+        data.tame.owner = Some(u128::from(PLAYER.cast_unsigned()));
+        data.tame.tame = true;
+    });
+    give(&mut h, "minecraft:lime_dye");
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert_eq!(
+            h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+            InteractionResult::Success(SwingSource::Client)
+        );
+    });
+    assert_eq!(dye_sounds(&h.world), vec![None]);
 }
 
 /// One breeding-feeding case: an owned cat at full health fed cod in love (adult) or ages

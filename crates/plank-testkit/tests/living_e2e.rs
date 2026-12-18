@@ -18,7 +18,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{SetExperience, SetHealth, UpdateMobEffect};
 use plank_protocol::{State, decode_exact};
 use plank_testkit::client::JoinTrace;

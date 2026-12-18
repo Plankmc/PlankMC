@@ -58,7 +58,9 @@ use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::hooks::{EggThrow, PlayerRef, SpawnReason};
 use crate::interaction::clip::view_vector;
 use crate::living::damage::DamageSource;
+use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::events::WorldEvent;
 
 /// Entity event 3 (`EntityEvent.DEATH`): the snowball's and egg's break particles.
 pub const BREAK_EVENT: i8 = 3;
@@ -77,7 +79,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     };
     let gravity = match kind {
         Thrown::Bottle => EXPERIENCE_BOTTLE_GRAVITY,
-        Thrown::Snowball | Thrown::Egg => THROWABLE_GRAVITY,
+        Thrown::Snowball | Thrown::IceBall | Thrown::Egg => THROWABLE_GRAVITY,
     };
     let Some(hit) = flight(world, players, id, gravity) else {
         return;
@@ -88,6 +90,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     }
     match kind {
         Thrown::Snowball => break_and_discard(world, id),
+        Thrown::IceBall => ice_ball_hit(world, id, &hit),
         Thrown::Egg => {
             egg_hatch(world, players, id);
             break_and_discard(world, id);
@@ -224,6 +227,7 @@ fn fudge_from_zero_size(world: &dyn BlockWorld, entity: &mut crate::entity::Enti
 #[derive(Clone, Copy)]
 enum Thrown {
     Snowball,
+    IceBall,
     Egg,
     Bottle,
 }
@@ -231,6 +235,7 @@ enum Thrown {
 fn kind_of(world: &dyn BlockWorld, id: i32) -> Option<Thrown> {
     match get(world, id)?.kind {
         ProjectileKind::Snowball(_) => Some(Thrown::Snowball),
+        ProjectileKind::IceBall(_) => Some(Thrown::IceBall),
         ProjectileKind::Egg(_) => Some(Thrown::Egg),
         ProjectileKind::ExperienceBottle(_) => Some(Thrown::Bottle),
         _ => None,
@@ -307,7 +312,31 @@ pub(super) fn hit_target(
             }
             if thrown_damage {
                 let amount = thrown_amount(world.as_dyn(), id, target);
-                hurt(world, players, id, target, "minecraft:thrown", amount);
+                let hurt = hurt(world, players, id, target, "minecraft:thrown", amount);
+                // `ThrowableBallProjectile.onHitEntity`: the weapon's post-attack effects
+                // only when the hit hurt and dealt damage (26.4; the ice ball is 26.4 only).
+                if hurt && amount > 0.0 {
+                    // `ThrowableBallProjectile.getWeaponItem`: the projectile's item (empty
+                    // in 26.3, where the post-attack effects therefore never run).
+                    let weapon = world
+                        .context_ref()
+                        .entities
+                        .get(id)
+                        .map_or(plank_items::ItemStack::EMPTY, super::weapon_of);
+                    let source = DamageSource {
+                        kind: "minecraft:thrown".to_owned(),
+                        direct: Some(EntityRef::Stored(id)),
+                        causing: owner(world.as_dyn(), players, id),
+                        position: None,
+                    };
+                    super::arrow::post_attack_effects(
+                        world,
+                        players,
+                        Some(&weapon),
+                        target,
+                        &source,
+                    );
+                }
             }
             true
         }
@@ -326,12 +355,29 @@ pub(super) fn hit_target(
 }
 
 /// The damage of a thrown entity hit: 0, but a snowball deals 3 to a blaze
-/// (`Snowball.onHitEntity`, M11c1 NF).
+/// (`Snowball.onHitEntity`, M11c1 NF), and an ice ball deals
+/// `ceil(clamp(|motion| × 1.3, 0, i32::MAX))` (`IceBall.getDamage`, 26.4).
 pub(crate) fn thrown_amount(world: &dyn BlockWorld, id: i32, target: EntityRef) -> f32 {
-    let snowball = world.context_ref().entities.get(id).is_some_and(|entity| {
-        matches!(&entity.kind, EntityKind::Projectile(projectile)
-            if matches!(projectile.kind, ProjectileKind::Snowball(_)))
-    });
+    let (snowball, ice_ball_speed) =
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or((false, None), |entity| match &entity.kind {
+                EntityKind::Projectile(projectile) => match projectile.kind {
+                    ProjectileKind::Snowball(_) => (true, None),
+                    ProjectileKind::IceBall(_) => (false, Some(length(entity.base.motion))),
+                    _ => (false, None),
+                },
+                _ => (false, None),
+            });
+    if let Some(speed) = ice_ball_speed {
+        // Vanilla works in float: `(float) length`, times 1.3, clamped, then ceil.
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let speed = speed as f32;
+        let damage = (speed * 1.3).clamp(0.0, 2.147_483_6e9_f32);
+        return damage.ceil();
+    }
     let blaze = matches!(target, EntityRef::Stored(victim)
     if world.context_ref().entities.get(victim).is_some_and(|entity| {
         matches!(&entity.kind, EntityKind::Mob(mob)
@@ -453,6 +499,37 @@ fn break_and_discard(world: &mut dyn BlockWorld, id: i32) {
             id,
             event: BREAK_EVENT,
         });
+    remove_entity(world, id, RemovalReason::Discarded);
+}
+
+/// `ThrowableBallProjectile.onHit` for an ice ball (26.4): the break particles, the hit
+/// sound (when not silent) and the discard.
+fn ice_ball_hit(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    // `ThrowableBallProjectile.onHit`: the sound is at `hitResult.getLocation()`.
+    let (pos, silent) = (hit.location(), entity.base.silent);
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::EntityEvent {
+            id,
+            event: BREAK_EVENT,
+        });
+    if !silent && let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.ice_ball.break")
+    {
+        let pitch = 0.4 / (world.context().random.next_float() * 0.4 + 0.8);
+        world.context().events.push(WorldEvent::Sound {
+            sound,
+            source: crate::world::events::SoundSource::Neutral,
+            pos: [pos.x, pos.y, pos.z],
+            volume: 0.5,
+            pitch,
+            except: None,
+        });
+    }
     remove_entity(world, id, RemovalReason::Discarded);
 }
 

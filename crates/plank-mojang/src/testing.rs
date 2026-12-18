@@ -13,6 +13,7 @@ use anyhow::{Result, anyhow};
 
 use crate::cache::Assets;
 use crate::templates::TemplateSelection;
+use crate::version::game_version;
 
 /// The cache folder tests share: `target/mojang-cache` at the workspace root, unless
 /// `PLANK_MOJANG_CACHE` names another.
@@ -55,13 +56,18 @@ pub fn install_templates() -> Result<()> {
 }
 
 fn install_templates_once() -> Result<()> {
-    let assets = assets()?;
-    let templates = assets.templates(&TemplateSelection {
-        features: plank_data::worldgen::FEATURES,
-        template_pools: plank_data::worldgen::TEMPLATE_POOLS,
-        structures: plank_data::worldgen::STRUCTURES,
-    })?;
-    plank_data::worldgen::install_structure_templates(templates);
+    for version in plank_data::game_version::ALL {
+        let release = game_version(version.name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let assets = Assets::ensure(release, &cache_dir())?;
+        let tables = plank_data::worldgen::tables(version);
+        let templates = assets.templates(&TemplateSelection {
+            features: tables.features,
+            template_pools: tables.template_pools,
+            structures: tables.structures,
+        })?;
+        plank_data::worldgen::install_structure_templates_for(version, templates);
+    }
     Ok(())
 }
 

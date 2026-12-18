@@ -30,6 +30,11 @@ pub(crate) fn challenge_matches(expected: &[u8], actual: &[u8]) -> bool {
     !expected.is_empty() && expected.len() == actual.len() && bool::from(expected.ct_eq(actual))
 }
 
+/// Compares a 26.4 client key response's integrity digest with the derived one, in constant time.
+pub(crate) fn key_signature_matches(expected: &[u8; 32], actual: &[u8; 32]) -> bool {
+    bool::from(expected.ct_eq(actual))
+}
+
 /// The session server did not confirm the account.
 pub(crate) fn unverified_username() -> TextComponent {
     TextComponent::translatable("multiplayer.disconnect.unverified_username", vec![])
@@ -120,19 +125,24 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use plank_data::version;
+    use plank_data::GameVersion;
     use plank_ports::{
         AuthOutcome, AuthenticatedProfile, Authenticator, ConfigurationPlan, ConfigurationSource,
         ForwardedPlayer, ForwardingError, GameGateway, JoinRequest, LoginAttempt, LoginDecision,
         LoginGate, Outbound, ProxyForwarding, ServerStatus, SessionQuery, StatusProvider,
     };
     use plank_protocol::crypto::{self, Cfb8};
-    use plank_protocol::frame::{FrameDecoder, FrameEncoder};
+    use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
     use plank_protocol::packets::handshake::{Intent, Intention};
-    use plank_protocol::packets::login;
+    use plank_protocol::packets::login::{self, v26_4};
     use plank_protocol::packets::{configuration as cfg, play};
-    use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
-    use plank_protocol::{Encode, Packet, encode_packet};
+    use plank_protocol::session_crypto::{
+        PublicPeerInfo, SessionCommonInfo, SessionKeyPair, SessionKeys, Side,
+    };
+    use plank_protocol::types::{
+        BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt,
+    };
+    use plank_protocol::{Encode, Packet, decode_exact, encode_packet};
     use plank_types::{GameProfile, ProfileProperty, TextComponent};
     use rsa::pkcs8::DecodePublicKey;
     use rsa::rand_core::OsRng;
@@ -156,13 +166,14 @@ mod tests {
         fn status(&self) -> ServerStatus {
             ServerStatus {
                 version_name: "test".to_owned(),
-                protocol: version::PROTOCOL,
+                protocol: GameVersion::default().protocol(),
                 max_players: 20,
                 online_players: 0,
                 sample: Vec::new(),
                 description: TextComponent::text("test"),
                 favicon: None,
                 enforces_secure_chat: false,
+                contact: None,
             }
         }
     }
@@ -497,6 +508,15 @@ mod tests {
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: timeout,
+            game_version: plank_data::game_version::GameVersion::default(),
+            allowed_connection_ids: String::new(),
+        }
+    }
+
+    fn settings_26_4(timeout: Duration) -> NetSettings {
+        NetSettings {
+            game_version: GameVersion::V26_4,
+            ..settings(timeout)
         }
     }
 
@@ -519,10 +539,20 @@ mod tests {
         }
 
         async fn begin(address: SocketAddr, intent: Intent, host: &str, name: &str) -> Self {
+            Self::begin_version(address, intent, host, name, GameVersion::default()).await
+        }
+
+        async fn begin_version(
+            address: SocketAddr,
+            intent: Intent,
+            host: &str,
+            name: &str,
+            version: GameVersion,
+        ) -> Self {
             let mut client = Self::connect(address).await;
             client
                 .send(&Intention {
-                    protocol_version: VarInt(version::PROTOCOL),
+                    protocol_version: VarInt(version.protocol()),
                     host: BoundedString::from(host),
                     port: 25565,
                     intent,
@@ -535,6 +565,26 @@ mod tests {
                 })
                 .await;
             client
+        }
+
+        async fn send_v26_4(&mut self, packet: &v26_4::Serverbound) {
+            self.send_packet(&packet.encode_packet().expect("encode 26.4 packet"))
+                .await;
+        }
+
+        async fn read_login_26_4(&mut self) -> v26_4::Clientbound {
+            let packet = self.read_packet().await;
+            let (id, body) = split_packet_id(&packet).expect("split login packet");
+            v26_4::Clientbound::decode(id, body).expect("decode 26.4 login packet")
+        }
+
+        fn enable_session_keys(&mut self, keys: &SessionKeys) {
+            self.cipher = Some(keys.connection_cipher(Side::Client));
+        }
+
+        fn enable_compression(&mut self, threshold: usize) {
+            self.decoder.set_compression(Some(threshold));
+            self.encoder.set_compression(Some(threshold));
         }
 
         async fn send<P: Packet + Encode>(&mut self, packet: &P) {
@@ -1536,7 +1586,11 @@ mod tests {
         // The game's clientbound keep-alive travels through the play writer's cipher.
         let packet = client.read_packet().await;
         let (id, body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
-        assert_eq!(id, play::KeepAlive::ID);
+        assert_eq!(
+            id,
+            plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE,
+            "the session speaks 26.3"
+        );
         let keep_alive: play::KeepAlive = plank_protocol::decode_exact(body).expect("keep-alive");
         assert_eq!(keep_alive.id, 77);
 
@@ -1579,8 +1633,336 @@ mod tests {
         // `Close` must encrypt the buffered packet before shutting the socket down.
         let packet = client.read_packet().await;
         let (id, _body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
-        assert_eq!(id, play::KeepAlive::ID);
+        assert_eq!(
+            id,
+            plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE,
+            "the session speaks 26.3"
+        );
         client.expect_eof().await;
         server.stop();
+    }
+
+    // =========================================================================================
+    // 26.4 login
+    // =========================================================================================
+
+    #[test]
+    fn captured_26_4_client_key_signature_verifies() {
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("valid hex"))
+                .collect()
+        };
+        let server_der = hex(
+            "302a300506032b656e032100c09c9059012968359f120ae852a42123859e005f159a2331\
+             93482a82bb1c7325",
+        );
+        let client_der = hex(
+            "302a300506032b656e032100132c442be010fbd57e72603328aa76e71fccc1503aae2193\
+             27d14d9c9993f472",
+        );
+        let shared: [u8; 32] =
+            hex("a820034936379cda7b9ba5197f471a448d3b440e436071e8ed1e3efa384fe562")
+                .try_into()
+                .expect("32-byte captured shared secret");
+        let keys = SessionKeys::derive(
+            &shared,
+            SessionCommonInfo {
+                protocol_version: 778,
+                salt: 6_009_520_470_611_516_363,
+                authentication_requested: true,
+            },
+            PublicPeerInfo::from_der("server", &server_der).expect("server key"),
+            PublicPeerInfo::from_der("Ref264Online", &client_der).expect("client key"),
+        )
+        .expect("derive captured keys");
+        let captured: [u8; 32] =
+            hex("7fc3278e4d4abd0edab6db44a35566003089848a4fae26995870391cbca431de")
+                .try_into()
+                .expect("32-byte captured signature");
+        assert!(key_signature_matches(&keys.integrity_digest(), &captured));
+        let mut altered = captured;
+        altered[17] ^= 1;
+        assert!(!key_signature_matches(&keys.integrity_digest(), &altered));
+        assert_eq!(
+            keys.authentication_digest(),
+            "9PS4FD3PG2OJ4UI4OT1VP5M117SO1GSVJEJKF0DN"
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_26_4_login_announces_compression_and_enters_play() {
+        let mut net = settings_26_4(TIMEOUT);
+        net.compression_threshold = Some(256);
+        let server = TestServer::start(
+            net,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut client = TestClient::begin_version(
+            server.address,
+            Intent::Login,
+            "localhost",
+            "Alex",
+            GameVersion::V26_4,
+        )
+        .await;
+        let v26_4::Clientbound::SetupCompression(setup) = client.read_login_26_4().await else {
+            panic!("expected setup_compression");
+        };
+        assert_eq!(setup.threshold.0, 256);
+        let v26_4::Clientbound::LoginFinished(finished) = client.read_login_26_4().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile, GameProfile::offline("Alex"));
+        assert_eq!(
+            finished.options,
+            v26_4::Options(v26_4::Options::COMPRESSION.0)
+        );
+        assert!(!finished.session_id.is_nil());
+
+        // The acknowledgement is sent before compression is enabled, then both sides turn it on.
+        client
+            .send_v26_4(&v26_4::Serverbound::LoginAcknowledged(
+                login::LoginAcknowledged,
+            ))
+            .await;
+        client.enable_compression(256);
+        client.send(&cfg::FinishConfigurationAck).await;
+        let packet = client.read_packet().await;
+        let (id, body) = split_packet_id(&packet).expect("play packet");
+        assert_eq!(id, plank_protocol::ids::play::clientbound::KEEP_ALIVE);
+        let keep_alive: play::KeepAlive = decode_exact(body).expect("keep-alive");
+        assert_eq!(keep_alive.id, 77);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn online_26_4_login_exchanges_x25519_keys_and_authenticates() {
+        let auth = TestAuth::new(authenticated_profile(2_000));
+        let login = TestLogin::new(true, false);
+        let forwarding = Arc::new(TestForwarding::default());
+        let server = TestServer::start(
+            settings_26_4(TIMEOUT),
+            Arc::clone(&login),
+            Arc::clone(&auth),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut client = TestClient::begin_version(
+            server.address,
+            Intent::Login,
+            "localhost",
+            "Alex",
+            GameVersion::V26_4,
+        )
+        .await;
+        let v26_4::Clientbound::Key(request) = client.read_login_26_4().await else {
+            panic!("expected 26.4 key request");
+        };
+        assert_eq!(request.server_id.0, "server");
+        assert!(request.should_authenticate);
+        assert_eq!(request.public_key.0.len(), 44);
+
+        let pair = SessionKeyPair::from_secret([0x42; 32]);
+        let server_peer =
+            PublicPeerInfo::from_der("server", &request.public_key.0).expect("server key");
+        let client_peer = PublicPeerInfo {
+            name: "Alex".to_owned(),
+            public_key: pair.public_key(),
+        };
+        let shared = pair.shared_secret(&server_peer.public_key);
+        let keys = SessionKeys::derive(
+            &shared,
+            SessionCommonInfo {
+                protocol_version: 778,
+                salt: request.salt,
+                authentication_requested: request.should_authenticate,
+            },
+            server_peer,
+            client_peer,
+        )
+        .expect("derive client keys");
+        client
+            .send_v26_4(&v26_4::Serverbound::Key(v26_4::KeyResponse {
+                client_key: BoundedByteArray(pair.public_key_der()),
+                signature: keys.integrity_digest(),
+            }))
+            .await;
+
+        let v26_4::Clientbound::ApplyOptions(apply) = client.read_login_26_4().await else {
+            panic!("expected apply_options");
+        };
+        assert_eq!(apply.options, v26_4::Options(v26_4::Options::ENCRYPTION.0));
+        assert!(
+            login.attempts().is_empty(),
+            "26.4 checks the admin lists only after options_applied"
+        );
+        // The acknowledgement goes out in the clear, then the cipher is installed.
+        client
+            .send_v26_4(&v26_4::Serverbound::OptionsApplied(v26_4::OptionsApplied))
+            .await;
+        client.enable_session_keys(&keys);
+        let v26_4::Clientbound::LoginFinished(finished) = client.read_login_26_4().await else {
+            panic!("expected encrypted login_finished");
+        };
+        assert_eq!(finished.profile.id, Uuid::from_u128(2_000));
+        assert_eq!(finished.options, v26_4::Options(0));
+        client
+            .send_v26_4(&v26_4::Serverbound::LoginAcknowledged(
+                login::LoginAcknowledged,
+            ))
+            .await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        let packet = client.read_packet().await;
+        let (id, body) = split_packet_id(&packet).expect("play packet");
+        assert_eq!(id, plank_protocol::ids::play::clientbound::KEEP_ALIVE);
+        let keep_alive: play::KeepAlive = decode_exact(body).expect("keep-alive");
+        assert_eq!(keep_alive.id, 77);
+
+        let state = auth.state();
+        assert_eq!(state.calls, 1);
+        assert_eq!(state.queries[0].username, "Alex");
+        assert_eq!(state.queries[0].server_hash, keys.authentication_digest());
+        assert_eq!(state.queries[0].ip, None);
+        let attempts = login.attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].2.as_ref().map(|profile| profile.id),
+            Some(Uuid::from_u128(2_000))
+        );
+        assert!(forwarding.calls().is_empty());
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn online_26_4_login_rejects_a_bad_key_signature() {
+        let auth = TestAuth::new(authenticated_profile(2_000));
+        let server = TestServer::start(
+            settings_26_4(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::begin_version(
+            server.address,
+            Intent::Login,
+            "localhost",
+            "Alex",
+            GameVersion::V26_4,
+        )
+        .await;
+        let v26_4::Clientbound::Key(request) = client.read_login_26_4().await else {
+            panic!("expected 26.4 key request");
+        };
+        let pair = SessionKeyPair::from_secret([0x43; 32]);
+        client
+            .send_v26_4(&v26_4::Serverbound::Key(v26_4::KeyResponse {
+                client_key: BoundedByteArray(pair.public_key_der()),
+                signature: [0; 32],
+            }))
+            .await;
+        client
+            .expect_disconnect_containing("Internal Exception: Protocol error")
+            .await;
+        let _ = request;
+        assert_eq!(
+            auth.state().calls,
+            0,
+            "a bad signature must not reach hasJoined"
+        );
+        server.stop();
+    }
+
+    /// Paper calls a client older than the server outdated (SPIGOT-7546). It sends its
+    /// configured sentences in 26.3 and the vanilla translation keys in 26.4 (measured).
+    async fn older_client_kick(settings: NetSettings, key: &str) {
+        let server = TestServer::start(
+            settings,
+            TestLogin::new(false, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::connect(server.address).await;
+        client
+            .send(&Intention {
+                protocol_version: VarInt(GameVersion::V26_3.protocol() - 1),
+                host: BoundedString::from("localhost"),
+                port: 25565,
+                intent: Intent::Login,
+            })
+            .await;
+        client.expect_disconnect_containing(key).await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn an_older_client_is_outdated_on_26_3() {
+        older_client_kick(settings(TIMEOUT), "Outdated client! Please use 26.3").await;
+    }
+
+    #[tokio::test]
+    async fn an_older_client_is_outdated_on_26_4() {
+        older_client_kick(
+            settings_26_4(TIMEOUT),
+            "multiplayer.disconnect.outdated_client",
+        )
+        .await;
+    }
+
+    /// A connection id outside `allowed-connection-ids` is refused in the handshake in 26.4
+    /// (the connection ends without a byte); 26.3 has no such key and ignores it.
+    #[tokio::test]
+    async fn a_connection_id_outside_the_allow_list_is_rejected_only_in_26_4() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let mut settings = settings(TIMEOUT);
+            settings.game_version = version;
+            settings.allowed_connection_ids = "abc".to_owned();
+            let server = TestServer::start(
+                settings,
+                TestLogin::new(false, false),
+                TestAuth::new(authenticated_profile(1_000)),
+                Arc::new(TestForwarding::default()),
+            )
+            .await;
+            if version == GameVersion::V26_3 {
+                let mut client = TestClient::begin_version(
+                    server.address,
+                    Intent::Login,
+                    "localhost",
+                    "Alex",
+                    version,
+                )
+                .await;
+                assert!(
+                    matches!(
+                        client.read_login().await,
+                        login::Clientbound::LoginFinished(_)
+                    ),
+                    "26.3 ignores the key"
+                );
+            } else {
+                for intent in [Intent::Login, Intent::Status] {
+                    let mut client = TestClient::connect(server.address).await;
+                    client
+                        .send(&Intention {
+                            protocol_version: VarInt(version.protocol()),
+                            host: BoundedString::from("localhost"),
+                            port: 25565,
+                            intent,
+                        })
+                        .await;
+                    client.expect_eof().await;
+                }
+            }
+            server.stop();
+        }
     }
 }

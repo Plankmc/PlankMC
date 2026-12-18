@@ -28,10 +28,15 @@ impl StructureRegistry {
     /// without a generator; each structure without a generator is listed in
     /// [`StructureRegistry::gaps`].
     pub fn builtin() -> Result<Self, StructureError> {
-        let mut structures = Vec::with_capacity(plank_data::worldgen::STRUCTURES.len());
+        let mut structures =
+            Vec::with_capacity(plank_data::worldgen::current_tables().structures.len());
         let mut by_id = HashMap::new();
         let mut gaps = Vec::new();
-        for (index, (id, source)) in plank_data::worldgen::STRUCTURES.iter().enumerate() {
+        for (index, (id, source)) in plank_data::worldgen::current_tables()
+            .structures
+            .iter()
+            .enumerate()
+        {
             let structure = decode_structure(index, id, source)
                 .map_err(|error| structure_error(format!("{id}: {error}")))?;
             if structure.generator.is_none() {
@@ -40,13 +45,18 @@ impl StructureRegistry {
             by_id.insert((*id).to_owned(), index);
             structures.push(Arc::new(structure));
         }
-        let set_ids: HashMap<&str, usize> = plank_data::worldgen::STRUCTURE_SETS
+        let set_ids: HashMap<&str, usize> = plank_data::worldgen::current_tables()
+            .structure_sets
             .iter()
             .enumerate()
             .map(|(index, (id, _))| (*id, index))
             .collect();
         let mut sets = Vec::with_capacity(set_ids.len());
-        for (index, (id, source)) in plank_data::worldgen::STRUCTURE_SETS.iter().enumerate() {
+        for (index, (id, source)) in plank_data::worldgen::current_tables()
+            .structure_sets
+            .iter()
+            .enumerate()
+        {
             let set = decode_set(index, id, source, &structures, &by_id, &set_ids)
                 .map_err(|error| structure_error(format!("{id}: {error}")))?;
             sets.push(set);
@@ -292,8 +302,8 @@ fn decode_placement(
 pub fn biome_set(value: &Value) -> Result<BiomeSet, StructureError> {
     let single = |name: &str| -> Result<Vec<u32>, StructureError> {
         if let Some(tag) = name.strip_prefix('#') {
-            return plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
-                .map(|tag| tag.ids.to_vec())
+            let version = plank_data::game_data::current();
+            return plank_data::tags::canonical_tag_ids(version, "minecraft:worldgen/biome", tag)
                 .ok_or_else(|| structure_error(format!("unknown biome tag '{name}'")));
         }
         crate::biome_id(name)

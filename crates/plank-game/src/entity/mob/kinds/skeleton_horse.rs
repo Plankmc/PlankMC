@@ -48,6 +48,9 @@ impl SkeletonHorseData {
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {
+    fn player_controls(&self, mob: &super::super::Mob, _hands: &[plank_items::ItemId]) -> bool {
+        super::abstract_horse::player_controls(mob)
+    }
     fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {
         register_goals(ai, type_id);
     }

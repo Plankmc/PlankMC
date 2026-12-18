@@ -699,6 +699,9 @@ pub struct PlayerFacts {
     pub spectator: bool,
     /// On the ground (the last accepted move).
     pub on_ground: bool,
+    /// The entity id of the vehicle the player rides (M11d SK-R: the player side of a rider
+    /// link; 26.4's explosion rules read it as `isPassenger`), `None` when it rides nothing.
+    pub vehicle: Option<i32>,
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
@@ -721,6 +724,9 @@ pub struct PlayerFacts {
     pub bad_omen: Option<i32>,
     /// The trial omen's remaining duration, if the effect is active.
     pub trial_omen: Option<i32>,
+    /// The spawn protection as it applies to this player (`isUnderSpawnProtection`), when the
+    /// level has a spawn point; the application fills it from its settings and op list.
+    pub spawn_protection: Option<crate::interaction::rules::SpawnProtection>,
 }
 
 impl PlayerFacts {
@@ -746,6 +752,7 @@ impl PlayerFacts {
             creative_flying: false,
             spectator: false,
             on_ground: true,
+            vehicle: None,
             sprinting: false,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
@@ -756,6 +763,7 @@ impl PlayerFacts {
             warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
             bad_omen: None,
             trial_omen: None,
+            spawn_protection: None,
         }
     }
 }
@@ -950,16 +958,17 @@ pub trait BlockWorld {
         Vec::new()
     }
 
-    /// `PoiManager.findClosest`: the closest record of `kind` within `radius` of `center`.
-    /// The default has no POI index.
+    /// `PoiManager.findClosestWithType`: the closest record whose type `matches` within
+    /// `radius` of `center`, and its type (the first of the scan order on a tie). The default
+    /// has no POI index.
     fn poi_find_closest(
         &self,
-        kind: crate::village::poi::PoiKind,
+        matches: &dyn Fn(crate::village::poi::PoiKind) -> bool,
         center: BlockPos,
         radius: i32,
         occupancy: crate::village::poi::Occupancy,
-    ) -> Option<BlockPos> {
-        let _ = (kind, center, radius, occupancy);
+    ) -> Option<(crate::village::poi::PoiKind, BlockPos)> {
+        let _ = (matches, center, radius, occupancy);
         None
     }
 

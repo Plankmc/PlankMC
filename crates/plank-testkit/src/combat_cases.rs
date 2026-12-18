@@ -54,7 +54,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     self, AddEntity, Animate, Attack, ClickType, ClientTickEnd, ContainerSetSlot, Cooldown,
     DamageEvent, EntityDataValue, EntityEvent, Explode, HurtAnimation, Interact, InteractionHand,
@@ -67,7 +67,7 @@ use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, Vec3};
 
-use crate::client::{Captured, Kicked, Session, SystemMessage};
+use crate::client::{Captured, Kicked, LoginOptions, Session, SystemMessage};
 use crate::interaction::Click;
 pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::{Row, clip, encoded_text};
@@ -99,6 +99,8 @@ pub struct CombatSetup {
     pub difficulty: String,
     /// View and simulation distance.
     pub view_distance: u8,
+    /// The game version both servers run (26.3 unless a 26.4 comparison asks).
+    pub version: plank_data::GameVersion,
 }
 
 impl Default for CombatSetup {
@@ -110,6 +112,7 @@ impl Default for CombatSetup {
                 .to_vec(),
             difficulty: "normal".to_owned(),
             view_distance: 4,
+            version: plank_data::GameVersion::default(),
         }
     }
 }
@@ -133,9 +136,12 @@ impl CombatServer {
     /// Starts a server of `kind` with the tick harness's world rules and the combat rules.
     pub fn start(kind: Kind, setup: &CombatSetup) -> Result<Self> {
         let names: Vec<&str> = setup.players.iter().map(String::as_str).collect();
-        let tick_setup = TickSetup::default()
-            .with_operators(&names)
-            .with_distances(setup.view_distance, setup.view_distance);
+        let tick_setup = TickSetup {
+            version: setup.version,
+            ..TickSetup::default()
+        }
+        .with_operators(&names)
+        .with_distances(setup.view_distance, setup.view_distance);
         let tick = TickServer::start(kind, &tick_setup)?;
         let mut rcon = tick.connect()?;
         let difficulty = format!("difficulty {}", setup.difficulty);
@@ -304,6 +310,21 @@ pub enum Act {
         /// The player.
         who: String,
     },
+    /// Reads client `who` until it saw entity data `index` of `target` with every bit of
+    /// `mask` set (with a time limit): a shield raise before a hit, so the two are one tick
+    /// apart on both servers.
+    WaitEntityData {
+        /// The client that must see it.
+        who: String,
+        /// The entity.
+        target: i32,
+        /// The entity data index (8: the living flags).
+        index: i32,
+        /// The bits that must be set (16: the raised item).
+        mask: u8,
+        /// How long to wait before failing.
+        limit: Duration,
+    },
 }
 
 /// How long [`Act::UntilLowered`] waits.
@@ -461,6 +482,18 @@ impl Act {
         }
     }
 
+    /// [`Act::WaitEntityData`]: bits `mask` at `index` of `target`, seen by `who`, within
+    /// `limit_ms`.
+    pub fn wait_entity_data(who: &str, target: i32, index: i32, mask: u8, limit_ms: u64) -> Self {
+        Self::WaitEntityData {
+            who: who.to_owned(),
+            target,
+            index,
+            mask,
+            limit: Duration::from_millis(limit_ms),
+        }
+    }
+
     /// A short description for reports.
     pub fn text(&self, names: &Names) -> String {
         match self {
@@ -508,6 +541,13 @@ impl Act {
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
             Self::WaitTicks(ticks) => format!("wait {ticks} ticks"),
             Self::UntilLowered { who } => format!("wait until {who} lowered the hand"),
+            Self::WaitEntityData {
+                who,
+                target,
+                index,
+                mask,
+                ..
+            } => format!("wait data {index} & {mask:#x} of {target} seen by {who}"),
         }
     }
 }
@@ -658,8 +698,9 @@ impl<'a> CombatScript<'a> {
             extra: Vec::new(),
             records: Vec::new(),
         };
+        let version = server.tick_server().version;
         for name in server.players() {
-            let (session, id) = join(server.addr(), name).await?;
+            let (session, id) = join(server.addr(), name, version).await?;
             script.names.insert(id, name.clone());
             script.fighters.push(Fighter {
                 name: name.clone(),
@@ -770,6 +811,16 @@ impl<'a> CombatScript<'a> {
                     let waited = self.wait_lowered(who, &marks).await;
                     kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
                 }
+                Act::WaitEntityData {
+                    who,
+                    target,
+                    index,
+                    mask,
+                    limit,
+                } => {
+                    self.wait_entity_data(who, *target, *index, *mask, *limit)
+                        .await?;
+                }
                 Act::Command(command) => {
                     let answer = self.rcon.command(command)?;
                     let _ = write!(text, " -> {}", answer.trim());
@@ -796,7 +847,8 @@ impl<'a> CombatScript<'a> {
     /// Joins `name` again after a kick (or a disconnect) and settles.
     pub async fn rejoin(&mut self, name: &str) -> Result<()> {
         let addr = self.server.addr();
-        let (session, id) = join(addr, name).await?;
+        let version = self.server.tick_server().version;
+        let (session, id) = join(addr, name, version).await?;
         self.names.insert(id, name.to_owned());
         let fighter = self.fighter_mut(name)?;
         fighter.session = Some(session);
@@ -820,6 +872,55 @@ impl<'a> CombatScript<'a> {
             bail!("{name} lost its connection while waiting: {reason}");
         }
         self.settle().await
+    }
+
+    /// Reads client `who` until a `set_entity_data` of `target` carries `index` with every
+    /// bit of `mask` set, or errors once `limit` passed: proves the server handled the raise
+    /// before the next step is sent, so the raise and the hit are one tick apart on both
+    /// servers without a fixed sleep.
+    async fn wait_entity_data(
+        &mut self,
+        who: &str,
+        target: i32,
+        index: i32,
+        mask: u8,
+        limit: Duration,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let session = self.session(who)?;
+        // Only what arrives from now on: an earlier raise must not satisfy this one.
+        let mark = session.mark();
+        loop {
+            let seen = session.trace().packets[mark..].iter().any(|packet| {
+                decoded::<SetEntityData>(&packet.body).is_ok_and(|data| {
+                    data.entity_id.0 == target
+                        && data.items.iter().any(|item| {
+                            i32::from(item.index) == index
+                                && matches!(item.value, EntityDataValue::Byte(byte) if byte & mask == mask)
+                        })
+                })
+            });
+            if seen {
+                return Ok(());
+            }
+            if start.elapsed() > limit {
+                let mut seen_items = Vec::new();
+                for packet in &session.trace().packets[mark..] {
+                    if packet.name().contains("entity_data")
+                        && let Ok(data) = decoded::<SetEntityData>(&packet.body)
+                        && data.entity_id.0 == target
+                    {
+                        for item in data.items {
+                            seen_items.push(format!("{}={:?}", item.index, item.value));
+                        }
+                    }
+                }
+                bail!(
+                    "{who} did not see entity data {index} with mask {mask:#x} of entity {target} within {limit:?} (saw {seen_items:?})"
+                );
+            }
+            session.pump_for(Duration::from_millis(5)).await?;
+        }
     }
 
     /// Waits until the server's game time advanced by `ticks` ticks while reading every
@@ -1018,7 +1119,11 @@ impl<'a> CombatScript<'a> {
                     .await?;
                 session.send(&ClientTickEnd).await
             }
-            Act::Command(_) | Act::Wait(_) | Act::WaitTicks(_) | Act::UntilLowered { .. } => Ok(()),
+            Act::Command(_)
+            | Act::Wait(_)
+            | Act::WaitTicks(_)
+            | Act::UntilLowered { .. }
+            | Act::WaitEntityData { .. } => Ok(()),
         }
     }
 
@@ -1118,8 +1223,31 @@ fn player_action(action: PlayerActionKind) -> PlayerAction {
 
 /// Joins `name` as an operator and waits until it may act; returns the session and its entity
 /// id.
-async fn join(addr: SocketAddr, name: &str) -> Result<(Session, i32)> {
-    let session = Session::join_op(addr, name, OPERATOR_LEVEL).await?;
+async fn join(
+    addr: SocketAddr,
+    name: &str,
+    version: plank_data::GameVersion,
+) -> Result<(Session, i32)> {
+    let login = LoginOptions::for_version(addr, version);
+    // A fresh reference runtime can still throttle the first connections.
+    let mut last = None;
+    let mut session = None;
+    for attempt in 0..3 {
+        match Session::join_op_login(addr, name, OPERATOR_LEVEL, &login).await {
+            Ok(joined) => {
+                session = Some(joined);
+                break;
+            }
+            Err(error) if attempt < 2 && error.to_string().contains("Connection throttled") => {
+                last = Some(error);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(session) = session else {
+        return Err(last.unwrap_or_else(|| anyhow::anyhow!("{name} could not join")));
+    };
     let id = session
         .trace()
         .own_entity_id()
@@ -1419,7 +1547,9 @@ pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Op
                 e.center.z,
                 e.radius,
                 e.block_count,
-                sound_name(&e.explosion_sound),
+                e.explosion_sound
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), sound_name),
                 if e.play_sound { "" } else { " silent" }
             )
         }),

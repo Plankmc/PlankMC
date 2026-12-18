@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use plank_items::ItemStack;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, AddEntity, Animate, BlockUpdate, ChangeDifficulty, ChatCommand,
@@ -1715,7 +1715,7 @@ pub fn server_ticks_close(a: &str, b: &str, slack: i64) -> bool {
 /// The `minecraft:damage_type` entries of the registry data a join received, in network order
 /// (empty when the configuration phase is not in the trace).
 pub fn damage_type_names(trace: &JoinTrace) -> Vec<String> {
-    let id = plank_protocol::ids::configuration::clientbound::REGISTRY_DATA;
+    let id = plank_protocol::ids_26_3::configuration::clientbound::REGISTRY_DATA;
     trace
         .in_state(State::Configuration)
         .filter(|p| p.id == id)
@@ -2175,10 +2175,20 @@ mod tests {
     use super::*;
 
     fn captured<P: Packet + Encode>(packet: &P) -> Captured {
-        // `encode_packet` writes the id first; the captured body is what follows it.
+        // `encode_packet` writes the canonical id first; the body is canonical, the trace id is
+        // the 26.3 session's.
         let framed = encode_packet(packet).unwrap();
         let mut input = framed.as_slice();
-        let id = VarInt::decode(&mut input).unwrap().0;
+        let canonical_id = VarInt::decode(&mut input).unwrap().0;
+        let name =
+            plank_protocol::version_ids::table(plank_data::version::NAME, "play", "clientbound")
+                .unwrap()
+                .name_of(canonical_id)
+                .unwrap();
+        let id = plank_protocol::version_ids::table("26.3", "play", "clientbound")
+            .unwrap()
+            .id_of(name)
+            .unwrap();
         Captured {
             state: State::Play,
             id,

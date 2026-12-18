@@ -77,7 +77,8 @@ pub(crate) fn on_open_inventory(state: &mut ServerState, connection: ConnectionI
 }
 
 /// `handleMoveVehicle`: the client moved the vehicle it controls (Paper's correction rules
-/// live in the player's movement state).
+/// live in the player's movement state). The vehicle landing queues its `causeFallDamage`,
+/// and the rider's fall damage arrives as a `PlayerFall` event.
 pub(crate) fn on_move_vehicle(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -90,6 +91,31 @@ pub(crate) fn on_move_vehicle(
     player.handle_move_vehicle(packet, &mut world);
     // The vehicle moved: the chunk manager's disk form of the records follows.
     state.refresh_store_records();
+}
+
+/// `ServerPlayer.causeFallDamage` of a vehicle's landing propagated to the player
+/// ([`plank_game::entity::events::EntityEvent::PlayerFall`]): the player's own fall rule, the
+/// same function as the player's own landing (mayfly, statistic, impulse, sounds, hurt).
+pub(in crate::game) fn hurt_rider_fall(
+    state: &mut ServerState,
+    target: i32,
+    fall: &plank_game::entity::physics::movement::FallDamage,
+) {
+    let Some(connection) = state.connection_of(target) else {
+        return;
+    };
+    let facts = state.player_facts();
+    let Some(own) = facts.iter().find(|f| f.entity_id == target).copied() else {
+        return;
+    };
+    let outcome = state.with_player_living(connection, &facts, |living, _body, ctx| {
+        let mut fall = fall.clone();
+        plank_game::living::tick::cause_player_fall(living, ctx, &mut fall, own.feet.y)
+    });
+    let Some((_, events)) = outcome else {
+        return;
+    };
+    state.apply_living_events(connection, events);
 }
 
 /// `FoodOnAStickItem.use` (M11d RD): when the player rides a mob it controls and `stack` is

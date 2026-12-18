@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use plank_nbt::{Compound, Tag};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     Attack, Interact, InteractionHand, LevelParticles, Punch, RotateHead, UpdateAttributes,
 };

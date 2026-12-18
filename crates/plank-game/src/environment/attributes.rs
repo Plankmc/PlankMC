@@ -21,7 +21,7 @@
 //! level ([`level_attributes`], `game::environment`, D4) into
 //! [`crate::world::Environment`]. Both facts are pinned by the tests.
 
-use std::sync::OnceLock;
+use plank_data::game_data::PerVersion;
 
 use plank_types::BlockPos;
 use serde_json::Value as Json;
@@ -464,7 +464,7 @@ impl Dimension {
 
 /// Every dimension type of the registry data.
 pub fn dimensions() -> &'static [Dimension] {
-    static DIMENSIONS: OnceLock<Vec<Dimension>> = OnceLock::new();
+    static DIMENSIONS: PerVersion<Vec<Dimension>> = PerVersion::new();
     DIMENSIONS.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:dimension_type")
             .unwrap_or_default()
@@ -529,7 +529,7 @@ fn resolve_timelines(json: Option<&Json>) -> Vec<&'static Timeline> {
 
 /// Each biome's attribute-map entries for the attributes M9b reads, by biome network id.
 fn biome_maps() -> &'static [MapEntries] {
-    static MAPS: OnceLock<Vec<MapEntries>> = OnceLock::new();
+    static MAPS: PerVersion<Vec<MapEntries>> = PerVersion::new();
     MAPS.get_or_init(|| {
         let data =
             plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();
@@ -697,12 +697,12 @@ pub fn ambient_light(name: &str) -> f32 {
     dimension(name).map_or(0.0, |dimension| dimension.ambient_light)
 }
 
-/// `gameplay/increased_fire_burnout` at `pos` (a biome attribute in 26.3, read from the noise
-/// biome of the position's quart cell): fire burns out its neighbours faster (D20). No
-/// dimension type or timeline sets it (pinned by the tests), so the biome layer over the
-/// default is the whole value.
+/// `gameplay/increased_fire_burnout` at `pos` (a biome attribute): fire burns out its
+/// neighbours faster (D20). No dimension type or timeline sets it (pinned by the tests), so
+/// the biome layer over the default is the whole value. Not full resolution: 26.3 reads the
+/// noise cell of the position's quart, 26.4 the block.
 pub fn increased_fire_burnout(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    let biome = biome_zoom::noise_biome(world, pos.x >> 2, pos.y >> 2, pos.z >> 2);
+    let biome = biome_zoom::attribute_biome(world, pos, false);
     biome_increased_fire_burnout(biome)
 }
 
@@ -731,7 +731,7 @@ pub fn can_pillager_patrol_spawn(world: &dyn crate::world::BlockWorld, pos: Bloc
     if let Some((op, argument)) = dimension.and_then(|d| d.constant(definition.id)) {
         value = apply(op, value, argument);
     }
-    let biome = biome_zoom::noise_biome(world, pos.x >> 2, pos.y >> 2, pos.z >> 2);
+    let biome = biome_zoom::attribute_biome(world, pos, false);
     if let Some((op, argument)) = biome_entry(biome, definition.id) {
         value = apply(op, value, argument);
     }

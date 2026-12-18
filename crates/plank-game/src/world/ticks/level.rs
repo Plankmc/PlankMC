@@ -327,9 +327,13 @@ fn dispatch(world: &mut dyn BlockWorld, kind: TickKind, tick: &ScheduledTick) {
             }
         }
         TickKind::Fluid => {
+            let fluid_state = fluids::state::fluid_state(state);
             let fluid = fluids::state::fluid_type(state);
+            let subtype_matches = plank_data::game_data::current()
+                != plank_data::GameVersion::V26_3
+                || tick.flowing == (!fluid_state.is_empty() && !fluid_state.is_source());
             // `minecraft:empty`'s tick does nothing in vanilla.
-            if fluid == tick.kind && fluid != fluids::EMPTY {
+            if fluid == tick.kind && fluid != fluids::EMPTY && subtype_matches {
                 behaviour.fluid_tick(world, tick.pos, state, fluid);
             }
         }
@@ -347,7 +351,7 @@ mod tests {
     use crate::world::memory::MemoryWorld;
     use crate::world::memory::script::{Call, Scripted};
     use crate::world::ticks::{
-        TickPriority, has_scheduled_tick, schedule_tick, will_tick_this_tick,
+        TickPriority, has_scheduled_tick, schedule_tick, schedule_tick_inner, will_tick_this_tick,
     };
 
     fn state(name: &str) -> u16 {
@@ -571,18 +575,16 @@ mod tests {
             TickPriority::Normal
         ));
         assert!(schedule(&mut world, p, "sand", 1, TickPriority::Normal));
-        // A water source holds `water`, not `flowing_water`; air holds `empty`.
+        // A water source holds `water` (26.4 has no `flowing_water` id); air holds `empty`.
         world.put(w, state("water"));
-        for fluid in [fluids::FLOWING_WATER, fluids::WATER] {
-            schedule_tick(
-                &mut world,
-                TickKind::Fluid,
-                w,
-                fluid,
-                1,
-                TickPriority::Normal,
-            );
-        }
+        schedule_tick(
+            &mut world,
+            TickKind::Fluid,
+            w,
+            fluids::WATER,
+            1,
+            TickPriority::Normal,
+        );
         schedule_tick(
             &mut world,
             TickKind::Fluid,
@@ -612,6 +614,31 @@ mod tests {
             stone,
             1,
             TickPriority::Normal
+        ));
+    }
+
+    #[test]
+    fn a_flowing_water_tick_on_a_source_does_not_run() {
+        let (mut world, scripted) = silent();
+        let w = at(0, 0);
+        world.put(w, state("water"));
+        // A tick that says it is for flowing water, on a water source: consumed, not run.
+        assert!(schedule_tick_inner(
+            &mut world,
+            TickKind::Fluid,
+            w,
+            fluids::WATER,
+            1,
+            TickPriority::Normal,
+            true,
+        ));
+        world.step(1);
+        assert!(ran(scripted.take()).is_empty());
+        assert!(!has_scheduled_tick(
+            &world,
+            TickKind::Fluid,
+            w,
+            fluids::WATER
         ));
     }
 
@@ -647,6 +674,7 @@ mod tests {
             pos,
             delay: 1,
             priority: 0,
+            flowing: false,
         };
         for pair in [&x[..2], &y[..], &z[..]] {
             for &pos in pair {

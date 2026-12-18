@@ -45,7 +45,7 @@ use plank_nbt::Tag;
 use plank_net::RconSettings;
 use plank_protocol::State;
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
     CommandNodeKind, Commands, DisguisedChat, EntityEvent, PlayerChat, PlayerPosition,
@@ -249,38 +249,25 @@ impl Server {
 
     /// Waits until the admin lists changed by the commands so far are on disk: Paper writes
     /// each change before it answers, Plank's writer is asynchronous. Polls the files until
-    /// they stop changing and `settled` holds for every one (30 s at most), instead of
-    /// sleeping a fixed time.
-    fn wait_for_list_writes(&self) {
-        self.wait_for_lists(|_, _| true);
-    }
-
-    /// Waits until every admin list is stable and `settled` holds for its contents.
+    /// `settled` holds for every one (30 s at most), instead of sleeping a fixed time.
     fn wait_for_lists(&self, settled: impl Fn(&str, &str) -> bool) {
         if self.kind() != Kind::Plank {
             return;
         }
-        let read = || -> Vec<(&'static str, String)> {
-            ADMIN_FILES
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let current: Vec<(&'static str, String)> = ADMIN_FILES
                 .iter()
                 .map(|name| (*name, self.read_file(name)))
-                .collect()
-        };
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let mut previous = read();
-        let mut stable = 0;
-        loop {
-            std::thread::sleep(Duration::from_millis(100));
-            let current = read();
-            stable = if current == previous { stable + 1 } else { 0 };
-            if stable >= 5 && current.iter().all(|(name, text)| settled(name, text)) {
+                .collect();
+            if current.iter().all(|(name, text)| settled(name, text)) {
                 return;
             }
             assert!(
                 std::time::Instant::now() < deadline,
                 "the admin lists did not settle in 30 s: {current:?}"
             );
-            previous = current;
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -442,7 +429,7 @@ fn hex(bytes: &[u8]) -> String {
 fn chat_types(trace: &JoinTrace) -> Vec<String> {
     trace
         .in_state(State::Configuration)
-        .filter(|p| p.id == plank_protocol::ids::configuration::clientbound::REGISTRY_DATA)
+        .filter(|p| p.id == plank_protocol::ids_26_3::configuration::clientbound::REGISTRY_DATA)
         .filter_map(|p| decode_exact::<RegistryData>(&p.body).ok())
         .find(|r| r.registry.to_string() == "minecraft:chat_type")
         .map_or_else(Vec::new, |r| {
@@ -1806,7 +1793,15 @@ fn write_lists(server: &Server, report: &mut Report) -> Vec<(String, String)> {
         let answer = rcon.command(command).unwrap();
         report.put(format!("write: {command}"), answer);
     }
-    server.wait_for_list_writes();
+    server.wait_for_lists(|name, text| match name {
+        "ops.json" => text.contains("Opal") && !text.contains("Neo"),
+        "whitelist.json" => text.contains("Wanda") && !text.contains("Carl"),
+        "banned-players.json" => {
+            text.contains("Carl") && text.contains("Dave") && !text.contains("Eve")
+        }
+        "banned-ips.json" => text.contains("198.51.100.1") && text.contains("203.0.113.7"),
+        _ => true,
+    });
     ADMIN_FILES
         .iter()
         .map(|name| {
@@ -1862,16 +1857,22 @@ fn with_edge_entries(files: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Commands that make a server save every list without changing it.
-const TOUCH_COMMANDS: &[&str] = &[
-    "op Tmp",
-    "deop Tmp",
-    "whitelist add Tmp",
-    "whitelist remove Tmp",
-    "ban Tmp",
-    "pardon Tmp",
-    "ban-ip 192.0.2.99",
-    "pardon-ip 192.0.2.99",
+/// Pairs of commands that make a server save each list without changing it at the end. The
+/// first adds a marker to the file, the second removes it again, so the test can wait for each
+/// asynchronous write to land by its contents instead of guessing a delay.
+const TOUCH_COMMANDS: [(&str, &str, &str); 4] = [
+    ("ops.json", "op Tmp", "deop Tmp"),
+    (
+        "whitelist.json",
+        "whitelist add Tmp",
+        "whitelist remove Tmp",
+    ),
+    ("banned-players.json", "ban Tmp", "pardon Tmp"),
+    (
+        "banned-ips.json",
+        "ban-ip 192.0.2.99",
+        "pardon-ip 192.0.2.99",
+    ),
 ];
 
 /// Loads `files` (another server's lists plus edge entries), saves them again and checks the
@@ -1890,16 +1891,20 @@ async fn load_and_login_script(server: &Server, files: &[(String, String)]) -> R
         let answer = s.quietly(command);
         s.report.put(format!("loaded: {command}"), answer);
     }
-    for command in TOUCH_COMMANDS {
-        s.quietly(command);
+    // Each touch command is undone right after: wait for its marker to appear on disk and
+    // then disappear, so both writes are done before the files are read back (a slow writer
+    // once left one of these entries behind).
+    for (name, add, remove) in TOUCH_COMMANDS {
+        let marker = if name == "banned-ips.json" {
+            "192.0.2.99"
+        } else {
+            "Tmp"
+        };
+        s.quietly(add);
+        server.wait_for_lists(|file, text| file != name || text.contains(marker));
+        s.quietly(remove);
+        server.wait_for_lists(|file, text| file != name || !text.contains(marker));
     }
-    // Each touch command is undone right after: wait until the undo is on disk, not for a
-    // fixed time (a slow writer once left `Tmp` in ops.json).
-    server.wait_for_lists(|name, text| match name {
-        "ops.json" | "whitelist.json" | "banned-players.json" => !text.contains("Tmp"),
-        "banned-ips.json" => !text.contains("192.0.2.99"),
-        _ => true,
-    });
     for (name, input) in files {
         let saved = server.read_file(name);
         let (before, after) = (entry_set(input, false), entry_set(&saved, false));

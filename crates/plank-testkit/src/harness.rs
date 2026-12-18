@@ -109,6 +109,17 @@ impl TempWorld {
         Ok(Self { dir, path })
     }
 
+    /// A private copy of the world at `source` (the folder itself is the world).
+    pub fn copy_from(source: &Path) -> Result<Self> {
+        let dir = tempfile::tempdir().context("creating a temporary world folder")?;
+        let name = source
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("world"));
+        let path = dir.path().join(name);
+        fixtures::copy_tree(source, &path)?;
+        Ok(Self { dir, path })
+    }
+
     /// The world folder.
     pub fn path(&self) -> &Path {
         &self.path
@@ -123,40 +134,79 @@ impl TempWorld {
 /// An in-process Plank server running on a [`TempWorld`].
 ///
 /// Dropping it stops the server first, then deletes the world (fields drop in declaration
-/// order), so the folder is never removed under a running server.
+/// order), so the folder is never removed under a running server. A dropped play packet fails
+/// the test on drop or clean shutdown: it is a missing test hook or a wrong version mapping,
+/// never a normal result.
 pub struct PlankUnderTest {
-    server: RunningServer,
-    world: TempWorld,
+    server: Option<RunningServer>,
+    world: Option<TempWorld>,
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "both fields are present from construction until shutdown or drop takes them; an accessor call after that is a harness bug"
+)]
 impl PlankUnderTest {
+    fn server(&self) -> &RunningServer {
+        self.server.as_ref().expect("the server is still running")
+    }
+
+    fn world(&self) -> &TempWorld {
+        self.world.as_ref().expect("the world is still present")
+    }
+
     /// The address the server listens on.
     pub fn local_addr(&self) -> SocketAddr {
-        self.server.local_addr()
+        self.server().local_addr()
     }
 
     /// The world folder the server runs on.
     pub fn world_path(&self) -> &Path {
-        self.world.path()
+        self.world().path()
     }
 
     /// The server folder (it holds the world folder and the admin list files).
     pub fn server_dir(&self) -> &Path {
-        self.world.server_dir()
+        self.world().server_dir()
     }
 
     /// The address of the remote console, when it was enabled ([`start_plank_launch`] with
     /// `rcon` set).
     pub fn rcon_addr(&self) -> Option<SocketAddr> {
-        self.server.rcon_addr()
+        self.server().rcon_addr()
+    }
+
+    /// Clientbound play packets the version adapter dropped in this server.
+    pub fn dropped_packets(&self) -> u64 {
+        self.server().dropped_packets()
     }
 
     /// Stops the server cleanly (players saved, chunks and level written, lock released) and
-    /// returns its world, for inspection or another start.
-    pub fn shutdown(self) -> TempWorld {
-        let Self { server, world } = self;
-        server.shutdown();
-        world
+    /// returns its world, for inspection or another start. A packet the version adapter could
+    /// not translate fails the test here: a dropped packet is a missing test hook or a wrong
+    /// version mapping, never a normal result.
+    pub fn shutdown(mut self) -> TempWorld {
+        let server = self.server.take().expect("the server is still running");
+        let dropped = server.shutdown();
+        assert_eq!(
+            dropped, 0,
+            "the server dropped {dropped} play packet(s) the version adapter could not translate"
+        );
+        self.world.take().expect("the world is still present")
+    }
+}
+
+impl Drop for PlankUnderTest {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            let dropped = server.shutdown();
+            if !std::thread::panicking() {
+                assert_eq!(
+                    dropped, 0,
+                    "the server dropped {dropped} play packet(s) the version adapter could not translate"
+                );
+            }
+        }
     }
 }
 
@@ -195,6 +245,8 @@ pub fn launch_config_with(
             accepts_transfers: false,
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            game_version: plank.world.game_version,
+            allowed_connection_ids: String::new(),
         },
         plank,
         world: WorldConfig {
@@ -239,7 +291,10 @@ pub fn start_plank_with(
         compression_threshold,
         plank,
     )?)?;
-    Ok(PlankUnderTest { server, world })
+    Ok(PlankUnderTest {
+        server: Some(server),
+        world: Some(world),
+    })
 }
 
 /// Starts Plank in-process on `world` with a complete launch configuration, for example one
@@ -247,24 +302,114 @@ pub fn start_plank_with(
 /// admin folders should be `world`'s.
 pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<PlankUnderTest> {
     let server = launch(config)?;
-    Ok(PlankUnderTest { server, world })
+    Ok(PlankUnderTest {
+        server: Some(server),
+        world: Some(world),
+    })
 }
 
 /// Starts Plank in-process on a fresh, empty world with the reference settings
 /// ([`reference_settings`], [`reference_world`]) on an ephemeral port.
 pub fn start_plank(compression_threshold: Option<usize>) -> Result<PlankUnderTest> {
+    start_plank_for_version(compression_threshold, plank_data::GameVersion::default())
+}
+
+/// Starts Plank in-process on a fresh, empty world speaking `version`.
+pub fn start_plank_for_version(
+    compression_threshold: Option<usize>,
+    version: plank_data::GameVersion,
+) -> Result<PlankUnderTest> {
     let world = TempWorld::empty()?;
     let config = reference_world(world.path());
-    start_plank_in(world, reference_settings(), config, compression_threshold)
+    let mut plank = PlankConfig::default();
+    plank.world.game_version = version;
+    start_plank_with(
+        world,
+        reference_settings(),
+        config,
+        compression_threshold,
+        plank,
+    )
 }
+
+/// Address of the 26.4 Paper reference server.
+pub const PAPER_26_4_ADDR: &str = "127.0.0.1:25568";
+
+/// Address of the online-mode 26.4 Paper reference server (key exchange).
+pub const PAPER_26_4_ONLINE_ADDR: &str = "127.0.0.1:25569";
+
+/// Container name of the 26.4 Paper reference server.
+pub const PAPER_26_4_CONTAINER: &str = "plank-paper-26-4";
+
+/// Container name of the online-mode 26.4 Paper reference server.
+pub const PAPER_26_4_ONLINE_CONTAINER: &str = "plank-paper-26-4-online";
 
 /// Starts (or reuses) the Paper reference container and waits until it is healthy.
 pub fn ensure_paper() -> Result<SocketAddr> {
+    ensure_paper_at(&[], PAPER_ADDR, crate::paper::REFERENCE_CONTAINER)
+}
+
+/// Starts (or reuses) a separate Paper 26.4 reference container, pinned to build 67.
+///
+/// It uses its own compose project, container, volume and port, so a 26.3 reference can keep
+/// running beside it.
+pub fn ensure_paper_26_4() -> Result<SocketAddr> {
+    ensure_paper_at(
+        &[
+            ("PAPER_VERSION", "26.4"),
+            ("PAPER_BUILD", "67"),
+            ("PAPER_HOST_PORT", "25568"),
+            ("PAPER_CONTAINER_NAME", PAPER_26_4_CONTAINER),
+            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4"),
+            ("PAPER_DATA_VOLUME", "plank-reference-26-4_paper-data"),
+        ],
+        PAPER_26_4_ADDR,
+        PAPER_26_4_CONTAINER,
+    )
+}
+
+/// Starts (or reuses) a separate online-mode Paper 26.4 reference, for the key exchange.
+///
+/// Without Mojang's session service the login cannot finish, but the server's key request and
+/// its verification of the client's integrity digest run before authentication.
+pub fn ensure_paper_26_4_online() -> Result<SocketAddr> {
+    ensure_paper_at(
+        &[
+            ("PAPER_VERSION", "26.4"),
+            ("PAPER_BUILD", "67"),
+            ("PAPER_HOST_PORT", "25569"),
+            ("PAPER_CONTAINER_NAME", PAPER_26_4_ONLINE_CONTAINER),
+            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4-online"),
+            (
+                "PAPER_DATA_VOLUME",
+                "plank-reference-26-4-online_paper-data",
+            ),
+            ("PAPER_ONLINE_MODE", "TRUE"),
+        ],
+        PAPER_26_4_ONLINE_ADDR,
+        PAPER_26_4_ONLINE_CONTAINER,
+    )
+}
+
+/// The properties of a throwaway Paper 26.4: flat with the reference seed and spawn protection
+/// off, with its runtime copied from the 26.4 reference container (so [`ensure_paper_26_4`]
+/// must have started it). A throwaway rather than the shared reference gives every test a
+/// fresh world, so blocks and inventories it changes do not leak into other tests.
+pub fn paper_26_4_props(view_distance: u8) -> crate::paper::PaperProps {
+    crate::paper::PaperProps::flat(view_distance)
+        .with("spawn-protection", "0")
+        // As on the Plank side (`reference_world`): the flat chunk is compared block by block.
+        .with("generate-structures", "false")
+        .with_runtime_container(PAPER_26_4_CONTAINER)
+}
+
+fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Result<SocketAddr> {
     let compose = fixtures::workspace_root()
         .join("docker")
         .join("paper")
         .join("compose.yml");
     let status = Command::new("docker")
+        .envs(env.iter().copied())
         .args(["compose", "-f"])
         .arg(&compose)
         .args(["up", "-d", "--wait", "--wait-timeout", "600"])
@@ -273,7 +418,7 @@ pub fn ensure_paper() -> Result<SocketAddr> {
     if !status.success() {
         bail!("docker compose up failed with {status}");
     }
-    let addr: SocketAddr = PAPER_ADDR.parse()?;
+    let addr: SocketAddr = address.parse()?;
     let deadline = Instant::now() + Duration::from_secs(120);
     while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err() {
         if Instant::now() > deadline {
@@ -290,7 +435,7 @@ pub fn ensure_paper() -> Result<SocketAddr> {
         "gamerule spawn_mobs false",
         "gamerule mob_griefing false",
     ] {
-        crate::paper::reference_rcon(crate::paper::REFERENCE_CONTAINER, rule)
+        crate::paper::reference_rcon(container, rule)
             .with_context(|| format!("`{rule}` on the Paper reference"))?;
     }
     Ok(addr)

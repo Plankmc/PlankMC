@@ -26,7 +26,7 @@
 // Linear scripts.
 #![allow(clippy::too_many_lines)]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
 use plank_nbt::Compound;
@@ -273,6 +273,197 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 // =============================================================================================
+// A ridden horse falls
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_horse_fall() {
+    differential("mounts_horse_fall", |lab| Box::pin(horse_fall_body(lab)));
+}
+
+/// Alpha, the controlling rider, moves the vehicle it rides to `at` (`move_vehicle`, recorded
+/// as one action): the lift and the drop of a client-authoritative vehicle.
+async fn move_vehicle(lab: &mut Lab<'_>, label: &str, at: [f64; 3], on_ground: bool) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&plank_protocol::packets::play::MoveVehicle {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The last number of a `data get entity` answer (`28.0f`), with the answer for the failure
+/// message that mentions it.
+fn answer_number(answer: &str) -> Option<f64> {
+    answer
+        .split_whitespace()
+        .filter_map(|word| word.trim_end_matches(['f', 'd']).parse::<f64>().ok())
+        .next_back()
+}
+
+/// The position of a `data get entity ... Pos` answer (`[2.5d, -51.0d, 0.5d]`).
+fn answer_pos(answer: &str) -> Option<[f64; 3]> {
+    let start = answer.find('[')?;
+    let end = start + answer[start..].find(']')?;
+    let mut values = answer[start + 1..end]
+        .split(',')
+        .filter_map(|word| word.trim().trim_end_matches(['f', 'd']).parse::<f64>().ok());
+    Some([values.next()?, values.next()?, values.next()?])
+}
+
+/// Whether a trace line is Alpha's `set_health` below the full 20 (its fall hurt).
+fn rider_fall_hurt(l: &str) -> bool {
+    (l.starts_with("set_health ")
+        && l.split_whitespace()
+            .nth(1)
+            .and_then(|word| word.parse::<f32>().ok())
+            .is_some_and(|health| health < 20.0))
+        || (l.starts_with("damage_event @Alpha ") && l.contains("minecraft:fall"))
+}
+
+/// The horse's flags byte at the start of the fall window: the summoned horse is tamed (2), and
+/// mounting clears eating (16) and standing (32) (`doPlayerRide`), so no other bit is set.
+const HORSE_FLAGS_AT_MOUNT: i32 = 2;
+
+/// The raw flags byte of an `entity_data` line (`[9=12.0f, 18=b34]`).
+fn horse_flags(l: &str) -> Option<i32> {
+    let at = l
+        .find("[18=b")
+        .map(|i| i + 5)
+        .or_else(|| l.find(", 18=b").map(|i| i + 6))?;
+    let digits: String = l[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
+/// [`mount_line`] for the horse fall: data value 18, the horse flags byte (tame 2, bred 8,
+/// eating 16, standing 32, open mouth 64), is compared with only the standing bit cleared.
+///
+/// Both official trees move the standing bit with a random draw: a hurt horse's `hurtServer`
+/// override rears it when the next of three draws is 0, `standIfPossible` sets the bit (and
+/// clears eating) with a 20-tick counter, and `tick` clears the bit when that counter ends.
+/// Paper keeps the logic (only its jump event calls `standIfPossible` besides) and 26.4
+/// changes nothing there. An 18 entry whose masked value is the last masked value this side
+/// sent therefore carries nothing but that bit and is dropped; every other bit and entry
+/// still compares.
+fn horse_fall_line(l: &str, last_flags: &std::cell::Cell<i32>) -> Option<String> {
+    mount_line(l).and_then(|line| {
+        let Some(value) = horse_flags(l).map(|value| value & !32) else {
+            return Some(line);
+        };
+        if value == last_flags.get() {
+            let line = crate::differential_mobs::without_data_entry(&line, "18");
+            return (!line.ends_with("[]")).then_some(line);
+        }
+        last_flags.set(value);
+        Some(line.replace("18=<v>", &format!("18=b{value}")))
+    })
+}
+
+#[test]
+fn horse_fall_flags_only_the_rear_bit_is_ignored() {
+    let last = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
+    // From the failure: the rear bit going up arrives with the health update.
+    assert_eq!(
+        horse_fall_line("entity_data E1 [9=12.0f]", &last),
+        horse_fall_line("entity_data E1 [9=12.0f, 18=b34]", &last),
+        "the rear draw is the one thing the servers do not share"
+    );
+    // The rear bit going down again says nothing new either, so the line disappears.
+    assert_eq!(horse_fall_line("entity_data E1 [18=b2]", &last), None);
+    // Another bit of the flags byte is still compared.
+    assert_eq!(
+        horse_fall_line("entity_data E1 [18=b6]", &last),
+        Some("entity_data <e> [18=b6]".to_owned())
+    );
+    // And so is a rear bit around that value.
+    assert_eq!(horse_fall_line("entity_data E1 [18=b38]", &last), None);
+    // Another data entry is not tolerated.
+    assert_ne!(
+        horse_fall_line("entity_data E1 [9=12.0f]", &last),
+        horse_fall_line("entity_data E1 [9=12.0f, 17=b1]", &last)
+    );
+}
+
+async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let horse_nbt = format!(
+        "{{Tags:[\"m\"],PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
+         equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",
+        crate::differential_mobs::uuid_ints(offline_uuid(ALPHA))
+    );
+    // Mounted first, on the ground within reach; the fall is the client's lift and drop below.
+    let horse = lab
+        .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    let before = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
+        .await?;
+    let health_before = answer_number(&before)
+        .with_context(|| format!("the horse health before the fall: {before:?}"))?;
+    let from = lab.s.records().len();
+    move_vehicle(lab, "lift", [2.5, -51.0, 0.5], false).await?;
+    let lifted = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Pos")
+        .await?;
+    let lifted_pos = answer_pos(&lifted)
+        .with_context(|| format!("the horse position after the lift: {lifted:?}"))?;
+    anyhow::ensure!(
+        (lifted_pos[1] + 51.0).abs() < 0.01,
+        "the lift did not put the horse at y -51: {lifted:?}"
+    );
+    move_vehicle(lab, "drop", [2.5, -60.0, 0.5], true).await?;
+    lab.steps("landed", 4).await?;
+    let after = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
+        .await?;
+    let health_after = answer_number(&after)
+        .with_context(|| format!("the horse health after the fall: {after:?}"))?;
+    anyhow::ensure!(
+        health_after < health_before,
+        "the horse took no fall damage: {health_before} -> {health_after}"
+    );
+    lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
+    lab.require_lines(from, "the horse's fall damage", |l| {
+        l.starts_with(&format!("damage_event {horse} "))
+            || l.starts_with(&format!("hurt_animation {horse} "))
+            || (l.starts_with(&format!("entity_data {horse} ["))
+                && l.split("9=")
+                    .nth(1)
+                    .and_then(|value| value.split([',', ']']).next())
+                    .and_then(|value| value.trim_end_matches('f').parse::<f64>().ok())
+                    .is_some_and(|health| health < health_before))
+    })?;
+    // The flags the client holds when the window starts: the state tracked for the rear bit.
+    let last_flags = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
+    lab.window("a ridden horse fell", from, Style::QUIET, &|l| {
+        horse_fall_line(l, &last_flags)
+    });
+    Ok(())
+}
+
+// =============================================================================================
 // RootVehicle across Paper and Plank
 // =============================================================================================
 
@@ -315,7 +506,7 @@ fn join_passengers(script: &TickScript<'_>) -> Vec<String> {
     let mut out = Vec::new();
     for packet in &player.session.trace().packets {
         if packet.state != plank_protocol::State::Play
-            || packet.id != plank_protocol::ids::play::clientbound::SET_PASSENGERS
+            || packet.id != plank_protocol::ids_26_3::play::clientbound::SET_PASSENGERS
         {
             continue;
         }

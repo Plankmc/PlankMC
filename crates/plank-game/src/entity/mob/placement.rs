@@ -140,6 +140,8 @@ pub fn check_type_rule(
 ) -> bool {
     let species = Species::for_type(type_id);
     match species {
+        // 26.4: `Monster.checkColdVariantSpawnRules` (SpawnPlacements of frostbite).
+        Species::Frostbite(_) => cold_variant_rule(world, type_id, reason, pos, l),
         Species::Zombie(_)
         | Species::Husk(_)
         | Species::Skeleton(_)
@@ -287,6 +289,33 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     !(liquid_test && contains_liquid(world, &aabb))
 }
 
+/// `Mob.checkSpawnObstruction` in a generation region (`WorldGenRegion`): such a region sees
+/// no entities, so `isUnobstructed` holds; the mob's own override and the default liquid test
+/// remain. Block collision was already checked before the mob was created.
+pub fn check_spawn_obstruction_in_generation(world: &dyn BlockWorld, mob: &Entity) -> bool {
+    let aabb = mob.base.bounding_box();
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
+        return !contains_liquid(world, &aabb);
+    }
+    if matches!(
+        &mob.kind,
+        EntityKind::Mob(state) if matches!(state.species, Species::IronGolem(_))
+    ) {
+        return super::kinds::iron_golem::check_spawn_obstruction(world, mob);
+    }
+    let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
+        || matches!(
+            crate::entity::types::type_name(mob.base.type_id),
+            Some(
+                "minecraft:shulker"
+                    | "minecraft:vindicator"
+                    | "minecraft:phantom"
+                    | "minecraft:warden"
+            )
+        );
+    !(liquid_test && contains_liquid(world, &aabb))
+}
+
 /// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):
 /// the first free block above the type's heightmap (`OCEAN_FLOOR` for the water placements,
 /// `MOTION_BLOCKING_NO_LEAVES` otherwise); under a ceiling, the floor of the first air pocket
@@ -356,6 +385,41 @@ const fn is_spawner(reason: SpawnReason) -> bool {
 /// `EntitySpawnReason.ignoresLightRequirements`: only trial spawners ignore light.
 const fn ignores_light(reason: SpawnReason) -> bool {
     matches!(reason, SpawnReason::TrialSpawner)
+}
+
+/// `Monster.checkColdVariantSpawnRules`: the monster rule, then (not for a spawner) true in a
+/// `#spawns_cold_variants_underground` biome or under the open sky counted above any powder
+/// snow.
+pub(crate) fn cold_variant_rule(
+    world: &dyn BlockWorld,
+    type_id: i32,
+    reason: SpawnReason,
+    pos: BlockPos,
+    l: &mut dyn RandomSource,
+) -> bool {
+    let can_spawn = monster_rule(world, type_id, reason, pos, l);
+    let biome = crate::environment::biome_zoom::biome_at(world, pos);
+    if plank_data::tags::registry_tag(
+        "minecraft:worldgen/biome",
+        "minecraft:spawns_cold_variants_underground",
+    )
+    .is_some_and(|tag| tag.contains(biome))
+    {
+        return can_spawn;
+    }
+    let mut sky = pos;
+    loop {
+        sky = BlockPos::new(sky.x, sky.y + 1, sky.z);
+        if crate::blocks::families::state::name(world.state(sky)) != "minecraft:powder_snow" {
+            break;
+        }
+    }
+    can_spawn
+        && (is_spawner(reason)
+            || crate::entity::ai::goal::movement::can_see_sky(
+                world,
+                BlockPos::new(sky.x, sky.y - 1, sky.z),
+            ))
 }
 
 pub(crate) fn monster_rule(

@@ -10,13 +10,51 @@
 //! [`floor`] is the single switch for the lower bound of each kind of object (concern C2), so
 //! a later decision to accept older saved data of some kind is a one-line change.
 
+use plank_data::GameVersion;
 use plank_nbt::Compound;
 
-/// The oldest `DataVersion` Plank reads (26.3 snapshot 1).
+/// The oldest `DataVersion` Plank reads in 26.3 mode (26.3 snapshot 1).
 pub const MIN_DATA_VERSION: i32 = 5016;
 
-/// The `DataVersion` of Minecraft 26.3, written into everything Plank saves.
+/// The `DataVersion` of Minecraft 26.3, written into everything Plank saves in 26.3 mode.
 pub const DATA_VERSION: i32 = 5023;
+
+/// The oldest `DataVersion` accepted in `version`'s mode.
+///
+/// 26.3 mode keeps the old range. 26.4 mode accepts exactly the 26.4 release: a 26.3 object
+/// is upgraded by the world upgrader before it opens, so an un-upgraded object inside a 26.4
+/// world is refused (and left untouched), never read with the wrong key names.
+pub const fn floor_for(version: GameVersion, kind: DataKind) -> i32 {
+    match version {
+        GameVersion::V26_3 => MIN_DATA_VERSION,
+        GameVersion::V26_4 => match kind {
+            DataKind::LevelDat | DataKind::Chunk | DataKind::Player | DataKind::SavedData(_) => {
+                GameVersion::V26_4.data_version()
+            }
+        },
+    }
+}
+
+/// The newest `DataVersion` accepted in `version`'s mode.
+pub const fn ceiling_for(version: GameVersion) -> i32 {
+    version.data_version()
+}
+
+/// The `DataVersion` written into everything Plank saves in `version`'s mode.
+pub const fn data_version_for(version: GameVersion) -> i32 {
+    version.data_version()
+}
+
+/// The `DataVersion` written into saved objects by this server.
+pub fn current_data_version() -> i32 {
+    data_version_for(plank_data::game_data::current())
+}
+
+/// The accepted `DataVersion` range for `kind` in this server's mode.
+pub fn supported_range(kind: DataKind) -> (i32, i32) {
+    let version = plank_data::game_data::current();
+    (floor_for(version, kind), ceiling_for(version))
+}
 
 /// The `level.dat` storage format versions (`Data.version`) vanilla 26.3 accepts
 /// (`LevelStorageSource.makeLevelSummary`): `19132`, the `McRegion` format id, and `19133`, the
@@ -60,13 +98,20 @@ pub const fn floor(kind: DataKind) -> i32 {
     }
 }
 
-/// Gates an object of `kind` saved with `data_version` (`None` when the key is absent):
-/// accepted only in `floor(kind)..=DATA_VERSION`.
-pub fn gate(kind: DataKind, data_version: Option<i32>) -> Gate {
+/// Gates an object of `kind` saved with `data_version` (`None` when the key is absent) in
+/// `version`'s mode: accepted only in `floor_for(version, kind)..=ceiling_for(version)`.
+pub fn gate_for(version: GameVersion, kind: DataKind, data_version: Option<i32>) -> Gate {
     match data_version {
-        Some(version) if (floor(kind)..=DATA_VERSION).contains(&version) => Gate::Accept,
+        Some(found) if (floor_for(version, kind)..=ceiling_for(version)).contains(&found) => {
+            Gate::Accept
+        }
         found => Gate::Refuse { found },
     }
+}
+
+/// [`gate_for`] for the version this server runs.
+pub fn gate(kind: DataKind, data_version: Option<i32>) -> Gate {
+    gate_for(plank_data::game_data::current(), kind, data_version)
 }
 
 /// The `DataVersion` of a saved document, read leniently like vanilla's

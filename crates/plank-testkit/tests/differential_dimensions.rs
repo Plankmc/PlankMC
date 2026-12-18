@@ -1232,7 +1232,7 @@ fn well_lava_follows(session: &Session, mark: usize) -> bool {
     };
     let chunk = packets[from..].iter().position(|p| {
         p.state == plank_protocol::State::Play
-            && p.id == plank_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT
+            && p.id == plank_protocol::ids_26_3::play::clientbound::LEVEL_CHUNK_WITH_LIGHT
             && compare::ChunkView::from_captured(p, TALL_SECTIONS).is_ok_and(|v| v.pos() == (3, 1))
     });
     chunk.is_some_and(|at| {
@@ -1482,13 +1482,13 @@ fn nether_portal_item_crosses() {
         rows.iter()
             .any(|(key, value)| key == item_row && value == expected)
     };
-    if pinned(&paper, "add_entity type 72 at 1.5 4 0.5")
-        && pinned(&plank, "add_entity type 72 at 0.5 4 2.5")
+    if pinned(&paper, "add_entity type 74 at 1.5 4 0.5")
+        && pinned(&plank, "add_entity type 74 at 0.5 4 2.5")
     {
         println!("KNOWN: the item leaves the nether portal elsewhere");
         for (key, value) in &mut plank {
             if key == item_row {
-                "add_entity type 72 at 1.5 4 0.5".clone_into(value);
+                "add_entity type 74 at 1.5 4 0.5".clone_into(value);
             }
         }
     }

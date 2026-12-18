@@ -310,17 +310,41 @@ fn m11d_wf_an_owned_wolf_toggles_sitting_with_an_empty_hand() {
     );
 }
 
-#[test]
-fn m11d_wf_a_collar_dye_changes_the_collar() {
-    let (mut world, id) = world_with(item("minecraft:blue_dye"));
-    edit_wolf(&mut world, id, |wolf| {
+/// The `except` of every dye-use sound event queued in `world`.
+fn dye_sounds(world: &MemoryWorld) -> Vec<Option<i32>> {
+    let dye = crate::entity::mob::sounds::sound_id("minecraft:item.dye.use").unwrap();
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound { sound, except, .. } if *sound == dye => {
+                Some(*except)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn tame_wolf(world: &mut MemoryWorld, id: i32) {
+    edit_wolf(world, id, |wolf| {
         wolf.tame
             .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
         wolf.tame.tame = true;
     });
+}
+
+#[test]
+fn m11d_wf_a_collar_dye_changes_the_collar() {
+    // 26.3 recolours silently.
+    let (mut world, id) = world_with(item("minecraft:blue_dye"));
+    tame_wolf(&mut world, id);
     let result = interact(&mut world, id, Hand::Main);
     assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert_eq!(wolf_of(&world, id).collar, 11, "blue");
+    assert!(dye_sounds(&world).is_empty(), "26.3 has no dye sound");
     let collar = index(wolf_type(), "DATA_COLLAR_COLOR").unwrap();
     assert_eq!(
         world
@@ -333,6 +357,17 @@ fn m11d_wf_a_collar_dye_changes_the_collar() {
             .get(collar),
         Some(&DataValue::Int(11))
     );
+
+    // 26.4 plays `item.dye.use` for everyone but the player.
+    let (mut world, id) = world_with(item("minecraft:blue_dye"));
+    tame_wolf(&mut world, id);
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert_eq!(
+            interact(&mut world, id, Hand::Main),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(dye_sounds(&world), vec![Some(PLAYER)]);
+    });
 }
 
 #[test]
@@ -1188,4 +1223,45 @@ fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
         };
         assert!(!mate_allowed(&cx, partner), "an untamed wolf");
     }
+}
+
+/// Gates audit: a dye of the colour the collar already has does nothing in 26.3; in 26.4 the
+/// click goes on to the sitting toggle (`Wolf.mobInteract`).
+#[test]
+fn gates_a_dye_of_the_collar_colour_toggles_sitting_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let sits = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let (mut world, id) = world_with(item("minecraft:blue_dye"));
+            tame_wolf(&mut world, id);
+            edit_wolf(&mut world, id, |wolf| wolf.collar = 11);
+            interact(&mut world, id, Hand::Main);
+            wolf_of(&world, id).tame.sitting
+        })
+    });
+    assert_eq!(sits, [false, true], "sits after the click (26.3, 26.4)");
+}
+
+#[test]
+fn sound_names_follow_both_version_data_sets() {
+    use plank_data::{GameVersion, game_data};
+
+    let names = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            plank_data::registry::registry_data("minecraft:wolf_sound_variant")
+                .unwrap()
+                .iter()
+                .map(|(name, _)| {
+                    (
+                        (*name).to_owned(),
+                        sound_names(name, false),
+                        sound_names(name, true),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(names[0], names[1]);
+    assert!(!names[0].is_empty());
 }

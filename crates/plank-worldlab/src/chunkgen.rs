@@ -282,7 +282,7 @@ async fn receive(options: &ViewOptions, started: Instant) -> Result<Stream> {
     let mut arrivals = Vec::new();
     let mut seen = 0usize;
     let mut last_new = Instant::now();
-    let chunk_id = plank_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
+    let chunk_id = plank_protocol::ids_26_3::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
     loop {
         let mut scan = |trace: &JoinTrace| {
             for packet in &trace.packets[seen..] {

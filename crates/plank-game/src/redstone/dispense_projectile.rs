@@ -21,6 +21,16 @@
 //!
 //! The projectile is a plain record of its kind ([`Projectile`]): its tick (PA, PT, PH) moves
 //! it from the next entity phase on.
+//!
+//! 26.4 (`ShootProjectileDispenseBehavior`): the launch level events are gone; the behaviour
+//! plays a sound instead at the dispenser block's centre moved 0.5 towards its facing, with
+//! source BLOCKS, after the smoke 2000: the item's configured sound (fire charge
+//! `entity.blaze.shoot` 2.0 with a trapezoid pitch, firework `entity.firework_rocket.shoot`
+//! 1.0/1.2, wind charge `entity.wind_charge.throw` 0.5 with a uniform pitch) or the default
+//! `block.dispenser.launch` 1.0/1.2. The volume is sampled first, then the pitch, from the
+//! level random (a constant provider draws nothing). The ominous item spawner plays only an
+//! explicitly configured sound, sampled the same way from the entity random, at the item's
+//! exact position with source NEUTRAL, before the projectile is made.
 
 use plank_items::{ComponentType, ComponentValue, ItemStack};
 use plank_types::{BlockPos, Vec3};
@@ -33,6 +43,7 @@ use crate::entity::{Entity, EntityBase, EntityKind, types};
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::util::uuid::insecure_uuid;
+use crate::world::events::SoundSource;
 use crate::world::{BlockWorld, Direction};
 
 /// Level event of a projectile's dispense sound (`SOUND_DISPENSER_PROJECTILE_LAUNCH`).
@@ -45,6 +56,74 @@ pub const FIRE_CHARGE_LAUNCH: i32 = 1018;
 pub const WIND_CHARGE_LAUNCH: i32 = 1051;
 /// Level event of the dispenser smoke (`PARTICLES_SHOOT_SMOKE`), data = the facing.
 pub const SMOKE: i32 = 2000;
+/// 26.4's default launch sound (`ShootProjectileDispenseBehavior.DEFAULT_SOUND`).
+pub const DISPENSER_LAUNCH: &str = "minecraft:block.dispenser.launch";
+/// The fire charge's launch sound.
+pub const BLAZE_SHOOT: &str = "minecraft:entity.blaze.shoot";
+/// The firework rocket's launch sound.
+pub const FIREWORK_ROCKET_SHOOT: &str = "minecraft:entity.firework_rocket.shoot";
+/// The wind charge's launch sound.
+pub const WIND_CHARGE_THROW: &str = "minecraft:entity.wind_charge.throw";
+
+/// A `FloatProvider` of a dispense sound's volume or pitch: a constant, a uniform range or a
+/// trapezoid (`min + nextFloat × plateauEnd + nextFloat × plateauStart`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FloatProvider {
+    /// `ConstantFloat`: no draw.
+    Constant(f32),
+    /// `UniformFloat` (`Mth.randomBetween`): one `nextFloat`.
+    Uniform {
+        /// Inclusive minimum.
+        min: f32,
+        /// Exclusive maximum.
+        max: f32,
+    },
+    /// `TrapezoidFloat`: two `nextFloat` draws.
+    Trapezoid {
+        /// Minimum.
+        min: f32,
+        /// Maximum.
+        max: f32,
+        /// The flat middle.
+        plateau: f32,
+    },
+}
+
+impl FloatProvider {
+    /// `sample(random)`.
+    pub fn sample(self, random: &mut dyn RandomSource) -> f32 {
+        match self {
+            Self::Constant(value) => value,
+            Self::Uniform { min, max } => random.next_float_between(min, max),
+            Self::Trapezoid { min, max, plateau } => {
+                let range = max - min;
+                let plateau_start = (range - plateau) / 2.0;
+                let plateau_end = range - plateau_start;
+                min + random.next_float() * plateau_end + random.next_float() * plateau_start
+            }
+        }
+    }
+}
+
+/// `ShootProjectileDispenseBehavior.DispenseSound`: the sound of a launch and the providers of
+/// its volume and pitch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DispenseSound {
+    /// The sound event's name.
+    pub sound: &'static str,
+    /// Volume provider (sampled first).
+    pub volume: FloatProvider,
+    /// Pitch provider (sampled second).
+    pub pitch: FloatProvider,
+}
+
+/// `ShootProjectileDispenseBehavior.DEFAULT_SOUND`: the launch sound when the item configures
+/// none.
+pub const DEFAULT_SOUND: DispenseSound = DispenseSound {
+    sound: DISPENSER_LAUNCH,
+    volume: FloatProvider::Constant(1.0),
+    pitch: FloatProvider::Constant(1.2),
+};
 
 /// The default dispense power (`DispenseConfig.DEFAULT`).
 const DEFAULT_POWER: f32 = 1.1;
@@ -79,10 +158,14 @@ pub struct DispenseConfig {
     pub power: f32,
     /// The shot's uncertainty.
     pub uncertainty: f32,
-    /// The level event of the dispense sound.
-    pub event: i32,
-    /// `overrideDispenseEvent`: fired by an ominous item spawner instead of the default.
+    /// The launch level event of 26.3 (`None` in 26.4: the sound replaces it).
+    pub event: Option<i32>,
+    /// `overrideDispenseEvent`: fired by an ominous item spawner instead of the default
+    /// (26.3; `None` in 26.4).
     pub override_event: Option<i32>,
+    /// The launch sound data of 26.4 (`DispenseSound`; `None` when the item configures none,
+    /// so the dispenser falls back to [`DEFAULT_SOUND`] and the ominous spawner is silent).
+    pub sound: Option<DispenseSound>,
 }
 
 /// The projectile items' entity kinds.
@@ -91,6 +174,7 @@ enum Shot {
     Arrow,
     SpectralArrow,
     Snowball,
+    IceBall,
     Egg,
     ExperienceBottle,
     SplashPotion,
@@ -107,6 +191,7 @@ impl Shot {
             "minecraft:arrow" | "minecraft:tipped_arrow" => Self::Arrow,
             "minecraft:spectral_arrow" => Self::SpectralArrow,
             "minecraft:snowball" => Self::Snowball,
+            "minecraft:ice_ball" => Self::IceBall,
             "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => Self::Egg,
             "minecraft:experience_bottle" => Self::ExperienceBottle,
             "minecraft:splash_potion" => Self::SplashPotion,
@@ -124,6 +209,7 @@ impl Shot {
             Self::Arrow => "minecraft:arrow",
             Self::SpectralArrow => "minecraft:spectral_arrow",
             Self::Snowball => "minecraft:snowball",
+            Self::IceBall => "minecraft:ice_ball",
             Self::Egg => "minecraft:egg",
             Self::ExperienceBottle => "minecraft:experience_bottle",
             Self::SplashPotion => "minecraft:splash_potion",
@@ -145,40 +231,66 @@ impl Shot {
             up: 0.0,
         };
         match self {
-            Self::Arrow | Self::SpectralArrow | Self::Snowball | Self::Egg => DispenseConfig {
-                position: default,
-                power: DEFAULT_POWER,
-                uncertainty: DEFAULT_UNCERTAINTY,
-                event: LAUNCH,
-                override_event: None,
-            },
+            Self::Arrow | Self::SpectralArrow | Self::Snowball | Self::IceBall | Self::Egg => {
+                DispenseConfig {
+                    position: default,
+                    power: DEFAULT_POWER,
+                    uncertainty: DEFAULT_UNCERTAINTY,
+                    event: Some(LAUNCH),
+                    override_event: None,
+                    sound: None,
+                }
+            }
             Self::ExperienceBottle | Self::SplashPotion | Self::LingeringPotion => DispenseConfig {
                 position: default,
                 power: DEFAULT_POWER * 1.25,
                 uncertainty: DEFAULT_UNCERTAINTY * 0.5,
-                event: LAUNCH,
+                event: Some(LAUNCH),
                 override_event: None,
+                sound: None,
             },
             Self::Firework => DispenseConfig {
                 position: DispensePosition::JustOutside,
                 power: 0.5,
                 uncertainty: 1.0,
-                event: FIREWORK_LAUNCH,
+                event: Some(FIREWORK_LAUNCH),
                 override_event: Some(FIREWORK_LAUNCH),
+                sound: Some(DispenseSound {
+                    sound: FIREWORK_ROCKET_SHOOT,
+                    volume: FloatProvider::Constant(1.0),
+                    pitch: FloatProvider::Constant(1.2),
+                }),
             },
             Self::FireCharge => DispenseConfig {
                 position: next_centre,
                 power: 1.0,
                 uncertainty: 6.666_666_5,
-                event: FIRE_CHARGE_LAUNCH,
+                event: Some(FIRE_CHARGE_LAUNCH),
                 override_event: Some(FIRE_CHARGE_LAUNCH),
+                sound: Some(DispenseSound {
+                    sound: BLAZE_SHOOT,
+                    volume: FloatProvider::Constant(2.0),
+                    pitch: FloatProvider::Trapezoid {
+                        min: 0.8,
+                        max: 1.2,
+                        plateau: 0.0,
+                    },
+                }),
             },
             Self::WindCharge => DispenseConfig {
                 position: next_centre,
                 power: 1.0,
                 uncertainty: 6.666_666_5,
-                event: WIND_CHARGE_LAUNCH,
+                event: Some(WIND_CHARGE_LAUNCH),
                 override_event: Some(WIND_CHARGE_LAUNCH),
+                sound: Some(DispenseSound {
+                    sound: WIND_CHARGE_THROW,
+                    volume: FloatProvider::Constant(0.5),
+                    pitch: FloatProvider::Uniform {
+                        min: 0.333_333_34,
+                        max: 0.5,
+                    },
+                }),
             },
         }
     }
@@ -187,7 +299,19 @@ impl Shot {
 /// The dispense configuration of `stack`'s item, `None` when it is not one of the 13
 /// projectile items.
 pub fn config(stack: &ItemStack) -> Option<DispenseConfig> {
-    Shot::of(stack.item().name()).map(Shot::config)
+    let mut config = Shot::of(stack.item().name()).map(Shot::config)?;
+    if in_26_4() {
+        // 26.4 removed the launch level events (1002, 1004, 1051 and the fire charge's
+        // 1018): the behaviour plays the projectile's sound instead.
+        config.event = None;
+        config.override_event = None;
+    }
+    Some(config)
+}
+
+/// Whether the running version is 26.4.
+fn in_26_4() -> bool {
+    plank_data::game_data::current() == plank_data::GameVersion::V26_4
 }
 
 /// The spawn position of a projectile dispensed from `pos` facing `facing` with `position`.
@@ -246,18 +370,84 @@ pub fn dispense(
     );
     spawn_projectile(world, entity, None, Some(&single));
     stack.shrink(1);
-    let outbox = &mut world.context().events.entities;
-    outbox.push(EntityEvent::LevelEvent {
-        event: config.event,
-        pos,
-        data: 0,
-    });
-    outbox.push(EntityEvent::LevelEvent {
+    let smoke = EntityEvent::LevelEvent {
         event: SMOKE,
         pos,
         data: facing as i32,
-    });
+    };
+    if in_26_4() {
+        // 26.4: the smoke (playAnimation) first, then the behaviour's launch sound
+        // (playSuccessSound): volume sampled before pitch from the level random.
+        world.context().events.entities.push(smoke);
+        play_launch_sound(world, pos, facing, config.sound.unwrap_or(DEFAULT_SOUND));
+    } else {
+        let outbox = &mut world.context().events.entities;
+        if let Some(event) = config.event {
+            outbox.push(EntityEvent::LevelEvent {
+                event,
+                pos,
+                data: 0,
+            });
+        }
+        outbox.push(smoke);
+    }
     true
+}
+
+/// `ShootProjectileDispenseBehavior.playSuccessSound`: the sound at the dispenser block's
+/// centre moved 0.5 towards its facing, source BLOCKS, its volume sampled before its pitch
+/// from the level random.
+fn play_launch_sound(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    sound: DispenseSound,
+) {
+    let Some(id) = crate::blocks::sign::sound_id(sound.sound) else {
+        return;
+    };
+    let (volume, pitch) = {
+        let random = &mut world.context().random;
+        let volume = sound.volume.sample(random);
+        let pitch = sound.pitch.sample(random);
+        (volume, pitch)
+    };
+    let [sx, sy, sz] = step(facing).map(f64::from);
+    world.context().events.entities.push(EntityEvent::Sound {
+        sound: id,
+        source: SoundSource::Blocks,
+        pos: Vec3::new(
+            f64::from(pos.x) + 0.5 + 0.5 * sx,
+            f64::from(pos.y) + 0.5 + 0.5 * sy,
+            f64::from(pos.z) + 0.5 + 0.5 * sz,
+        ),
+        volume,
+        pitch,
+        except: None,
+    });
+}
+
+/// `OminousItemSpawner.spawnProjectile`'s `level.playSound(null, pos.x(), pos.y(), pos.z(),
+/// sound, this.getSoundSource(), volume.sample(this.random), pitch.sample(this.random))`:
+/// source NEUTRAL (an entity's default), the entity random, volume before pitch.
+fn play_ominous_sound(world: &mut dyn BlockWorld, position: Vec3, sound: DispenseSound) {
+    let Some(id) = crate::blocks::sign::sound_id(sound.sound) else {
+        return;
+    };
+    let (volume, pitch) = {
+        let random = &mut world.context().entity_random;
+        let volume = sound.volume.sample(random);
+        let pitch = sound.pitch.sample(random);
+        (volume, pitch)
+    };
+    world.context().events.entities.push(EntityEvent::Sound {
+        sound: id,
+        source: SoundSource::Neutral,
+        pos: position,
+        volume,
+        pitch,
+        except: None,
+    });
 }
 
 /// `ProjectileItem.asProjectile(level, position, stack, facing)`: the record of `shot` at
@@ -291,6 +481,7 @@ fn as_projectile(
             dispensed_arrow(arrow, single);
         }
         ProjectileKind::Snowball(thrown)
+        | ProjectileKind::IceBall(thrown)
         | ProjectileKind::Egg(thrown)
         | ProjectileKind::ExperienceBottle(thrown)
         | ProjectileKind::SplashPotion(thrown)
@@ -340,9 +531,11 @@ fn new_firework(random: &mut JavaRandom, single: &ItemStack) -> FireworkState {
 }
 
 /// `OminousItemSpawner.spawnProjectile`: shoots `stack` as a projectile straight down from
-/// `position`, owned by `owner`, with its dispense configuration's power and uncertainty. The
-/// item's override dispense event (fire charge, wind charge, firework), if any, goes out first
-/// at the position's block. Returns the projectile's entity id.
+/// `position`, owned by `owner`, with its dispense configuration's power and uncertainty. In
+/// 26.3 the item's override dispense event (fire charge, wind charge, firework), if any, goes
+/// out first at the position's block; in 26.4 an explicitly configured sound plays first at the
+/// exact position with source NEUTRAL, volume sampled before pitch from the entity random.
+/// Returns the projectile's entity id.
 pub fn shoot_ominous(
     world: &mut dyn BlockWorld,
     position: Vec3,
@@ -351,13 +544,19 @@ pub fn shoot_ominous(
 ) -> Option<i32> {
     let shot = Shot::of(stack.item().name())?;
     let config = shot.config();
-    #[allow(clippy::cast_possible_truncation)] // saturating, like Java's `Mth.floor`
-    let block = BlockPos::new(
-        position.x.floor() as i32,
-        position.y.floor() as i32,
-        position.z.floor() as i32,
-    );
-    if let Some(event) = config.override_event {
+    if in_26_4() {
+        // `dispenseConfig.sound().ifPresent(...)`: the default sound is not configured, so an
+        // arrow, snowball, egg or potion is silent here.
+        if let Some(sound) = config.sound {
+            play_ominous_sound(world, position, sound);
+        }
+    } else if let Some(event) = config.override_event {
+        #[allow(clippy::cast_possible_truncation)] // saturating, like Java's `Mth.floor`
+        let block = BlockPos::new(
+            position.x.floor() as i32,
+            position.y.floor() as i32,
+            position.z.floor() as i32,
+        );
         world
             .context()
             .events

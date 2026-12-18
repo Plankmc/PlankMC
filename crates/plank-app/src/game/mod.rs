@@ -783,6 +783,11 @@ impl ServerState {
                 let all = action.action == play::PlayerActionKind::DropAllItems;
                 self.drop_from_hand(connection, all);
             }
+            // 26.4's CANCEL_USE_ITEM (7): `Player.cancelUsingItem` = `stopUsingItem`, without
+            // the item's release. 26.3 has no such action, so its wire can never produce it.
+            S::PlayerAction(action) if action.action == play::PlayerActionKind::CancelUseItem => {
+                self.stop_using_item(connection);
+            }
             // M10 (D35, D36, D38, D32): combat and respawn packets (W0 stubs until CI and DR).
             // M10 (D29, D32, D35, D36, D38): combat, respawn, releasing the used item and the
             // spear stab (ignored until M10b).
@@ -882,19 +887,51 @@ impl ServerState {
                         .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
                 }
             }
-            IoCompletion::ChunkGenerated { key, chunk } => {
+            IoCompletion::ChunkGenerated {
+                key,
+                request,
+                chunk,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_generated(key.pos, chunk, now_tick);
+                    world.chunks.on_generated(key.pos, request, chunk, now_tick);
                 }
             }
-            IoCompletion::EntitySaveFailed { key, error } => {
+            IoCompletion::RetrogenUpscaled {
+                key,
+                request,
+                values,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_entity_save_failed(key.pos, &error);
+                    world
+                        .chunks
+                        .on_retrogen_upscaled(key.pos, request, values, now_tick);
                 }
             }
-            IoCompletion::ChunkSaveFailed { key, error } => {
+            IoCompletion::EntitySaveFailed {
+                key,
+                request,
+                error,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_save_failed(key.pos, &error);
+                    world.chunks.on_entity_save_failed(key.pos, request, &error);
+                }
+            }
+            IoCompletion::ChunkSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_save_failed(key.pos, request, &error);
+                }
+            }
+            IoCompletion::PoiSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_poi_save_failed(key.pos, request, &error);
                 }
             }
             IoCompletion::PlayerLoaded {

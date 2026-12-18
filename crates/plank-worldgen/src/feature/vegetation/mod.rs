@@ -183,6 +183,17 @@ fn is_water_fluid(state: u16) -> bool {
     physics::state(state).is_some_and(|state| state.fluid.is_water())
 }
 
+/// A water source: 26.3's `is(Fluids.WATER)` and `isSourceOfType(WATER)`. The 26.4 tables have
+/// one water fluid for still and flowing water, so the fluid alone does not tell them apart.
+fn is_water_source(state: u16) -> bool {
+    physics::state(state).is_some_and(|state| state.fluid.is_water() && state.fluid_source)
+}
+
+/// Whether the state holds any fluid.
+fn has_fluid(state: u16) -> bool {
+    physics::state(state).is_some_and(|state| !state.fluid.is_empty())
+}
+
 /// `getFluidState().is(FluidTags.LAVA)`.
 fn is_lava_fluid(state: u16) -> bool {
     physics::state(state).is_some_and(|state| state.fluid.is_lava())
@@ -191,7 +202,12 @@ fn is_lava_fluid(state: u16) -> bool {
 /// `BlockState.is(tag)` for a block tag.
 fn in_tag(state: u16, tag: &str) -> bool {
     let block = super::blockset::block_index(state);
-    plank_data::tags::registry_tag("minecraft:block", tag).is_some_and(|tag| tag.contains(block))
+    plank_data::tags::canonical_tag_contains(
+        plank_data::game_data::current(),
+        "minecraft:block",
+        tag,
+        block,
+    )
 }
 
 /// The face property name of `direction`.

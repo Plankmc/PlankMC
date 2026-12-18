@@ -279,9 +279,13 @@ fn set_potion(stack: &mut ItemStack, potion: &str) {
     );
 }
 
-/// The potion registry's names, in registry order.
+/// The running version's potion registry names, in registry order (26.3's own list in 26.3
+/// mode: the draw is over its length, as the oracle's was).
 fn potion_names() -> Vec<&'static str> {
-    let Some(registry) = plank_data::registry::static_registry("minecraft:potion") else {
+    let Some(registry) = plank_data::registry::static_registry_for(
+        plank_data::game_data::current(),
+        "minecraft:potion",
+    ) else {
         return Vec::new();
     };
     let len = u32::try_from(registry.len()).unwrap_or(0);

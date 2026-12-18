@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use plank_app::ServerSettings;
 use plank_config::PlankConfig;
 use plank_protocol::State;
-use plank_protocol::ids::login::clientbound as login_cb;
+use plank_protocol::ids_26_3::login::clientbound as login_cb;
 use plank_protocol::packets::login;
 use plank_server::RunningServer;
 use plank_testkit::auth_server::{FakeMode, FakeRequest, FakeServices};

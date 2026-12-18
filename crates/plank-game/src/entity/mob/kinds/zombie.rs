@@ -71,14 +71,44 @@ const CALLEE_CHARGE: &str = "minecraft:reinforcement_callee_charge";
 /// Paper's `door-breaking-difficulty` for zombies (hard), as a difficulty bit set.
 const DOOR_DIFFICULTIES: u8 = 1 << 3;
 
-/// The zombie's drowning tracker: 600 ticks with the eyes in water, then 300, into a drowned
-/// (not simulated yet: the conversion draws and spawns nothing, design D11).
+/// The zombie's drowning tracker: 600 ticks with the eyes in water, then 300, into a drowned.
 pub const DROWNING: TrackerSpec = TrackerSpec {
     data_slot: "DATA_DROWNED_CONVERSION_ID",
     total_affliction: 600,
     total_conversion: 300,
     to_type: "minecraft:drowned",
     reason: TransformReason::Drowned,
+    sound: None,
+};
+
+/// The zombie's freezing tracker: 140 ticks in powder snow, then 300, into a frostbite.
+pub const FREEZING_TO_FROSTBITE: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:frostbite",
+    reason: TransformReason::Frozen,
+    sound: Some(1056),
+};
+
+/// The husk's freezing tracker: into a zombie (sound 1041).
+pub const HUSK_FREEZING: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:zombie",
+    reason: TransformReason::Frozen,
+    sound: Some(1041),
+};
+
+/// The drowned's freezing tracker: into a zombie (sound 1058).
+pub const DROWNED_FREEZING: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:zombie",
+    reason: TransformReason::Frozen,
+    sound: Some(1058),
 };
 
 /// `registerGoals` of a zombie (also the husk's and the zombie villager's): see the module
@@ -164,19 +194,53 @@ pub fn register_base_goals(ai: &mut MobAi) {
 
 /// `Zombie.readAdditionalSaveData` (Paper's `Paper.ShouldBurnInDay` included) into `data`.
 pub fn load_data(data: &mut ZombieData, nbt: &plank_nbt::Compound) {
+    load_data_with(data, nbt, true, true);
+}
+
+/// `Zombie.readAdditionalSaveData` with the trackers a species has: `drowning` when it
+/// `convertsInWater`, `freezing` when it `convertsWhenFreezing` (26.4 saves each only then;
+/// 26.3 always saved the drowning tracker).
+pub fn load_data_with(
+    data: &mut ZombieData,
+    nbt: &plank_nbt::Compound,
+    drowning: bool,
+    freezing: bool,
+) {
     data.baby = nbt.boolean("IsBaby").unwrap_or(false);
     data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
-    data.drowning
-        .load(nbt, "InWaterTime", "DrownedConversionTime");
+    if drowning || plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        data.drowning
+            .load(nbt, "InWaterTime", "DrownedConversionTime");
+    }
+    if freezing && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        data.freezing
+            .load(nbt, "FreezingTime", "FrostbiteConversionTime");
+    }
     data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
 }
 
 /// `Zombie.addAdditionalSaveData` (Paper's `Paper.ShouldBurnInDay` included) of `data`.
 pub fn save_data(data: &ZombieData, out: &mut plank_nbt::Compound) {
+    save_data_with(data, out, true, true);
+}
+
+/// `Zombie.addAdditionalSaveData` with the trackers a species has; see [`load_data_with`].
+pub fn save_data_with(
+    data: &ZombieData,
+    out: &mut plank_nbt::Compound,
+    drowning: bool,
+    freezing: bool,
+) {
     out.insert("IsBaby", data.baby);
     out.insert("CanBreakDoors", data.can_break_doors);
-    data.drowning
-        .save(out, "InWaterTime", "DrownedConversionTime");
+    if drowning || plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        data.drowning
+            .save(out, "InWaterTime", "DrownedConversionTime");
+    }
+    if freezing && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        data.freezing
+            .save(out, "FreezingTime", "FrostbiteConversionTime");
+    }
     out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
 }
 
@@ -263,6 +327,31 @@ pub fn set_baby(entity: &mut Entity, baby: bool) {
 /// living flags' synched value (a spear in use).
 pub fn ai_step(cx: &mut MobCtx<'_>) {
     tick_drowning(cx, &DROWNING);
+    if cx.entity().is_some() {
+        tick_freezing(cx);
+    }
+}
+
+/// The freezing tracker of the species (zombie to frostbite, frostbite/husk/drowned to
+/// zombie): 140 ticks in powder snow without freeze-immune wearables, then the conversion.
+pub fn tick_freezing(cx: &mut MobCtx<'_>) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let spec = match &cx.mob().species {
+        Species::Zombie(_) => FREEZING_TO_FROSTBITE,
+        Species::Husk(_) => HUSK_FREEZING,
+        Species::Drowned(_) => DROWNED_FREEZING,
+        _ => return,
+    };
+    let feet = cx.base().block_pos();
+    let in_powder_snow =
+        crate::blocks::families::state::name(cx.world.state(feet)) == "minecraft:powder_snow";
+    let immune = crate::entity::mob::tick::freeze_immune_wearer(cx.mob());
+    convert::tick_tracker(cx, &spec, in_powder_snow && !immune);
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The drowning tracker with `spec` (the eyes in water), then the living flags.
@@ -515,23 +604,26 @@ fn block_name(state: u16) -> &'static str {
 /// light emission below 14.
 pub fn valid_spawn_floor(state: u16) -> bool {
     let name = block_name(state);
-    let never = matches!(
-        name,
-        "minecraft:bedrock"
-            | "minecraft:barrier"
-            | "minecraft:moving_piston"
-            | "minecraft:ice"
-            | "minecraft:frosted_ice"
-            | "minecraft:repeater"
-            | "minecraft:chorus_flower"
-            | "minecraft:magma_block"
-            | "minecraft:scaffolding"
-            | "minecraft:firefly_bush"
-    ) || name.ends_with("_trapdoor")
-        || name.ends_with("_leaves")
-        || name == "minecraft:glass"
-        || name.ends_with("stained_glass")
-        || name == "minecraft:tinted_glass";
+    // Any `IceBlock` (ice, frosted ice, brittle ice, ...) refuses every monster but the polar
+    // bear, which has its own spawn rule.
+    let ice = plank_data::physics::block_of_state(state)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
+    let never =
+        ice || matches!(
+            name,
+            "minecraft:bedrock"
+                | "minecraft:barrier"
+                | "minecraft:moving_piston"
+                | "minecraft:repeater"
+                | "minecraft:chorus_flower"
+                | "minecraft:magma_block"
+                | "minecraft:scaffolding"
+                | "minecraft:firefly_bush"
+        ) || name.ends_with("_trapdoor")
+            || name.ends_with("_leaves")
+            || name == "minecraft:glass"
+            || name.ends_with("stained_glass")
+            || name == "minecraft:tinted_glass";
     if never {
         return false;
     }
@@ -580,13 +672,22 @@ pub fn valid_empty(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         && !dangerous(state)
 }
 
-/// `SpawnPlacementTypes.ON_GROUND.isSpawnPositionOk(level, pos, type)` for a monster of type
-/// `type_id`: a valid floor below and two empty blocks.
+/// `SpawnPlacementTypes.ON_GROUND.isSpawnPositionOk(level, pos, type)` for the type
+/// `type_id`: a valid floor below (the ice blocks allow only the polar bear) and two empty
+/// blocks.
 pub fn spawn_position_ok(world: &dyn BlockWorld, type_id: i32, pos: BlockPos) -> bool {
-    let _ = type_id;
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
-    valid_spawn_floor(world.state(below)) && valid_empty(world, pos) && valid_empty(world, above)
+    let floor = world.state(below);
+    let ice = plank_data::physics::block_of_state(floor)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
+    let polar_bear = crate::entity::types::type_name(type_id) == Some("minecraft:polar_bear");
+    (if ice {
+        polar_bear
+    } else {
+        valid_spawn_floor(floor)
+    }) && valid_empty(world, pos)
+        && valid_empty(world, above)
 }
 
 /// `Monster.isDarkEnoughToSpawn(level, pos, L)`: the sky light at most `L.nextInt(32)`, the

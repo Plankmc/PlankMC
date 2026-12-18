@@ -572,9 +572,20 @@ fn shulker_box_keeps_its_contents_and_refuses_shulker_boxes() {
     game.set_item(ALEX, 1, stack("minecraft:blue_shulker_box", 1));
     assert!(game.use_block(ALEX, pos));
     let sent = game.take(ALEX);
+    let shulker = plank_data::registry::static_registry("minecraft:menu")
+        .unwrap()
+        .id_of("minecraft:shulker_box")
+        .unwrap();
+    // 26.3's menu ids, from the 26.3 registry.
+    assert_eq!(
+        plank_data::registry::static_registry_for(plank_data::GameVersion::V26_3, "minecraft:menu")
+            .unwrap()
+            .id_of("minecraft:shulker_box"),
+        Some(20)
+    );
     assert_eq!(
         decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].menu_type,
-        VarInt(20)
+        VarInt(i32::try_from(shulker).unwrap())
     );
     assert_eq!(
         sound_of(&decode::<Sound>(&sent, cb::SOUND)[0]),
@@ -1111,11 +1122,40 @@ fn tick_keys(game: &mut Game, pos: BlockPos, change: impl FnOnce(&mut LiveState)
 
 #[test]
 fn menus_open_for_furnaces_and_brewing() {
+    let menu_id = |name: &str| {
+        i32::try_from(
+            plank_data::registry::static_registry("minecraft:menu")
+                .unwrap()
+                .id_of(name)
+                .unwrap(),
+        )
+        .unwrap()
+    };
     for (name, menu_type, title, slots) in [
-        ("minecraft:furnace", 14, "container.furnace", 39),
-        ("minecraft:smoker", 22, "container.smoker", 39),
-        ("minecraft:blast_furnace", 10, "container.blast_furnace", 39),
-        ("minecraft:brewing_stand", 11, "container.brewing", 41),
+        (
+            "minecraft:furnace",
+            menu_id("minecraft:furnace"),
+            "container.furnace",
+            39,
+        ),
+        (
+            "minecraft:smoker",
+            menu_id("minecraft:smoker"),
+            "container.smoker",
+            39,
+        ),
+        (
+            "minecraft:blast_furnace",
+            menu_id("minecraft:blast_furnace"),
+            "container.blast_furnace",
+            39,
+        ),
+        (
+            "minecraft:brewing_stand",
+            menu_id("minecraft:brewing_stand"),
+            "container.brewing",
+            41,
+        ),
     ] {
         let mut game = Game::new();
         let pos = game.base;
@@ -1178,6 +1218,22 @@ fn menus_open_for_furnaces_and_brewing() {
     assert_eq!(nbt.get("cooking_total_time"), Some(&Tag::Int(200)));
     game.ticks(1);
     assert!(data_updates(&game.take(ALEX)).is_empty());
+}
+
+#[test]
+fn the_26_3_menu_ids_are_unchanged() {
+    let menu_26_3 =
+        plank_data::registry::static_registry_for(plank_data::GameVersion::V26_3, "minecraft:menu")
+            .unwrap();
+    for (name, id) in [
+        ("minecraft:furnace", 14),
+        ("minecraft:smoker", 22),
+        ("minecraft:blast_furnace", 10),
+        ("minecraft:brewing_stand", 11),
+        ("minecraft:shulker_box", 20),
+    ] {
+        assert_eq!(menu_26_3.id_of(name), Some(id), "{name}");
+    }
 }
 
 #[test]

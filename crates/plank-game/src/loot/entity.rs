@@ -152,8 +152,24 @@ impl EntityTables {
 
 /// Every entity and gift table, decoded on first use.
 pub fn entity_tables() -> &'static EntityTables {
-    static TABLES: OnceLock<EntityTables> = OnceLock::new();
-    TABLES.get_or_init(|| decode_entity_tables(crate::embedded::LOOT_ENTITIES_JSON))
+    entity_tables_of(plank_data::game_data::current())
+}
+
+/// Every entity and gift table of `version`, decoded on first use.
+pub fn entity_tables_of(version: plank_data::GameVersion) -> &'static EntityTables {
+    static TABLES: [OnceLock<EntityTables>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &TABLES[0],
+        plank_data::GameVersion::V26_4 => &TABLES[1],
+    };
+    slot.get_or_init(|| {
+        plank_data::game_data::with_version(version, || {
+            decode_entity_tables(
+                crate::embedded::loot_entities_json(version),
+                crate::embedded::loot_chests_json(version),
+            )
+        })
+    })
 }
 
 /// The entity or gift table `id`.
@@ -164,7 +180,7 @@ pub fn entity_table(id: &str) -> Option<&'static LootTable> {
 /// Decodes a `loot_entities.json` document, then the gift tables, then the container tables
 /// of `loot_chests.json` (the tables a `LootTable` of a container names; `loot_table` entries
 /// of one table find the others here).
-pub fn decode_entity_tables(json: &str) -> EntityTables {
+pub fn decode_entity_tables(json: &str, chests_json: &str) -> EntityTables {
     let mut out = EntityTables::default();
     let empty = serde_json::Map::new();
     let predicates = decode_document(&mut out, "loot_entities.json", json, &empty);
@@ -181,12 +197,7 @@ pub fn decode_entity_tables(json: &str) -> EntityTables {
             Err(e) => out.errors.push(format!("{id}: {e}")),
         }
     }
-    decode_document(
-        &mut out,
-        "loot_chests.json",
-        crate::embedded::LOOT_CHESTS_JSON,
-        &empty,
-    );
+    decode_document(&mut out, "loot_chests.json", chests_json, &empty);
     out
 }
 

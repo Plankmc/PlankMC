@@ -371,6 +371,8 @@ impl<'a> PlayerCtx<'a> {
             let body = &mut player.movement.vitals.body;
             if body.motion != motion {
                 body.sync_motion = true;
+                // `LivingEntity.knockback`: `needsSync` (a hurt without one sets none).
+                body.needs_sync = true;
             }
             body.motion = motion;
         }
@@ -482,7 +484,7 @@ impl LivingCtx for PlayerCtx<'_> {
                     creative: false,
                     name: TextComponent::text(""),
                     held_item_name: None,
-                    weapon: ItemStack::EMPTY,
+                    weapon: plank_game::entity::projectile::weapon_of(stored),
                     hurt_knockback,
                     using_other_item: false,
                 })
@@ -1058,6 +1060,7 @@ impl ServerState {
                 body.motion.z + motion.z,
             );
             body.sync_motion = true;
+            body.needs_sync = true;
         }
     }
 
@@ -1158,7 +1161,10 @@ impl ServerState {
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
                 | LivingEvent::MotionToTrackers(_) => {}
-                LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
+                LivingEvent::MotionChanged => {
+                    // `markHurt` only: `needsSync` is the knockback's ([`PlayerCtx::finish`]).
+                    player.movement.vitals.body.hurt_marked = true;
+                }
                 // FO (D28, D30): Paper's immediate `set_health`, the neutral consume sound and
                 // entity event 9 to the eater.
                 LivingEvent::HealthSync => super::using::send_health_now(player),

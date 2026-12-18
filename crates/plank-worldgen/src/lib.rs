@@ -48,6 +48,7 @@ use crate::feature::FeatureSet;
 use crate::structure::{BaseTerrain, StructureEnv, StructureRegistry};
 
 pub mod biome;
+pub mod biome_upscale;
 pub mod carver;
 pub mod climate;
 pub mod debug;
@@ -79,10 +80,33 @@ pub fn plains_biome_id() -> u32 {
     biome_id(PLAINS).unwrap_or_default()
 }
 
+/// 26.4: gives every section one biome per block, for generators whose whole world is one
+/// biome field (flat, empty, debug): each 4×4×4 cell expands to the blocks it covers. The noise
+/// pipeline upscales from its real noise biomes instead. 26.3 is left untouched.
+pub(crate) fn expand_biomes_if_26_4(chunk: &mut Chunk) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    chunk.expand_biomes();
+}
+
 /// The network id of a biome in the synced biome registry, by identifier (`plains` and
 /// `minecraft:plains` are the same biome).
 pub fn biome_id(name: &str) -> Option<u32> {
-    registry::synced_registry(BIOME_REGISTRY).and_then(|r| r.id_of(&normalize_id(name)))
+    let version = plank_data::game_data::current();
+    let id = registry::synced_registry_for(version, BIOME_REGISTRY)?.id_of(&normalize_id(name))?;
+    let canonical = plank_data::translation::canonical_version();
+    if version == canonical {
+        return Some(id);
+    }
+    // The canonical id space is the engine's; a version's own id is mapped by name.
+    let mapped = i32::try_from(id)
+        .ok()
+        .and_then(|id| plank_data::translation::map_id(BIOME_REGISTRY, id, version, canonical))
+        .and_then(|id| u32::try_from(id).ok());
+    // An entry the canonical tables lack (a newer release's biome) decodes to plains until
+    // the canonical tables include it; 26.4 mode is not served yet.
+    mapped.or_else(|| registry::synced_registry(BIOME_REGISTRY)?.id_of(PLAINS))
 }
 
 /// Applies vanilla's identifier default: a name without a namespace (or with an empty one)
@@ -423,11 +447,11 @@ impl ChunkGenerator for FlatGenerator {
         _radius: i32,
         _horizontal: i32,
         _vertical: i32,
-    ) -> Option<BlockPos> {
+    ) -> Option<(BlockPos, Identifier)> {
         biomes
             .iter()
-            .any(|id| crate::biome_id(id.as_str()) == Some(self.biome))
-            .then_some(origin)
+            .find(|id| crate::biome_id(id.as_str()) == Some(self.biome))
+            .map(|id| (origin, id.clone()))
     }
 
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
@@ -436,6 +460,7 @@ impl ChunkGenerator for FlatGenerator {
             if self.simple_light {
                 chunk.fill_simple_light(dimension.has_skylight);
             }
+            expand_biomes_if_26_4(&mut chunk);
             return chunk;
         }
         let mut chunk = Chunk::empty(pos, dimension, self.biome);
@@ -465,6 +490,7 @@ impl ChunkGenerator for FlatGenerator {
         if self.simple_light {
             chunk.fill_simple_light(dimension.has_skylight);
         }
+        expand_biomes_if_26_4(&mut chunk);
         chunk
     }
 
@@ -485,6 +511,24 @@ impl ChunkGenerator for FlatGenerator {
     /// settings, so its chunks may be saved.
     fn persistent(&self) -> bool {
         true
+    }
+
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        Some(crate::biome_upscale::upscale_stored_biomes(
+            self.seed,
+            pos,
+            sections,
+            stored_noise,
+            finished,
+            &|_, _, _| self.biome,
+        ))
     }
 
     fn set_generation_facts(&self, facts: plank_ports::GenerationFacts) {
@@ -607,6 +651,7 @@ impl ChunkGenerator for EmptyGenerator {
         if self.simple_light {
             chunk.fill_simple_light(dimension.has_skylight);
         }
+        expand_biomes_if_26_4(&mut chunk);
         chunk
     }
 
@@ -627,6 +672,24 @@ impl ChunkGenerator for EmptyGenerator {
     /// Never: the content is not what the world's own generator would make (D10).
     fn persistent(&self) -> bool {
         false
+    }
+
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        Some(crate::biome_upscale::upscale_stored_biomes(
+            0,
+            pos,
+            sections,
+            stored_noise,
+            finished,
+            &|_, _, _| self.biome,
+        ))
     }
 }
 

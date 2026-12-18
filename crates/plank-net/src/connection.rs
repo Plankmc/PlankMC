@@ -3,11 +3,10 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use plank_data::version;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
     LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
@@ -18,11 +17,16 @@ use plank_protocol::frame::{
 };
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
+use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::{login, play, status};
+use plank_protocol::session_crypto::{
+    PublicPeerInfo, SessionCommonInfo, SessionKeyPair, SessionKeys, Side,
+};
 use plank_protocol::text::JsonText;
-use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
+use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
+use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
-    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet,
+    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -60,6 +64,9 @@ pub enum ConnectionError {
     /// A packet could not be encoded.
     #[error("encode: {0}")]
     Encode(#[from] EncodeError),
+    /// A packet could not be translated for the client's game version.
+    #[error("version translation: {0}")]
+    Translate(#[from] plank_protocol::version::TranslateError),
     /// No data for [`READ_TIMEOUT`] or the login deadline expired.
     #[error("timed out")]
     Timeout,
@@ -90,6 +97,14 @@ impl CipherPair {
             write: Cfb8::new(secret),
         }
     }
+
+    /// The 26.4 directional halves from the derived session keys.
+    fn from_keys(keys: &SessionKeys) -> Self {
+        Self {
+            read: keys.inbound_cipher(Side::Server),
+            write: keys.outbound_cipher(Side::Server),
+        }
+    }
 }
 
 /// Socket halves plus framing and cipher state.
@@ -102,12 +117,14 @@ struct Conn {
     cipher: Option<CipherPair>,
     /// Absolute login deadline; no login read may wait past it.
     deadline: Option<TokioInstant>,
-    /// The connection state, for the packet tap.
+    /// The connection state, which selects the packet id tables and the packet tap's state.
     state: State,
+    /// Translates the canonical packet ids and payload ids to the client's version.
+    adapter: VersionAdapter,
 }
 
 impl Conn {
-    fn new(stream: TcpStream) -> Self {
+    fn new(stream: TcpStream, adapter: VersionAdapter) -> Self {
         let (reader, writer) = stream.into_split();
         Self {
             reader,
@@ -118,7 +135,12 @@ impl Conn {
             cipher: None,
             deadline: None,
             state: State::Handshake,
+            adapter,
         }
+    }
+
+    fn set_state(&mut self, state: State) {
+        self.state = state;
     }
 
     fn set_deadline(&mut self, deadline: Option<TokioInstant>) {
@@ -140,10 +162,15 @@ impl Conn {
                 return Err(ConnectionError::Timeout);
             }
             if let Some(packet) = self.decoder.next_packet()? {
-                return Ok(packet);
+                return self.translate_serverbound(&packet);
             }
             self.fill().await?;
         }
+    }
+
+    /// Maps a packet the client sent into the canonical id space.
+    fn translate_serverbound(&self, packet: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.adapter.serverbound(self.state, packet)?)
     }
 
     /// Reads more bytes from the socket into the decoder. Cancel-safe.
@@ -172,7 +199,23 @@ impl Conn {
     }
 
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
-        tap::record(self.state, packet);
+        let packet = self.adapter.clientbound(self.state, packet)?;
+        tap::record(self.state, &packet);
+        self.write_packet(&packet).await
+    }
+
+    /// Sends a packet under an id the caller already chose for the session (the login flow
+    /// whose packet names differ between versions).
+    async fn send_untranslated<P: Encode>(&mut self, id: i32, body: &P) -> Result<()> {
+        let mut packet = Vec::new();
+        VarInt(id).encode(&mut packet)?;
+        body.encode(&mut packet)?;
+        tap::record(self.state, &packet);
+        self.write_packet(&packet).await
+    }
+
+    /// Frames and writes one packet (`VarInt id` + body), encrypting it when a cipher is set.
+    async fn write_packet(&mut self, packet: &[u8]) -> Result<()> {
         let mut frame = Vec::with_capacity(packet.len() + 5);
         self.encoder.encode(packet, &mut frame)?;
         if let Some(cipher) = &mut self.cipher {
@@ -192,10 +235,86 @@ impl Conn {
     /// Bytes the decoder buffered before the switch are decrypted exactly once; everything
     /// read afterwards is decrypted by [`Conn::fill`] before it enters the decoder.
     fn enable_cipher(&mut self, secret: &[u8; 16]) {
-        let mut pair = CipherPair::new(secret);
+        self.install_cipher(CipherPair::new(secret));
+    }
+
+    /// Installs the 26.4 session cipher after `options_applied`.
+    fn enable_session_cipher(&mut self, keys: &SessionKeys) {
+        self.install_cipher(CipherPair::from_keys(keys));
+    }
+
+    fn install_cipher(&mut self, mut pair: CipherPair) {
         self.decoder.decrypt_buffered(&mut pair.read);
         self.cipher = Some(pair);
     }
+}
+
+/// The query of a handshake host (`ServerConnectionDetails.fromIntentPacket`,
+/// `QueryProperties`): the `(key, value)` pairs after the first `?`, split at `&` and each at
+/// its first `=` (a pair without one has an empty value), both sides URL-decoded. `None` when
+/// a `%XX` is broken: the official code throws and the connection ends.
+fn query_properties(host: &str) -> Option<Vec<(String, String)>> {
+    let Some((_, query)) = host.split_once('?') else {
+        return Some(Vec::new());
+    };
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    query
+        .split('&')
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((url_decode(key)?, url_decode(value)?))
+        })
+        .collect()
+}
+
+/// `URLDecoder.decode`: `+` is a space and `%XX` one byte; `None` for a broken escape.
+fn url_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                let hex = bytes.get(index + 1..index + 3)?;
+                out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether a handshake host may connect; `None` when its query cannot be decoded (the
+/// connection ends). `allowed` is the raw key: only an EMPTY text means everybody, otherwise
+/// its comma list, trimmed with empty names dropped, must contain the query's `_id`
+/// (`DedicatedServer.acceptsConnection`).
+fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
+    let properties = query_properties(host)?;
+    if allowed.is_empty() {
+        return Some(true);
+    }
+    let id = properties
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "_id")
+        .map(|(_, value)| value.as_str());
+    Some(id.is_some_and(|id| {
+        allowed
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .any(|name| name == id)
+    }))
 }
 
 /// Runs a connection to completion.
@@ -207,7 +326,8 @@ pub(crate) async fn handle(
 ) -> Result<()> {
     stream.set_nodelay(true)?;
     let deadline = TokioInstant::now() + shared.settings.login_timeout;
-    let mut conn = Conn::new(stream);
+    let adapter = VersionAdapter::new(shared.settings.game_version);
+    let mut conn = Conn::new(stream, adapter);
     conn.set_deadline(Some(deadline));
 
     // With `proxies.proxy-protocol`, every connection starts with a header; the forwarded
@@ -243,21 +363,53 @@ pub(crate) async fn handle(
         intention.host.0.len()
     );
 
+    if shared.settings.game_version == plank_data::GameVersion::V26_4 {
+        match connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids) {
+            Some(true) => {}
+            allowed => {
+                let reason = if allowed.is_none() {
+                    "the connection query cannot be decoded"
+                } else {
+                    "the connection id is not in allowed-connection-ids"
+                };
+                info!("connection {id} ({peer}): refused, {reason}");
+                return Ok(());
+            }
+        }
+    }
+
     match intention.intent {
         Intent::Status => {
+            conn.set_state(State::Status);
             conn.set_deadline(None);
             conn.state = State::Status;
             status_phase(&mut conn, &shared).await
         }
         Intent::Login | Intent::Transfer => {
-            if intention.protocol_version.0 != version::PROTOCOL {
-                let key = if intention.protocol_version.0 < version::PROTOCOL {
-                    "multiplayer.disconnect.outdated_client"
-                } else {
-                    "multiplayer.disconnect.incompatible"
+            conn.set_state(State::Login);
+            let game_version = shared.settings.game_version;
+            if intention.protocol_version.0 != game_version.protocol() {
+                // Measured against Paper 26.3 and Paper 26.4 (build 67): a client below
+                // the server is "outdated", every other mismatch "outdated server"
+                // (SPIGOT-7546). Paper 26.3 reads both texts from its configuration as
+                // plain sentences; Paper 26.4 sends the vanilla translation keys. Plank
+                // has no configuration keys yet, so 26.3 sends Paper's defaults.
+                let outdated = intention.protocol_version.0 < game_version.protocol();
+                let reason = match game_version {
+                    plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
+                        format!("Outdated client! Please use {}", game_version.name())
+                    } else {
+                        format!("Outdated server! I'm still on {}", game_version.name())
+                    }),
+                    plank_data::GameVersion::V26_4 => TextComponent::translatable(
+                        if outdated {
+                            "multiplayer.disconnect.outdated_client"
+                        } else {
+                            "multiplayer.disconnect.outdated_server"
+                        },
+                        vec![TextComponent::text(game_version.name())],
+                    ),
                 };
-                let reason =
-                    TextComponent::translatable(key, vec![TextComponent::text(version::NAME)]);
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
@@ -275,6 +427,7 @@ pub(crate) async fn handle(
             };
             conn.state = State::Configuration;
             let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
+            conn.set_state(State::Play);
             play_phase(id, conn, &shared, profile, client_info, address).await
         }
     }
@@ -352,6 +505,29 @@ fn log_ignored_login(packet: &[u8], state: &str) {
     }
 }
 
+/// Sends a clientbound login packet: through the adapter when canonical and session share the
+/// table, else under the session's own packet name (26.4 renamed `hello` to `key` and
+/// `login_compression` to `setup_compression`, so the name-keyed adapter cannot map them).
+async fn send_login<P: Packet + Encode>(
+    conn: &mut Conn,
+    session_name: &str,
+    packet: &P,
+) -> Result<()> {
+    let session = conn.adapter.session();
+    if session == conn.adapter.canonical() {
+        return conn.send(packet).await;
+    }
+    let id = version_ids::table(session.name(), "login", "clientbound")
+        .and_then(|table| table.id_of(session_name))
+        .ok_or_else(|| {
+            ConnectionError::Disconnected(format!(
+                "{} has no login packet {session_name}",
+                session.name()
+            ))
+        })?;
+    conn.send_untranslated(id, packet).await
+}
+
 /// Decides the identity of this login: encryption + `hasJoined` in online mode, the proxy
 /// answer or an offline profile otherwise.
 async fn login_phase(
@@ -380,6 +556,10 @@ async fn login_phase(
             hello_name.len()
         );
         return login_disconnect(conn, login_flow::internal_exception("Invalid player name")).await;
+    }
+
+    if conn.adapter.session() == plank_data::GameVersion::V26_4 {
+        return login_phase_26_4(conn, shared, peer, host, &hello_name, deadline).await;
     }
 
     let online_mode = shared.ports.login.online_mode();
@@ -420,16 +600,24 @@ async fn login_phase(
     info!("UUID of player {} is {}", profile.name, profile.id);
 
     if let Some(threshold) = shared.settings.compression_threshold {
-        conn.send(&login::LoginCompression {
-            threshold: VarInt(i32::try_from(threshold).unwrap_or(i32::MAX)),
-        })
+        send_login(
+            conn,
+            "minecraft:login_compression",
+            &login::LoginCompression {
+                threshold: VarInt(i32::try_from(threshold).unwrap_or(i32::MAX)),
+            },
+        )
         .await?;
         conn.set_compression(Some(threshold));
     }
-    conn.send(&login::LoginFinished {
-        profile: profile.clone(),
-        session_id: shared.session_id,
-    })
+    send_login(
+        conn,
+        "minecraft:login_finished",
+        &login::LoginFinished {
+            profile: profile.clone(),
+            session_id: shared.session_id,
+        },
+    )
     .await?;
 
     loop {
@@ -441,6 +629,265 @@ async fn login_phase(
                 return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
                     .await;
             }
+        }
+    }
+}
+
+/// A serverbound 26.4 login packet the server models.
+enum Login26_4 {
+    Key(v26_4::KeyResponse),
+    LoginAcknowledged,
+    OptionsApplied,
+    Other,
+}
+
+/// Decodes a serverbound 26.4 login packet by its 26.4 table name.
+fn decode_login_26_4(packet: &[u8]) -> Result<Login26_4> {
+    let (id, body) = split_packet_id(packet)?;
+    let name = version_ids::table("26.4", "login", "serverbound")
+        .and_then(|table| table.name_of(id))
+        .unwrap_or("unknown");
+    Ok(match name {
+        "minecraft:hello" => {
+            decode_exact::<login::Hello>(body)?;
+            Login26_4::Other
+        }
+        "minecraft:key" => Login26_4::Key(decode_exact::<v26_4::KeyResponse>(body)?),
+        "minecraft:custom_query_answer" => {
+            decode_exact::<login::CustomQueryAnswer>(body)?;
+            Login26_4::Other
+        }
+        "minecraft:login_acknowledged" => {
+            decode_exact::<login::LoginAcknowledged>(body)?;
+            Login26_4::LoginAcknowledged
+        }
+        "minecraft:options_applied" => {
+            decode_exact::<v26_4::OptionsApplied>(body)?;
+            Login26_4::OptionsApplied
+        }
+        _ => Login26_4::Other,
+    })
+}
+
+/// Sends a clientbound login packet under its 26.4 name through the session's id table.
+async fn send_login_named<P: Encode>(
+    conn: &mut Conn,
+    session_name: &str,
+    packet: &P,
+) -> Result<()> {
+    let session = conn.adapter.session();
+    let id = version_ids::table(session.name(), "login", "clientbound")
+        .and_then(|table| table.id_of(session_name))
+        .ok_or_else(|| {
+            ConnectionError::Disconnected(format!(
+                "{} has no login packet {session_name}",
+                session.name()
+            ))
+        })?;
+    conn.send_untranslated(id, packet).await
+}
+
+/// The 26.4 login sequence: X25519 key exchange and session check in online mode, then
+/// `apply_options`/`options_applied`, optional compression setup, `login_finished` and the
+/// acknowledgement before configuration.
+#[allow(clippy::too_many_lines, reason = "the 26.4 login sequence in order")]
+async fn login_phase_26_4(
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    host: &str,
+    hello_name: &str,
+    deadline: TokioInstant,
+) -> Result<(GameProfile, SocketAddr)> {
+    let online_mode = shared.ports.login.online_mode();
+    let (profile, attempt_profile, address, keys) = if online_mode {
+        let (keys, authenticated) =
+            authenticate_26_4(conn, shared, peer, hello_name, deadline).await?;
+        let profile = profile_from_auth(authenticated, hello_name);
+        let attempt = Some(profile.clone());
+        (profile, attempt, peer, Some(keys))
+    } else {
+        let forwarded = forwarded_identity(conn, shared, host).await?;
+        match forwarded {
+            Some(forwarded) => {
+                let address = SocketAddr::new(forwarded.address, peer.port());
+                let profile = profile_from_forward(forwarded, hello_name);
+                let attempt = Some(profile.clone());
+                (profile, attempt, address, None)
+            }
+            None => (GameProfile::offline(hello_name), None, peer, None),
+        }
+    };
+
+    let attempt = LoginAttempt {
+        name: &profile.name,
+        address,
+        profile: attempt_profile,
+    };
+
+    if let Some(keys) = &keys {
+        send_login_named(
+            conn,
+            "minecraft:apply_options",
+            &v26_4::ApplyOptions {
+                options: v26_4::Options(v26_4::Options::ENCRYPTION.0),
+            },
+        )
+        .await?;
+        loop {
+            let packet = read_login_packet(conn).await?;
+            match decode_login_26_4(&packet) {
+                Ok(Login26_4::OptionsApplied) => break,
+                Ok(_) => log_ignored_login(&packet, "waiting for options_applied"),
+                Err(_) => {
+                    return login_disconnect(
+                        conn,
+                        login_flow::internal_exception("malformed packet"),
+                    )
+                    .await;
+                }
+            }
+        }
+        conn.enable_session_cipher(keys);
+    }
+
+    // 26.4 checks the admin lists and the player cap after the client confirmed the
+    // connection options (`ServerLoginPacketListenerImpl.State.VERIFYING`, checked in its
+    // tick), in online mode and offline mode alike.
+    let profile = match shared.ports.login.login(attempt) {
+        LoginDecision::Accept(profile) => profile,
+        LoginDecision::Reject(reason) => {
+            info!(
+                "Disconnecting {} ({address}): {}",
+                profile.name,
+                reason.to_plain_string()
+            );
+            return login_disconnect(conn, reason).await;
+        }
+    };
+    info!("UUID of player {} is {}", profile.name, profile.id);
+
+    let threshold = shared.settings.compression_threshold;
+    let options = if threshold.is_some() {
+        v26_4::Options(v26_4::Options::COMPRESSION.0)
+    } else {
+        v26_4::Options(0)
+    };
+    if let Some(threshold) = threshold {
+        send_login_named(
+            conn,
+            "minecraft:setup_compression",
+            &v26_4::SetupCompression {
+                threshold: VarInt(i32::try_from(threshold).unwrap_or(i32::MAX)),
+            },
+        )
+        .await?;
+    }
+    send_login_named(
+        conn,
+        "minecraft:login_finished",
+        &v26_4::LoginFinished {
+            profile: profile.clone(),
+            session_id: shared.session_id,
+            options,
+        },
+    )
+    .await?;
+
+    loop {
+        let packet = read_login_packet(conn).await?;
+        match decode_login_26_4(&packet) {
+            Ok(Login26_4::LoginAcknowledged) => {
+                if let Some(threshold) = threshold {
+                    conn.set_compression(Some(threshold));
+                }
+                return Ok((profile, address));
+            }
+            Ok(_) => log_ignored_login(&packet, "waiting for login_acknowledged"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
+        }
+    }
+}
+
+/// The 26.4 online-mode key exchange and session-service check, mapping failures to kicks.
+async fn authenticate_26_4(
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    name: &str,
+    deadline: TokioInstant,
+) -> Result<(SessionKeys, AuthenticatedProfile)> {
+    let Ok(pair) = SessionKeyPair::generate() else {
+        return login_disconnect(conn, login_flow::internal_exception("random source")).await;
+    };
+    let Ok(salt_bytes) = crypto::random_bytes::<8>() else {
+        return login_disconnect(conn, login_flow::internal_exception("random source")).await;
+    };
+    let salt = i64::from_be_bytes(salt_bytes);
+    send_login_named(
+        conn,
+        "minecraft:key",
+        &v26_4::KeyRequest {
+            salt,
+            server_id: BoundedString::from("server"),
+            public_key: BoundedByteArray(pair.public_key_der()),
+            should_authenticate: true,
+        },
+    )
+    .await?;
+
+    let response = loop {
+        let packet = read_login_packet(conn).await?;
+        match decode_login_26_4(&packet) {
+            Ok(Login26_4::Key(response)) => break response,
+            Ok(_) => log_ignored_login(&packet, "waiting for key"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
+        }
+    };
+    let Ok(client) = PublicPeerInfo::from_der(name, &response.client_key.0) else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+    let server = PublicPeerInfo {
+        name: "server".to_owned(),
+        public_key: pair.public_key(),
+    };
+    let shared_secret = pair.shared_secret(&client.public_key);
+    let Ok(keys) = SessionKeys::derive(
+        &shared_secret,
+        SessionCommonInfo {
+            protocol_version: conn.adapter.session().protocol(),
+            salt,
+            authentication_requested: true,
+        },
+        server,
+        client,
+    ) else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+    if !login_flow::key_signature_matches(&keys.integrity_digest(), &response.signature) {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    }
+
+    let query = SessionQuery {
+        username: name.to_owned(),
+        server_hash: keys.authentication_digest(),
+        ip: shared.settings.prevent_proxy_connections.then(|| peer.ip()),
+    };
+    match auth_call(conn, shared, query, deadline).await? {
+        AuthOutcome::Profile(profile) => Ok((keys, profile)),
+        AuthOutcome::Unverified => {
+            info!("Username '{name}' tried to join with an invalid session");
+            login_disconnect(conn, login_flow::unverified_username()).await
+        }
+        AuthOutcome::Unavailable => {
+            warn!("Couldn't verify username because servers are unavailable");
+            login_disconnect(conn, login_flow::authservers_down()).await
         }
     }
 }
@@ -474,12 +921,16 @@ async fn authenticate(
         return login_disconnect(conn, login_flow::internal_exception("random source")).await;
     };
     let public_key = shared.server_key().public_der();
-    conn.send(&login::EncryptionRequest {
-        server_id: BoundedString::from(""),
-        public_key: ByteArray(public_key.clone()),
-        challenge: ByteArray(challenge.to_vec()),
-        should_authenticate: true,
-    })
+    send_login(
+        conn,
+        "minecraft:hello",
+        &login::EncryptionRequest {
+            server_id: BoundedString::from(""),
+            public_key: ByteArray(public_key.clone()),
+            challenge: ByteArray(challenge.to_vec()),
+            should_authenticate: true,
+        },
+    )
     .await?;
 
     let key = loop {
@@ -677,6 +1128,7 @@ async fn configuration_loop(
     asked: &mut bool,
 ) -> Result<Option<ClientInformation>> {
     let plan = shared.ports.configuration.plan();
+    conn.set_state(State::Configuration);
     for packet in &plan.initial {
         conn.send_raw(packet).await?;
     }
@@ -695,6 +1147,7 @@ async fn configuration_loop(
     loop {
         // Drain every complete packet before waiting for more bytes.
         while let Some(packet) = conn.decoder.next_packet()? {
+            let packet = conn.translate_serverbound(&packet)?;
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
                 cfg::Serverbound::SelectKnownPacks(response) => {
@@ -823,12 +1276,15 @@ async fn play_phase(
         encoder,
         mut read_buf,
         cipher,
-        ..
+        state,
+        adapter,
+        deadline: _,
     } = conn;
     let (read_cipher, write_cipher) = match cipher {
         Some(pair) => (Some(pair.read), Some(pair.write)),
         None => (None, None),
     };
+    let writer_adapter = adapter.clone();
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
     // The queue's bound is on messages: the sink counts what is unflushed or queued, the
@@ -847,12 +1303,22 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink::new(tx, Arc::clone(&pending))),
     });
-    let writer_task = tokio::spawn(write_loop(writer, encoder, rx, write_cipher, pending));
+    let dropped = Arc::clone(&shared.dropped_packets);
+    let writer_task = tokio::spawn(write_loop(
+        writer,
+        encoder,
+        rx,
+        write_cipher,
+        writer_adapter,
+        pending,
+        dropped,
+    ));
 
     let mut read_cipher = read_cipher;
     let result = async {
         loop {
             while let Some(packet) = decoder.next_packet()? {
+                let packet = adapter.serverbound(state, &packet)?;
                 let decoded = play::Serverbound::decode_packet(&packet)?;
                 shared.ports.game.packet(id, decoded);
             }
@@ -884,19 +1350,41 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     encoder: FrameEncoder,
     rx: flume::Receiver<Batch>,
     mut cipher: Option<Cfb8>,
+    adapter: VersionAdapter,
     pending: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     'batches: while let Ok(batch) = rx.recv_async().await {
         // The batch left the queue: its messages no longer count against the sink's bound.
         pending.fetch_sub(batch.len(), Ordering::Relaxed);
         for message in batch {
-            if !write_message(message, &mut writer, &encoder, &mut buffer, &mut cipher).await {
+            if !write_message(
+                message,
+                &mut writer,
+                &encoder,
+                &mut buffer,
+                &mut cipher,
+                &adapter,
+                &dropped,
+            )
+            .await
+            {
                 break 'batches;
             }
         }
     }
     let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
+}
+
+/// The log line of a clientbound packet the version adapter could not translate: the fixed
+/// prefix the tests and the packet check tool match, then the packet's id, its name and the
+/// error.
+pub const DROPPED_PACKET_LOG: &str = "dropping a play packet";
+
+/// The exact line logged for an untranslatable packet.
+pub fn dropped_packet_line(id: i32, name: &str, error: impl std::fmt::Display) -> String {
+    format!("{DROPPED_PACKET_LOG} {id} ({name}): {error}")
 }
 
 /// Writes one queued message, flushing on an explicit flush or a large buffer; `false` when
@@ -907,7 +1395,36 @@ async fn write_message<W: AsyncWrite + Unpin>(
     encoder: &FrameEncoder,
     buffer: &mut Vec<u8>,
     cipher: &mut Option<Cfb8>,
+    adapter: &VersionAdapter,
+    dropped: &AtomicU64,
 ) -> bool {
+    // Every clientbound packet of the session passes through the adapter, which maps the
+    // packet id and the ids inside the payload to the client's game version. A rejected
+    // packet is dropped, without ending the batch.
+    let message = match message {
+        Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
+            Ok(packet) => Outbound::Packet(packet.into()),
+            Err(error) => {
+                let (id, name) = plank_protocol::frame::split_packet_id(&packet).map_or(
+                    (-1, "unknown"),
+                    |(id, _)| {
+                        let name = plank_protocol::version_ids::table(
+                            adapter.canonical().name(),
+                            "play",
+                            "clientbound",
+                        )
+                        .and_then(|table| table.name_of(id))
+                        .unwrap_or("unknown");
+                        (id, name)
+                    },
+                );
+                warn!("{}", dropped_packet_line(id, name, error));
+                dropped.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+        },
+        other => other,
+    };
     let is_flush = message == Outbound::Flush;
     let result = match message {
         Outbound::Packet(packet) => {
@@ -971,14 +1488,56 @@ fn encode_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn connection_ids_filter_the_handshake_host() {
+        // (host, allowed-connection-ids, verdict): None ends the connection.
+        let cases: &[(&str, &str, Option<bool>)] = &[
+            ("localhost", "", Some(true)),
+            ("localhost?_id=abc", "", Some(true)),
+            ("localhost", ",", Some(false)),
+            ("localhost?_id=abc", ",", Some(false)),
+            ("localhost", " ", Some(false)),
+            ("localhost", "abc,def", Some(false)),
+            ("localhost?_id=xyz", "abc,def", Some(false)),
+            ("localhost?_id=abc", "abc,def", Some(true)),
+            ("localhost?_id=def", "abc, def", Some(true)),
+            ("localhost?_id=abc&_o=1.2.3.4:5", "abc", Some(true)),
+            // The last duplicate _id wins.
+            ("localhost?_id=old&_id=abc", "abc", Some(true)),
+            ("localhost?_id=abc&_id=old", "abc", Some(false)),
+            // Key and value are URL-decoded; + is a space.
+            ("localhost?_%69d=abc", "abc", Some(true)),
+            ("localhost?_id=a%62c", "abc", Some(true)),
+            ("localhost?_id=a+b", "a b", Some(true)),
+            // An entry without = has an empty value.
+            ("localhost?_id", "abc", Some(false)),
+            ("localhost?_id=", "abc", Some(false)),
+            // A broken %XX throws in the official code: the connection ends, list or not.
+            ("localhost?_id=abc%", "", None),
+            ("localhost?_id=abc%2", "abc", None),
+            ("localhost?_%ZZ=1", "", None),
+        ];
+        for (host, allowed, expected) in cases {
+            assert_eq!(
+                connection_allowed(host, allowed),
+                *expected,
+                "{host} {allowed:?}"
+            );
+        }
+    }
 
     async fn loopback_conn() -> (Conn, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let peer = TcpStream::connect(address).await.expect("connect");
         let accepted = listener.accept().await.expect("accept").0;
-        (Conn::new(accepted), peer)
+        (
+            Conn::new(accepted, VersionAdapter::new(GameVersion::V26_3)),
+            peer,
+        )
     }
 
     fn ignored_packet_frame() -> Vec<u8> {
@@ -987,6 +1546,48 @@ mod tests {
             .encode(&[0x00, 0x00], &mut frame)
             .expect("frame");
         frame
+    }
+
+    /// The dropped packet line is an interface (the packet check tool matches it): its exact
+    /// text is fixed here.
+    #[test]
+    fn a_dropped_packet_line_names_the_packet() {
+        assert_eq!(
+            dropped_packet_line(17, "minecraft:commands", "no such packet"),
+            "dropping a play packet 17 (minecraft:commands): no such packet"
+        );
+        assert!(dropped_packet_line(1, "unknown", "x").starts_with(DROPPED_PACKET_LOG));
+    }
+
+    /// A packet the adapter rejects is dropped, and the rest of its batch still goes out.
+    #[tokio::test]
+    async fn an_untranslatable_packet_does_not_end_the_batch() {
+        use plank_protocol::Encode as _;
+        use plank_protocol::types::VarInt;
+
+        let (mut writer, _reader) = tokio::io::duplex(64);
+        let mut buffer = Vec::new();
+        let mut cipher = None;
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let mut bad = Vec::new();
+        VarInt(9999).encode(&mut bad).unwrap();
+        let dropped = AtomicU64::new(0);
+        let kept = write_message(
+            Outbound::Packet(bad.into()),
+            &mut writer,
+            &FrameEncoder::new(),
+            &mut buffer,
+            &mut cipher,
+            &adapter,
+            &dropped,
+        )
+        .await;
+        assert!(kept, "the batch goes on");
+        assert!(
+            buffer.is_empty(),
+            "nothing was written for the dropped packet"
+        );
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the drop was counted");
     }
 
     /// Records the connections the game is told to leave.
@@ -1050,7 +1651,7 @@ mod tests {
     }
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use bytes::Bytes;
     use plank_ports::ClientSink;
@@ -1079,7 +1680,9 @@ mod tests {
             FrameEncoder::new(),
             rx,
             None,
+            VersionAdapter::new(plank_data::GameVersion::V26_3),
             Arc::clone(&pending),
+            Arc::new(AtomicU64::new(0)),
         ));
         // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
         // the writer run (and block) between sends, as it does on its own thread in play.

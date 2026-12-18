@@ -37,7 +37,7 @@ use serde_json::{Map, Value};
 
 use super::ServerState;
 use super::player::Player;
-use super::stats::DATA_VERSION;
+use super::stats::data_version;
 
 /// A criterion's obtained time, in milliseconds since the epoch (`Instant`).
 type Obtained = Option<i64>;
@@ -289,7 +289,7 @@ impl PlayerAdvancements {
             );
             root.insert(advancement.id.clone(), Value::Object(entry));
         }
-        root.insert("DataVersion".to_owned(), Value::from(DATA_VERSION));
+        root.insert("DataVersion".to_owned(), Value::from(data_version()));
         let mut text =
             serde_json::to_string(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned());
         text.push('\n');

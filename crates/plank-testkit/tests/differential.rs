@@ -11,7 +11,7 @@
 use std::sync::OnceLock;
 
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as play_ids;
+use plank_protocol::ids_26_3::play::clientbound as play_ids;
 use plank_protocol::packets::play::{LevelChunkWithLight, Login};
 use plank_testkit::client::{JoinTrace, TestClient, decode};
 use plank_testkit::harness::{ensure_paper, start_plank};

@@ -417,8 +417,8 @@ impl FeatureCompiler {
     /// [`decorate::Decorator`] picks the lists of its biome source's possible biomes).
     pub fn builtin() -> Result<FeatureSet, FeatureError> {
         Self::from_tables(
-            plank_data::worldgen::FEATURES,
-            plank_data::worldgen::PLACED_FEATURES,
+            plank_data::worldgen::current_tables().features,
+            plank_data::worldgen::current_tables().placed_features,
         )
     }
 
@@ -869,5 +869,25 @@ fn missing(kind: &str, id: &str) -> FeatureError {
         kind: FeatureErrorKind::MissingReference,
         message: format!("missing {kind} feature '{id}'"),
         path: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::{GameVersion, game_data};
+
+    use super::*;
+
+    #[test]
+    fn state_providers_follow_both_version_data_sets() {
+        let counts = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                FeatureCompiler::from_tables(&[], &[])
+                    .unwrap()
+                    .state_provider_len()
+            })
+        });
+        assert_eq!(counts[0], counts[1]);
+        assert!(counts[0] > 0);
     }
 }
