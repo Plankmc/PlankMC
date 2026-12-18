@@ -53,6 +53,7 @@ mod setworldspawn;
 mod sound;
 mod spawnpoint;
 mod stop;
+mod stopwatch;
 mod summon;
 mod team;
 mod teleport;
@@ -105,6 +106,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     spawnpoint::register(registry);
     setworldspawn::register(registry);
     sound::register(registry);
+    stopwatch::register(registry);
     summon::register(registry);
     teleport::register(registry);
     tellraw::register(registry);

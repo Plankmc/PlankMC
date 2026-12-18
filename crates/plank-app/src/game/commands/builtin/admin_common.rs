@@ -46,6 +46,8 @@ pub(crate) struct SuggestionData {
     pub bossbars: Vec<String>,
     /// The command storage identifiers, sorted.
     pub storages: Vec<String>,
+    /// The stopwatch identifiers, sorted.
+    pub stopwatches: Vec<String>,
 }
 
 thread_local! {
@@ -91,6 +93,7 @@ pub(crate) fn with_suggestion_data<R>(state: &ServerState, compute: impl FnOnce(
             .into_iter()
             .map(|id| id.to_string())
             .collect(),
+        stopwatches: state.stopwatches.ids(),
     });
     let previous = SUGGESTION_DATA.with(|slot| slot.borrow_mut().replace(data));
     let _restore = Restore(previous);

@@ -48,6 +48,7 @@ mod secure_chat;
 mod spawn_prep;
 mod spawning;
 mod stats;
+mod stopwatches;
 mod tick_history;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
@@ -443,6 +444,8 @@ pub(crate) struct ServerState {
     awards: advancements::SharedAwards,
     /// Objectives, scores, display slots and teams (v1 scoreboard).
     scoreboard: scoreboard::ScoreboardState,
+    /// The server's stopwatches (`/stopwatch`, `execute if stopwatch`).
+    stopwatches: stopwatches::Stopwatches,
     /// The command storage (`/data ... storage`).
     command_storage: command_storage::CommandStorage,
     /// Custom boss bars (`/bossbar`), keyed by identifier.
@@ -491,6 +494,8 @@ impl ServerState {
         // The root `scoreboard.dat` is global, not per level: read it before the world moves
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
+        // The stopwatches are global too: timers re-anchor at this start.
+        let stopwatches = stopwatches::Stopwatches::from_saved(info.stopwatches.as_ref(), now_ms());
         let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
         let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
@@ -556,6 +561,7 @@ impl ServerState {
             channels,
             awards,
             scoreboard,
+            stopwatches,
             command_storage,
             custom_bossbars,
             lockstep,
@@ -1744,6 +1750,8 @@ impl ServerState {
         // The root `scoreboard.dat` is global: taken before the world is borrowed and carried
         // by the overworld's save only.
         let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
+        // The root `stopwatches` saved data is global, like the scoreboard.
+        let mut stopwatches = self.stopwatches.take_changes(now_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
         // Maps are their own saved-data files, per level; the id counter is the overworld's.
         let last_map_id = self.map_index.last();
@@ -1783,6 +1791,7 @@ impl ServerState {
             // The root `scoreboard.dat` is global: only the overworld's save carries it.
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
+                save.stopwatches = stopwatches.take();
                 save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,

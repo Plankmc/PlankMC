@@ -73,6 +73,9 @@ pub struct WorldInfo {
     /// The `custom_boss_events` saved-data `data` compound (the custom boss bars), when it
     /// exists and was readable; older worlds kept it as `level.dat`'s `CustomBossEvents`.
     pub custom_boss_events: Option<plank_nbt::Compound>,
+    /// The root `minecraft:stopwatches` saved-data `data` compound, when the file exists and
+    /// was readable. A refused or unreadable file reads as `None` and is never written.
+    pub stopwatches: Option<plank_nbt::Compound>,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -125,6 +128,7 @@ impl WorldInfo {
             maps: Vec::new(),
             last_map_id: -1,
             custom_boss_events: None,
+            stopwatches: None,
         }
     }
 }
@@ -623,6 +627,9 @@ pub struct LevelSave {
     /// The `custom_boss_events` saved-data `data` compound, written when present (and the
     /// legacy `level.dat` copy removed); `None` leaves the stored data untouched.
     pub custom_boss_events: Option<Box<plank_nbt::Compound>>,
+    /// The root `minecraft:stopwatches` saved-data `data` compound, written when it changed
+    /// (only a save of the overworld writes it); `None` leaves the stored data untouched.
+    pub stopwatches: Option<Box<plank_nbt::Compound>>,
 }
 
 /// Maps to save: the map documents that changed in a level, and (for the overworld) the map
@@ -659,6 +666,7 @@ impl LevelSave {
             scoreboard: None,
             command_storage: None,
             custom_boss_events: None,
+            stopwatches: None,
         }
     }
 }
