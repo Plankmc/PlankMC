@@ -85,6 +85,30 @@ const OFFICIAL_FINISHED: &[(&str, &str)] = &[
         "overworld",
         "42 -28 -30 2 8277931364979773257 -16143855160068499 861390021845043073 -4481407104760787707 3678799739116741509 9104007178102432513 -8015242432083537991 103093827986876849 -1818680586173490791 -212943538363526183 -8914267550937633567 7801871677860358661 70541229040934437 8499226853756149097 2487385629962381921 8206065305491459101 -482141159826446631 8021583240238938677 3264149743857842309 4387706726241101565 -8670332771288349675 -2300568713259955095 -6423538931754181979 -1189502261604695547",
     ),
+    (
+        "nether",
+        "42 0 5 1 1967101548825822856 4547399341238344583 -6137736793680718173 8331309584593296451 3241958613315564423 59251688668091396 8102430857020226201 7864660388097948302 7336814529272179461 -709715759534389479 2405251094680970220 -5368559770615461595 9194472936315452358 -1197147969237816610 8041965407174101090 5184777810365399118",
+    ),
+    (
+        "nether",
+        "42 1 8 1 3131116535492178099 1411362481995245422 1358984804063677761 1489182746733882100 -6230061393931225059 -3523036954945723823 -7069460773314515735 -102026085953164038 -5633970113633444437 4690246099521784187 652144167121568535 7968347647743185845 -1086065646595376147 3802764064993387049 8275668161509054872 -2214089850572752751",
+    ),
+    (
+        "nether",
+        "42 3 13 11 7367485453710383643 9109745245592251424 -232869936244341531 -1024330607612181895 -2803033762418312138 6578813685125162938 7115202801216475480 -5169839671001284433 1126990344508218039 -5821610200681418378 -5443881747797988153 3031687308368390960 8738239004545498353 -5451891941996709258 -3406150671761411533 -1296465554174662523",
+    ),
+    (
+        "end",
+        "42 52 48 5 4810252324590677901 -7616965934303067645 -641148929811190725 -8365823866476738100 -3564299949282933564 -2109594425257913016 4698639024582541693 4633835036654194521 -3670167081905010067 4069580524284089917 1990889679973992519 8308037702560364053 7803921520825701122 -3027652962501643144 -4378093176044546588 1037938523533343936",
+    ),
+    (
+        "end",
+        "42 65 48 1 5101761984079559446 -8790425909764785986 5023899185177555582 -4226149050143979546 -4366954683692675289 7060193249705136894 8556443106937641432 5064264164575178785 7787699705310424688 6885932565407109059 -3840819968084595960 -3612423977958191079 -8492658615892589318 7933910880305357340 7584208865664839235 -4515210456681649939",
+    ),
+    (
+        "end",
+        "0 -43 -48 1 4450642959379739579 5840586532820500866 4102162377742184694 -3181725146622014532 4587708669690111681 3683936373737972953 -165519891696612324 -7962289207823551089 -1946170282361401755 426878234969121513 -5903131902155487292 -6912334726742070652 -3962193152825654913 -5846210965411412744 6510457606586233250 -8942716352022541970",
+    ),
 ];
 
 fn name_hash(biomes: &[u32]) -> i64 {
@@ -179,13 +203,17 @@ fn finished_neighbours_answer_with_their_block_biomes() {
     game_data::with_version(GameVersion::V26_4, || {
         plank_mojang::testing::install_templates().unwrap();
         assert!(!OFFICIAL_FINISHED.is_empty());
-        for (_, line) in OFFICIAL_FINISHED {
+        for (dimension, line) in OFFICIAL_FINISHED {
             let values: Vec<i64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
             let seed = values[0];
             let at = |index: usize| i32::try_from(values[index]).unwrap();
             let pos = ChunkPos::new(at(1), at(2));
-            let generator =
-                NoiseChunkGenerator::new(seed, GeneratorSpec::overworld().unwrap()).unwrap();
+            let spec = match *dimension {
+                "nether" => GeneratorSpec::nether(),
+                "end" => GeneratorSpec::end(),
+                _ => GeneratorSpec::overworld(),
+            };
+            let generator = NoiseChunkGenerator::new(seed, spec.unwrap()).unwrap();
             let kind = generator.dimension();
             let low = kind.min_y.div_euclid(16);
             let sections = low..low + i32::try_from(kind.section_count()).unwrap();
@@ -220,7 +248,7 @@ fn finished_neighbours_answer_with_their_block_biomes() {
                     block_biome(cell_block((x, y, z), &sections))
                 }
             });
-            assert_eq!(actual, values[4..], "{seed} {pos:?}");
+            assert_eq!(actual, values[4..], "{dimension} {seed} {pos:?}");
             // Limiting the cell first asks for block 316 in place of 319.
             let cell_first = hashes(&|x, y, z| {
                 if is_own(x, z) {
@@ -304,13 +332,17 @@ fn the_pipeline_upscales_to_the_official_26_4_block_biomes() {
 fn the_pipeline_answers_finished_neighbours_with_their_blocks() {
     game_data::with_version(GameVersion::V26_4, || {
         plank_mojang::testing::install_templates().unwrap();
-        for (_, line) in OFFICIAL_FINISHED {
+        for (dimension, line) in OFFICIAL_FINISHED {
             let values: Vec<i64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
             let seed = values[0];
             let at = |index: usize| i32::try_from(values[index]).unwrap();
             let pos = ChunkPos::new(at(1), at(2));
-            let generator =
-                NoiseChunkGenerator::new(seed, GeneratorSpec::overworld().unwrap()).unwrap();
+            let spec = match *dimension {
+                "nether" => GeneratorSpec::nether(),
+                "end" => GeneratorSpec::end(),
+                _ => GeneratorSpec::overworld(),
+            };
+            let generator = NoiseChunkGenerator::new(seed, spec.unwrap()).unwrap();
             let kind = generator.dimension();
             let sections = section_range(kind);
             let noise = |x: i32, y: i32, z: i32| {
@@ -326,7 +358,7 @@ fn the_pipeline_answers_finished_neighbours_with_their_blocks() {
             assert_eq!(
                 section_hashes(&chunks[&pos].chunk),
                 values[4..],
-                "{seed} {pos:?}"
+                "{dimension} {seed} {pos:?}"
             );
         }
     });
