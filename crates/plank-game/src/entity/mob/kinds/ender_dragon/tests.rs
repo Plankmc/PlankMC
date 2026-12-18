@@ -284,9 +284,9 @@ fn static_crystal(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i
     crate::entity::add_fresh_entity(world, entity)
 }
 
-/// A stored arrow at `pos`.
-fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
-    let type_id = crate::entity::types::type_id("minecraft:arrow").unwrap();
+/// A stored projectile of `name` at `pos`.
+fn stored_projectile(world: &mut crate::world::memory::MemoryWorld, name: &str, pos: Vec3) -> i32 {
+    let type_id = crate::entity::types::type_id(name).unwrap();
     let info = crate::entity::types::info(type_id).unwrap();
     let id = world.context().entity_ids.next();
     let mut base = crate::entity::EntityBase::new(
@@ -301,10 +301,15 @@ fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
     let entity = crate::entity::Entity {
         base,
         kind: crate::entity::EntityKind::Projectile(Box::new(
-            crate::entity::projectile::Projectile::for_type("minecraft:arrow").unwrap(),
+            crate::entity::projectile::Projectile::for_type(name).unwrap(),
         )),
     };
     crate::entity::add_fresh_entity(world, entity)
+}
+
+/// A stored arrow at `pos`.
+fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
+    stored_projectile(world, "minecraft:arrow", pos)
 }
 
 /// The dragon's phase states with a context over a fresh world.
@@ -685,6 +690,41 @@ fn m11c2_de_sitting_refuses_arrows() {
         .base
         .remaining_fire_ticks;
     assert_eq!(arrow_fire, 20);
+}
+
+/// MV-C: 26.4 refuses every `#cannot_hurt_perching_ender_dragon` hit on a sitting dragon
+/// (and ignites its direct entity); 26.3 only refuses arrows and wind charges, so a thrown
+/// snowball from a player still hurts a perched dragon there.
+#[test]
+fn mv_c_sitting_refuses_tagged_hits_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+        record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+        let ball = stored_projectile(&mut world, "minecraft:snowball", Vec3::new(2.0, 64.0, 0.5));
+        let mut source = crate::living::damage::DamageSource::of("minecraft:thrown");
+        source.direct = Some(EntityRef::Stored(ball));
+        source.causing = Some(EntityRef::Player(0));
+        let before = mob(&world, id).living.health;
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+        let after = mob(&world, id).living.health;
+        let fire = world
+            .context_ref()
+            .entities
+            .get(ball)
+            .unwrap()
+            .base
+            .remaining_fire_ticks;
+        (outcome.hurt, before - after, fire)
+    };
+    // 26.3: not an arrow or a wind charge, so the player cause hurts it.
+    assert_eq!(run(), (true, 5.0, 0));
+    game_data::with_version(GameVersion::V26_4, || {
+        // 26.4: `minecraft:thrown` is in the tag: no hurt, the snowball burns.
+        assert_eq!(run(), (false, 0.0, 20));
+    });
 }
 
 /// A sitting dragon takes off after more than a quarter of its health from a player.
