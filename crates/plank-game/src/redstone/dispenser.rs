@@ -19,7 +19,9 @@
 //! level event 2000 (the smoke, data = facing). In 26.4 (`DispenseBehavior.dispense`) the smoke
 //! goes first and the success sound after it: the click 1000 by default, but the flint and
 //! steel's use sound, the bottle fill sound or a projectile's launch sound where the behaviour
-//! has one; a failure is the failed click 1001. Some 26.4 behaviours also play a sound inside
+//! has one; a stopping failure is the failed click 1001 after the smoke, but a chain that ran
+//! out (the carved pumpkin's and the wither skull's when neither placing nor equipping took
+//! the item) plays the failed click before the smoke. Some 26.4 behaviours also play a sound inside
 //! their action: the primed TNT, the chest equip, the bucket pickup, the beehive shear, the
 //! bottle empty of mud, the plant growth's 1505 and the armor stand place. In M9 the domain sees
 //! no entities, so:
@@ -641,10 +643,24 @@ fn spawn_boat(world: &mut dyn BlockWorld, source: &Source, stack: &ItemStack) ->
     kind.spawn(world, pos, yaw).is_some()
 }
 
+/// How a behaviour's `execute` ended, for the sound and smoke order of `dispense`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// A stopping success (`DispenseResult.Success` in 26.4).
+    Success,
+    /// A stopping failure: 26.4 plays the smoke, then the failed click.
+    Failure,
+    /// A chain that ran out (`DispenseResult.Failure` through every behaviour): 26.4 plays
+    /// the failed click, then the smoke. The carved pumpkin and the wither skull end here
+    /// when neither placing nor equipping took the item.
+    Exhausted,
+}
+
 /// `DefaultDispenseItemBehavior.dispense`: the behaviour's action, then the click (or the
 /// failed click) and the smoke. 26.4 (`DispenseBehavior.dispense`) plays the animation (smoke
-/// 2000) first and then the behaviour's success sound: the click 1000 by default, the flint
-/// and steel's use sound, the bottle fill's sound; a failure is 1001.
+/// 2000) first and then the behaviour's success or failure sound (1000 or 1001; the flint and
+/// steel's use sound and the bottle fill's sound where the behaviour has one), except a chain
+/// that ran out, whose failed click comes before the smoke.
 fn dispense(
     world: &mut dyn BlockWorld,
     source: &mut Source,
@@ -652,27 +668,42 @@ fn dispense(
     stack: ItemStack,
     behaviour: Behaviour,
 ) -> ItemStack {
-    let (result, success) = execute(world, source, slot, stack, behaviour);
+    let (result, outcome) = execute(world, source, slot, stack, behaviour);
     if in_26_4() {
-        level_event(world, SMOKE, source.pos, source.facing as i32);
-        if !success {
-            // FillBottle's failure falls through to the drop, whose click is 1000; the
-            // other failures are the failed click 1001.
-            let event = if behaviour == Behaviour::GlassBottle {
-                CLICK
-            } else {
-                FAIL
-            };
-            level_event(world, event, source.pos, 0);
-        } else if behaviour == Behaviour::FlintAndSteel {
-            play_flint_sound(world, source.target());
-        } else if behaviour == Behaviour::GlassBottle {
-            play_face_sound(world, source, "minecraft:item.bottle.fill", 1.0, 1.0);
-        } else {
-            level_event(world, CLICK, source.pos, 0);
+        match outcome {
+            Outcome::Exhausted => {
+                level_event(world, FAIL, source.pos, 0);
+                level_event(world, SMOKE, source.pos, source.facing as i32);
+            }
+            Outcome::Failure => {
+                level_event(world, SMOKE, source.pos, source.facing as i32);
+                // FillBottle's failure falls through to the drop, whose click is 1000; the
+                // other failures are the failed click 1001.
+                let event = if behaviour == Behaviour::GlassBottle {
+                    CLICK
+                } else {
+                    FAIL
+                };
+                level_event(world, event, source.pos, 0);
+            }
+            Outcome::Success => {
+                level_event(world, SMOKE, source.pos, source.facing as i32);
+                if behaviour == Behaviour::FlintAndSteel {
+                    play_flint_sound(world, source.target());
+                } else if behaviour == Behaviour::GlassBottle {
+                    play_face_sound(world, source, "minecraft:item.bottle.fill", 1.0, 1.0);
+                } else {
+                    level_event(world, CLICK, source.pos, 0);
+                }
+            }
         }
     } else {
-        level_event(world, if success { CLICK } else { FAIL }, source.pos, 0);
+        let event = if outcome == Outcome::Success {
+            CLICK
+        } else {
+            FAIL
+        };
+        level_event(world, event, source.pos, 0);
         level_event(world, SMOKE, source.pos, source.facing as i32);
     }
     result
@@ -769,8 +800,7 @@ fn default_dispense(world: &mut dyn BlockWorld, source: &Source, stack: ItemStac
     result
 }
 
-/// The behaviour's `execute`: the stack left in the slot and whether it succeeded (optional
-/// behaviours; the others always click).
+/// The behaviour's `execute`: the stack left in the slot and how it ended ([`Outcome`]).
 #[allow(clippy::too_many_lines, reason = "one arm per behaviour")]
 fn execute(
     world: &mut dyn BlockWorld,
@@ -778,18 +808,18 @@ fn execute(
     slot: usize,
     mut stack: ItemStack,
     behaviour: Behaviour,
-) -> (ItemStack, bool) {
+) -> (ItemStack, Outcome) {
     match behaviour {
-        Behaviour::Default => (default_execute(world, source, stack), true),
+        Behaviour::Default => (default_execute(world, source, stack), Outcome::Success),
         // The projectile behaviour runs before `dispense` (`dispense_from`).
-        Behaviour::Inert | Behaviour::Projectile => (stack, true),
+        Behaviour::Inert | Behaviour::Projectile => (stack, Outcome::Success),
         Behaviour::NestedDefault => {
             // 26.4: the boat/minecart behaviour fails, so the drop runs at the top level
             // (one smoke and click); 26.3 nested the default behaviour inside the outer one.
             if in_26_4() {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             } else {
-                (default_dispense(world, source, stack), true)
+                (default_dispense(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::Boat => {
@@ -797,7 +827,14 @@ fn execute(
             if spawned {
                 stack.shrink(1);
             }
-            (stack, spawned)
+            (
+                stack,
+                if spawned {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::Minecart => {
             if let Some(kind) =
@@ -836,7 +873,7 @@ fn execute(
                 );
                 stack.shrink(1);
             }
-            (stack, true)
+            (stack, Outcome::Success)
         }
         Behaviour::ArmorStand => {
             let direction = source.facing as i32;
@@ -869,13 +906,13 @@ fn execute(
                     }
                 }
             }
-            (stack, true)
+            (stack, Outcome::Success)
         }
         Behaviour::Chest => {
             if equip_chest_in_front(world, source, &mut stack) {
-                (stack, true)
+                (stack, Outcome::Success)
             } else {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::CarvedPumpkin => {
@@ -897,11 +934,11 @@ fn execute(
                     &GameEventContext::of_state(world.state(target)),
                 );
                 stack.shrink(1);
-                (stack, true)
+                (stack, Outcome::Success)
             } else if equip_in_front(world, target, &mut stack) {
-                (stack, true)
+                (stack, Outcome::Success)
             } else {
-                (stack, false)
+                (stack, Outcome::Exhausted)
             }
         }
         Behaviour::WitherSkull => {
@@ -926,26 +963,26 @@ fn execute(
                 let placed = world.state(target);
                 crate::blocks::wither_build::check_spawn(world, placed, target);
                 stack.shrink(1);
-                (stack, true)
+                (stack, Outcome::Success)
             } else if equip_in_front(world, target, &mut stack) {
-                (stack, true)
+                (stack, Outcome::Success)
             } else {
-                (stack, false)
+                (stack, Outcome::Exhausted)
             }
         }
-        Behaviour::Fail => (stack, false),
+        Behaviour::Fail => (stack, Outcome::Failure),
         Behaviour::FilledBucket => {
             let target = source.target();
             if bucket::empty_contents(world, None, &stack, target, None) {
                 let empty = item("bucket");
                 (
                     consume_with_remainder(world, source, slot, stack, empty),
-                    true,
+                    Outcome::Success,
                 )
             } else if in_26_4() {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             } else {
-                (default_dispense(world, source, stack), true)
+                (default_dispense(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::EmptyBucket => {
@@ -961,26 +998,33 @@ fn execute(
                     let filled = item_of(filled.item());
                     (
                         consume_with_remainder(world, source, slot, stack, filled),
-                        true,
+                        Outcome::Success,
                     )
                 }
-                _ => (default_execute(world, source, stack), true),
+                _ => (default_execute(world, source, stack), Outcome::Success),
             }
         }
         Behaviour::ShulkerBox => {
             let placed = place_shulker_box(world, source, &mut stack);
-            (stack, placed)
+            (
+                stack,
+                if placed {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::GlassBottle => glass_bottle(world, source, slot, stack),
         Behaviour::Glowstone => {
             let target = source.target();
             let anchor = world.state(target);
             if state::name(anchor) != "minecraft:respawn_anchor" {
-                return (default_execute(world, source, stack), true);
+                return (default_execute(world, source, stack), Outcome::Success);
             }
             let charges = get_int(anchor, "charges").unwrap_or(0);
             if charges == 4 {
-                return (stack, false);
+                return (stack, Outcome::Failure);
             }
             // `RespawnAnchorBlock.charge`.
             world.set_block_default(
@@ -990,38 +1034,59 @@ fn execute(
             );
             play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
             stack.shrink(1);
-            (stack, true)
+            (stack, Outcome::Success)
         }
         Behaviour::Shears => {
             let harvested = shear_beehive(world, source.target());
             if harvested {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
-            (stack, harvested)
+            (
+                stack,
+                if harvested {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::Honeycomb => {
             let target = source.target();
             let Some(waxed) = waxed(world.state(target)) else {
-                return (default_execute(world, source, stack), true);
+                return (default_execute(world, source, stack), Outcome::Success);
             };
             world.set_block_default(target, waxed, UpdateFlags::ALL);
             level_event(world, WAX_ON, target, 0);
             play_block_sound(world, target, "minecraft:item.honeycomb.wax_on");
             stack.shrink(1);
-            (stack, true)
+            (stack, Outcome::Success)
         }
-        Behaviour::Potion => (potion(world, source, slot, stack), true),
+        Behaviour::Potion => (potion(world, source, slot, stack), Outcome::Success),
         Behaviour::FlintAndSteel => {
             let success =
                 fire::starter::dispense_flint_and_steel(world, source.target(), source.facing);
             if success {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
-            (stack, success)
+            (
+                stack,
+                if success {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::BoneMeal => {
             let grown = bone_meal::dispense(world, source.target(), &mut stack);
-            (stack, grown)
+            (
+                stack,
+                if grown {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::SpawnEgg => {
             let spawned = match stack.get(ComponentType::ENTITY_DATA) {
@@ -1043,16 +1108,16 @@ fn execute(
             if spawned.is_some() {
                 stack.shrink(1);
             }
-            (stack, true)
+            (stack, Outcome::Success)
         }
         // M11d RD/HG: the saddle and harness rows are the equipment behaviour under
         // their own names: the first entity in front that can take one is equipped with
         // a guaranteed drop and persistence; with none it is dropped.
         Behaviour::Equip | Behaviour::Saddle | Behaviour::Harness => {
             if equip_in_front(world, source.target(), &mut stack) {
-                (stack, true)
+                (stack, Outcome::Success)
             } else {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::Tnt => {
@@ -1060,7 +1125,14 @@ fn execute(
             if primed {
                 stack.shrink(1);
             }
-            (stack, primed)
+            (
+                stack,
+                if primed {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
     }
 }
@@ -1521,7 +1593,7 @@ fn glass_bottle(
     source: &mut Source,
     slot: usize,
     stack: ItemStack,
-) -> (ItemStack, bool) {
+) -> (ItemStack, Outcome) {
     let target = source.target();
     let block = world.state(target);
     if full_beehive(block) {
@@ -1529,16 +1601,16 @@ fn glass_bottle(
         let honey = item("honey_bottle");
         return (
             consume_with_remainder(world, source, slot, stack, honey),
-            true,
+            Outcome::Success,
         );
     }
     if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
         return (
             consume_with_remainder(world, source, slot, stack, water_bottle()),
-            true,
+            Outcome::Success,
         );
     }
-    (default_execute(world, source, stack), false)
+    (default_execute(world, source, stack), Outcome::Failure)
 }
 
 /// The potion behaviour: a water bottle turns a block of `#convertible_to_mud` in front into
@@ -3147,6 +3219,18 @@ mod tests {
                 mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
                 "minecraft:carved_pumpkin"
             );
+
+            // Neither pattern nor equip target: the 26.4 chain is exhausted, so the
+            // failed click comes before the smoke (26.3's optional behaviour agrees).
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+            assert!(spawned(&world).is_empty());
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "carved_pumpkin".into(), 1)]
+            );
         });
     }
 
@@ -3301,6 +3385,22 @@ mod tests {
                 crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
             }));
             assert!(summary(&mut world, P).is_empty());
+
+            // Neither structure nor equip target: the exhausted 26.4 chain plays the
+            // failed click before the smoke, and the skull stays.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, stack("wither_skeleton_skull", 1))],
+            );
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+            assert!(spawned(&world).is_empty());
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "wither_skeleton_skull".into(), 1)]
+            );
         });
     }
 
