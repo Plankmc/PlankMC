@@ -1200,3 +1200,19 @@ fn mv_b2_dragon_vertical_push_is_ten_times_stronger_in_26_4() {
         assert!((super::movement::vertical_push(2.0) - 0.2).abs() < 1.0e-12);
     });
 }
+
+/// MV-C: 26.4's `addDeltaMovement` refuses a non-finite momentum, so a NaN push leaves the
+/// motion alone; 26.3's `setDeltaMovement(getDeltaMovement().add(...))` keeps the NaN.
+#[test]
+fn mv_b2_dragon_vertical_push_keeps_a_finite_motion_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut y = 1.0;
+    super::movement::apply_vertical_push(&mut y, f64::NAN);
+    assert!(y.is_nan());
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut y = 1.0;
+        super::movement::apply_vertical_push(&mut y, f64::NAN);
+        assert_eq!(y, 1.0);
+    });
+}

@@ -348,7 +348,7 @@ fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3
     } else {
         ydd
     };
-    body.motion.y += vertical_push(clamped_y);
+    apply_vertical_push(&mut body.motion.y, clamped_y);
     body.yaw = wrap_degrees_f32(body.yaw);
     let aim = normalize(Vec3::new(xdd, ydd, zdd));
     let yaw_rad = body.yaw * DEG;
@@ -408,6 +408,15 @@ pub(super) fn vertical_push(clamped_y: f64) -> f64 {
         clamped_y * 0.1
     } else {
         clamped_y * 0.01
+    }
+}
+
+/// Adds the vertical push to `motion_y`: 26.4's `addDeltaMovement` refuses a momentum with a
+/// non-finite component, 26.3's `setDeltaMovement(getDeltaMovement().add(...))` keeps it.
+pub(super) fn apply_vertical_push(motion_y: &mut f64, clamped_y: f64) {
+    let push = vertical_push(clamped_y);
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 || push.is_finite() {
+        *motion_y += push;
     }
 }
 
