@@ -30,7 +30,7 @@ fn harness(type_name: &str) -> Harness {
 
 fn mob(h: &mut Harness) -> &mut crate::entity::mob::Mob {
     match &mut h.world.context().entities.get_mut(h.id).unwrap().kind {
-        EntityKind::Mob(mob) => &mut **mob,
+        EntityKind::Mob(mob) => mob,
         _ => unreachable!(),
     }
 }
