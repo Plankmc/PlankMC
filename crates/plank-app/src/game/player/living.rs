@@ -739,6 +739,8 @@ impl ServerState {
         let falling = player.living().fall_distance > 0.5;
         let flying = player.is_flying();
         let sleeping = player.sleeping().is_some();
+        // `isInPowderSnow`: the inside pass's flag on the player's body, not the feet block.
+        let in_powder_snow = player.vitals().body.is_in_powder_snow;
         let block = plank_types::BlockPos::new(
             #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
             {
@@ -755,8 +757,6 @@ impl ServerState {
         );
         let state = self.level_blocks().state(block);
         let in_water = plank_game::fluids::state::fluid_state(state).is_water();
-        let in_powder_snow =
-            plank_game::blocks::families::state::name(state) == "minecraft:powder_snow";
         if !(falling || in_water || flying || sleeping || in_powder_snow) {
             return;
         }

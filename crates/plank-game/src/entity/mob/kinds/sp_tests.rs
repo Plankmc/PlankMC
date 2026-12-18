@@ -807,7 +807,8 @@ fn silverfish_walks_toward_host_blocks() {
     assert_ne!(value(&mut h, BlockPos::new(6, 64, 5)), 10.0);
 }
 
-/// The powder snow goal: only in powder snow, with powder snow or no collision above.
+/// The powder snow goal reads the inside pass's flag (this tick or the last), the type tag and
+/// the block above: the feet block alone is not "in powder snow".
 #[test]
 fn climbing_on_powder_snow() {
     let mut h = Harness::new("minecraft:silverfish", AT);
@@ -815,14 +816,36 @@ fn climbing_on_powder_snow() {
     assert!(!h.run(|cx| goal.can_use(cx)));
     let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
     h.world.put(BlockPos::new(0, 64, 0), snow);
+    assert!(
+        !h.run(|cx| goal.can_use(cx)),
+        "the feet block is not the flag"
+    );
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .in_powder_snow = true;
     assert!(h.run(|cx| goal.can_use(cx)));
     h.run(|cx| goal.tick(cx));
     assert!(h.jump.jump);
+    // The goal ticks before the move that sets the flag, so the last tick's counts too.
+    let base = &mut h.world.context().entities.get_mut(h.id).unwrap().base;
+    base.in_powder_snow = false;
+    base.was_in_powder_snow = true;
+    assert!(h.run(|cx| goal.can_use(cx)));
     let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
     h.world.put(BlockPos::new(0, 65, 0), stone);
     assert!(!h.run(|cx| goal.can_use(cx)));
     let mut cow = Harness::new("minecraft:cow", AT);
-    cow.world.put(BlockPos::new(0, 64, 0), snow);
+    cow.world
+        .context()
+        .entities
+        .get_mut(cow.id)
+        .unwrap()
+        .base
+        .in_powder_snow = true;
     let mut other = silverfish::SilverfishGoal::ClimbOnPowderSnow;
     assert!(!cow.run(|cx| other.can_use(cx)));
 }
