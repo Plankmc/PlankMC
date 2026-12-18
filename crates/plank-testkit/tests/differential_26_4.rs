@@ -2164,10 +2164,16 @@ fn compare_one_record(
             let both_full = left_status == "minecraft:full" && right_status == "minecraft:full";
             let both_current =
                 left.int("DataVersion") == Some(5136) && right.int("DataVersion") == Some(5136);
+            // A proof comparison (`must_compare_all`) compares a proto pair by its content
+            // instead of skipping it: the status and the retrogen record are generation
+            // progress (one server ran the steps the other side still owes), while the
+            // blocks, structures, ticks and block entities are stored content.
+            let proto_pair =
+                allowed.records && allowed.must_compare_all && both_current && !both_full;
             if allowed.records && both_full && both_current {
                 diff_record(&record, &left, &right, allowed.chunk, differences);
                 *records_compared += 1;
-            } else if allowed.records {
+            } else if allowed.records && !proto_pair {
                 // A proto chunk is generation progress and a chunk the server never read is
                 // still in its stored old form on that side: neither can be compared.
                 *positions_skipped += 1;
@@ -2187,8 +2193,10 @@ fn compare_one_record(
                 }
                 return;
             } else {
-                // No record comparison across versions: the keys the upgrade may not lose
-                // are compared on their own.
+                // No whole-record comparison here (across versions, or between a proto
+                // chunk's two generation progresses): the keys that hold content are
+                // compared on their own. A proto pair's heightmaps are compared below,
+                // for the types both sides store.
                 for key in [
                     "Heightmaps",
                     "UpgradeData",
@@ -2197,6 +2205,9 @@ fn compare_one_record(
                     "fluid_ticks",
                     "structures",
                 ] {
+                    if proto_pair && key == "Heightmaps" {
+                        continue;
+                    }
                     match (left.get(key), right.get(key)) {
                         (Some(left_value), Some(right_value)) => {
                             // 5123 renames the flowing fluid names; the same rename on both
@@ -2223,23 +2234,34 @@ fn compare_one_record(
                         }),
                     }
                 }
-                // The fixer adds these; a key the source has may not be lost.
-                for key in ["blending_data", "retrogen"] {
-                    match (left.get(key), right.get(key)) {
-                        (Some(left_value), Some(right_value)) => {
-                            let left_value = left_value.clone();
-                            let right_value = right_value.clone();
-                            let mut entries = Vec::new();
-                            nbt_differences(&left_value, &right_value, key, &mut entries);
-                            for entry in &entries {
-                                differences.add("chunk", || difference_text(&record, entry));
+                // The fixer adds these; a key the source has may not be lost. A proto
+                // pair's retrogen record shrinks as its server reruns the owed steps, so
+                // it is generation progress, not content.
+                if !proto_pair {
+                    for key in ["blending_data", "retrogen"] {
+                        match (left.get(key), right.get(key)) {
+                            (Some(left_value), Some(right_value)) => {
+                                let left_value = left_value.clone();
+                                let right_value = right_value.clone();
+                                let mut entries = Vec::new();
+                                nbt_differences(&left_value, &right_value, key, &mut entries);
+                                for entry in &entries {
+                                    differences.add("chunk", || difference_text(&record, entry));
+                                }
                             }
+                            (Some(_), None) => {
+                                differences.add("chunk", || format!("{record} key {key} was lost"));
+                            }
+                            (None, _) => {}
                         }
-                        (Some(_), None) => {
-                            differences.add("chunk", || format!("{record} key {key} was lost"));
-                        }
-                        (None, _) => {}
                     }
+                }
+                if proto_pair {
+                    *records_compared += 1;
+                    println!(
+                        "{name} ({dimension}): {pos:?} proto chunk content compared \
+                         ({left_status:?} vs {right_status:?})"
+                    );
                 }
             }
             let block_differences = differences.count("block");
@@ -2250,6 +2272,7 @@ fn compare_one_record(
                 &left,
                 &right,
                 allowed,
+                proto_pair,
                 source,
                 result,
                 differences,
@@ -2257,7 +2280,7 @@ fn compare_one_record(
             if differences.count("block") == block_differences {
                 // Every block state of the chunk is equal, and the heightmaps are computed
                 // from the blocks: they must be equal too.
-                compare_heightmaps(&record, &left, &right, differences);
+                compare_heightmaps(&record, &left, &right, proto_pair, differences);
             }
             compare_block_entities(
                 dimension,
@@ -2399,6 +2422,7 @@ fn compare_sections(
     left: &Compound,
     right: &Compound,
     allowed: &AllowedDifferences,
+    proto_pair: bool,
     source: &mut Counts,
     result: &mut Counts,
     differences: &mut Differences,
@@ -2434,7 +2458,71 @@ fn compare_sections(
         );
         source.blocks += 4096;
         result.blocks += 4096;
-        if allowed.records {
+        if allowed.records && proto_pair {
+            // Compare every biome container both sides store. Before the biomes step a
+            // chunk stores only its noise biomes (26.3's one container, renamed by the
+            // 5116 fix); past it, it stores the upscaled `biomes` and the noise is gone
+            // (the 26.4 write stores a proto chunk's noise container only while the
+            // chunk still carries one). At different resolutions there is no shared
+            // container to compare, which the cross-resolution case below names.
+            let biomes_left = Container::read(left_section, "biomes", 1);
+            let biomes_right = Container::read(right_section, "biomes", 1);
+            let noise_left = Container::read(left_section, "noise_biomes", 1);
+            let noise_right = Container::read(right_section, "noise_biomes", 1);
+            let mut shared = false;
+            if biomes_left.present && biomes_right.present {
+                compare_container(
+                    record,
+                    dimension,
+                    pos,
+                    y,
+                    "biomes",
+                    &biomes_left,
+                    &biomes_right,
+                    false,
+                    differences,
+                );
+                shared = true;
+            }
+            if noise_left.present && noise_right.present {
+                compare_container(
+                    record,
+                    dimension,
+                    pos,
+                    y,
+                    "noise_biomes",
+                    &noise_left,
+                    &noise_right,
+                    false,
+                    differences,
+                );
+                shared = true;
+            }
+            // One side at the upscaled container, the other still at the noise: the
+            // progressed side ran the biomes step and dropped the noise (the features
+            // step drops it, and a chunk saved past that step writes none). The noise
+            // input itself is compared against the original world in the upgrade
+            // comparison, and the upscaled result is compared exactly on every chunk
+            // both sides finished.
+            let cross_resolution = (biomes_left.present && noise_right.present)
+                || (biomes_right.present && noise_left.present);
+            let any_stored = biomes_left.present
+                || biomes_right.present
+                || noise_left.present
+                || noise_right.present;
+            if !shared && any_stored && !cross_resolution {
+                differences.add("biome", || {
+                    format!(
+                        "{record} section {y}: no biome container stored on both sides \
+                         (biomes {} vs {}, noise_biomes {} vs {})",
+                        biomes_left.present,
+                        biomes_right.present,
+                        noise_left.present,
+                        noise_right.present,
+                    )
+                });
+            }
+        } else if allowed.records {
             // `noise_biomes` is only stored for a proto chunk: a full chunk opened by the
             // server writes none (`SerializableChunkData.write`, the noise biome chunk is
             // null for a LevelChunk), so a server's save cannot be compared with a raw
@@ -2550,6 +2638,7 @@ fn compare_heightmaps(
     record: &str,
     left: &Compound,
     right: &Compound,
+    proto_pair: bool,
     differences: &mut Differences,
 ) {
     let left_maps = left.compound("Heightmaps");
@@ -2565,7 +2654,8 @@ fn compare_heightmaps(
         if left == right {
             continue;
         }
-        if WORLDGEN_HEIGHTMAPS.contains(&kind) && left.is_none() != right.is_none() {
+        if (WORLDGEN_HEIGHTMAPS.contains(&kind) || proto_pair) && left.is_none() != right.is_none()
+        {
             // The worldgen-only maps are scratch data: a proto chunk promoted to a
             // LevelChunk drops them (LevelChunk keeps only `FULL.heightmapsAfter()`), so a
             // chunk the server generated again has none while an unread one keeps them.
@@ -2596,9 +2686,7 @@ fn compare_heightmaps(
         });
     }
     if worldgen_only > 0 {
-        println!(
-            "{record}: {worldgen_only} worldgen-only heightmaps present on one side only (run progress)"
-        );
+        println!("{record}: {worldgen_only} heightmaps present on one side only (run progress)");
     }
 }
 
@@ -3102,6 +3190,7 @@ fn reference_26_4_opens_a_plank_26_4_world() {
 /// verbatim from a Paper world, the global saved documents at their two layouts, and the
 /// counters that count down with each run (see the reasons on the entries).
 const OPEN_PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
+    must_compare_all: true,
     entity: &[
         (
             "Motion",
@@ -3259,8 +3348,8 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
         &CONTENT_ALLOWED,
     );
 
-    // The same upgraded copy through Plank 26.4 (taken before the oracle touches it): it
-    // loads every stored chunk, runs the retrogen, saves and stops.
+    // The same upgraded copy through Plank 26.4 (taken before the oracle touches it): the
+    // forced chunks and the joining player's area load, the retrogen runs, it saves and stops.
     let plank_world = TempWorld::copy_from(copy.path()).unwrap();
     let plank = start_plank_26_4_on(plank_world);
     join_plank_26_4(&plank);
@@ -3275,12 +3364,18 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     let dest = resaved.path().join("world");
     server.stop_and_copy_world(&dest).unwrap();
 
-    // Every stored record is compared, none skipped: blocks, biomes, block entities,
-    // entities, ticks and POI of the two servers' saves.
+    // Every stored record in the forced area (`-2..=2`, the area both servers load from
+    // the saved forced tickets) is compared, none skipped: blocks, biomes, block
+    // entities, entities, ticks and POI of the two servers' saves. Outside it the
+    // records are the generated proto margin described on `crop_world_records`.
+    let oracle_area = TempWorld::copy_from(&dest).unwrap();
+    crop_world_records(oracle_area.path(), -2, 2);
+    let plank_area = TempWorld::copy_from(plank_saved.path()).unwrap();
+    crop_world_records(plank_area.path(), -2, 2);
     compare_worlds(
         "oracle to Plank",
-        &dest,
-        plank_saved.path(),
+        oracle_area.path(),
+        plank_area.path(),
         &OPEN_PROOF_ALLOWED,
     );
     // The original world was never modified.
@@ -5113,6 +5208,53 @@ fn official_26_4_run(
     assert_clean_oracle_log(&server, allow_datafix);
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
+}
+
+/// Clears the chunk, entity and POI records outside `lo..=hi` in both axes from every
+/// dimension of `world` (in place, on a copy): outside a server's forced area the stored
+/// records are a generated margin of proto chunks at whatever generation step each server
+/// reached, and the joining player's view area is generated by one server only, so those
+/// records are generation progress, not stored content. Their content is compared against
+/// the original world in the upgrade comparison.
+fn crop_world_records(world: &Path, lo: i32, hi: i32) {
+    use plank_anvil::region::{OpenMode, RegionFile};
+
+    let mut dirs = vec![world.to_path_buf()];
+    if let Ok(namespaces) = std::fs::read_dir(world.join("dimensions")) {
+        for namespace in namespaces.flatten() {
+            if let Ok(dimensions) = std::fs::read_dir(namespace.path()) {
+                for dimension in dimensions.flatten() {
+                    if dimension.path().is_dir() {
+                        dirs.push(dimension.path());
+                    }
+                }
+            }
+        }
+    }
+    for dir in dirs {
+        for folder in ["region", "entities", "poi"] {
+            let folder_path = dir.join(folder);
+            let Ok(entries) = std::fs::read_dir(&folder_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.extension().is_some_and(|extension| extension == "mca") {
+                    continue;
+                }
+                let mut region = RegionFile::open(&path, OpenMode::ReadWrite)
+                    .unwrap()
+                    .unwrap();
+                for pos in region.occupied() {
+                    if pos.x < lo || pos.x > hi || pos.z < lo || pos.z > hi {
+                        let timestamp = region.timestamp(pos);
+                        region.clear(pos, timestamp).unwrap();
+                    }
+                }
+                region.close().unwrap();
+            }
+        }
+    }
 }
 
 /// Copies only the overworld's chunk, entity and POI records in `-6..=6` from `source` into
