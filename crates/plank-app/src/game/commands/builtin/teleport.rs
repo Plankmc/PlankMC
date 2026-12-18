@@ -63,7 +63,7 @@ const LEVEL: u8 = 2;
 
 /// Who a `facing entity` refers to, read again when each target turns.
 #[derive(Debug, Clone, Copy)]
-enum Facing {
+pub(super) enum Facing {
     /// An online player.
     Player(ConnectionId),
     /// An entity of the store.
@@ -72,7 +72,7 @@ enum Facing {
 
 /// What `facing` turns the targets towards (vanilla's `LookAt`).
 #[derive(Debug, Clone, Copy)]
-enum LookAt {
+pub(super) enum LookAt {
     /// An entity's feet or eyes, kept in view by the client.
     Entity { facing: Facing, anchor: Anchor },
     /// A position.
@@ -602,7 +602,7 @@ impl ServerState {
 
     /// `LookAt.perform` for an entity of the store: its angles towards the target from the
     /// source's anchor (`Entity.lookAt`; no packet), written to a static record's stored keys.
-    fn entity_look_at(&mut self, id: i32, from: Anchor, look_at: LookAt) {
+    pub(crate) fn entity_look_at(&mut self, id: i32, from: Anchor, look_at: LookAt) {
         let Some(target) = self.look_target(look_at) else {
             return;
         };
@@ -652,7 +652,7 @@ impl ServerState {
 
     /// `LookAt.perform` for a player: the server-side angles (`Entity.lookAt` from the
     /// source's anchor) and `player_look_at`.
-    fn look_at(&mut self, connection: ConnectionId, from: Anchor, look_at: LookAt) {
+    pub(crate) fn look_at(&mut self, connection: ConnectionId, from: Anchor, look_at: LookAt) {
         let Some(target) = self.look_target(look_at) else {
             return;
         };

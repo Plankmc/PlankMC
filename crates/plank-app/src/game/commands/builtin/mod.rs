@@ -41,6 +41,7 @@ mod pardon_ip;
 mod place;
 mod plank;
 mod recipe;
+mod rotate;
 mod save_all;
 pub(crate) use save_all::save_everything;
 mod save_off;
@@ -101,6 +102,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     msg::register(registry);
     place::register(registry);
     recipe::register(registry);
+    rotate::register(registry);
     say::register(registry);
     seed::register(registry);
     version::register(registry);

@@ -1378,6 +1378,21 @@ pub struct SetCamera {
     pub camera_id: VarInt,
 }
 
+/// `minecraft:player_rotation`: a forced rotation of the receiving player
+/// (`ClientboundPlayerRotationPacket`, `/rotate`).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::PLAYER_ROTATION)]
+pub struct PlayerRotation {
+    /// Yaw in degrees (a delta when `relative_y`).
+    pub y_rot: f32,
+    /// Whether the yaw is relative to the current one.
+    pub relative_y: bool,
+    /// Pitch in degrees (a delta when `relative_x`).
+    pub x_rot: f32,
+    /// Whether the pitch is relative to the current one.
+    pub relative_x: bool,
+}
+
 /// `minecraft:sound_entity`: a sound that follows an entity (`ClientboundSoundEntityPacket`),
 /// used for trident throws (M10b).
 #[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
