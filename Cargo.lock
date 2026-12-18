@@ -1066,6 +1066,7 @@ dependencies = [
  "plank-ports",
  "plank-types",
  "serde",
+ "serde_json",
  "thiserror",
  "toml",
  "tracing",
