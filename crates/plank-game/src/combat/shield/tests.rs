@@ -441,11 +441,13 @@ fn piercing_arrow_not_blocked() {
 }
 
 /// A player hurt that a shield blocks in full fires its hurt triggers inside the hurt,
-/// before the hurt's tail plays the block sound (Paper's duplicate trigger point): the
-/// flush marker sits before the block sound in the events, the `entity_hurt_player`
-/// trigger carries the blocked damage fact, and the blocked statistic is awarded once.
-/// The same holds when the rest is taken by absorption (the final damage is 0); a hit
-/// that goes through fires its trigger at the tail, with no marker.
+/// before the hurt's tail plays the block sound (Paper's duplicate trigger point), and
+/// again at the tail: Paper reaches the tail (its duplicate branch returns true at the
+/// default configuration, and the checks after the call do not return for a blocked hit),
+/// so the `entity_hurt_player` trigger and the blocked statistic both fire twice, in
+/// that order. The flush marker sits before the block sound in the events. The same
+/// holds when the rest is taken by absorption (the final damage is 0); a hit that goes
+/// through fires its trigger only at the tail, with no marker.
 #[test]
 fn blocked_hurt_trigger_fires_before_block_sound() {
     let block_id = sound("minecraft:item.shield.block");
@@ -480,14 +482,19 @@ fn blocked_hurt_trigger_fires_before_block_sound() {
         1
     );
     let facts = awards.facts.lock().unwrap().clone();
-    assert_eq!(facts.len(), 1, "the victim's hurt trigger: {facts:?}");
-    let (player, trigger, facts) = &facts[0];
     assert_eq!(
-        (*player, *trigger),
-        (VICTIM, "minecraft:entity_hurt_player")
+        facts.len(),
+        2,
+        "early and tail victim hurt triggers: {facts:?}"
     );
-    let damage = facts.damage.as_ref().unwrap();
-    assert!(damage.blocked && damage.taken == 0.0 && damage.dealt == 3.0);
+    for (player, trigger, facts) in &facts {
+        assert_eq!(
+            (*player, *trigger),
+            (VICTIM, "minecraft:entity_hurt_player")
+        );
+        let damage = facts.damage.as_ref().unwrap();
+        assert!(damage.blocked && damage.taken == 0.0 && damage.dealt == 3.0);
+    }
     let log = awards.log.lock().unwrap().clone();
     assert_eq!(
         log.iter()
@@ -497,8 +504,8 @@ fn blocked_hurt_trigger_fires_before_block_sound() {
                     crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD
                 ))
             .count(),
-        1,
-        "{log:?}"
+        2,
+        "early and tail blocked awards: {log:?}"
     );
     assert!(
         !log.iter()
@@ -521,6 +528,11 @@ fn blocked_hurt_trigger_fires_before_block_sound() {
     assert!(
         flush.is_some_and(|at| block.is_some_and(|sound_at| at < sound_at)),
         "flush marker before the block sound: {events:?}"
+    );
+    assert_eq!(
+        awards.facts.lock().unwrap().len(),
+        2,
+        "early and tail victim hurt triggers"
     );
 
     // Through in full: the trigger fires (blocked false), no marker.

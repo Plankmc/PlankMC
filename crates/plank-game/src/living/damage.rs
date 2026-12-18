@@ -391,14 +391,13 @@ pub fn hurt(
         absorbed,
         resisted,
         health_damage,
-        early_triggers,
     }) = deal(state, ctx, source, kind, &entities, &hit)
     else {
         return refused;
     };
     // `ENTITY_HURT_PLAYER` and `PLAYER_HURT_ENTITY` with the damage's statistics, at
-    // `hurtServer`'s place after `actuallyHurt` (already fired inside it when a shield
-    // blocked the hurt in full: Paper's duplicate trigger point).
+    // `hurtServer`'s place after `actuallyHurt` (Paper fires them there again after
+    // its duplicate inside `actuallyHurt` for a hurt a shield blocked in full).
     hurt_awards(
         ctx,
         source,
@@ -409,7 +408,6 @@ pub fn hurt(
         absorbed,
         resisted,
         health_damage,
-        early_triggers,
     );
     let game_time = ctx.world().game_time();
     // Kill credit: a player cause is remembered for 100 ticks.
@@ -663,8 +661,8 @@ fn fire_hurt_triggers(
 }
 
 /// The hurt triggers and damage statistics of one applied hurt, at `hurtServer`'s place
-/// (the triggers and the blocked statistic already fired inside `actuallyHurt` when
-/// `early_triggers`).
+/// (also fired inside `actuallyHurt` for a hurt a shield blocked in full: Paper reaches
+/// this tail, so both firings and both blocked awards happen, in that order).
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per fact of the hurt"
@@ -679,7 +677,6 @@ fn hurt_awards(
     absorbed: f32,
     resisted: f32,
     health_damage: f32,
-    early_triggers: bool,
 ) {
     let victim_is_player = ctx.is_player();
     let victim_id = ctx.entity_id();
@@ -694,9 +691,7 @@ fn hurt_awards(
         }
         _ => None,
     };
-    if !early_triggers {
-        fire_hurt_triggers(ctx, source, entities, raw, dealt, shield_share);
-    }
+    fire_hurt_triggers(ctx, source, entities, raw, dealt, shield_share);
     let award = &mut ctx.world().context().award;
     if victim_is_player {
         if absorbed > 0.0 {
@@ -720,7 +715,7 @@ fn hurt_awards(
                 round10(resisted),
             );
         }
-        if shield_share > 0.0 && !early_triggers {
+        if shield_share > 0.0 {
             award.award_stat(
                 victim_id,
                 crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD,
@@ -783,8 +778,6 @@ struct Applied {
     resisted: f32,
     /// The damage that reached health.
     health_damage: f32,
-    /// The hurt triggers (and the blocked statistic) already fired inside `actuallyHurt`.
-    early_triggers: bool,
 }
 
 /// The damage cooldown's two branches: inside the window only the excess over `lastHurt`
@@ -845,7 +838,7 @@ fn deal(
         state.last_hurt = amount - shield_share;
         state.damage_cooldown = 20;
     }
-    let (dealt, broke, absorbed, resisted, health_damage, early_triggers) = actually_hurt(
+    let (dealt, broke, absorbed, resisted, health_damage) = actually_hurt(
         state,
         ctx,
         source,
@@ -868,7 +861,6 @@ fn deal(
         absorbed,
         resisted,
         health_damage,
-        early_triggers,
     })
 }
 
@@ -1098,8 +1090,8 @@ pub fn scale_for_difficulty(amount: f32, difficulty: i32) -> f32 {
 /// the combat record and the health when damage is left). When a player victim's blocking
 /// item took it all (the final damage is 0), the hurt triggers and the blocked statistic
 /// fire here, at Paper's duplicate trigger point, before the hurt's tail plays the block
-/// sound. Returns the damage after the reductions (health and absorption), whether the
-/// blocking item broke, and whether those triggers already fired.
+/// sound (the tail fires them again). Returns the damage after the reductions (health
+/// and absorption) and whether the blocking item broke.
 #[allow(
     clippy::too_many_arguments,
     reason = "the pipeline's stages share the hurt's facts"
@@ -1113,7 +1105,7 @@ fn actually_hurt(
     damage: f32,
     helmet_damage: Option<f32>,
     block: Block,
-) -> (f32, bool, f32, f32, f32, bool) {
+) -> (f32, bool, f32, f32, f32) {
     if let Some(helmet) = helmet_damage {
         hurt_equipment(ctx, source, helmet, &[EquipmentSlot::Head]);
     }
@@ -1156,7 +1148,7 @@ fn actually_hurt(
     if !player
         && crate::entity::mob::kinds::wolf::absorbs_hurt(ctx.world(), victim, source, reduced)
     {
-        return (0.0, broke, 0.0, 0.0, 0.0, false);
+        return (0.0, broke, 0.0, 0.0, 0.0);
     }
     let left = (damage - state.absorption).max(0.0);
     state.set_absorption(state.absorption - (reduced - left));
@@ -1184,8 +1176,8 @@ fn actually_hurt(
     // a positive share and whose final damage is 0 fires the hurt triggers (and the
     // blocked statistic) here, before the hurt's tail plays the block sound; the flush
     // marker puts the awards queued so far on the wire at this point.
-    let early_triggers = left == 0.0 && player && block.blocked > 0.0;
-    if early_triggers {
+    let duplicate_triggers = left == 0.0 && player && block.blocked > 0.0;
+    if duplicate_triggers {
         fire_hurt_triggers(
             ctx,
             source,
@@ -1201,14 +1193,7 @@ fn actually_hurt(
         );
         ctx.events().push(LivingEvent::FlushAwards);
     }
-    (
-        reduced,
-        broke,
-        reduced - left,
-        resisted,
-        left,
-        early_triggers,
-    )
+    (reduced, broke, reduced - left, resisted, left)
 }
 
 /// `CombatRules.getDamageAfterAbsorb` with the entity's armor (floored) and toughness and the

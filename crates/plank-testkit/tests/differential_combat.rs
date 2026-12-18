@@ -60,9 +60,10 @@
 //!   type, `by` an empty-handed attacker; durability for 2.9, 3 and 10.5; a shield breaking on
 //!   the block (event 48 then a `damage_event` without health loss); TNT in front (blocked, its
 //!   knockback kept in `explode`) and behind; a summoned arrow on the raised shield (deflected)
-//!   and on the lowered one; and the arrow-in-invulnerability micro-case of open item Q3 (an
-//!   arrow worth 2 or 12 within the 10 hurt-cooldown ticks of a positioned `/damage 10`, and one
-//!   after).
+//!   and on the lowered one (then the `damage_blocked_by_shield` statistic read off a
+//!   custom-stat scoreboard objective: Paper awards it twice per fully blocked hit); and
+//!   the arrow-in-invulnerability micro-case of open item Q3 (an arrow worth 2 or 12 within
+//!   the 10 hurt-cooldown ticks of a positioned `/damage 10`, and one after).
 //!   The floor around the arena is obsidian, so the explosions break nothing.
 //! * [`combat_mace`] (Attacker, Victim, Observer 2 blocks from the victim, Witness 4 blocks):
 //!   a mace on the ground; falls of 1.5 (crit only), 1.6, 3 and 5.5 (heavy, area push doubled),
@@ -1062,6 +1063,7 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
             "clear Attacker",
             "clear Victim",
             "give Victim minecraft:shield",
+            "scoreboard objectives add blockedstat minecraft.custom:minecraft.damage_blocked_by_shield",
         ],
         600,
     )
@@ -1150,12 +1152,22 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     heal_for(s, &[V], 700).await?;
 
     // X2 S15: a summoned arrow on the raised shield is deflected (no hurt, block sound,
-    // durability on its 3 damage) and lands; then one on the lowered shield.
+    // durability on its 3 damage) and lands; then one on the lowered shield. The blocked
+    // statistic is reset first, then read: Paper awards it twice for the one fully
+    // blocked hit (inside `actuallyHurt` and at hurtServer's tail), so the entry is 60.
+    setup(s, &["scoreboard players reset Victim blockedstat"], 300).await?;
     act(
         s,
         r,
         "arrow on the shield",
         &shielded("summon minecraft:arrow -1.5 -58.6 0.5 {Motion:[1.5d,0.0d,0.0d]}"),
+    )
+    .await?;
+    act(
+        s,
+        r,
+        "blocked statistic",
+        &[Act::command("scoreboard players get Victim blockedstat")],
     )
     .await?;
     setup(s, &["kill @e[type=minecraft:arrow]"], 300).await?;
