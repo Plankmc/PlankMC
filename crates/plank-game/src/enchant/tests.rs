@@ -631,6 +631,53 @@ fn frost_walker_replace_disk() {
     assert_eq!(count, 44);
 }
 
+/// Frost Walker's `replace_disk` carries `trigger_game_event: block_place`: every block
+/// it replaces emits that game event at the block centre, by the walking entity.
+#[test]
+fn frost_walker_emits_block_place_per_replaced_block() {
+    use crate::world::game_event::{GameEvent, GameEventContext};
+
+    let mut world = MemoryWorld::new();
+    let water = state("minecraft:water");
+    for x in -8..=8 {
+        for z in -8..=8 {
+            world.put(BlockPos::new(x, 63, z), water);
+        }
+    }
+    world.listen(BlockPos::new(0, 63, 0), 16);
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
+    )]);
+    let mut random = JavaRandom::new(29);
+    let mut active = LocationEffectState::default();
+    run_location_changed(
+        &mut world,
+        &walker(true, Vec3::new(0.5, 64.0, 0.5)),
+        &boots,
+        &mut active,
+        &mut random,
+    );
+    let frosted = state("minecraft:frosted_ice");
+    let mut expected: Vec<Vec3> = Vec::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            if world.state(BlockPos::new(x, 63, z)) == frosted {
+                expected.push(Vec3::new(f64::from(x) + 0.5, 63.5, f64::from(z) + 0.5));
+            }
+        }
+    }
+    assert_eq!(expected.len(), 45);
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), expected.len(), "{posts:?}");
+    let mut origins: Vec<Vec3> = posts.iter().map(|post| post.origin).collect();
+    origins.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    expected.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    assert_eq!(origins, expected);
+    assert!(posts.iter().all(|post| post.event == GameEvent::BLOCK_PLACE
+        && post.context == GameEventContext::of(EntityRef::Player(1))));
+}
+
 #[test]
 fn soul_speed_attribute_and_boot_damage() {
     let mut world = MemoryWorld::new();

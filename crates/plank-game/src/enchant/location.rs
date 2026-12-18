@@ -337,7 +337,7 @@ fn entity_effect(
                 || !mob
                 || world.context_ref().rules.mob_griefing
             {
-                replace_disk(world, disk, item.level, facts.pos);
+                replace_disk(world, facts.entity, disk, item.level, facts.pos);
             }
         }
         EntityEffect::PlaySound(sound) => {
@@ -453,9 +453,15 @@ pub fn apply_set_block_properties(
 /// `ReplaceDisk.apply`: around the entity's block plus the offset, every position of the
 /// layer (x fastest, then y, then z, as `BlockPos.betweenClosed` walks) whose centre lies
 /// within the radius of the entity laterally and that passes the predicate gets the state with
-/// `setBlockAndUpdate` (frosted ice then schedules its own tick). The game event is not
-/// modelled.
-pub fn replace_disk(world: &mut dyn BlockWorld, disk: &ReplaceDisk, level: i32, pos: Vec3) {
+/// `setBlockAndUpdate` (frosted ice then schedules its own tick); `trigger_game_event` is
+/// emitted by `entity` at each replaced block.
+pub fn replace_disk(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    disk: &ReplaceDisk,
+    level: i32,
+    pos: Vec3,
+) {
     let base = block_containing(pos);
     let center = BlockPos::new(
         base.x + disk.offset[0],
@@ -485,7 +491,12 @@ pub fn replace_disk(world: &mut dyn BlockWorld, disk: &ReplaceDisk, level: i32, 
                 {
                     continue;
                 }
-                world.set_block_default(at, disk.state, UpdateFlags::ALL);
+                let old = world.state(at);
+                if world.set_block_default(at, disk.state, UpdateFlags::ALL)
+                    && world.state(at) != old
+                {
+                    emit_game_event(world, entity, disk.game_event.as_deref(), at);
+                }
             }
         }
     }
