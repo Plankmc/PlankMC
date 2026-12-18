@@ -45,11 +45,9 @@
 //!   three eggs, experience bottle, splash and lingering potions, firework rocket, fire charge,
 //!   wind charge) shoot through [`super::dispense_projectile::dispense`] (its own level events
 //!   1002, 1004, 1018 or 1051, then 2000); while it dispenses nothing they stay inert;
-//! * behaviours that would spawn another entity are inert until their package:
-//!   armour stands and mob buckets do nothing (no item used, no level event), and boats
-//!   are placed by BT (a boat on water in front, or on air above water, spawns as a live
-//!   vehicle facing the dispenser; where vanilla drops it instead it is dropped), while
-//!   minecarts on rails stay inert until MC;
+//! * boats are placed by BT (a boat on water in front, or on air above water, spawns
+//!   as a live vehicle facing the dispenser; where vanilla drops it instead it is
+//!   dropped);
 //! * spawn eggs (M11b, `SpawnEggItemBehavior`): the egg's mob spawns in the block in front for
 //!   `DISPENSE_EGG` (`spawn_egg`), moved down onto what it stands on unless the dispenser
 //!   faces up; one egg is used when it was added, and the dispenser clicks either way;
@@ -63,7 +61,8 @@
 //! * the default drop: one item spawned at the dispense position (0.7 blocks out of the centre,
 //!   lowered by 0.125 vertically or 0.15625 horizontally) with vanilla's spread from the level
 //!   random (accuracy 6), no pickup delay;
-//! * filled buckets (water, lava, powder snow) pour through [`bucket::empty_contents`]; the
+//! * filled buckets (water, lava, powder snow, the fish and mob buckets) pour through
+//!   [`bucket::empty_contents`] and spawn their mob, handing the empty bucket back; the
 //!   empty bucket picks up a liquid source, a waterlogged block, a bubble column or powder snow
 //!   (without the pickup sound, like vanilla's `pickupBlock`); shulker boxes are placed like
 //!   `BlockItem.place` with a directional context (facing the dispenser's facing, or up when the
@@ -385,9 +384,6 @@ fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         return;
     };
     let behaviour = behaviour_of(world.as_dyn(), &source, &stack);
-    if behaviour == Behaviour::Inert {
-        return;
-    }
     if behaviour == Behaviour::Projectile {
         // M10b (B37): the projectile behaviour plays its own level events; when it dispenses
         // nothing the item stays, like an inert behaviour.
@@ -438,11 +434,8 @@ fn drop_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// What a dispenser does with an item (`DispenseItemBehavior`, as M9 runs it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behaviour {
-    /// `DefaultDispenseItemBehavior`: drop one (also equippable items, chests and sulfur-cube
-    /// food, whose entity lookups find nothing).
+    /// `DefaultDispenseItemBehavior`: drop one.
     Default,
-    /// Nothing happens (entity spawns).
-    Inert,
     /// A boat or minecart that vanilla drops instead of placing: a nested default dispense.
     NestedDefault,
     /// A boat or minecart placed in front (BT/MC): the entity spawns and one item is used.
@@ -522,10 +515,6 @@ const PROJECTILE_ITEMS: [&str; 14] = [
     "wind_charge",
 ];
 
-/// Items whose behaviour spawns an entity Plank does not simulate (the mob
-/// buckets of unsimulated mobs; fish buckets pour since M11b FI).
-const INERT_ITEMS: [&str; 3] = ["axolotl_bucket", "sulfur_cube_bucket", "tadpole_bucket"];
-
 /// The behaviour of `stack` in the dispenser `source` (`getDispenseMethod`, with the M9
 /// resolutions of the module documentation).
 fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> Behaviour {
@@ -534,9 +523,6 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
     if PROJECTILE_ITEMS.contains(&name) {
         return Behaviour::Projectile;
     }
-    if INERT_ITEMS.contains(&name) {
-        return Behaviour::Inert;
-    }
     match name {
         "water_bucket"
         | "lava_bucket"
@@ -544,6 +530,9 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         | "cod_bucket"
         | "salmon_bucket"
         | "pufferfish_bucket"
+        | "axolotl_bucket"
+        | "tadpole_bucket"
+        | "sulfur_cube_bucket"
         | "tropical_fish_bucket" => Behaviour::FilledBucket,
         "bucket" => Behaviour::EmptyBucket,
         "glass_bottle" => Behaviour::GlassBottle,
@@ -823,7 +812,7 @@ fn execute(
     match behaviour {
         Behaviour::Default => (default_execute(world, source, stack), Outcome::Success),
         // The projectile behaviour runs before `dispense` (`dispense_from`).
-        Behaviour::Inert | Behaviour::Projectile => (stack, Outcome::Success),
+        Behaviour::Projectile => (stack, Outcome::Success),
         Behaviour::NestedDefault => {
             // 26.4: the boat/minecart behaviour fails, so the drop runs at the top level
             // (one smoke and click); 26.3 nested the default behaviour inside the outer one.
@@ -2118,20 +2107,140 @@ mod tests {
         assert!(level_events(&world).is_empty());
     }
 
+    /// B103 item 8 (26.3): the axolotl, tadpole and sulfur cube buckets are
+    /// filled buckets: the water bucket pours (or drops nested when it cannot)
+    /// and spawns its mob, handing the empty bucket back into the dispenser; the
+    /// fluidless sulfur cube bucket always spawns its cube (with the body item
+    /// from its content) on top of the block in front.
     #[test]
-    fn entity_items_inert() {
-        // The projectile items shoot since M10b (`dispense_projectile`).
-        let mut world = MemoryWorld::new();
-        #[allow(clippy::single_element_loop, reason = "a list to extend")]
-        for name in ["axolotl_bucket"] {
-            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
-            let before = world.block_entity(P).unwrap().nbt.clone();
-            clear_events(&mut world);
-            fire(&mut world);
-            assert!(world.context_ref().events.events().is_empty(), "{name}");
-            assert_eq!(summary(&mut world, P), vec![(0, name.to_owned(), 1)]);
-            assert_eq!(world.block_entity(P).unwrap().nbt, before, "{name}");
+    fn dispenser_spawns_mob_buckets() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn mobs(world: &MemoryWorld, name: &str) -> Vec<Vec3> {
+            let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| entity.base.type_id == type_id)
+                .map(|entity| entity.base.pos)
+                .collect()
         }
+
+        // Axolotl bucket: water poured in front, the axolotl spawned, the empty
+        // bucket back in the next slot.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("axolotl_bucket", 2))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(mobs(&world, "axolotl"), vec![Vec3::new(0.5, 64.0, -0.5)]);
+        assert_eq!(
+            state::name(world.state(BlockPos::new(0, 64, -1))),
+            "minecraft:water"
+        );
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "axolotl_bucket".into(), 1), (1, "bucket".into(), 1)]
+        );
+
+        // Tadpole bucket against stone: the water cannot pour, so the bucket
+        // drops (nested default: its click and smoke, then the outer pair) and
+        // no tadpole spawns.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 64, -1), sw("stone", &[]));
+        dispenser(&mut world, "north", &[(0, stack("tadpole_bucket", 1))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "tadpole_bucket");
+        assert!(mobs(&world, "tadpole").is_empty());
+        assert!(summary(&mut world, P).is_empty());
+
+        // Sulfur cube bucket: no fluid; the cube spawns on top of the stone in
+        // front, carrying the body item its content component names.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 64, -1), sw("stone", &[]));
+        let donor = world.add_mob("minecraft:sulfur_cube", Vec3::new(9.5, 64.0, 9.5));
+        if let Some(entity) = world.context().entities.get_mut(donor)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Body, stack("stone", 1));
+        }
+        let bucket = crate::entity::mob::kinds::sulfur_cube::bucket_stack(
+            world.context_ref().entities.get(donor).unwrap(),
+        )
+        .unwrap();
+        dispenser(&mut world, "north", &[(0, bucket)]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        let cubes = mobs(&world, "sulfur_cube");
+        assert_eq!(cubes.len(), 2, "{cubes:?}");
+        assert!(cubes.contains(&Vec3::new(0.5, 65.0, -0.5)), "{cubes:?}");
+        assert_eq!(summary(&mut world, P), vec![(0, "bucket".into(), 1)]);
+        let spawned_cube = world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|entity| entity.base.pos == Vec3::new(0.5, 65.0, -0.5))
+            .unwrap();
+        let EntityKind::Mob(mob) = &spawned_cube.kind else {
+            panic!("a mob");
+        };
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Body).item().name(),
+            "minecraft:stone"
+        );
+    }
+
+    /// B103 item 8 (26.4): the filled-bucket chain pours and spawns smoke-first,
+    /// and a bucket that cannot pour drops once through the chain tail.
+    #[test]
+    fn dispenser_spawns_mob_buckets_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("tadpole_bucket", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let tadpoles: Vec<_> = world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.type_id
+                        == crate::entity::types::type_id("minecraft:tadpole").unwrap()
+                })
+                .collect();
+            assert_eq!(tadpoles.len(), 1);
+            assert_eq!(summary(&mut world, P), vec![(0, "bucket".into(), 1)]);
+
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 64, -1), sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("axolotl_bucket", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(spawned(&world)[0].item, "axolotl_bucket");
+            assert!(summary(&mut world, P).is_empty());
+
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("sulfur_cube_bucket", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let cubes = world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.type_id
+                        == crate::entity::types::type_id("minecraft:sulfur_cube").unwrap()
+                })
+                .count();
+            assert_eq!(cubes, 1);
+            assert_eq!(summary(&mut world, P), vec![(0, "bucket".into(), 1)]);
+        });
     }
 
     #[test]
