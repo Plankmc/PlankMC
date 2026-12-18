@@ -64,8 +64,9 @@ use plank_net::{
 use plank_ports::{
     AdminListStore, AdminLists, Authenticator, ChunkGenerator, IoCompletionSink, LevelId,
     LevelSave, NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver,
-    ProfileKeyAuthority, ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore,
-    SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
+    ProfileKeyAuthority, ProfileLookup, ProfileResolver, ProxyForwarding, RconGateway,
+    ServerPropertiesStore, SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo,
+    WorldStorage,
 };
 use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
@@ -525,6 +526,7 @@ fn light_settings(plank: &PlankConfig) -> LightSettings {
 fn auth_settings(plank: &PlankConfig) -> AuthSettings {
     AuthSettings {
         discovery_url: plank.auth.discovery_url.clone(),
+        profile_lookup_url: None,
     }
 }
 
@@ -559,12 +561,14 @@ pub fn launch(config: LaunchConfig) -> Result<RunningServer> {
 fn app_ports(
     profile_keys: Arc<dyn ProfileKeyAuthority>,
     user_cache: Arc<dyn UserCache>,
+    profile_resolver: Arc<dyn ProfileLookup>,
 ) -> AppPorts {
     AppPorts {
         profile_keys,
         user_cache,
         hooks: Arc::new(plank_game::hooks::NoHooks),
         plugins: Arc::new(plank_ports::NoPlugins),
+        profile_resolver,
     }
 }
 
@@ -633,8 +637,12 @@ pub fn launch_cancellable(
     let profile_keys: Arc<dyn ProfileKeyAuthority> =
         ServicesKeys::start(auth_settings(&config.plank));
     let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
-    let authenticator: Arc<dyn Authenticator> =
-        Arc::new(AuthClient::new(auth_settings(&config.plank)));
+    let auth_client = Arc::new(
+        AuthClient::new(auth_settings(&config.plank))
+            .with_offline_fallback(!config.settings.online_mode),
+    );
+    let authenticator: Arc<dyn Authenticator> = auth_client.clone();
+    let profile_resolver: Arc<dyn ProfileLookup> = auth_client;
     let forwarding: Arc<dyn ProxyForwarding> =
         Arc::new(ProxyForwarder::new(proxy_settings(&config.plank)));
     let (server, game) = Server::with_admin(
@@ -642,7 +650,7 @@ pub fn launch_cancellable(
         world,
         admin,
         inbox,
-        app_ports(profile_keys, user_cache),
+        app_ports(profile_keys, user_cache, profile_resolver),
     );
     let frontend = Arc::new(server.frontend());
     let rcon_gateway: Arc<dyn RconGateway> = frontend.clone();
@@ -2117,6 +2125,7 @@ max-fluid-ticks = 2
             auth_settings(&plank),
             AuthSettings {
                 discovery_url: Some("https://example.invalid/discovery".to_owned()),
+                profile_lookup_url: None,
             }
         );
         let proxy = proxy_settings(&plank);

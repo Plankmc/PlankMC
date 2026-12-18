@@ -196,6 +196,7 @@ impl GameLoop {
         ports: AppPorts,
     ) -> Self {
         let mut state = ServerState::with_admin(settings, shared, world, admin, ports);
+        state.io_sink = Some(Arc::clone(io_sink));
         // ADR 0004: slow generators run on workers whose results come back through the inbox.
         state.offload_generation(io_sink);
         Self { state, inbox }
@@ -391,6 +392,9 @@ pub(crate) struct ServerState {
     storage: Arc<dyn WorldStorage>,
     /// The auth adapters (profile-key set and name cache) and the plugin host's hooks.
     ports: AppPorts,
+    /// Where off-thread completions go (the game loop's inbox sink), for the
+    /// commands that ask a worker: `/fetchprofile`'s lookups. Set by the loop.
+    io_sink: Option<Arc<dyn IoCompletionSink>>,
     players: FxHashMap<ConnectionId, Player>,
     /// Joins waiting for their player data, by UUID (at most one per UUID).
     pending: FxHashMap<Uuid, PendingJoin>,
@@ -528,6 +532,7 @@ impl ServerState {
             settings,
             shared,
             ports,
+            io_sink: None,
             players: FxHashMap::default(),
             pending: FxHashMap::default(),
             pending_by_conn: FxHashMap::default(),
@@ -997,6 +1002,10 @@ impl ServerState {
             // M6 D18: `/save-all flush` waits for this (the flush token is its pending token).
             IoCompletion::Flushed { token } => {
                 self.complete_command(commands::PendingToken(token), Box::new(()));
+            }
+            // `/fetchprofile` by name or id: the lookup finished off-thread.
+            IoCompletion::ProfileFetched { token, result } => {
+                self.complete_command(commands::PendingToken(token), Box::new(result));
             }
             _ => {}
         }

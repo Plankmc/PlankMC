@@ -23,6 +23,7 @@ pub(crate) mod effect;
 mod enchant;
 mod execute;
 mod experience;
+mod fetchprofile;
 mod fill;
 mod forceload;
 mod gamemode;
@@ -116,6 +117,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     place::register(registry);
     random::register(registry);
     recipe::register(registry);
+    fetchprofile::register(registry);
     ride::register(registry);
     rotate::register(registry);
     say::register(registry);

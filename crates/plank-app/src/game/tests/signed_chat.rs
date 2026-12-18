@@ -100,6 +100,7 @@ fn ports(authority: &Arc<TestAuthority>, cache: &Arc<RecordingCache>) -> crate::
         user_cache: cache.clone(),
         hooks: Arc::new(plank_game::hooks::NoHooks),
         plugins: Arc::new(plank_ports::NoPlugins),
+        profile_resolver: Arc::new(plank_ports::NoNetworkProfileLookup),
     }
 }
 

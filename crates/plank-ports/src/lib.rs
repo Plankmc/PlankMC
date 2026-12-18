@@ -51,7 +51,8 @@ pub use admin::{
     ProfileResolver, ServerPropertiesStore, WhitelistEntry,
 };
 pub use auth::{
-    AuthOutcome, AuthenticatedProfile, Authenticator, ProfileKeyAuthority, SessionQuery, UserCache,
+    AuthOutcome, AuthenticatedProfile, Authenticator, NoNetworkProfileLookup, ProfileKeyAuthority,
+    ProfileLookup, ResolvedProfile, SessionQuery, UserCache,
 };
 pub use entities::{EntityLoadResult, EntitySave, StoredEntities};
 pub use player_data::{

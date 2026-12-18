@@ -431,6 +431,11 @@ impl Player {
         self.profile.id
     }
 
+    /// The login profile (`gameProfile`).
+    pub fn game_profile(&self) -> &GameProfile {
+        &self.profile
+    }
+
     /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH).
     pub(in crate::game) fn time_since_rest(&self) -> i32 {
         self.rest.ticks()

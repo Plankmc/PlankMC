@@ -47,6 +47,46 @@ pub enum AuthOutcome {
     Unavailable,
 }
 
+/// A fully resolved game profile: the id, name and signed properties a
+/// profile service answers with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProfile {
+    /// The account's UUID.
+    pub id: Uuid,
+    /// The account's name, as the service reports it.
+    pub name: String,
+    /// Signed profile properties such as skin textures.
+    pub properties: Vec<ProfileProperty>,
+}
+
+/// Resolves game profiles by name or id (vanilla's `ProfileResolver`): the
+/// lookups block (they ask a profile service), so callers run them off the
+/// game thread. `None` means no profile: an unknown name, an invalid player
+/// name, or a service that did not answer — the callers cannot tell these
+/// apart either.
+pub trait ProfileLookup: Send + Sync {
+    /// The profile of the account named `name`, when one is found.
+    fn fetch_by_name(&self, name: &str) -> Option<ResolvedProfile>;
+
+    /// The profile of the account with id `id`, when one is found.
+    fn fetch_by_id(&self, id: Uuid) -> Option<ResolvedProfile>;
+}
+
+/// A profile resolver that finds nothing (no-network stand-in): what test
+/// servers and embeddings without a profile service install.
+#[derive(Debug, Default)]
+pub struct NoNetworkProfileLookup;
+
+impl ProfileLookup for NoNetworkProfileLookup {
+    fn fetch_by_name(&self, _name: &str) -> Option<ResolvedProfile> {
+        None
+    }
+
+    fn fetch_by_id(&self, _id: Uuid) -> Option<ResolvedProfile> {
+        None
+    }
+}
+
 /// Asks the session server whether a client owns the account it claims.
 pub trait Authenticator: Send + Sync {
     /// Checks the login attempt described by `query`.
