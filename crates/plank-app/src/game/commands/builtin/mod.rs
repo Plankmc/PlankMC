@@ -43,6 +43,7 @@ mod place;
 mod plank;
 mod random;
 mod recipe;
+mod ride;
 mod rotate;
 mod save_all;
 pub(crate) use save_all::save_everything;
@@ -107,6 +108,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     place::register(registry);
     random::register(registry);
     recipe::register(registry);
+    ride::register(registry);
     rotate::register(registry);
     say::register(registry);
     seed::register(registry);
