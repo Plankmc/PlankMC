@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use plank_items::ops::JsonOps;
-use plank_items::{Codec, ItemId, ItemStack, ItemStackTemplate};
+use plank_items::{Codec, ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate};
 use plank_types::text::{Content, TextColor};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 use serde_json::Value;
@@ -1372,16 +1372,21 @@ pub fn match_item_predicate(predicate: &Value, stack: &ItemStack) -> bool {
     if !match_bounds(object.get("count"), Some(f64::from(stack.count()))) {
         return false;
     }
-    // Component matchers: the damage value is the one the vanilla data reads here
-    // (a repaired wolf armor has damage 0); every other component matcher refuses.
+    // Exact component matchers (`DataComponentExactPredicate`): the damage value the
+    // vanilla data reads here (a repaired wolf armor has damage 0), the ominous
+    // banner's exact pattern layers and item name; every other component refuses.
     if let Some(components) = object.get("components")
         && let Some(components) = components.as_object()
     {
         for (name, expected) in components {
-            let ok = name == "minecraft:damage"
-                && expected
+            let ok = match name.as_str() {
+                "minecraft:damage" => expected
                     .as_i64()
-                    .is_some_and(|damage| i64::from(stack.damage()) == damage);
+                    .is_some_and(|damage| i64::from(stack.damage()) == damage),
+                "minecraft:banner_patterns" => match_banner_patterns(expected, stack),
+                "minecraft:item_name" => match_item_name(expected, stack),
+                _ => false,
+            };
             if !ok {
                 return false;
             }
@@ -1390,12 +1395,17 @@ pub fn match_item_predicate(predicate: &Value, stack: &ItemStack) -> bool {
         return false;
     }
     // Sub-predicates: the enchantments matcher (an enchantment id or tag at a level
-    // range); every other sub-predicate refuses.
+    // range) and the jukebox-playable matcher (any song, or a named song set); every
+    // other sub-predicate refuses.
     if let Some(predicates) = object.get("predicates")
         && let Some(predicates) = predicates.as_object()
     {
         for (name, value) in predicates {
-            let ok = strip_namespace(name) == "enchantments" && match_enchantments(value, stack);
+            let ok = match strip_namespace(name) {
+                "enchantments" => match_enchantments(value, stack),
+                "jukebox_playable" => match_jukebox_playable(value, stack),
+                _ => false,
+            };
             if !ok {
                 return false;
             }
@@ -1404,6 +1414,80 @@ pub fn match_item_predicate(predicate: &Value, stack: &ItemStack) -> bool {
         return false;
     }
     true
+}
+
+/// `minecraft:banner_patterns` exact: the stack's layers equal the predicate's, in
+/// order (pattern id and dye color name each).
+fn match_banner_patterns(expected: &Value, stack: &ItemStack) -> bool {
+    let Some(ComponentValue::BannerPatterns(layers)) = stack.get(ComponentType::BANNER_PATTERNS)
+    else {
+        return false;
+    };
+    let Some(list) = expected.as_array() else {
+        return false;
+    };
+    list.len() == layers.len()
+        && list.iter().zip(layers.iter()).all(|(entry, layer)| {
+            let pattern = match &layer.pattern {
+                plank_items::registry::Holder::Reference(reference) => reference.name(),
+                plank_items::registry::Holder::Direct(_) => "",
+            };
+            entry.get("pattern").and_then(Value::as_str) == Some(pattern)
+                && entry.get("color").and_then(Value::as_str) == Some(layer.color.name())
+        })
+}
+
+/// `minecraft:item_name` exact, for the plain translatable form the vanilla data
+/// uses (`{"translate": key}` with no fallback, args or style): the stack's name
+/// component is exactly that translation.
+fn match_item_name(expected: &Value, stack: &ItemStack) -> bool {
+    let Some(object) = expected.as_object() else {
+        return false;
+    };
+    if object.len() != 1 {
+        return false;
+    }
+    let Some(key) = object.get("translate").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(ComponentValue::Text(text)) = stack.get(ComponentType::ITEM_NAME) else {
+        return false;
+    };
+    let Some(component) = text.component() else {
+        return false;
+    };
+    component.content
+        == Content::Translatable {
+            key: key.to_owned(),
+            args: Vec::new(),
+            fallback: None,
+        }
+        && component.style == plank_types::text::Style::default()
+        && component.extra.is_empty()
+}
+
+/// `JukeboxPlayablePredicate`: the stack carries a `jukebox_playable` component; a
+/// `song` set, when present, must contain its song.
+fn match_jukebox_playable(value: &Value, stack: &ItemStack) -> bool {
+    let Some(ComponentValue::Ref(song_id)) = stack.get(ComponentType::JUKEBOX_PLAYABLE) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    match object.get("song") {
+        None => object.is_empty(),
+        Some(song) => {
+            let Some(registry) = plank_data::registry::synced_registry("minecraft:jukebox_song")
+            else {
+                return false;
+            };
+            let Some(&name) = registry.entries.get(*song_id as usize) else {
+                return false;
+            };
+            id_set_contains(song, Some(name))
+        }
+    }
 }
 
 /// `EnchantmentPredicate`s: each entry's enchantment (id, tag or list) present on the
@@ -2592,6 +2676,37 @@ mod tests {
                     assert_eq!(source.biome_at(BlockPos::new(8, y, 8)), None, "{y}");
                 }
             });
+        }
+
+        /// `play_jukebox_in_meadows`: a playable disc used on a jukebox in a meadow
+        /// matches; a plain item (or the same disc outside the meadow) does not.
+        #[test]
+        fn a_playable_disc_on_a_meadow_jukebox_matches() {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, id("minecraft:meadow"));
+            let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+            chunk.set_block(8, 64, 8, jukebox);
+            let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
+            let source = ChunkSource {
+                chunk_at: &chunk_at,
+                zoom_seed: crate::environment::biome_zoom::hashed_seed(1234),
+            };
+            let manager = AdvancementManager::vanilla();
+            let idx = manager
+                .by_id("minecraft:adventure/play_jukebox_in_meadows")
+                .unwrap();
+            let criterion = &manager.get(idx).unwrap().criteria[0];
+            let disc = ItemStack::of(ItemId::from_name("minecraft:music_disc_cat").unwrap(), 1);
+            let stick = ItemStack::of(ItemId::from_name("minecraft:stick").unwrap(), 1);
+            let mut context = TriggerContext::new("minecraft:overworld");
+            context.position = Vec3::new(8.5, 64.0, 8.5);
+            context.blocks = Some(&source);
+            context.item = Some(&disc);
+            context.tool = Some(&disc);
+            assert!(criterion.matches(&context), "a disc on a meadow jukebox");
+            context.item = Some(&stick);
+            context.tool = Some(&stick);
+            assert!(!criterion.matches(&context), "a stick is not playable");
         }
     }
     use super::*;

@@ -3744,6 +3744,33 @@ mod tests {
         assert!(adv_done(&fx.state, conn, "minecraft:nether/loot_bastion"));
     }
 
+    #[test]
+    fn fires_voluntary_exile() {
+        let (mut fx, conn) = adv_fixture();
+        let mut fact = fact_of_type("minecraft:pillager");
+        fact.equipment.push((
+            "head".to_owned(),
+            plank_game::entity::mob::kinds::illager::ominous_banner(),
+        ));
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::KilledEntity {
+                entity_type: "minecraft:pillager".to_owned(),
+                entity_fact: Some(fact),
+                killing_blow: None,
+                direct_entity_type: None,
+                source_entity_type: None,
+                is_direct: true,
+                weapon: None,
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/voluntary_exile"
+        ));
+    }
+
     /// The triggers fired by the tests above, with the test that really fires each.
     const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
         (
@@ -4080,14 +4107,6 @@ mod tests {
             "the structures location predicate is not evaluated",
         ),
         (
-            "minecraft:adventure/play_jukebox_in_meadows",
-            "the jukebox_playable item predicate is not evaluated",
-        ),
-        (
-            "minecraft:adventure/voluntary_exile",
-            "the equipment banner components are not matched",
-        ),
-        (
             "minecraft:adventure/walk_on_powder_snow_with_leather_boots",
             "the stepping_on predicate lacks the on-ground check",
         ),
@@ -4226,6 +4245,8 @@ mod tests {
                             "minecraft:frog/variant",
                             "minecraft:wolf/variant",
                             "minecraft:damage",
+                            "minecraft:banner_patterns",
+                            "minecraft:item_name",
                         ];
                         if components
                             .keys()
@@ -4241,7 +4262,10 @@ mod tests {
                         && let Some(predicates) = inner.as_object()
                     {
                         if predicates.keys().any(|name| {
-                            name.strip_prefix("minecraft:").unwrap_or(name) != "enchantments"
+                            !matches!(
+                                name.strip_prefix("minecraft:").unwrap_or(name),
+                                "enchantments" | "jukebox_playable"
+                            )
                         }) {
                             return Some("predicates".to_owned());
                         }
