@@ -2256,7 +2256,7 @@ async fn commands_1_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
-    s.quietly("tp @e[type=minecraft:cow,limit=1] 20 -60 20");
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
     s.settle().await;
     s.run("Alpha", "ride @e[type=minecraft:cow,limit=1] dismount")
         .await;
@@ -2315,7 +2315,10 @@ async fn commands_1_script(server: &Server) -> Report {
     }
     s.run("Bravo", "swing").await;
 
-    // `/rotate`.
+    // `/rotate` (back at the fixed spots: the ride section left Alpha by the boat).
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.settle().await;
     for command in [
         "rotate Bravo 90 45",
         "rotate Bravo ~10 ~-5",
