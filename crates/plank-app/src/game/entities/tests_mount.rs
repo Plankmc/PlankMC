@@ -114,6 +114,50 @@ fn a_paired_jockey_pairs_its_passengers() {
 }
 
 #[test]
+fn dismount_sends_one_empty_set_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let (chicken, zombie) = jockey(&mut state);
+    state.tick(Instant::now());
+    clear(&recorder);
+    assert!(mount::dismount(&mut state.level_blocks(), zombie));
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    let sent = set_passengers(&recorder);
+    eprintln!("probe dismount packets: {sent:?}");
+    let for_chicken: Vec<_> = sent.iter().filter(|p| p.vehicle.0 == chicken).collect();
+    assert_eq!(for_chicken.len(), 1, "{sent:?}");
+    assert!(for_chicken[0].passengers.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn a_cow_dismounting_a_boat_sends_one_empty_set_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let boat = state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 4.0, at.y, at.z + 4.0),
+            None,
+        )
+        .unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+    state.tick(Instant::now());
+    clear(&recorder);
+    // The command path: dismount on the level blocks, then refresh records.
+    assert!(mount::dismount(&mut state.level_blocks(), cow));
+    state.refresh_store_records();
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    let sent = set_passengers(&recorder);
+    let for_boat: Vec<_> = sent.iter().filter(|p| p.vehicle.0 == boat).collect();
+    assert_eq!(for_boat.len(), 1, "{sent:?}");
+    assert!(for_boat[0].passengers.is_empty(), "{sent:?}");
+}
+
+#[test]
 fn a_player_rider_sends_set_passengers() {
     // M11d SK-R: a player in the passenger list is diffed like a mob, so the vehicle's
     // tracker sends `set_passengers` with the player id.
