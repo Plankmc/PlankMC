@@ -344,9 +344,7 @@ pub fn tick_freezing(cx: &mut MobCtx<'_>) {
         Species::Drowned(_) => DROWNED_FREEZING,
         _ => return,
     };
-    let feet = cx.base().block_pos();
-    let in_powder_snow =
-        crate::blocks::families::state::name(cx.world.state(feet)) == "minecraft:powder_snow";
+    let in_powder_snow = cx.base().in_powder_snow;
     let immune = crate::entity::mob::tick::freeze_immune_wearer(cx.mob());
     convert::tick_tracker(cx, &spec, in_powder_snow && !immune);
     if cx.entity().is_some() {

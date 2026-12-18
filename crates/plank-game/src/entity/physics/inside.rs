@@ -173,7 +173,8 @@ pub struct ContactBody {
     pub remaining_fire_ticks: i32,
     /// `TicksFrozen`.
     pub ticks_frozen: i32,
-    /// `isInPowderSnow`, set by the freeze effect (the living tick reads and clears it).
+    /// `isInPowderSnow`, set by the freeze effect for any touched block (the stored entity's
+    /// flag is written back; the living tick reads and clears a player's).
     pub in_powder_snow: bool,
     /// `stuckSpeedMultiplier` (cobweb, powder snow, sweet berry bush).
     pub stuck_speed_multiplier: Vec3,
@@ -286,6 +287,7 @@ impl ContactBody {
             fluid_heights: base.physics.fluid_heights,
             remaining_fire_ticks: base.remaining_fire_ticks,
             ticks_frozen: base.ticks_frozen,
+            in_powder_snow: base.in_powder_snow,
             stuck_speed_multiplier: base.physics.stuck_speed_multiplier,
             in_water: base.physics.in_water,
             alive: base.is_alive(),
@@ -886,6 +888,7 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
     }
     base.motion = body.motion;
     base.fall_distance = body.fall_distance;
+    base.in_powder_snow = body.in_powder_snow;
     base.physics.touched_water = body.touched_water;
     base.physics.fluid_heights = body.fluid_heights;
     base.remaining_fire_ticks = body.remaining_fire_ticks;
@@ -1378,6 +1381,12 @@ pub fn base_tick_stored(world: &mut dyn BlockWorld, id: i32, in_lava: bool) {
     let Some(mut body) = ContactBody::of_stored(world, id) else {
         return;
     };
+    // `Entity.baseTick` clears the powder snow flag (the inside pass sets it again).
+    if let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) {
+        base.was_in_powder_snow = base.in_powder_snow;
+        base.in_powder_snow = false;
+        body.in_powder_snow = false;
+    }
     let before = body.clone();
     burn_tick(&mut WorldHost(world), &mut body, in_lava);
     if !body.alive {
