@@ -1217,6 +1217,8 @@ dependencies = [
  "plank-mojang",
  "plank-net",
  "plank-ports",
+ "plank-protocol",
+ "plank-testkit",
  "plank-types",
  "plank-userfiles",
  "plank-worldgen",
@@ -1259,6 +1261,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -1324,6 +1327,7 @@ dependencies = [
  "plank-app",
  "plank-config",
  "plank-data",
+ "plank-game",
  "plank-mojang",
  "plank-nbt",
  "plank-net",
