@@ -209,6 +209,17 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
         Species::Squid(squid) | Species::GlowSquid(GlowSquidData { squid, .. }) => {
             squid.tentacle_speed = super::kinds::squid::tentacle_speed(e);
         }
+        // The bee's flower-locate wait: drawn after the validate goals' draws above, as
+        // the official field initializer draws it after the goals are registered.
+        Species::Bee(bee) => {
+            bee.remaining_cooldown_before_locating_new_flower =
+                super::kinds::bee::MIN_FIND_FLOWER_RETRY_COOLDOWN
+                    + e.next_int(
+                        super::kinds::bee::MAX_FIND_FLOWER_RETRY_COOLDOWN
+                            - super::kinds::bee::MIN_FIND_FLOWER_RETRY_COOLDOWN
+                            + 1,
+                    );
+        }
         _ => {}
     }
     // ES, CU: `CubeMobMoveControl`'s yaw from the constructor's (no draw), for every cube.

@@ -884,12 +884,10 @@ impl GoToKnownFlowerGoal {
 // Flower goal
 // =============================================================================================
 
-/// `Bee.BeePollinateGoal`: finds a flower, hovers over it and gathers nectar.
+/// `Bee.BeePollinateGoal`: finds a flower, hovers over it and gathers nectar. The
+/// flower-locate wait lives on the bee (`BeeData`), not on this goal.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct PollinateGoal {
-    /// `remainingCooldownBeforeLocatingNewFlower` (the bee's field, kept here).
-    pub remaining_cooldown_before_locating_new_flower: i32,
-}
+pub struct PollinateGoal {}
 
 impl PollinateGoal {
     /// The goal's flags: MOVE.
@@ -897,16 +895,16 @@ impl PollinateGoal {
         MOVE
     }
 
-    /// `canUse`: no locate cooldown, no nectar, not raining, and a reachable flower nearby
-    /// (saved and navigated to); otherwise a new 20..60 cooldown is drawn.
+    /// `canUse`: the bee's locate wait is over, no nectar, not raining, and a reachable
+    /// flower nearby (saved and navigated to); otherwise a new 20..60 wait is drawn into
+    /// the bee's wait. The wait itself counts down in the bee step, not here.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if self.remaining_cooldown_before_locating_new_flower > 0 {
-            self.remaining_cooldown_before_locating_new_flower -= 1;
-            return false;
-        }
         let Some(data) = bee_state(cx) else {
             return false;
         };
+        if data.remaining_cooldown_before_locating_new_flower > 0 {
+            return false;
+        }
         if data.has_nectar {
             return false;
         }
@@ -924,10 +922,13 @@ impl PollinateGoal {
             );
             true
         } else {
-            self.remaining_cooldown_before_locating_new_flower = bee::MIN_FIND_FLOWER_RETRY_COOLDOWN
+            let retry = bee::MIN_FIND_FLOWER_RETRY_COOLDOWN
                 + cx.mob.e().next_int(
                     bee::MAX_FIND_FLOWER_RETRY_COOLDOWN - bee::MIN_FIND_FLOWER_RETRY_COOLDOWN + 1,
                 );
+            set(cx, |data| {
+                data.remaining_cooldown_before_locating_new_flower = retry;
+            });
             false
         }
     }
@@ -983,7 +984,10 @@ impl PollinateGoal {
             data.pollinating = false;
         });
         cx.nav.stop();
-        self.remaining_cooldown_before_locating_new_flower = COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
+        set(cx, |data| {
+            data.remaining_cooldown_before_locating_new_flower =
+                COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
+        });
     }
 
     /// `tick`: hover over the flower, periodically changing the hover position; gathers
@@ -1005,9 +1009,11 @@ impl PollinateGoal {
         set(cx, |data| data.pollinating_ticks = pollinating_ticks);
         if pollinating_ticks > MAX_POLLINATING_TICKS {
             bee::drop_flower(cx.mob);
-            set(cx, |data| data.pollinating = false);
-            self.remaining_cooldown_before_locating_new_flower =
-                COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
+            set(cx, |data| {
+                data.pollinating = false;
+                data.remaining_cooldown_before_locating_new_flower =
+                    COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
+            });
             return;
         }
         if dist_sqr(cx.mob.base().pos, flower_pos) > 1.0 {
