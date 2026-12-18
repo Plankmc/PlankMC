@@ -897,6 +897,8 @@ mod tests {
                 wire_of(&ContextIntProviderArgument),
             ),
             ("minecraft:feature", wire_of(&FeatureArgument)),
+            ("minecraft:dialog", wire_of(&DialogArgument)),
+            ("minecraft:hex_color", wire_of(&HexColorArgument)),
             ("minecraft:uuid", wire_of(&UuidArgument)),
             ("minecraft:particle", wire_of(&ParticleArgument)),
             (
