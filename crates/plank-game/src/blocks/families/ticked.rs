@@ -88,11 +88,16 @@ pub fn scaffolding(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 }
 
 /// `FallingBlock.tick` of sand, gravel, concrete powder, anvils, dragon eggs and suspicious
-/// sand and gravel: when the block below is free (`isFree`) and the block is not below
-/// `min_y`, it falls ([`crate::blocks::falling::start_falling`]: the hole, then the entity;
-/// anvils hurt, brushable blocks never drop). A brushable block's brushing reset
-/// (`checkReset`) has nothing to reset: brushing is not simulated.
+/// sand and gravel: a brushable block first runs its brushing reset
+/// ([`crate::block_entity::brushable::check_reset`]); when the block below is free
+/// (`isFree`) and the block is not below `min_y`, it falls
+/// ([`crate::blocks::falling::start_falling`]: the hole, then the entity; anvils hurt,
+/// brushable blocks never drop).
 pub fn falling(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    // `BrushableBlock.tick`: the brushing reset runs before the fall check.
+    if crate::block_entity::brushable::is_brushable(state) {
+        crate::block_entity::brushable::check_reset(world, pos);
+    }
     let below = world.state(relative(pos, Direction::Down));
     if crate::blocks::falling::is_free(below) && pos.y >= world.min_y() {
         crate::blocks::falling::start_falling(world, state, pos);

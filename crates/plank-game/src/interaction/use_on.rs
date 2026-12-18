@@ -172,6 +172,12 @@ pub enum UseReply {
         /// The highest block y (`minY + height − 1`).
         limit: i32,
     },
+    /// The item starts a held use (`startUsingItem`): a brush clicked on a block in
+    /// view. The application starts the use with the held stack.
+    StartUsing {
+        /// The hand that holds the item.
+        hand: Hand,
+    },
 }
 
 /// What a use did.
@@ -366,6 +372,25 @@ fn m9b_item_use_on(
             fire::starter::use_on(world, context, hand, stack, hit)
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
+        // `BrushItem.useOn`: always consumes; the held use starts only when the
+        // view ray finds a block (the application's `start_brushing`).
+        "minecraft:brush" => {
+            let range = if context.placer.infinite_materials() {
+                5.0
+            } else {
+                4.5
+            };
+            let (from, to) = clip::hand_ray(context.placer, range);
+            let found = clip::clip(world.as_dyn(), from, to, ClipFluid::None).is_some();
+            Some(UseOutcome {
+                result: InteractionResult::Consume,
+                replies: if found {
+                    vec![UseReply::StartUsing { hand }]
+                } else {
+                    Vec::new()
+                },
+            })
+        }
         // v1.0: item frames, paintings and armor stands.
         "minecraft:item_frame"
         | "minecraft:glow_item_frame"

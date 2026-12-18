@@ -401,7 +401,8 @@ pub fn insert_from(
                     | LiveState::Bell(_)
                     | LiveState::Beehive(_)
                     | LiveState::CreakingHeart(_)
-                    | LiveState::Sculk(_) => {}
+                    | LiveState::Sculk(_)
+                    | LiveState::Brushable(_) => {}
                 }
             });
         }

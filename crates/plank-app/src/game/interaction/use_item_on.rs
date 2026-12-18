@@ -257,7 +257,7 @@ impl ServerState {
     }
 
     /// The stack in a hand for the rules (a locked stack counts as empty).
-    pub(super) fn hand_stack(&self, connection: ConnectionId, hand: Hand) -> ItemStack {
+    pub(in crate::game) fn hand_stack(&self, connection: ConnectionId, hand: Hand) -> ItemStack {
         self.players
             .get(&connection)
             .map_or_else(ItemStack::default, |player| match hand {
@@ -488,6 +488,7 @@ impl ServerState {
                 UseReply::TooHigh { limit } => {
                     self.send_overlay(connection, too_high_message(*limit));
                 }
+                UseReply::StartUsing { hand } => self.start_brushing(connection, *hand),
                 // A book taken out of a chiseled bookshelf: into the inventory, or
                 // dropped from the player when it does not fit.
                 UseReply::GiveItem { stack } => {
