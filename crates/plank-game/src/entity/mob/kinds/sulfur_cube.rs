@@ -1524,6 +1524,24 @@ fn eject_body_item(cx: &mut MobCtx<'_>) {
     }
 }
 
+/// [`equip_item`] for a dispenser (no player stands behind it): the cube `id` takes one
+/// of `held` into its body slot. `equipItem` itself uses no player.
+pub fn equip_item_at(world: &mut dyn BlockWorld, id: i32, held: &ItemStack) -> bool {
+    let is_cube =
+        world.context_ref().entities.get(id).is_some_and(
+            |entity| matches!(&entity.kind, EntityKind::Mob(mob) if data(mob).is_some()),
+        );
+    if !is_cube {
+        return false;
+    }
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut crate::entity::players::NoPlayers,
+        id,
+    };
+    equip_item(&mut cx, held.copy_with_count(1))
+}
+
 /// `equipItem(heldItem)`: refused for a baby and for the item it already holds; otherwise a
 /// held item drops, the new one takes the slot and the absorb sound plays.
 pub fn equip_item(cx: &mut MobCtx<'_>, held: ItemStack) -> bool {

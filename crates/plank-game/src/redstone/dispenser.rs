@@ -32,8 +32,10 @@
 //!   a chest equips a tamed mount in front (26.4 with its equip sound), else it drops,
 //!   a carved pumpkin is placed when it completes a golem and a wither skeleton skull
 //!   when it completes the wither structure (both then run their spawn check), each else
-//!   equipped, else it fails; sulfur-cube food still drops, and shears without a full
-//!   beehive and brushes still fail (1001);
+//!   equipped, else it fails; a `#sulfur_cube_swallowable` stack (and a TNT block first,
+//!   in 26.3 after the `tnt_explodes` check) goes to a sulfur cube in front, else it
+//!   drops, in 26.4 after the glowstone's and the pumpkin's first behaviour too; shears
+//!   without a full beehive and brushes still fail (1001);
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
@@ -493,6 +495,11 @@ enum Behaviour {
     /// Any other dispensable equippable item (26.3's default method, 26.4's equipment
     /// chain): the first entity in front that can take it wears it, else it is dropped.
     Equip,
+    /// A `#sulfur_cube_swallowable` stack that is not equippable (26.3's default
+    /// method behind the equippable arm, 26.4's default chain): a sulfur cube in
+    /// front swallows one, else it is dropped. The TNT, glowstone (26.4) and carved
+    /// pumpkin (26.4) behaviours try the cube in their own arms.
+    SulfurCube,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -565,7 +572,9 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         // 26.3 routes every stack with an `equippable` component here (the default
         // method); 26.4 only the stacks whose `dispense_behavior` is the equipment chain.
         _ if equipment_reaches(stack) => Behaviour::Equip,
-        // Sulfur-cube food finds no entity: dropped.
+        _ if crate::entity::mob::kinds::sulfur_cube::is_swallowable(stack.item()) => {
+            Behaviour::SulfurCube
+        }
         _ => Behaviour::Default,
     }
 }
@@ -919,9 +928,9 @@ fn execute(
             let target = source.target();
             // 26.3's optional behaviour (26.4's chain head): place when the cell is air
             // and a golem pattern completes (`canSpawnGolem`); placing runs the pumpkin's
-            // onPlace, which spawns the golem. 26.4 tries the sulfur cube next (its
-            // feeding behaviours are not wired); both then equip, and failing that the
-            // optional behaviour fails and keeps the pumpkin.
+            // onPlace, which spawns the golem. 26.4 tries the sulfur cube next, both
+            // then equip, and failing that the optional behaviour fails and keeps the
+            // pumpkin (the chain runs out in 26.4).
             if state::is_air(world.state(target))
                 && crate::blocks::golem_pattern::can_spawn_golem(world.as_dyn(), target)
             {
@@ -933,6 +942,9 @@ fn execute(
                     block_center(target),
                     &GameEventContext::of_state(world.state(target)),
                 );
+                stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if in_26_4() && equip_sulfur_in_front(world, target, &stack) {
                 stack.shrink(1);
                 (stack, Outcome::Success)
             } else if equip_in_front(world, target, &mut stack) {
@@ -1020,6 +1032,11 @@ fn execute(
             let target = source.target();
             let anchor = world.state(target);
             if state::name(anchor) != "minecraft:respawn_anchor" {
+                // 26.4's chain tries a sulfur cube before the drop; 26.3 drops at once.
+                if in_26_4() && equip_sulfur_in_front(world, target, &stack) {
+                    stack.shrink(1);
+                    return (stack, Outcome::Success);
+                }
                 return (default_execute(world, source, stack), Outcome::Success);
             }
             let charges = get_int(anchor, "charges").unwrap_or(0);
@@ -1121,18 +1138,31 @@ fn execute(
             }
         }
         Behaviour::Tnt => {
-            let primed = crate::entity::tnt::prime(world, source.target(), None).is_some();
-            if primed {
+            // 26.3 checks `tnt_explodes` before offering the block to a sulfur cube;
+            // 26.4's chain (`EquipSulfurCubeDispenseBehavior`, then
+            // `SpawnTNTDispenseBehavior`) tries the cube first, so a cube eats the
+            // TNT even with `tnt_explodes` off, and a chain that ran out fails
+            // click-first.
+            if !in_26_4() && !world.context_ref().rules.tnt_explodes {
+                (stack, Outcome::Failure)
+            } else if equip_sulfur_in_front(world, source.target(), &stack)
+                || crate::entity::tnt::prime(world, source.target(), None).is_some()
+            {
                 stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                (stack, Outcome::Exhausted)
+            } else {
+                (stack, Outcome::Failure)
             }
-            (
-                stack,
-                if primed {
-                    Outcome::Success
-                } else {
-                    Outcome::Failure
-                },
-            )
+        }
+        Behaviour::SulfurCube => {
+            if equip_sulfur_in_front(world, source.target(), &stack) {
+                stack.shrink(1);
+                (stack, Outcome::Success)
+            } else {
+                (default_execute(world, source, stack), Outcome::Success)
+            }
         }
     }
 }
@@ -1141,6 +1171,36 @@ fn execute(
 fn item(name: &str) -> ItemStack {
     ItemId::from_name(&format!("minecraft:{name}"))
         .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
+}
+
+/// `SulfurCubeBlockDispenseItemBehavior.dispenseBlock` (26.3) /
+/// `EquipSulfurCubeDispenseBehavior.execute` (26.4): the first alive sulfur cube whose
+/// box intersects the block in front swallows one of `stack` (`SulfurCube.equipItem`:
+/// refused for a baby and for the item already held, which then drops on the next try).
+/// The caller shrinks `stack` on success.
+fn equip_sulfur_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemStack) -> bool {
+    let aabb = [
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    ];
+    let candidates = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(mob.species, Species::SulfurCube(_))
+            }
+            _ => false,
+        });
+    candidates
+        .into_iter()
+        .any(|id| crate::entity::mob::kinds::sulfur_cube::equip_item_at(world, id, stack))
 }
 
 /// The chest behaviour (26.3's optional behaviour; 26.4's `EquipChestBehavior`): the first
@@ -2030,6 +2090,188 @@ mod tests {
         assert_eq!(events(&world), vec![FAIL, SMOKE]);
         assert_eq!(summary(&mut world, P), vec![(0, "tnt".to_owned(), 3)]);
         assert!(world.context_ref().entities.is_empty());
+    }
+
+    /// B103 item 3 (26.3): swallowable stacks go to the sulfur cube in front
+    /// (`SulfurCubeBlockDispenseItemBehavior` behind the default method, and first in
+    /// the TNT behaviour): an adult without a body item swallows one with a guaranteed
+    /// drop, a baby drops it, the held item itself is refused and dropped, another
+    /// swallowable swaps the held one out as a dropped item, and with `tnt_explodes`
+    /// off the TNT behaviour fails before the cube is asked. A glowstone is not
+    /// offered in 26.3 (it drops).
+    #[test]
+    fn dispenser_feeds_a_sulfur_cube() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn body(world: &MemoryWorld, id: i32) -> String {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            mob.mob
+                .equipment
+                .get(EquipmentSlot::Body)
+                .item()
+                .name()
+                .to_owned()
+        }
+        fn cube(world: &mut MemoryWorld) -> i32 {
+            world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5))
+        }
+        fn dropped(world: &MemoryWorld, name: &str) -> usize {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| match &entity.kind {
+                    EntityKind::Item(item) => {
+                        item.stack().item().name() == format!("minecraft:{name}")
+                    }
+                    _ => false,
+                })
+                .count()
+        }
+
+        // An adult cube swallows one dirt (a guaranteed drop); one stays behind.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("dirt", 2))]);
+        let id = cube(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(body(&world, id), "minecraft:dirt");
+        assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+        assert_eq!(dropped(&world, "dirt"), 0);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Body), 2.0);
+        assert!(crate::entity::mob::kinds::sulfur_cube::has_body(mob));
+
+        // The item it already holds is refused and dropped (the dispenser drop is
+        // an outbox spawn).
+        dispenser(&mut world, "north", &[(0, stack("dirt", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(body(&world, id), "minecraft:dirt");
+        assert_eq!(spawned(&world)[0].item, "dirt");
+        assert_eq!(dropped(&world, "dirt"), 0);
+        assert!(summary(&mut world, P).is_empty());
+
+        // Another swallowable swaps: stone in, the held dirt out as an item entity.
+        dispenser(&mut world, "north", &[(0, stack("stone", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(body(&world, id), "minecraft:stone");
+        assert_eq!(dropped(&world, "dirt"), 1);
+        assert_eq!(dropped(&world, "stone"), 0);
+        assert!(spawned(&world).is_empty());
+
+        // A baby cube refuses and the item drops.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("dirt", 1))]);
+        let baby = cube(&mut world);
+        if let Some(entity) = world.context().entities.get_mut(baby)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Some(ageable) = mob.mob.ageable.as_mut()
+        {
+            ageable.age = -1;
+        }
+        fire(&mut world);
+        assert_eq!(body(&world, baby), "minecraft:air");
+        assert_eq!(spawned(&world).len(), 1);
+
+        // TNT is offered to the cube first: eaten, no primed entity.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+        let id = cube(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(body(&world, id), "minecraft:tnt");
+        assert_eq!(world.context_ref().entities.iter().count(), 1);
+        assert!(summary(&mut world, P).is_empty());
+
+        // With `tnt_explodes` off, 26.3 fails before the cube is asked.
+        let mut world = MemoryWorld::new();
+        world.context().rules.tnt_explodes = false;
+        dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+        let id = cube(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(body(&world, id), "minecraft:air");
+        assert_eq!(summary(&mut world, P), vec![(0, "tnt".into(), 1)]);
+
+        // A glowstone is not offered to the cube in 26.3: it drops.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("glowstone", 1))]);
+        let id = cube(&mut world);
+        fire(&mut world);
+        assert_eq!(body(&world, id), "minecraft:air");
+        assert_eq!(spawned(&world)[0].item, "glowstone");
+    }
+
+    /// B103 item 3 (26.4): the default chain tries the sulfur cube before the drop
+    /// (smoke before the click), the TNT chain tries it before the explodes check
+    /// (so a cube eats the TNT even with `tnt_explodes` off, and without a cube the
+    /// exhausted chain fails click-first), and the glowstone and carved pumpkin
+    /// chains try it after their first behaviour.
+    #[test]
+    fn dispenser_feeds_a_sulfur_cube_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn body(world: &MemoryWorld, id: i32) -> String {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            mob.mob
+                .equipment
+                .get(EquipmentSlot::Body)
+                .item()
+                .name()
+                .to_owned()
+        }
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            // Dirt: eaten, smoke before the click.
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("dirt", 1))]);
+            let id = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(body(&world, id), "minecraft:dirt");
+            assert!(summary(&mut world, P).is_empty());
+
+            // TNT with `tnt_explodes` off: the cube still eats it.
+            let mut world = MemoryWorld::new();
+            world.context().rules.tnt_explodes = false;
+            dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+            let id = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(body(&world, id), "minecraft:tnt");
+            assert_eq!(world.context_ref().entities.iter().count(), 1);
+
+            // TNT with `tnt_explodes` off and no cube: the chain runs out,
+            // failed click before the smoke, item kept.
+            let mut world = MemoryWorld::new();
+            world.context().rules.tnt_explodes = false;
+            dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "tnt".into(), 1)]);
+
+            // Glowstone at a non-anchor and a carved pumpkin with no golem
+            // pattern are eaten after their first behaviour fails to apply.
+            for name in ["glowstone", "carved_pumpkin"] {
+                let mut world = MemoryWorld::new();
+                dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+                let id = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+                fire(&mut world);
+                assert_eq!(body(&world, id), format!("minecraft:{name}"), "{name}");
+                assert!(summary(&mut world, P).is_empty(), "{name}");
+            }
+        });
     }
 
     #[test]
