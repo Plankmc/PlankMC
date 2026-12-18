@@ -26,14 +26,19 @@ fn set_passengers(recorder: &Recorder) -> Vec<SetPassengers> {
         .collect()
 }
 
-/// A chicken and a zombie near the player, the zombie riding the chicken.
+/// A chicken and a zombie near the player, the zombie riding the chicken. The zombie
+/// is summoned explicitly adult (`IsBaby` false): a finalized baby zombie mounts a
+/// nearby chicken by itself (a 1-in-400 roll), which would race the mount below.
 fn jockey(state: &mut ServerState) -> (i32, i32) {
     let at = state.players[&1].pos();
     let spot = Vec3::new(at.x + 3.0, at.y, at.z);
     let chicken = state
         .summon_entity("minecraft:chicken", spot, None)
         .unwrap();
-    let zombie = state.summon_entity("minecraft:zombie", spot, None).unwrap();
+    let adult = plank_nbt::Compound::new().with("IsBaby", false);
+    let zombie = state
+        .summon_entity("minecraft:zombie", spot, Some(&adult))
+        .unwrap();
     assert!(mount::mount(&mut state.level_blocks(), zombie, chicken));
     (chicken, zombie)
 }
