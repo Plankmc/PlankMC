@@ -40,6 +40,8 @@ pub struct PlayerView {
     pub experience_level: i32,
     /// Whether the player is alive (vanilla's `isAlive`).
     pub alive: bool,
+    /// The command scoreboard tags (`Tags`).
+    pub tags: Vec<String>,
     /// Eye height above the feet (1.62 standing).
     pub eye_height: f64,
     /// Bounding box height (1.8 standing); the box is 0.6 wide.
@@ -61,6 +63,7 @@ impl PlayerView {
             level: LevelId::OVERWORLD,
             experience_level: 0,
             alive: true,
+            tags: Vec::new(),
             eye_height: PLAYER_EYE_HEIGHT,
             height: PLAYER_HEIGHT,
         }

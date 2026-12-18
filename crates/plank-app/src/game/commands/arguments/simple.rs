@@ -185,6 +185,44 @@ impl ArgumentType<CommandSource> for GameModeArgument {
     }
 }
 
+/// The `SwingAnimationType` names in declaration (wire id) order.
+pub const SWING_ANIMATION_NAMES: [&str; 3] = ["none", "whack", "stab"];
+
+/// `swing_animation` (`SwingAnimationArgument.swingAnimationType()`): `none`, `whack` or
+/// `stab`. The value is the type's wire id (`SwingAnimationType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SwingAnimationArgument;
+
+impl ArgumentType<CommandSource> for SwingAnimationArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let name = reader.read_unquoted_string();
+        match SWING_ANIMATION_NAMES.iter().position(|n| *n == name) {
+            Some(kind) => Ok(ArgumentValue::new(i32::try_from(kind).unwrap_or(0))),
+            None => Err(
+                command_error("argument.swing_animation.invalid", vec![text_arg(name)])
+                    .with_context(reader),
+            ),
+        }
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(SWING_ANIMATION_NAMES, &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["whack", "stab"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:swing_animation"))
+    }
+}
+
 /// `uuid` (`UuidArgument.uuid()`): the leading run of hex digits and `-` that Java's
 /// `UUID.fromString` accepts. The value is a [`Uuid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -1215,6 +1215,8 @@ impl ServerState {
             return;
         }
         let own = player.entity_id();
+        let rotation = (player.yaw(), player.pitch());
+        let mut camera_pos = None;
         let camera = match target {
             None => own,
             Some(id) => {
@@ -1226,10 +1228,21 @@ impl ServerState {
                 if !self.within_interaction_range(connection, player, &target.bounding_box) {
                     return;
                 }
+                let bb = target.bounding_box;
+                camera_pos = Some(Vec3::new(
+                    f64::midpoint(bb[0], bb[3]),
+                    bb[1],
+                    f64::midpoint(bb[2], bb[5]),
+                ));
                 id
             }
         };
         if let Some(player) = self.players.get_mut(&connection) {
+            // `ServerPlayer.setCamera` teleports the spectator to the camera first.
+            if let Some(pos) = camera_pos {
+                player.command_teleport(pos, rotation.0, rotation.1, 0);
+            }
+            player.set_camera_entity(target);
             player.send(&SetCamera {
                 camera_id: VarInt(camera),
             });
