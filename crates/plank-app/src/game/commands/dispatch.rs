@@ -90,6 +90,11 @@ impl<'a> Exec<'a> {
         self.state
     }
 
+    /// The game state, read-only (for building a message inside a `success` call).
+    pub(crate) fn state_ref(&self) -> &ServerState {
+        self.state
+    }
+
     /// The command registry (for usage texts and nested parsing, like `help`).
     pub fn registry(&self) -> &CommandRegistry {
         &self.registry

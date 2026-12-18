@@ -1610,14 +1610,19 @@ impl ServerState {
                 let info = type_info(entity.base.type_id)?;
                 let type_id = Identifier::parse(info.name).ok()?;
                 let name = plain_name(entity, info.name);
+                let inner = name_component(entity, info.name);
+                let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
+                let shown = match crate::game::scoreboard::team_for_holder(
+                    &self.scoreboard.board,
+                    &Uuid::from_u128(entity.base.uuid).to_string(),
+                ) {
+                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, &team),
+                    None => shown,
+                };
                 Some(EntityTargetView {
                     id: entity.base.id,
                     uuid: Uuid::from_u128(entity.base.uuid),
-                    display_name: display_name(
-                        name_component(entity, info.name),
-                        &type_id,
-                        entity.base.uuid,
-                    ),
+                    display_name: shown,
                     type_id,
                     name,
                     pos: entity.base.pos,

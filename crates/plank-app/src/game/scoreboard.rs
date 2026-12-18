@@ -167,6 +167,54 @@ pub(crate) fn team_packet(team: &Team, mode: TeamMode) -> SetPlayerTeam {
     }
 }
 
+/// The team holding `holder` (a player name or an entity's scoreboard name), if any.
+pub(crate) fn team_for_holder(board: &Scoreboard, holder: &str) -> Option<Team> {
+    board
+        .all_teams()
+        .find(|team| team.players.contains(holder))
+        .cloned()
+}
+
+/// `PlayerTeam.getFormattedDisplayName`: the display name in square brackets, in the
+/// team's colour, carrying the insertion and hover of the display style.
+pub(crate) fn formatted_team_name(team: &Team) -> TextComponent {
+    use plank_types::text::{HoverEvent, TextColor};
+    let mut inner = team.display_name.clone();
+    inner.style.insertion = Some(team.name.clone());
+    inner.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
+        team.name.clone(),
+    ))));
+    let mut formatted = TextComponent::translatable("chat.square_brackets", vec![inner]);
+    if let Some(color) = team.color {
+        formatted.style.color = Some(TextColor::Named(named_color(color)));
+    }
+    formatted
+}
+
+/// `PlayerTeam.formatNameForTeam`: `base` (a decorated display name) rebuilt as an
+/// empty root carrying its style, with the team's prefix, the plain name and its suffix
+/// as extras, coloured by the team.
+pub(crate) fn apply_team_format(
+    base: &TextComponent,
+    inner_name: TextComponent,
+    team: &Team,
+) -> TextComponent {
+    use plank_types::text::TextColor;
+    let mut root = TextComponent::text("");
+    root.style = base.style.clone();
+    if let Some(color) = team.color {
+        root.style.color = Some(TextColor::Named(named_color(color)));
+    }
+    root.append(team.prefix.clone())
+        .append(inner_name)
+        .append(team.suffix.clone())
+}
+
+/// The named colour of a team colour (wire order).
+fn named_color(color: TeamColor) -> plank_types::text::NamedColor {
+    plank_types::text::NamedColor::ALL[usize::from(color.ordinal())]
+}
+
 /// The packet adding players to a team.
 pub(crate) fn team_join(team: &str, players: &[String]) -> SetPlayerTeam {
     SetPlayerTeam {

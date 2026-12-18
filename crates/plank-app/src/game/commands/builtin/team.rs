@@ -19,7 +19,36 @@ use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
-use crate::game::scoreboard::{team_join, team_leave, team_packet, team_remove};
+use crate::game::scoreboard::{
+    formatted_team_name, team_join, team_leave, team_packet, team_remove,
+};
+
+/// A member's feedback display at message time (`ScoreHolder.getFeedbackDisplayName`
+/// after the join or leave): an online player's current display name (team-formatted
+/// now that the change happened) with the plain-name hover; a name-only holder's literal.
+fn feedback_member(exec: &mut Exec<'_>, member: &ScoreHolderName) -> TextComponent {
+    use crate::game::commands::arguments::world::CommandWorld as _;
+    let state = exec.state();
+    match StateWorld::new(state).player_by_name(&member.name) {
+        Some(view) => view
+            .display_name
+            .clone()
+            .hover(plank_types::text::HoverEvent::ShowText(Box::new(
+                TextComponent::text(member.name.clone()),
+            ))),
+        None => member.display.clone(),
+    }
+}
+
+/// The formatted display name of team `name` (`PlayerTeam.getFormattedDisplayName`),
+/// as every success message shows it; the plain name when the team is gone.
+fn team_display(exec: &Exec<'_>, name: &str) -> TextComponent {
+    exec.state_ref()
+        .scoreboard
+        .board
+        .team(name)
+        .map_or_else(|| team_display(exec, name), formatted_team_name)
+}
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -238,25 +267,20 @@ fn team_add_with(
     exec.state()
         .broadcast_scoreboard(&team_packet(&team, TeamMode::Add));
     exec.success(
-        TextComponent::translatable(
-            "commands.team.add.success",
-            vec![TextComponent::text(name.to_owned())],
-        ),
+        TextComponent::translatable("commands.team.add.success", vec![team_display(exec, name)]),
         true,
     );
     Ok(1.into())
 }
 
 fn team_remove_command(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
+    let display = team_display(exec, name);
     if exec.state().scoreboard_change().remove_team(name).is_none() {
         return Err(team_not_found(name));
     }
     exec.state().broadcast_scoreboard(&team_remove(name));
     exec.success(
-        TextComponent::translatable(
-            "commands.team.remove.success",
-            vec![TextComponent::text(name.to_owned())],
-        ),
+        TextComponent::translatable("commands.team.remove.success", vec![display]),
         true,
     );
     Ok(1.into())
@@ -277,7 +301,7 @@ fn team_empty(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     exec.success(
         TextComponent::translatable_with(
             "commands.team.empty.success",
-            vec![count.into(), TextComponent::text(name.to_owned()).into()],
+            vec![count.into(), team_display(exec, name).into()],
         ),
         true,
     );
@@ -301,11 +325,11 @@ fn team_join_command(
     let message = match members {
         [only] => TextComponent::translatable(
             "commands.team.join.success.single",
-            vec![only.display.clone(), TextComponent::text(name.to_owned())],
+            vec![feedback_member(exec, only), team_display(exec, name)],
         ),
         _ => TextComponent::translatable_with(
             "commands.team.join.success.multiple",
-            vec![count.into(), TextComponent::text(name.to_owned()).into()],
+            vec![count.into(), team_display(exec, name).into()],
         ),
     };
     exec.success(message, true);
@@ -337,7 +361,7 @@ fn team_leave_command(exec: &mut Exec<'_>, members: &[ScoreHolderName]) -> Comma
     let message = match members {
         [only] => TextComponent::translatable(
             "commands.team.leave.success.single",
-            vec![only.display.clone()],
+            vec![feedback_member(exec, only)],
         ),
         _ => TextComponent::translatable_with(
             "commands.team.leave.success.multiple",
@@ -364,7 +388,7 @@ fn team_list(exec: &mut Exec<'_>, name: Option<&str>) -> CommandOutcome {
             exec.success(
                 TextComponent::translatable(
                     "commands.team.list.members.empty",
-                    vec![TextComponent::text(name.to_owned())],
+                    vec![team_display(exec, name)],
                 ),
                 false,
             );
@@ -373,7 +397,7 @@ fn team_list(exec: &mut Exec<'_>, name: Option<&str>) -> CommandOutcome {
                 TextComponent::translatable_with(
                     "commands.team.list.members.success",
                     vec![
-                        TextComponent::text(name.to_owned()).into(),
+                        team_display(exec, name).into(),
                         i32::try_from(count).unwrap_or(i32::MAX).into(),
                         names(members.iter()),
                     ],
@@ -440,10 +464,7 @@ fn team_set_color(exec: &mut Exec<'_>, name: &str, color: TeamColor) -> CommandO
     exec.success(
         TextComponent::translatable(
             "commands.team.option.color.success",
-            vec![
-                TextComponent::text(name.to_owned()),
-                TextComponent::text(color.name()),
-            ],
+            vec![team_display(exec, name), TextComponent::text(color.name())],
         ),
         true,
     );
@@ -468,10 +489,7 @@ fn team_set_color_reset(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     exec.success(
         TextComponent::translatable(
             "commands.team.option.color.success",
-            vec![
-                TextComponent::text(name.to_owned()),
-                TextComponent::text("reset"),
-            ],
+            vec![team_display(exec, name), TextComponent::text("reset")],
         ),
         true,
     );
@@ -542,7 +560,7 @@ fn team_set_friendly_fire(exec: &mut Exec<'_>, name: &str, allowed: bool) -> Com
         "commands.team.option.friendlyfire.disabled"
     };
     exec.success(
-        TextComponent::translatable(key, vec![TextComponent::text(name.to_owned())]),
+        TextComponent::translatable(key, vec![team_display(exec, name)]),
         true,
     );
     Ok(1.into())
@@ -575,7 +593,7 @@ fn team_set_see_friendly_invisibles(
         "commands.team.option.seeFriendlyInvisibles.disabled"
     };
     exec.success(
-        TextComponent::translatable(key, vec![TextComponent::text(name.to_owned())]),
+        TextComponent::translatable(key, vec![team_display(exec, name)]),
         true,
     );
     Ok(1.into())
@@ -604,7 +622,7 @@ fn team_set_nametag_visibility(
         TextComponent::translatable(
             "commands.team.option.nametagVisibility.success",
             vec![
-                TextComponent::text(name.to_owned()),
+                team_display(exec, name),
                 TextComponent::text(visibility.name()),
             ],
         ),
@@ -636,7 +654,7 @@ fn team_set_death_message_visibility(
         TextComponent::translatable(
             "commands.team.option.deathMessageVisibility.success",
             vec![
-                TextComponent::text(name.to_owned()),
+                team_display(exec, name),
                 TextComponent::text(visibility.name()),
             ],
         ),
@@ -663,10 +681,7 @@ fn team_set_collision_rule(exec: &mut Exec<'_>, name: &str, rule: CollisionRule)
     exec.success(
         TextComponent::translatable(
             "commands.team.option.collisionRule.success",
-            vec![
-                TextComponent::text(name.to_owned()),
-                TextComponent::text(rule.name()),
-            ],
+            vec![team_display(exec, name), TextComponent::text(rule.name())],
         ),
         true,
     );
@@ -721,7 +736,7 @@ fn team_set_display_name(
     exec.success(
         TextComponent::translatable(
             "commands.team.option.name.success",
-            vec![TextComponent::text(name.to_owned())],
+            vec![team_display(exec, name)],
         ),
         true,
     );

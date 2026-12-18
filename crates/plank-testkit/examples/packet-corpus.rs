@@ -49,9 +49,9 @@ mod corpus {
     use plank_protocol::packets::play::entity::{
         AddEntity, Animate, AttributeModifier, AttributeSnapshot, DeltaStep, EntityEvent,
         EntityPositionSync, EquipmentEntry, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
-        MoveVehicle, PositionMoveRotation, PositionPath, PositionStep, ProjectilePower,
-        RemoveEntities, RotateHead, SetCamera, SetEntityLink, SetEntityMotion, SetEquipment,
-        SetPassengers, SoundEntity, SwingAnimation, TakeItemEntity, TeleportEntity,
+        MoveVehicle, PlayerRotation, PositionMoveRotation, PositionPath, PositionStep,
+        ProjectilePower, RemoveEntities, RotateHead, SetCamera, SetEntityLink, SetEntityMotion,
+        SetEquipment, SetPassengers, SoundEntity, SwingAnimation, TakeItemEntity, TeleportEntity,
         UpdateAttributes, VecDelta,
     };
     use plank_protocol::packets::play::entity::{EntityDataItem, EntityDataValue, SetEntityData};
@@ -620,17 +620,60 @@ mod corpus {
             ParticleOptions::EntityEffect(0x00_22_33_44),
             ParticleOptions::Block(VarInt(1)),
             ParticleOptions::Block(VarInt(100)),
+            ParticleOptions::BlockParticle {
+                type_id: plank_protocol::packets::play::particles::particle_type::FALLING_DUST,
+                state: VarInt(1),
+            },
+            ParticleOptions::Colored {
+                type_id: plank_protocol::packets::play::particles::particle_type::FLASH,
+                argb: 0xFF_11_22_33,
+            },
+            ParticleOptions::Dust {
+                color: 0x00FF_0000,
+                scale: 1.5,
+            },
+            ParticleOptions::DustColorTransition {
+                from: 0x0011_2233,
+                to: 0x0044_5566,
+                scale: 0.5,
+            },
+            ParticleOptions::Spell {
+                type_id: plank_protocol::packets::play::particles::particle_type::EFFECT,
+                color: -1,
+                power: 0.5,
+            },
+            ParticleOptions::Item(plank_protocol::types::EncodedStackTemplate::bare(1, 1)),
+            ParticleOptions::SculkCharge(0.25),
+            ParticleOptions::Shriek(VarInt(7)),
+            ParticleOptions::Geyser {
+                type_id: plank_protocol::packets::play::particles::particle_type::GEYSER,
+                water_blocks: 3,
+            },
+            ParticleOptions::GeyserBase {
+                type_id: plank_protocol::packets::play::particles::particle_type::GEYSER_BASE,
+                water_blocks: 2,
+                burst_impulse_base: 0.75,
+            },
+            ParticleOptions::CurrentDown(0.5),
+            ParticleOptions::BubbleColumnUp(0.25),
         ];
         options.extend(
             plank_protocol::packets::play::particles::particle_type::SIMPLE
                 .iter()
-                .map(|id| ParticleOptions::Simple(*id)),
+                .copied()
+                .filter(|id| {
+                    plank_data::registry::entry_in_version(
+                        "minecraft:particle_type",
+                        u32::try_from(*id).unwrap_or(u32::MAX),
+                    )
+                })
+                .map(ParticleOptions::Simple),
         );
         for particle in options {
             for count in [0, 1, 5] {
                 for randomization in 0..3 {
                     corpus.push(&LevelParticles {
-                        particle,
+                        particle: particle.clone(),
                         override_limiter: count == 1,
                         always_show: count == 5,
                         x: 0.5,
@@ -1266,6 +1309,12 @@ mod corpus {
                     stack: EncodedStack::bare(100, 2),
                 },
             ],
+        })?;
+        corpus.push(&PlayerRotation {
+            y_rot: 90.0,
+            relative_y: false,
+            x_rot: 45.0,
+            relative_x: true,
         })?;
         for event in [0i8, 3, 35, -1] {
             corpus.push(&EntityEvent {

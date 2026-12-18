@@ -297,7 +297,14 @@ impl From<&PlayerView> for ScoreHolderName {
     fn from(player: &PlayerView) -> Self {
         Self {
             name: player.name.clone(),
-            display: player.display_name.clone(),
+            // `ScoreHolder.getFeedbackDisplayName`: the display name with its hover
+            // replaced by the plain scoreboard name as text.
+            display: player
+                .display_name
+                .clone()
+                .hover(plank_types::text::HoverEvent::ShowText(Box::new(
+                    TextComponent::text(player.name.clone()),
+                ))),
         }
     }
 }

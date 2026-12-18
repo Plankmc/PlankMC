@@ -57,8 +57,9 @@ use saved_data::{
 
 pub(crate) use new_world::create_world;
 pub use world_gen::{
-    WorldPreset, parse_world_gen_settings, world_gen_settings_for_new_normal_world,
-    world_gen_settings_for_new_world, world_gen_settings_for_preset,
+    WorldPreset, parse_flat_settings_json, parse_world_gen_settings,
+    world_gen_settings_for_new_normal_world, world_gen_settings_for_new_world,
+    world_gen_settings_for_preset,
 };
 
 /// The level documents Plank rewrites, as read at open, kept by the meta worker so that each
