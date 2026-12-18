@@ -660,7 +660,14 @@ mod corpus {
         options.extend(
             plank_protocol::packets::play::particles::particle_type::SIMPLE
                 .iter()
-                .map(|id| ParticleOptions::Simple(*id)),
+                .copied()
+                .filter(|id| {
+                    plank_data::registry::entry_in_version(
+                        "minecraft:particle_type",
+                        u32::try_from(*id).unwrap_or(u32::MAX),
+                    )
+                })
+                .map(ParticleOptions::Simple),
         );
         for particle in options {
             for count in [0, 1, 5] {
