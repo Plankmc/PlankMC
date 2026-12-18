@@ -180,6 +180,61 @@ async fn saddle_shear_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
+/// A zombie rides a baby pig: the seat is the piglet's baby passenger point (0.5), not
+/// the adult pig's, so the rider's `Pos` sits 0.2 below the piglet's feet (0.5 less the
+/// zombie's own 0.7 vehicle point) on both servers.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn baby_pig_mount() {
+    differential("mounts_baby_pig", |lab| Box::pin(baby_pig_body(lab)));
+}
+
+async fn baby_pig_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+        "fill 0 -61 -2 6 -61 4 minecraft:stone",
+    ])
+    .await?;
+    lab.summon(
+        "piglet",
+        "pig",
+        [2.5, -60.0, 0.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,Age:-24000}",
+    )
+    .await?;
+    lab.summon(
+        "zombie",
+        "zombie",
+        [2.5, -60.0, 0.5],
+        "{Tags:[\"z\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
+    )
+    .await?;
+    lab.steps("settle", 3).await?;
+    let from = lab.s.records().len();
+    let answer = lab
+        .cmd("ride @e[type=minecraft:zombie,limit=1] mount @e[type=minecraft:pig,limit=1]")
+        .await?;
+    anyhow::ensure!(
+        !answer.contains("Only one") && !answer.to_ascii_lowercase().contains("fail"),
+        "the mount was refused: {answer}"
+    );
+    lab.steps("mounted", 3).await?;
+    let answer = lab
+        .cmd("data get entity @e[type=minecraft:zombie,limit=1] Pos")
+        .await?;
+    anyhow::ensure!(
+        answer.contains("-60.1999"),
+        "the rider sits at the piglet point minus its vehicle point: {answer}"
+    );
+    lab.window("a zombie on a piglet", from, Style::QUIET, &|l| {
+        crate::differential_mobs::pinned(l)
+    });
+    Ok(())
+}
+
 /// Only the shearing's own lines: the unequip sound, the dropped saddle and the cleared
 /// equipment slot.
 fn saddle_shear_line(l: &str) -> Option<String> {

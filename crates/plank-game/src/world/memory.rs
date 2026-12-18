@@ -860,6 +860,14 @@ impl PlayerPort for MemoryPlayers {
             last_hurt_by: player.last_hurt_by,
             last_hurt: player.last_hurt,
             knockback_resistance: facts.knockback_resistance,
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the attribute value to a float"
+            )]
+            scale: player
+                .state
+                .attributes
+                .value(crate::attribute::definitions::names::SCALE) as f32,
         })
     }
 

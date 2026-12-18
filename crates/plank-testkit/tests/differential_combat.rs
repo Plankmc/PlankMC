@@ -60,9 +60,10 @@
 //!   type, `by` an empty-handed attacker; durability for 2.9, 3 and 10.5; a shield breaking on
 //!   the block (event 48 then a `damage_event` without health loss); TNT in front (blocked, its
 //!   knockback kept in `explode`) and behind; a summoned arrow on the raised shield (deflected)
-//!   and on the lowered one; and the arrow-in-invulnerability micro-case of open item Q3 (an
-//!   arrow worth 2 or 12 within the 10 hurt-cooldown ticks of a positioned `/damage 10`, and one
-//!   after).
+//!   and on the lowered one (then the `damage_blocked_by_shield` statistic read off a
+//!   custom-stat scoreboard objective: Paper awards it twice per fully blocked hit); and
+//!   the arrow-in-invulnerability micro-case of open item Q3 (an arrow worth 2 or 12 within
+//!   the 10 hurt-cooldown ticks of a positioned `/damage 10`, and one after).
 //!   The floor around the arena is obsidian, so the explosions break nothing.
 //! * [`combat_mace`] (Attacker, Victim, Observer 2 blocks from the victim, Witness 4 blocks):
 //!   a mace on the ground; falls of 1.5 (crit only), 1.6, 3 and 5.5 (heavy, area push doubled),
@@ -138,12 +139,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     // combat_hits
     // combat_shields
     // combat_shield_sources
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "arrow on the shield*",
-        fix: Fix::PaperOnlyContaining("chat chat.type.advancement.task"),
-        why: ADVANCEMENT,
-    },
     KnownCombat {
         test: "combat_shield_sources",
         label: "no position*",
@@ -286,7 +281,6 @@ const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has nei
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
 const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the motions go out after one travel tick (attacker (0, 1.10737, 0)). The travel's pushes between the pushed players match";
 const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
-const ADVANCEMENT: &str = "M10b design section 5 and D4 (deliberate): Paper announces the `story.deflect_arrow` advancement in chat; Plank has no advancements (X2 S15)";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
 const WIND_BURST_TICK: &str = "varies between runs: the Wind Burst explodes at the attacker's next tick, which falls before or after the smash's last lines in real time (Paper put it before the damage indicator in one run, after it in another)";
@@ -1069,6 +1063,7 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
             "clear Attacker",
             "clear Victim",
             "give Victim minecraft:shield",
+            "scoreboard objectives add blockedstat minecraft.custom:minecraft.damage_blocked_by_shield",
         ],
         600,
     )
@@ -1157,12 +1152,22 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     heal_for(s, &[V], 700).await?;
 
     // X2 S15: a summoned arrow on the raised shield is deflected (no hurt, block sound,
-    // durability on its 3 damage) and lands; then one on the lowered shield.
+    // durability on its 3 damage) and lands; then one on the lowered shield. The blocked
+    // statistic is reset first, then read: Paper awards it twice for the one fully
+    // blocked hit (inside `actuallyHurt` and at hurtServer's tail), so the entry is 60.
+    setup(s, &["scoreboard players reset Victim blockedstat"], 300).await?;
     act(
         s,
         r,
         "arrow on the shield",
         &shielded("summon minecraft:arrow -1.5 -58.6 0.5 {Motion:[1.5d,0.0d,0.0d]}"),
+    )
+    .await?;
+    act(
+        s,
+        r,
+        "blocked statistic",
+        &[Act::command("scoreboard players get Victim blockedstat")],
     )
     .await?;
     setup(s, &["kill @e[type=minecraft:arrow]"], 300).await?;

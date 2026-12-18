@@ -418,6 +418,26 @@ fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Resu
     if !status.success() {
         bail!("docker compose up failed with {status}");
     }
+    // The compose file copies docker/paper/config/bukkit.yml into the reference
+    // (COPY_CONFIG_DEST): connection-throttle: -1, because several tests share one reference and
+    // Paper's default 4 s throttle kicks quick reconnects. 26.3 reads it from bukkit.yml; 26.4
+    // migrates bukkit.yml into config/paper-global.yml at startup (misc.connection-throttle).
+    // `docker compose up` recreates a container started from an older compose file, and the
+    // image copies the file again at every start.
+    let configs = crate::paper::docker([
+        "exec",
+        container,
+        "sh",
+        "-c",
+        "cat /data/bukkit.yml /data/config/paper-global.yml 2>/dev/null || true",
+    ])
+    .with_context(|| format!("reading the configs of {container}"))?;
+    if !configs.contains("connection-throttle: -1") {
+        bail!(
+            "{container} still throttles connections (no `connection-throttle: -1` in \
+             bukkit.yml or config/paper-global.yml):\n{configs}"
+        );
+    }
     let addr: SocketAddr = address.parse()?;
     let deadline = Instant::now() + Duration::from_secs(120);
     while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err() {

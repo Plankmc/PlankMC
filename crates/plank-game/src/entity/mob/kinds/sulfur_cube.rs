@@ -1168,9 +1168,12 @@ fn attacker_pose(world: &dyn BlockWorld, who: EntityRef) -> Option<(Vec3, Vec3)>
         EntityRef::Stored(id) => {
             let entity = world.context_ref().entities.get(id)?;
             let (_, _, eye) = match &entity.kind {
-                EntityKind::Mob(mob) => {
-                    super::super::dimensions(entity.base.type_id, &mob.species, mob.is_baby())
-                }
+                EntityKind::Mob(mob) => super::super::scaled_dimensions(
+                    entity.base.type_id,
+                    &mob.species,
+                    mob.is_baby(),
+                    super::super::scale_of(mob),
+                ),
                 _ => (0.0, 0.0, 0.0),
             };
             Some((super::super::eye_at(entity.base.pos, eye), entity.base.pos))

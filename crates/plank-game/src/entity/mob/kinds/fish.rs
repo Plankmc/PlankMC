@@ -970,7 +970,12 @@ pub fn spawn_from_bucket(
     super::super::spawn::finalize_spawn(world, &mut entity, reason, &mut SpawnGroupData::default());
     load_from_bucket(&mut entity, stack);
     if let EntityKind::Mob(mob) = &entity.kind {
-        let (width, height, _) = super::super::dimensions(type_id, &mob.species, false);
+        let (width, height, _) = super::super::scaled_dimensions(
+            type_id,
+            &mob.species,
+            false,
+            super::super::scale_of(mob),
+        );
         entity.base.width = width;
         entity.base.height = height;
     }

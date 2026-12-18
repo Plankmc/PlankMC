@@ -859,19 +859,10 @@ fn on_peek_amount_change(cx: &mut MobCtx<'_>) {
         let data = shulker(cx);
         (data.attach_face, data.current_peek_old, data.current_peek)
     };
-    let height = if face == Direction::Down {
-        1.0 + physical_peek(new)
-    } else {
-        1.0
-    };
     let id = cx.id;
     let pos = cx.base().pos;
-    #[allow(clippy::cast_possible_truncation, reason = "a scale attribute")]
-    let scale = cx
-        .mob()
-        .living
-        .attributes
-        .value(crate::attribute::definitions::names::SCALE) as f32;
+    let scale = super::super::scale_of(cx.mob());
+    let height = box_height(&cx.mob().species, scale).unwrap_or(scale);
     cx.base_mut().height = height;
     cx.world.context().entities.moved(id);
     let direction = face.opposite();
@@ -997,6 +988,18 @@ pub fn progress_delta_aabb(
         area[axis + 3] += coord;
     }
     area
+}
+
+/// The box height of a shulker at `scale`: on the floor the physical peek adds to the
+/// shell's height, scaled by `getScale` like every dimension; `None` for another mob.
+pub fn box_height(species: &Species, scale: f32) -> Option<f32> {
+    let data = data(species)?;
+    let height = if data.attach_face == Direction::Down {
+        1.0 + physical_peek(data.current_peek)
+    } else {
+        1.0
+    };
+    Some(height * scale)
 }
 
 /// The eye height of a shulker (`getDefaultDimensions` scaled by `1 + peek` on the floor);

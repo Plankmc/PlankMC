@@ -1006,6 +1006,27 @@ fn mv_b2_a_stored_living_landing_sends_landing_dust() {
     );
 }
 
+/// A landing on a block whose sound set has no fall event plays no block fall sound: the
+/// packet would carry no valid sound id (the official plays it `ifPresent`).
+#[test]
+fn a_landing_on_a_block_without_a_fall_sound_plays_none() {
+    let mut world = floor_world();
+    world.put(
+        BlockPos::new(0, 63, 0),
+        plank_data::blocks::default_state("minecraft:red_shrub").unwrap(),
+    );
+    let zombie = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    land_from(&mut world, zombie, 10.0);
+    // The mob's own sounds stay; the block's absent one is skipped.
+    let sounds = queued_sounds(&world);
+    assert!(
+        sounds
+            .iter()
+            .all(|(sound, ..)| *sound != plank_data::sound::NO_SOUND),
+        "a sound set without a fall event plays no sound: {sounds:?}"
+    );
+}
+
 /// A mob's equipment runs the living enchantment effects in its tick: Frost Walker boots
 /// freeze the water around the mob's feet (the location-changed run of
 /// `LivingEntity.baseTick`), exactly as for a player.

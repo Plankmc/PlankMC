@@ -625,3 +625,48 @@ fn cancelled_drop_trigger_by_version() {
         });
     }
 }
+
+/// A baby pig's sheared saddle drops at the piglet's passenger point (0.5), not the
+/// adult pig's 0.86875: the average comes from the baby dimensions' attachments.
+#[test]
+fn a_baby_pig_drops_the_sheared_saddle_at_the_piglet_point() {
+    let mut h = harness("minecraft:pig");
+    if let Some(ageable) = &mut mob(&mut h).mob.ageable {
+        ageable.age = -24000;
+    }
+    equip(&mut h, EquipmentSlot::Saddle, "minecraft:saddle");
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        interact(&mut h),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let drops = dropped(&h);
+    assert_eq!(drops.len(), 1);
+    assert_eq!(drops[0].0, "minecraft:saddle");
+    assert_eq!(drops[0].1, Vec3::new(0.5, 64.0 + f64::from(0.5_f32), 0.5));
+}
+
+/// The shearing drop sits at the average passenger attachment of the mob's scaled
+/// dimensions (`getAttachments` of `getDimensions(pose)`, scaled by `getScale`): a
+/// twice-sized pig drops the saddle at twice its passenger height.
+#[test]
+fn a_scaled_pig_drops_the_sheared_saddle_at_the_scaled_point() {
+    let mut h = harness("minecraft:pig");
+    mob(&mut h)
+        .living
+        .attributes
+        .set_base("minecraft:scale", 2.0);
+    equip(&mut h, EquipmentSlot::Saddle, "minecraft:saddle");
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        interact(&mut h),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let drops = dropped(&h);
+    assert_eq!(drops.len(), 1);
+    assert_eq!(drops[0].0, "minecraft:saddle");
+    assert_eq!(
+        drops[0].1,
+        Vec3::new(0.5, 64.0 + f64::from(0.86875_f32) * 2.0, 0.5)
+    );
+}

@@ -808,8 +808,12 @@ impl VibrationUser for WardenVibrationUser {
         let EntityKind::Mob(mob) = &entity.kind else {
             return None;
         };
-        let (_, _, eye) =
-            super::super::dimensions(entity.base.type_id, &mob.species, mob.is_baby());
+        let (_, _, eye) = super::super::scaled_dimensions(
+            entity.base.type_id,
+            &mob.species,
+            mob.is_baby(),
+            super::super::scale_of(mob),
+        );
         Some(super::super::eye_at(entity.base.pos, eye))
     }
 
