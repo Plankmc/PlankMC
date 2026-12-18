@@ -557,6 +557,53 @@ fn source_fact(
     Some(fact)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many damage facts [`damage_fact`] built on this test thread.
+    static DAMAGE_FACTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_damage_fact() {
+    DAMAGE_FACTS_BUILT.with(|built| built.set(built.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_damage_facts_built() {
+    DAMAGE_FACTS_BUILT.with(|built| built.set(0));
+}
+
+#[cfg(test)]
+fn damage_facts_built() -> usize {
+    DAMAGE_FACTS_BUILT.with(std::cell::Cell::get)
+}
+
+/// The damage fact of one hurt, as the hurt triggers' damage predicate reads it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the hurt"
+)]
+fn damage_fact(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    raw: f32,
+    dealt: f32,
+    shield_share: f32,
+) -> crate::award::DamageFact {
+    #[cfg(test)]
+    note_damage_fact();
+    crate::award::DamageFact {
+        damage_type: source.kind.clone(),
+        direct: source_fact(ctx, source, entities, true),
+        source: source_fact(ctx, source, entities, false),
+        is_direct: source.causing == source.direct,
+        dealt: raw,
+        taken: dealt,
+        blocked: shield_share > 0.0,
+    }
+}
+
 /// The hurt triggers and damage statistics of one applied hurt, at `hurtServer`'s place.
 #[allow(
     clippy::too_many_arguments,
@@ -586,33 +633,26 @@ fn hurt_awards(
         }
         _ => None,
     };
-    let damage_fact = crate::award::DamageFact {
-        damage_type: source.kind.clone(),
-        direct: source_fact(ctx, source, entities, true),
-        source: source_fact(ctx, source, entities, false),
-        is_direct: source.causing == source.direct,
-        dealt: raw,
-        taken: dealt,
-        blocked: shield_share > 0.0,
-    };
     if victim_is_player {
+        let damage = damage_fact(ctx, source, entities, raw, dealt, shield_share);
         ctx.world().context().award.trigger_facts(
             victim_id,
             crate::award::trigger::ENTITY_HURT_PLAYER,
             crate::award::TriggerFacts {
-                damage: Some(damage_fact.clone()),
+                damage: Some(damage),
                 ..crate::award::TriggerFacts::default()
             },
         );
     }
     if let Some(attacker) = causing_player {
         let victim = victim_fact(ctx);
+        let damage = damage_fact(ctx, source, entities, raw, dealt, shield_share);
         ctx.world().context().award.trigger_facts(
             attacker,
             crate::award::trigger::PLAYER_HURT_ENTITY,
             crate::award::TriggerFacts {
                 entity: Some(victim),
-                damage: Some(damage_fact),
+                damage: Some(damage),
                 ..crate::award::TriggerFacts::default()
             },
         );
@@ -2427,6 +2467,25 @@ mod tests {
             )),
             "{log:?}"
         );
+    }
+
+    /// A mob-on-mob hurt builds no damage fact: the official code only creates the hurt
+    /// trigger facts when the victim or the causing entity is a player, and neither trigger
+    /// fires here.
+    #[test]
+    fn mob_on_mob_hurt_builds_no_damage_facts() {
+        let mut ctx = TestCtx::new();
+        ctx.player = false;
+        let awards = crate::award::RecordingAwards::default();
+        ctx.world.context().award = Box::new(awards.clone());
+        reset_damage_facts_built();
+        let source = by("minecraft:mob_attack", EntityRef::Stored(STAND));
+        let mut state = LivingState::new_player();
+        let outcome = hurt(&mut state, &mut ctx, &source, 4.0);
+        assert!(outcome.hurt);
+        assert_eq!(damage_facts_built(), 0, "no fact for a mob-on-mob hurt");
+        assert!(awards.facts.lock().unwrap().is_empty());
+        assert!(awards.log.lock().unwrap().is_empty());
     }
 
     /// The totem's save awards the used statistic and fires `used_totem` for the player.
