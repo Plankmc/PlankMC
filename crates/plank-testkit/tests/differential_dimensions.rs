@@ -207,7 +207,7 @@ impl Server {
             Kind::Plank => {
                 let temp = TempWorld::empty().unwrap();
                 let mut launch = plank_launch(&temp, "minecraft:flat");
-                launch.world.generator_settings = generator_settings.to_owned();
+                generator_settings.clone_into(&mut launch.world.generator_settings);
                 Self::Plank(start_plank_launch(temp, launch).unwrap())
             }
         }
