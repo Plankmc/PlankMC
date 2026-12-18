@@ -281,9 +281,10 @@ pub fn dragon_fireball_tick(world: &mut dyn BlockWorld, players: &mut dyn Player
     dragon_on_hit(world, players, id, &found);
 }
 
-/// `DragonFireball.onHit`: the block reaction and the landing event, then the breath cloud,
-/// unless it hit its owner (the shot goes on). The cloud is centred on the first living entity
-/// within four blocks when there is one, and the level event 2006 shows its burst.
+/// `DragonFireball.onHit`: the block reaction and the landing event, then the breath cloud
+/// (26.3: unless it hit its owner, and the shot goes on; 26.4 leaves it on any hit). The
+/// cloud is centred on the first living entity within four blocks when there is one, and the
+/// level event 2006 shows its burst.
 fn dragon_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit: &MoveHit) {
     match hit {
         // `Projectile.onHit`'s entity part: the redirect, then `onHitEntity` (which
@@ -292,7 +293,10 @@ fn dragon_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i
         MoveHit::Block(block) => hit_block(world, &*players, id, block),
     }
     land_event(world, id, hit);
-    if let MoveHit::Entity(entity) = hit
+    // 26.3 skips the cloud when the hit is the fireball's owner (the shot goes on); 26.4
+    // removed that check, so the cloud is left on any hit.
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+        && let MoveHit::Entity(entity) = hit
         && owner(world.as_dyn(), &*players, id) == Some(entity.entity)
     {
         return;

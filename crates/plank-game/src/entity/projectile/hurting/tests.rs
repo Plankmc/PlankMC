@@ -339,6 +339,41 @@ fn dragon_fireball_cloud_moves_to_the_hit_entity() {
     assert_eq!(cloud.radius, 3.0);
 }
 
+/// MV-C: 26.4 removed the owner check from `DragonFireball.onHit`, so a fireball that hits
+/// its owner still leaves the breath cloud (and is discarded); 26.3 skips the cloud and the
+/// shot goes on. The fireball starts clear of the owner so that `leftOwner` latches first
+/// (an un-left projectile never hits its owner).
+#[test]
+fn dragon_fireball_owner_hit_leaves_a_cloud_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+    let run = || {
+        let mut world = world();
+        add_player(&mut world, 5, Vec3::new(0.5, 64.0, 0.5));
+        let id = spawn(
+            &mut world,
+            "minecraft:dragon_fireball",
+            Vec3::new(10.5, 65.0, 0.5),
+            Vec3::new(-1.0, 0.0, 0.0),
+        );
+        accelerate(&mut world, id, 0.0);
+        get_mut(&mut world, id).unwrap().common.owner = Some(5);
+        world.step(15);
+        let clouds = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| matches!(&entity.kind, EntityKind::AreaEffectCloud(_)))
+            .count();
+        (clouds, present(&world, id))
+    };
+    // 26.3: the hit is the owner, so no cloud and the fireball lives.
+    assert_eq!(run(), (0, true));
+    game_data::with_version(GameVersion::V26_4, || {
+        // 26.4: the cloud is left and the fireball is discarded.
+        assert_eq!(run(), (1, false));
+    });
+}
+
 /// B26: a large fireball explodes where it hit with radius `ExplosionPower`: blocks break
 /// with `mob_griefing` (the mob interaction) and stay without it; a player owner makes the
 /// victims' source `player_explosion` (direct the fireball, causing the player).
