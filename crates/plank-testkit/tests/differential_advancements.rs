@@ -253,6 +253,9 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     );
     anyhow::ensure!(!patient.is_empty(), "cure: zombie villager spawned");
     interact(s, patient[0]).await?;
+    // Let the conversion register its starter before hurrying it: modifying the time
+    // first would finish the cure with nobody credited.
+    s.wait(Duration::from_millis(1500)).await?;
     let mut modify_answer = String::new();
     for _ in 0..8 {
         modify_answer = s
@@ -365,7 +368,8 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("clear Alpha").await?;
     s.quietly("setblock 4 -60 2 minecraft:brewing_stand")
         .await?;
-    s.quietly("give Alpha minecraft:water_bottle 3").await?;
+    s.quietly("give Alpha minecraft:potion[potion_contents={potion:\"minecraft:water\"}] 3")
+        .await?;
     s.quietly("give Alpha minecraft:nether_wart").await?;
     s.quietly("give Alpha minecraft:blaze_powder").await?;
     let from = s.session("Alpha")?.mark();
