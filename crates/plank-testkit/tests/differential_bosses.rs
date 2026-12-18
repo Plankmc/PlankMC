@@ -23,6 +23,8 @@
 //!   their breath clouds at the victims' feet.
 //! * [`tnt_crystal_explosion`]: a primed TNT beside a summoned crystal in the end: the blast
 //!   removes the crystal and there is no second explosion.
+//! * [`bed_hurts_dragon`]: a bed used in the end beside a hovering dragon: its explosion and
+//!   the dragon's health loss.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -830,5 +832,76 @@ async fn tnt_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
         None
     };
     lab.window("the TNT blast", from, Style::QUIET, &map);
+    Ok(())
+}
+
+/// The health of the entity tagged `tag`, read with `data get` in the end. Paper answers
+/// `Ender Dragon has the following entity data: 200.0f` (Plank the same message), so only the
+/// number is used.
+async fn health(lab: &mut Lab<'_>, tag: &str) -> Result<f32> {
+    let answer = lab
+        .cmd(&format!(
+            "execute in minecraft:the_end run data get entity @e[tag={tag},limit=1] Health"
+        ))
+        .await?;
+    answer
+        .rsplit(|c: char| !matches!(c, '0'..='9' | '.' | '-'))
+        .find(|token| !token.is_empty())
+        .with_context(|| format!("no health number in {answer:?}"))?
+        .parse()
+        .with_context(|| format!("no health number in {answer:?}"))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn bed_hurts_dragon() {
+    differential_with(&end_setup(), "bosses_bed_hurts_dragon", |lab| {
+        Box::pin(bed_hurts_body(lab))
+    });
+}
+
+/// A bed used in the end next to a hovering dragon: the bed explodes and the dragon's health,
+/// read with `data get` before and after, drops by the same amount on both servers. The
+/// explosion's own line is required on each server (the blocks it breaks are random).
+async fn bed_hurts_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run fill 90 77 0 110 77 10 minecraft:stone",
+        "execute in minecraft:the_end run fill 90 78 0 110 81 10 minecraft:air",
+        "execute in minecraft:the_end run tp Alpha 100.5 78 7.5 0 0",
+    ])
+    .await?;
+    lab.steps("settle", 3).await?;
+    // The hover phase (10) is a sitting phase that keeps the dragon where it is.
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 103.5 78 5.5 \
+         {Tags:[\"d\"],PersistenceRequired:1b,DragonPhase:10}",
+    )
+    .await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run setblock 100 78 4 minecraft:red_bed[facing=south,part=foot]",
+        "execute in minecraft:the_end run setblock 100 78 5 minecraft:red_bed[facing=south,part=head]",
+    ])
+    .await?;
+    lab.steps("settle", 3).await?;
+    let before = health(lab, "d").await?;
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("bed", ALPHA, BlockPos::new(100, 78, 5), 1)
+        .await?;
+    lab.steps("after", 5).await?;
+    let after = health(lab, "d").await?;
+    lab.require_lines(from, "the bed exploded", |l| l.starts_with("explode "))?;
+    ensure!(
+        after < before,
+        "the dragon took no damage: {before} -> {after}"
+    );
+    lab.out.push("## bed explosion".to_owned());
+    lab.out.push(format!("  dragon health before {before}"));
+    lab.out.push(format!("  dragon health after {after}"));
+    lab.out.push(format!("  dragon lost {}", before - after));
     Ok(())
 }
