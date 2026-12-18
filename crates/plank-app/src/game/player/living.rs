@@ -295,6 +295,8 @@ pub(in crate::game) struct PlayerCtx<'a> {
     // changes are written back afterwards).
     uuid: u128,
     pitch: f32,
+    /// The player's main arm is the right one (synched data 15: 1 right, 0 left).
+    main_arm_is_right: bool,
     eyes: Vec3,
     known_movement: Vec3,
     inventory: Vec<ItemStack>,
@@ -333,6 +335,7 @@ impl<'a> PlayerCtx<'a> {
             // M10b (B11, B33): the shooter's facts and the inventory.
             uuid: player.uuid().as_u128(),
             pitch: player.pitch(),
+            main_arm_is_right: player.main_hand() == 1,
             eyes,
             known_movement: vitals.known_movement,
             inventory: (0..INVENTORY_SLOTS)
@@ -498,6 +501,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn pitch(&self) -> f32 {
         self.pitch
+    }
+
+    fn main_arm_is_right(&self) -> bool {
+        self.main_arm_is_right
     }
 
     fn eye_position(&self) -> Vec3 {

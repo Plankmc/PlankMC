@@ -10,6 +10,9 @@
 //!   out, a hopper below pulls it to a chest, a comparator reads the bookshelf's
 //!   last slot, stones go into the pot by hand (positive wobble, fill pitch) and by
 //!   the hopper above, and a wrong item wobbles it negative.
+//! * [`cauldrons`]: buckets and bottles in and out of every cauldron kind (with the
+//!   under-water refusal for lava and powder snow), and washing dyed leather, a
+//!   banner and a dyed shulker box in water, one level at a time.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -284,6 +287,140 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     s.finish().await
 }
 
+const CAULDRON: BlockPos = BlockPos::new(0, -60, 0);
+
+/// Puts the cauldron's saved state on the report.
+async fn cauldron_state(s: &mut TickScript<'_>, report: &mut Report, label: &str) {
+    let states = s.saved_states(&[CAULDRON]).await.expect("saved cauldron");
+    report.put(
+        label.to_owned(),
+        states.get(&CAULDRON).cloned().unwrap_or_default(),
+    );
+}
+
+/// Cauldrons by hand: a water bucket in and out, a glass bottle out of level 1, a
+/// water bottle in, lava in and out, lava refused under water, powder snow in, and
+/// water washing dyed leather, a banner layer and a dyed shulker box.
+async fn cauldrons_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    let mut report = Report::default();
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:water_bucket 1",
+        "setblock 0 -60 0 minecraft:cauldron",
+    ])
+    .await?;
+    s.steps("settle", 5).await?;
+
+    s.use_on_step("water bucket in", ALPHA, CAULDRON, SOUTH)
+        .await?;
+    s.steps("after water bucket in", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after water in").await;
+
+    s.use_on_step("bucket out", ALPHA, CAULDRON, SOUTH).await?;
+    s.steps("after bucket out", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after bucket out").await;
+
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:glass_bottle 1",
+        "setblock 0 -60 0 minecraft:water_cauldron[level=1]",
+    ])
+    .await?;
+    s.steps("settle bottle", 2).await?;
+    s.use_on_step("bottle out", ALPHA, CAULDRON, SOUTH).await?;
+    s.steps("after bottle out", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after bottle out").await;
+
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:potion[minecraft:potion_contents={potion:\"minecraft:water\"}] 1",
+    ])
+    .await?;
+    s.steps("settle potion", 2).await?;
+    s.use_on_step("potion in", ALPHA, CAULDRON, SOUTH).await?;
+    s.steps("after potion in", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after potion in").await;
+
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:bucket 1",
+        "setblock 0 -60 0 minecraft:lava_cauldron",
+    ])
+    .await?;
+    s.steps("settle lava", 2).await?;
+    s.use_on_step("lava bucket out", ALPHA, CAULDRON, SOUTH)
+        .await?;
+    s.steps("after lava out", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after lava out").await;
+
+    // A lava bucket under water is consumed with no change.
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:lava_bucket 1",
+        "setblock 0 -60 0 minecraft:cauldron",
+        "setblock 0 -59 0 minecraft:water",
+    ])
+    .await?;
+    s.steps("settle under water", 2).await?;
+    s.use_on_step("lava under water", ALPHA, CAULDRON, SOUTH)
+        .await?;
+    s.steps("after lava under water", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after lava under water").await;
+
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:powder_snow_bucket 1",
+        "setblock 0 -59 0 minecraft:air",
+    ])
+    .await?;
+    s.steps("settle powder", 2).await?;
+    s.use_on_step("powder in", ALPHA, CAULDRON, SOUTH).await?;
+    s.steps("after powder in", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after powder in").await;
+
+    // Washing: dyed leather, a banner layer, a dyed shulker box. No sound, one level.
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:leather_chestplate[minecraft:dyed_color=255] 1",
+        "setblock 0 -60 0 minecraft:water_cauldron[level=2]",
+    ])
+    .await?;
+    s.steps("settle leather", 2).await?;
+    s.use_on_step("wash leather", ALPHA, CAULDRON, SOUTH)
+        .await?;
+    s.steps("after leather", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after leather").await;
+
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:white_banner[minecraft:banner_patterns=[{pattern:\"minecraft:border\",color:\"red\"}]] 1",
+        "setblock 0 -60 0 minecraft:water_cauldron[level=2]",
+    ])
+    .await?;
+    s.steps("settle banner", 2).await?;
+    s.use_on_step("wash banner", ALPHA, CAULDRON, SOUTH).await?;
+    s.steps("after banner", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after banner").await;
+
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:red_shulker_box 1",
+        "setblock 0 -60 0 minecraft:water_cauldron[level=1]",
+    ])
+    .await?;
+    s.steps("settle shulker", 2).await?;
+    s.use_on_step("wash shulker", ALPHA, CAULDRON, SOUTH)
+        .await?;
+    s.steps("after shulker", 2).await?;
+    cauldron_state(&mut s, &mut report, "saved after shulker").await;
+    s.finish().await
+}
+
+fn cauldrons_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(cauldrons_script(server))
+}
+
 fn archaeology_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
     Box::pin(archaeology_script(server))
 }
@@ -304,4 +441,11 @@ fn archaeology_brushing() {
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn bookshelf_and_pot() {
     differential("bookshelf_and_pot", &setup(), bookshelf_and_pot_run);
+}
+
+/// Cauldrons by hand against Paper (see the module documentation).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn cauldrons() {
+    differential("cauldrons", &setup(), cauldrons_run);
 }

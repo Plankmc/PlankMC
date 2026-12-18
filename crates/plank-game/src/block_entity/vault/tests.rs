@@ -210,3 +210,267 @@ fn key_unlocks_and_rewards_once() {
     );
     assert_eq!(stack.count(), 1);
 }
+
+// ---- The click (`VaultBlock.useItemOn` through `use_item_on`) ----
+
+use plank_items::ItemId;
+use plank_types::{GameMode, Vec3};
+
+use crate::blocks::sign::SignEditors;
+use crate::interaction::place_context::{Hand, Hit, Placer};
+use crate::interaction::use_on::{
+    InteractionResult, SwingSource, UseContext, UseOutcome, use_item_on,
+};
+use crate::loot::random::LegacyRandom;
+use crate::world::Direction;
+use crate::world::events::WorldEvent;
+
+const VAULT_POS: BlockPos = BlockPos::new(8, 64, 8);
+const CLICKER: u128 = 42;
+
+/// A vault world: `state` at [`VAULT_POS`], optionally with its block entity carrying
+/// `config` (and `rewarded` already rewarded).
+fn click_world(
+    state: &str,
+    ominous: bool,
+    config: &VaultConfig,
+    with_be: bool,
+    rewarded: &[u128],
+) -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let block = state::with_bool(vault_state(state), "ominous", ominous);
+    // A raw put: `set_block_default` would create the block entity the no-entity case
+    // needs missing.
+    world.put(VAULT_POS, block);
+    if with_be {
+        let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .unwrap()
+            .id_of("minecraft:vault")
+            .unwrap();
+        let mut nbt = Compound::new()
+            .with("id", "minecraft:vault")
+            .with("x", VAULT_POS.x)
+            .with("y", VAULT_POS.y)
+            .with("z", VAULT_POS.z);
+        config.encode(&mut nbt);
+        if !rewarded.is_empty() {
+            let server = VaultServerData {
+                rewarded_players: rewarded.to_vec(),
+                ..VaultServerData::default()
+            };
+            server.encode(&mut nbt);
+        }
+        world.put_block_entity(VAULT_POS, plank_world::BlockEntity { kind, nbt });
+    }
+    world.set_game_time(100);
+    world
+}
+
+fn key(name: &str) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), 1)
+}
+
+/// One main-hand click on the vault with `held` (luck 0).
+fn click(world: &mut MemoryWorld, held: &mut ItemStack, mode: GameMode) -> UseOutcome {
+    click_with(world, held, mode, 0.0)
+}
+
+/// One main-hand click on the vault with `held` and the player's `luck`.
+fn click_with(
+    world: &mut MemoryWorld,
+    held: &mut ItemStack,
+    mode: GameMode,
+    luck: f32,
+) -> UseOutcome {
+    let who = Placer {
+        entity_id: 7,
+        uuid: CLICKER,
+        mode,
+        yaw: 0.0,
+        pitch: 30.0,
+        eyes: Vec3::new(8.5, 65.62, 10.5),
+        feet: Vec3::new(8.5, 64.0, 10.5),
+        secondary_use: false,
+        op_level: 0,
+    };
+    let mut signs = SignEditors::new();
+    let mut random = LegacyRandom::new(1);
+    let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+    let mut context = UseContext {
+        luck,
+        fall_flying: false,
+        placer: &who,
+        signs: &mut signs,
+        random: &mut random,
+        containers: &mut hook,
+        sequences: None,
+        hotbar: None,
+    };
+    use_item_on(
+        world,
+        &mut context,
+        Hand::Main,
+        held,
+        &ItemStack::EMPTY,
+        Hit {
+            pos: VAULT_POS,
+            face: Direction::South,
+            location: Vec3::new(8.5, 64.5, 9.0),
+            inside: false,
+        },
+    )
+}
+
+fn sound_names(world: &mut MemoryWorld) -> Vec<String> {
+    let registry = plank_data::registry::static_registry("minecraft:sound_event").unwrap();
+    world
+        .context()
+        .events
+        .drain()
+        .filter_map(|event| match event {
+            WorldEvent::Sound { sound, .. } => registry.entry(sound).map(ToOwned::to_owned),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The click: an active vault without its block entity asks for the empty hand (the
+/// click passes); with the entity, a wrong key and an already-rewarded player fail
+/// with their sounds but still consume the click as a server swing, an inactive
+/// vault passes, and the right key unlocks.
+#[test]
+fn vault_click_outcomes() {
+    // No block entity: passes, the key stays.
+    let mut world = click_world("active", false, &VaultConfig::default(), false, &[]);
+    let mut held = key("minecraft:trial_key");
+    let outcome = click(&mut world, &mut held, GameMode::Survival);
+    assert_eq!(outcome.result, InteractionResult::Pass, "{outcome:?}");
+    assert_eq!(held.count(), 1);
+    assert_eq!(VaultState::of(world.state(VAULT_POS)), VaultState::Active);
+
+    // Wrong key: server swing, key kept, the fail sound.
+    let mut world = click_world("active", false, &VaultConfig::default(), true, &[]);
+    let mut held = key("minecraft:stick");
+    let outcome = click(&mut world, &mut held, GameMode::Survival);
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert_eq!(held.count(), 1);
+    assert_eq!(
+        sound_names(&mut world),
+        ["minecraft:block.vault.insert_item_fail"]
+    );
+    assert_eq!(VaultState::of(world.state(VAULT_POS)), VaultState::Active);
+
+    // Already rewarded: server swing, key kept, the reject sound.
+    let mut world = click_world("active", false, &VaultConfig::default(), true, &[CLICKER]);
+    let mut held = key("minecraft:trial_key");
+    let outcome = click(&mut world, &mut held, GameMode::Survival);
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert_eq!(held.count(), 1);
+    assert_eq!(
+        sound_names(&mut world),
+        ["minecraft:block.vault.reject_rewarded_player"]
+    );
+
+    // Inactive: passes.
+    let mut world = click_world("inactive", false, &VaultConfig::default(), true, &[]);
+    let mut held = key("minecraft:trial_key");
+    let outcome = click(&mut world, &mut held, GameMode::Survival);
+    assert_eq!(outcome.result, InteractionResult::Pass, "{outcome:?}");
+    assert_eq!(held.count(), 1);
+
+    // The right key: consumed, the vault starts unlocking with the insert sound.
+    let mut world = click_world("active", false, &VaultConfig::default(), true, &[]);
+    let mut held = key("minecraft:trial_key");
+    let outcome = click(&mut world, &mut held, GameMode::Survival);
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert!(held.is_empty());
+    assert_eq!(
+        VaultState::of(world.state(VAULT_POS)),
+        VaultState::Unlocking
+    );
+    assert_eq!(
+        sound_names(&mut world),
+        ["minecraft:block.vault.insert_item"]
+    );
+}
+
+/// The ominous variant: an ominous trial key unlocks an ominous vault, ejects its
+/// reward, and the inactive level event carries the ominous data (1).
+#[test]
+fn ominous_vault_click_ejects_and_reports_ominous() {
+    let config = VaultConfig {
+        loot_table: "minecraft:chests/trial_chambers/reward_ominous".to_owned(),
+        key_item: key("minecraft:ominous_trial_key"),
+        ..VaultConfig::default()
+    };
+    let mut world = click_world("active", true, &config, true, &[]);
+    let mut held = key("minecraft:ominous_trial_key");
+    let outcome = click(&mut world, &mut held, GameMode::Survival);
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert!(held.is_empty());
+    assert_eq!(
+        VaultState::of(world.state(VAULT_POS)),
+        VaultState::Unlocking
+    );
+    for tick in 0..300 {
+        world.set_game_time(100 + tick);
+        ticker(&mut world, VAULT_POS);
+    }
+    assert_eq!(VaultState::of(world.state(VAULT_POS)), VaultState::Inactive);
+    let level_events: Vec<(i32, i32)> = world
+        .context()
+        .events
+        .drain()
+        .filter_map(|event| match event {
+            WorldEvent::LevelEvent { event, data, .. } => Some((event, data)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        level_events.contains(&(EVENT_INACTIVE, 1)),
+        "the ominous inactive event: {level_events:?}"
+    );
+    assert!(
+        !level_events.contains(&(EVENT_INACTIVE, 0)),
+        "no plain inactive event: {level_events:?}"
+    );
+    assert!(level_events.contains(&(EVENT_EJECTED, 0)));
+}
+
+/// The click rolls the reward with the player's luck (`Player.getLuck`), like a direct
+/// `tryInsertKey` with the same luck.
+#[test]
+fn vault_click_rolls_with_the_players_luck() {
+    let items_of = |world: &MemoryWorld| {
+        VaultServerData::decode(&world.block_entity(VAULT_POS).unwrap().nbt).items_to_eject
+    };
+    let mut direct = click_world("active", false, &VaultConfig::default(), true, &[]);
+    let mut held = key("minecraft:trial_key");
+    assert_eq!(
+        try_insert_key(&mut direct, VAULT_POS, 7, CLICKER, 5.0, false, &mut held),
+        Insert::Accepted
+    );
+    let direct_items = items_of(&direct);
+    assert!(!direct_items.is_empty());
+
+    let mut clicked = click_world("active", false, &VaultConfig::default(), true, &[]);
+    let mut held = key("minecraft:trial_key");
+    let outcome = click_with(&mut clicked, &mut held, GameMode::Survival, 5.0);
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert_eq!(items_of(&clicked), direct_items);
+}

@@ -215,6 +215,11 @@ pub struct EntityBase {
     pub air: i32,
     /// `TicksFrozen`.
     pub ticks_frozen: i32,
+    /// `isInPowderSnow`: set by the inside pass for any touched powder snow, cleared at the
+    /// start of the base tick.
+    pub in_powder_snow: bool,
+    /// `wasInPowderSnow`: the flag of the previous tick.
+    pub was_in_powder_snow: bool,
     /// `Invulnerable`.
     pub invulnerable: bool,
     /// `invulnerableTime`.
@@ -307,6 +312,8 @@ impl EntityBase {
             remaining_fire_ticks: 0,
             air: 300,
             ticks_frozen: 0,
+            in_powder_snow: false,
+            was_in_powder_snow: false,
             invulnerable: false,
             invulnerable_time: 0,
             no_gravity: false,

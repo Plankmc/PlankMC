@@ -60,6 +60,17 @@ fn mob(world: &MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
     }
 }
 
+/// Runs the inside pass over the mob's current box (a still mob: one zero-length move), the
+/// pass that sets `isInPowderSnow` for any touched powder snow.
+fn powder_pass(world: &mut MemoryWorld, id: i32) {
+    let pos = world.context_ref().entities.get(id).unwrap().base.pos;
+    crate::entity::physics::inside::apply_effects_from_blocks(
+        world,
+        crate::entity::EntityRef::Stored(id),
+        &[(pos, pos)],
+    );
+}
+
 /// The frostbite entity type is registered as a simulated monster with its own data.
 #[test]
 fn frostbite_is_registered() {
@@ -78,6 +89,7 @@ fn a_zombie_in_powder_snow_becomes_a_frostbite() {
         let (mut world, id) = world_with("zombie");
         world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
         for _ in 0..140 {
+            powder_pass(&mut world, id);
             with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(
@@ -89,6 +101,43 @@ fn a_zombie_in_powder_snow_becomes_a_frostbite() {
                 .converting
         );
         for _ in 0..301 {
+            powder_pass(&mut world, id);
+            with_cx(&mut world, id, super::zombie::tick_freezing);
+        }
+        assert!(world.context_ref().entities.get(id).is_none());
+        assert!(world.context_ref().entities.iter().any(|entity| matches!(
+            &entity.kind,
+            EntityKind::Mob(mob) if matches!(mob.species, Species::Frostbite(_))
+        )));
+    });
+}
+
+/// A zombie waist-deep in powder snow over a step converts, like one standing in it: the
+/// tracker reads the inside pass's flag, not the feet block.
+#[test]
+fn a_zombie_waist_deep_in_powder_snow_becomes_a_frostbite() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut world, id) = world_with("zombie");
+        // The step: a slab in the feet block, powder snow at the waist.
+        world.put(BlockPos::new(8, 64, 8), s("stone_slab"));
+        world.put(BlockPos::new(8, 65, 8), s("powder_snow"));
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pos = Vec3::new(8.5, 64.5, 8.5);
+        entity.base.old_pos = entity.base.pos;
+        for _ in 0..140 {
+            powder_pass(&mut world, id);
+            with_cx(&mut world, id, super::zombie::tick_freezing);
+        }
+        assert!(
+            mob(&world, id)
+                .species
+                .zombie()
+                .unwrap()
+                .freezing
+                .converting
+        );
+        for _ in 0..301 {
+            powder_pass(&mut world, id);
             with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(world.context_ref().entities.get(id).is_none());
@@ -106,6 +155,7 @@ fn a_frostbite_in_powder_snow_stays_a_frostbite() {
         let (mut world, id) = world_with("frostbite");
         world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
         for _ in 0..900 {
+            powder_pass(&mut world, id);
             with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(matches!(mob(&world, id).species, Species::Frostbite(_)));
@@ -129,6 +179,7 @@ fn freeze_immune_wearables_stop_the_conversion() {
             _ => panic!("not a mob"),
         }
         for _ in 0..441 {
+            powder_pass(&mut world, id);
             with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(matches!(mob(&world, id).species, Species::Zombie(_)));
