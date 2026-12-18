@@ -173,6 +173,11 @@ pub fn registry_entries(registry: &str) -> Option<Vec<&'static str>> {
 pub fn resource_exists(registry: &str, id: &str) -> bool {
     match registry {
         "minecraft:recipe" => plank_game::recipe::manager().by_id(id).is_some(),
+        "minecraft:advancement" => plank_game::advancement::AdvancementManager::vanilla()
+            .by_id(id)
+            .is_some(),
+        "minecraft:worldgen/structure" => plank_data::worldgen::structure(id).is_some(),
+        "minecraft:worldgen/template_pool" => plank_data::worldgen::template_pool(id).is_some(),
         _ => registry_entries(registry).is_some_and(|entries| entries.contains(&id)),
     }
 }
@@ -818,6 +823,51 @@ mod tests {
                     id("minecraft:stick"),
                     "a learnable recipe parses in {version}"
                 );
+            });
+        }
+    }
+
+    /// The other migrated keys (advancement, structure, template pool) parse unchecked in
+    /// 26.3 and as checked resources in 26.4, against the managers and worldgen tables
+    /// that hold them.
+    #[test]
+    fn migrated_keys_are_checked_resources_in_26_4() {
+        let cases = [
+            (
+                ResourceKeyArgument::new(id("minecraft:advancement")).resource_in_26_4(),
+                "minecraft:story/root",
+            ),
+            (
+                ResourceKeyArgument::new(id("minecraft:worldgen/structure")).resource_in_26_4(),
+                "minecraft:village_plains",
+            ),
+            (
+                ResourceKeyArgument::new(id("minecraft:worldgen/template_pool")).resource_in_26_4(),
+                "minecraft:empty",
+            ),
+        ];
+        for (argument, known) in &cases {
+            let registry = argument.registry().to_string();
+            assert_eq!(
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                    value::<ResourceRef, _>(argument, "minecraft:nope").id
+                }),
+                id("minecraft:nope"),
+                "{registry} key of 26.3"
+            );
+            assert_eq!(
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                    failure(argument, "minecraft:nope")
+                }),
+                (
+                    "argument.resource.not_found".into(),
+                    vec!["minecraft:nope".into(), registry.clone()],
+                    Some("minecraft:nope".len())
+                ),
+                "{registry} resource of 26.4"
+            );
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                assert_eq!(value::<ResourceRef, _>(argument, known).id, id(known));
             });
         }
     }
