@@ -3193,16 +3193,8 @@ const OPEN_PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
     must_compare_all: true,
     entity: &[
         (
-            "Motion",
-            "the entity ticks between the oracle's save and Plank's; its Pos is compared",
-        ),
-        (
             "LastGossipDecay",
             "a villager's gossip decay advances with the game time",
-        ),
-        (
-            "OnGround",
-            "the entity settles onto the ground during the session; its Pos is compared",
         ),
         (
             "Bukkit.Aware",
@@ -3239,14 +3231,6 @@ const OPEN_PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
         (
             "WorldUUIDLeast",
             "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
-        ),
-        (
-            "Health",
-            "the summoned pig falls and settles for a different number of ticks in each session; its Pos is compared",
-        ),
-        (
-            "HurtTime",
-            "counts down with the ticks each session runs (run progress)",
         ),
     ],
     saved_data_skips: &[
@@ -3300,9 +3284,6 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server
         .rcon("summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}")
         .unwrap();
-    server
-        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
-        .unwrap();
     // A sign, a villager's job site, a fluid tick and a biome border inside chunk (0, 0).
     server
         .rcon(
@@ -3321,6 +3302,28 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server
         .rcon("execute in minecraft:the_end run forceload add 0 0")
         .unwrap();
+    // Above the nether roof: free air, so the pig never suffocates in the terrain at
+    // y 64 (its health and hurt time then depend on the ticks each server runs). Its
+    // health staying at the maximum is proved right after the summon, in the forced
+    // chunk the selector can see.
+    wait_for_loaded_chunk(&server, "minecraft:the_nether", ChunkPos::new(0, 0));
+    rcon_all(
+        &server,
+        &[
+            (
+                "execute in minecraft:the_nether run summon minecraft:pig 0 200 0 {NoAI:1b,NoGravity:1b,Tags:[\"upgrade_pig\"]}",
+                "Summoned new Pig",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=upgrade_pig,limit=1] Health",
+                "10.0f",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=upgrade_pig,limit=1] HurtTime",
+                "0s",
+            ),
+        ],
+    );
     std::thread::sleep(Duration::from_secs(3));
     server.save_all().unwrap();
     let saved = tempfile::tempdir().unwrap();
