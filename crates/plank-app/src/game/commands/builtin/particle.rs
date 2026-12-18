@@ -178,7 +178,7 @@ fn deliver(
     exec.success(
         TextComponent::translatable(
             "commands.particle.success",
-            vec![TextComponent::text(type_name(&particle))],
+            vec![TextComponent::text(type_name(particle))],
         ),
         true,
     );
