@@ -206,13 +206,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     for stack in drops {
         spawn_at_height(cx, stack);
     }
-    let type_id = cx.type_id();
-    if let Species::Bogged(data) = &mut cx.mob_mut().species {
-        data.sheared = true;
-    }
-    if let Species::Bogged(data) = cx.mob().species.clone() {
-        sync_data(type_id, &data, &mut cx.base_mut().data);
-    }
+    set_sheared(cx);
     // `this.gameEvent(GameEvent.SHEAR, player)`.
     let position = cx.base().pos;
     cx.world.post_game_event(
@@ -328,6 +322,47 @@ pub fn remove_when_far_away(
 
 /// The random sequence of the `shearing/bogged` table.
 pub const SHEARING_SEQUENCE: &str = "minecraft:shearing/bogged";
+
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
+/// no `player.shear_entity` hook): the shear sound in the blocks category, the
+/// mushrooms at its height, the sheared flag. Whether it was ready.
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if sheared(cx) {
+        return false;
+    }
+    let drops = shearing_drops(cx);
+    if let Some(sound) = sound_id("minecraft:entity.bogged.shear") {
+        let entity = cx.id;
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::SoundEntity {
+                sound,
+                source: SoundSource::Blocks,
+                entity,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
+    for stack in drops {
+        spawn_at_height(cx, stack);
+    }
+    set_sheared(cx);
+    true
+}
+
+/// Marks the bogged in `cx` sheared and writes the synched flag.
+fn set_sheared(cx: &mut MobCtx<'_>) {
+    let type_id = cx.type_id();
+    if let Species::Bogged(data) = &mut cx.mob_mut().species {
+        data.sheared = true;
+    }
+    if let Species::Bogged(data) = cx.mob().species.clone() {
+        sync_data(type_id, &data, &mut cx.base_mut().data);
+    }
+}
 
 /// Whether the bogged in `cx` is sheared.
 fn sheared(cx: &MobCtx<'_>) -> bool {
