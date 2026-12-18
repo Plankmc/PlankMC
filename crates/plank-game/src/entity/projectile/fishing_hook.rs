@@ -471,7 +471,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         set_motion(
             world,
             id,
-            Vec3::new(motion.x, motion.y - f64::from(GRAVITY), motion.z),
+            super::motion::add_delta_movement(motion, Vec3::new(0.0, -f64::from(GRAVITY), 0.0)),
         );
     }
     let motion = match world.context_ref().entities.get(id) {
@@ -668,7 +668,10 @@ fn bob(
             let first = sync.next_float();
             let second = sync.next_float();
             if let Some(entity) = world.context().entities.get_mut(id) {
-                entity.base.motion.y += -0.1 * f64::from(first) * f64::from(second);
+                entity.base.motion = super::motion::add_delta_movement(
+                    entity.base.motion,
+                    Vec3::new(0.0, -0.1 * f64::from(first) * f64::from(second), 0.0),
+                );
             }
         }
         catching_fish(world, id, block_pos, sync);
@@ -1066,7 +1069,7 @@ fn pull_entity(world: &mut dyn BlockWorld, hook_id: i32, hooked: EntityRef, owne
         0.1,
     );
     if let Some(entity) = world.context().entities.get_mut(record) {
-        entity.base.motion = add(entity.base.motion, delta);
+        entity.base.motion = super::motion::add_delta_movement(entity.base.motion, delta);
     }
 }
 

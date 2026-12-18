@@ -417,10 +417,13 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
                 (d.z * 1.025).clamp(-1.0, 1.0),
             );
             bullet.target_delta = d;
-            entity.base.motion = Vec3::new(
-                motion.x + (d.x - motion.x) * 0.2,
-                motion.y + (d.y - motion.y) * 0.2,
-                motion.z + (d.z - motion.z) * 0.2,
+            entity.base.motion = super::motion::add_delta_movement(
+                motion,
+                Vec3::new(
+                    (d.x - motion.x) * 0.2,
+                    (d.y - motion.y) * 0.2,
+                    (d.z - motion.z) * 0.2,
+                ),
             );
         } else if !no_gravity {
             entity.base.motion = Vec3::new(motion.x, motion.y - GRAVITY, motion.z);

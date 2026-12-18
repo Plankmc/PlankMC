@@ -333,11 +333,15 @@ fn follow_holder(
 /// A rocket's boost of its gliding holder: `motion + look × 0.1 + (look × 1.5 − motion) × 0.5`
 /// per axis (`FireworkRocketEntity.tick`).
 pub fn boost(motion: Vec3, look: Vec3) -> Vec3 {
-    let axis = |m: f64, l: f64| m + (l * 0.1 + (l * 1.5 - m) * 0.5);
-    Vec3::new(
-        axis(motion.x, look.x),
-        axis(motion.y, look.y),
-        axis(motion.z, look.z),
+    // 26.4 adds the push through `addDeltaMovement`, refusing a non-finite push whole.
+    let axis = |m: f64, l: f64| l * 0.1 + (l * 1.5 - m) * 0.5;
+    super::motion::add_delta_movement(
+        motion,
+        Vec3::new(
+            axis(motion.x, look.x),
+            axis(motion.y, look.y),
+            axis(motion.z, look.z),
+        ),
     )
 }
 
