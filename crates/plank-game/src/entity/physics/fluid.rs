@@ -113,8 +113,11 @@ pub fn update_body(
         heights.water = water;
         heights.in_water = true;
         if !body.in_water && !first_tick {
+            // 26.4's `AreaEffectCloud` overrides `doWaterSplashEffect` to do nothing: no
+            // splash sound (and no SPLASH game event) for the dragon breath cloud.
+            let splashes = !(in_26_4 && is_type(body.type_id, "minecraft:area_effect_cloud"));
             // `Player.doWaterSplashEffect` skips a spectator.
-            if !(body.entity.is_player() && body.no_physics) {
+            if splashes && !(body.entity.is_player() && body.no_physics) {
                 splash(world, body);
                 // `Entity.doWaterSplashEffect` ends with `gameEvent(splash)`.
                 let context = crate::world::game_event::GameEventContext::of(body.entity)
