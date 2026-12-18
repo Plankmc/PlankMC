@@ -496,16 +496,26 @@ mod tests {
     }
 
     /// Registers a saved swamp-hut start with one piece of `piece` bounds, referenced by the
-    /// chunk of `pos`.
+    /// chunk of `pos`, in the 26.3 form (with the start's `id`).
     fn swamp_hut(world: &mut MemoryWorld, pos: BlockPos, piece: [i32; 6]) {
+        swamp_hut_form(world, pos, piece, true);
+    }
+
+    /// [`swamp_hut`] with or without the start's `id`: 26.4 saved starts have none (the
+    /// `starts` map key names the structure).
+    fn swamp_hut_form(world: &mut MemoryWorld, pos: BlockPos, piece: [i32; 6], with_id: bool) {
         use plank_nbt::{Compound, Tag};
         let chunk = pos.chunk();
-        let start = Compound::new().with("id", "minecraft:swamp_hut").with(
-            "Children",
-            Tag::List(vec![Tag::Compound(
-                Compound::new().with("BB", Tag::IntArray(piece.to_vec())),
-            )]),
-        );
+        let children = Tag::List(vec![Tag::Compound(
+            Compound::new().with("BB", Tag::IntArray(piece.to_vec())),
+        )]);
+        let start = if with_id {
+            Compound::new()
+                .with("id", "minecraft:swamp_hut")
+                .with("Children", children)
+        } else {
+            Compound::new().with("Children", children)
+        };
         let structures = Compound::new()
             .with("starts", Compound::new().with("minecraft:swamp_hut", start))
             .with(
@@ -539,6 +549,44 @@ mod tests {
         world.add_mob("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
         next_tick = 1;
         assert_eq!(cat_spawner_tick(&mut world, &mut next_tick), 0);
+    }
+
+    /// 26.4 saved starts carry no id (the `starts` map key names the structure), so the hut
+    /// path still finds the piece; 26.3 needs the id.
+    #[test]
+    fn m11e_sp_cat_spawner_hut_path_reads_the_26_4_start_form() {
+        use plank_data::GameVersion;
+
+        for (version, with_id, expected) in [
+            (GameVersion::V26_3, false, 0),
+            (GameVersion::V26_4, false, 1),
+            (GameVersion::V26_4, true, 1),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = flat(5);
+                let spawn_pos = drawn_position(1005, BlockPos::new(0, 64, 0));
+                swamp_hut_form(
+                    &mut world,
+                    spawn_pos,
+                    [
+                        spawn_pos.x - 2,
+                        spawn_pos.y,
+                        spawn_pos.z - 2,
+                        spawn_pos.x + 2,
+                        spawn_pos.y + 4,
+                        spawn_pos.z + 2,
+                    ],
+                    with_id,
+                );
+                let mut next_tick = 1;
+                assert_eq!(
+                    cat_spawner_tick(&mut world, &mut next_tick),
+                    expected,
+                    "{version} with_id={with_id}"
+                );
+                assert_eq!(cat_count(&world), usize::try_from(expected).unwrap());
+            });
+        }
     }
 
     #[test]

@@ -124,6 +124,8 @@ fn biomes() -> &'static [BiomeSpawnData] {
     BIOMES.get_or_init(|| {
         let data =
             plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();
+        // Biome ids are the canonical (newest) registry order; the running version picks
+        // which version's JSON the names resolve to, not the id space.
         let Some(registry) = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         else {
             return Vec::new();
@@ -310,5 +312,101 @@ impl PotentialCalculator {
     /// Whether the candidate is at or below its energy budget.
     pub fn within_budget(&self, pos: BlockPos, cost: SpawnCost) -> bool {
         self.potential_at(pos, cost.charge) <= cost.energy_budget
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    fn biome_id(name: &str) -> u32 {
+        plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .unwrap()
+            .id_of(name)
+            .unwrap()
+    }
+
+    fn creature_kinds(biome: u32) -> Vec<&'static str> {
+        biome_spawns(biome, MobCategory::Creature)
+            .iter()
+            .filter_map(|entry| crate::entity::types::type_name(entry.type_id))
+            .collect()
+    }
+
+    fn monster_kinds(biome: u32) -> Vec<&'static str> {
+        biome_spawns(biome, MobCategory::Monster)
+            .iter()
+            .filter_map(|entry| crate::entity::types::type_name(entry.type_id))
+            .collect()
+    }
+
+    /// `BIOMES` and `OVERRIDES` are decoded once per version, like the loot tables: a session
+    /// reading 26.3 tables never sees 26.4's entries, and vice versa. The id space stays the
+    /// canonical one (`synced_registry`), as for the rest of the engine.
+    #[test]
+    fn spawn_data_tables_follow_the_running_version() {
+        let plains = biome_id("minecraft:plains");
+        let ice_caves = biome_id("minecraft:ice_caves");
+
+        with_version(GameVersion::V26_3, || {
+            let expected = [
+                "minecraft:sheep",
+                "minecraft:pig",
+                "minecraft:chicken",
+                "minecraft:cow",
+                "minecraft:horse",
+                "minecraft:donkey",
+            ];
+            assert_eq!(
+                &creature_kinds(plains)[..expected.len()],
+                &expected[..],
+                "26.3 plains"
+            );
+            assert_eq!(creature_spawn_probability(plains), 0.1);
+            // 26.3 has no ice caves: the canonical slot has no 26.3 entry.
+            assert!(monster_kinds(ice_caves).is_empty());
+            assert!(creature_kinds(ice_caves).is_empty());
+        });
+
+        with_version(GameVersion::V26_4, || {
+            let expected = [
+                "minecraft:sheep",
+                "minecraft:pig",
+                "minecraft:chicken",
+                "minecraft:cow",
+                "minecraft:horse",
+                "minecraft:donkey",
+            ];
+            assert_eq!(
+                &creature_kinds(plains)[..expected.len()],
+                &expected[..],
+                "26.4 plains"
+            );
+            assert!(creature_kinds(ice_caves).is_empty());
+            let monsters = monster_kinds(ice_caves);
+            assert!(monsters.contains(&"minecraft:frostbite"));
+            assert!(monsters.contains(&"minecraft:stray"));
+            let hut = structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap();
+            assert!(hut.spawns.iter().any(|entry| {
+                crate::entity::types::type_name(entry.type_id) == Some("minecraft:witch")
+            }));
+        });
+
+        let hut_old = with_version(GameVersion::V26_3, || {
+            std::ptr::from_ref(
+                structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap(),
+            )
+        });
+        let hut_new = with_version(GameVersion::V26_4, || {
+            std::ptr::from_ref(
+                structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap(),
+            )
+        });
+        assert_ne!(
+            hut_old, hut_new,
+            "the structure override cache is decoded per version"
+        );
     }
 }

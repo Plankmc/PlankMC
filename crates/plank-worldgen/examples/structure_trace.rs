@@ -1,7 +1,7 @@
 //! Prints structure traces in the format of the structure oracle (`STRUCTURES.md` in the
 //! oracle notes), for diffing with its `compare.py`.
 //!
-//! Usage: `structure_trace [--dim overworld|nether|end] [--preset amplified|large_biomes|
+//! Usage: `structure_trace [--version 26.3|26.4] [--dim overworld|nether|end] [--preset amplified|large_biomes|
 //! single_biome] [--flat classic|nether|end|features] [--no-structures] <mode> <seed> ...`
 //! (`--dim` picks the level's generator, `--preset` the overworld level type, `--flat` a flat
 //! level of the oracle's flat cases (`starts`, `scan` and `blocks` only); `--no-structures`
@@ -180,8 +180,31 @@ fn spec(dim: &str, preset: &str) -> Result<GeneratorSpec, PipelineError> {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1).peekable();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--version") {
+        let version = args.get(index + 1).cloned().unwrap_or_default();
+        let version = match version.as_str() {
+            "26.4" => plank_data::GameVersion::V26_4,
+            _ => plank_data::GameVersion::V26_3,
+        };
+        let rest: Vec<String> = args
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| *position != index && *position != index + 1)
+            .map(|(_, arg)| arg.clone())
+            .collect();
+        plank_data::game_data::with_version(version, || run(rest));
+        return;
+    }
+    run(args);
+}
+
+fn run(args: Vec<String>) {
+    let mut args = args.into_iter().peekable();
     let (mut dim, mut preset, mut structures) = (String::new(), String::new(), true);
+    let mut snbt = false;
+    let mut brief = false;
+    let mut layers: Option<(i32, i32)> = None;
     let mut flat = None;
     while let Some(flag) = args.next_if(|arg| arg.starts_with("--")) {
         match flag.as_str() {
@@ -189,6 +212,14 @@ fn main() {
             "--preset" => preset = args.next().unwrap_or_default(),
             "--flat" => flat = args.next(),
             "--no-structures" => structures = false,
+            "--snbt" => snbt = true,
+            "--brief" => brief = true,
+            "--layers" => {
+                let text = args.next().unwrap_or_default();
+                let mut parts = text.split(',').map(|value| value.parse().unwrap_or(0));
+                let from = parts.next().unwrap_or(0);
+                layers = Some((from, parts.next().unwrap_or(from)));
+            }
             _ => println!("FAIL unknown flag {flag}"),
         }
     }
@@ -215,11 +246,14 @@ fn main() {
         let rest: Vec<String> = args.collect();
         match mode.as_str() {
             "starts" => starts(world, &rest),
-            "scan" => scan(world, &rest),
-            "blocks" => blocks(world, seed, &rest),
+            "scan" => scan(world, &rest, brief),
+            "blocks" => blocks(world, seed, &rest, snbt, brief, layers),
             _ => println!("FAIL unknown flat mode {mode}"),
         }
         return;
+    }
+    if structures {
+        plank_mojang::testing::install_templates().expect("official server jar templates");
     }
     let generator = match spec(&dim, &preset).and_then(|spec| NoiseChunkGenerator::new(seed, spec))
     {
@@ -232,9 +266,10 @@ fn main() {
     let rest: Vec<String> = args.collect();
     match mode.as_str() {
         "starts" => starts(&generator, &rest),
-        "scan" => scan(&generator, &rest),
+        "scan" => scan(&generator, &rest, brief),
+        "hunt" => hunt(&generator, &rest),
         "beard" => beard(&generator, &rest),
-        "blocks" => blocks(&generator, seed, &rest),
+        "blocks" => blocks(&generator, seed, &rest, snbt, brief, layers),
         "biomes" => biomes(&generator, seed, &rest),
         "column" => column(&generator, &rest),
         _ => println!("FAIL unknown mode {mode}"),
@@ -282,7 +317,56 @@ fn biomes(generator: &NoiseChunkGenerator, seed: i64, args: &[String]) {
 }
 
 /// The oracle's `starts` scan without the piece dumps.
-fn scan(generator: &dyn Source, args: &[String]) {
+/// A block state as `name[key=value,...]`, properties in name order: the probe's `NY` form.
+fn state_text(state: u16) -> String {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return format!("unknown:{state}");
+    };
+    let mut text = block.name.to_owned();
+    if let Some(properties) = block.property_values(state)
+        && !properties.is_empty()
+    {
+        text.push('[');
+        for (index, (name, value)) in properties.iter().enumerate() {
+            if index > 0 {
+                text.push(',');
+            }
+            text.push_str(name);
+            text.push('=');
+            text.push_str(value);
+        }
+        text.push(']');
+    }
+    text
+}
+
+/// One `NY <y> name[key=value]*count ...` line per layer (Z then X), like the probe's dump.
+fn dump_layers(chunk: &plank_world::Chunk, from: i32, to: i32) {
+    let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0) - 1;
+    for y in from.max(chunk.min_y())..=to.min(top) {
+        let mut row = format!("NY {y}");
+        let mut last: Option<String> = None;
+        let mut run = 0;
+        for index in 0..=256usize {
+            let text = (index < 256).then(|| {
+                let (x, z) = (index % 16, index / 16);
+                state_text(chunk.block(x, y, z))
+            });
+            if text != last && run > 0 {
+                row.push(' ');
+                row.push_str(last.as_deref().unwrap_or("?"));
+                row.push('*');
+                row.push_str(&run.to_string());
+                run = 0;
+            }
+            last = text;
+            run += 1;
+        }
+        println!("{row}");
+    }
+}
+
+fn scan(generator: &dyn Source, args: &[String], brief: bool) {
     let radius: i32 = args
         .first()
         .and_then(|value| value.parse().ok())
@@ -303,6 +387,7 @@ fn scan(generator: &dyn Source, args: &[String]) {
         }
     }
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut first: BTreeMap<String, ChunkPos> = BTreeMap::new();
     for chunk in chunks {
         let hit = sets.iter().any(|&set| {
             env.registry
@@ -339,12 +424,77 @@ fn scan(generator: &dyn Source, args: &[String]) {
             );
         }
         for (id, line) in lines {
-            println!("{line}");
-            *counts.entry(id).or_default() += 1;
+            if !brief {
+                println!("{line}");
+            }
+            *counts.entry(id.clone()).or_default() += 1;
+            first.entry(id).or_insert(chunk);
         }
+    }
+    for (id, chunk) in &first {
+        println!("FIRST {id} {} {}", chunk.x, chunk.z);
     }
     for (id, count) in counts {
         println!("SUM {id} {count}");
+    }
+}
+
+/// `hunt <radius> <structure id>...`: the first start of each id inside the square, by
+/// walking the placement of its set (no scan of every other structure).
+fn hunt(generator: &dyn Source, args: &[String]) {
+    let radius: i32 = args
+        .first()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let env = generator.structure_env();
+    let cache = generator.structure_starts();
+    let placement = cache.placement(env);
+    for id in &args[1..] {
+        let Some(structure) = env.registry.structure(id) else {
+            println!("FAIL unknown structure {id}");
+            continue;
+        };
+        let mut found = false;
+        for &set_index in cache.possible_sets(&env) {
+            let set = &env.registry.sets()[set_index];
+            if !set
+                .structures
+                .iter()
+                .any(|entry| entry.structure.id == structure.id)
+            {
+                continue;
+            }
+            'search: for z in -radius..=radius {
+                for x in -radius..=radius {
+                    if !placement.is_structure_chunk(set, x, z) {
+                        continue;
+                    }
+                    if let Some(shared) = cache.start(&env, ChunkPos::new(x, z), structure.index) {
+                        let start = shared.lock().expect("start lock");
+                        if let Some(bbox) = start.bbox() {
+                            println!(
+                                "HUNT {id} {x} {z} {} {} {} {} {} {} {}",
+                                start.pieces.len(),
+                                bbox.min_x,
+                                bbox.min_y,
+                                bbox.min_z,
+                                bbox.max_x,
+                                bbox.max_y,
+                                bbox.max_z
+                            );
+                            found = true;
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        if !found {
+            println!("FAIL no start for {id} in {radius}");
+        }
     }
 }
 
@@ -450,7 +600,14 @@ fn beard(generator: &NoiseChunkGenerator, args: &[String]) {
     }
 }
 
-fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
+fn blocks(
+    generator: &dyn Source,
+    seed: i64,
+    args: &[String],
+    snbt: bool,
+    brief: bool,
+    layers: Option<(i32, i32)>,
+) {
     let dimension = generator.dimension();
     let dump = std::env::var("DUMP").ok();
     let env = generator.structure_env();
@@ -474,14 +631,16 @@ fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
             for dx in -2..=2 {
                 let pos = ChunkPos::new(x + dx, z + dz);
                 let chunk = generator.terrain_chunk(pos, dimension);
-                println!(
-                    "R {case} {} {} {} {} {}",
-                    pos.x,
-                    pos.z,
-                    chunk_block_hash(&chunk),
-                    heightmap_hash(&chunk, HeightmapKind::OceanFloorWg),
-                    heightmap_hash(&chunk, HeightmapKind::WorldSurfaceWg)
-                );
+                if !brief {
+                    println!(
+                        "R {case} {} {} {} {} {}",
+                        pos.x,
+                        pos.z,
+                        chunk_block_hash(&chunk),
+                        heightmap_hash(&chunk, HeightmapKind::OceanFloorWg),
+                        heightmap_hash(&chunk, HeightmapKind::WorldSurfaceWg)
+                    );
+                }
             }
         }
         let mut trace = Trace::default();
@@ -494,6 +653,9 @@ fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
         let chunks =
             generator.decorate_around(center, dimension, Some(&mut trace), &case.to_string());
         for (label, feature, writes, hash) in &trace.entries {
+            if brief {
+                continue;
+            }
             if structure_ids.contains(feature.as_str()) {
                 if *writes > 0 {
                     println!("G {label} {feature} {writes} {hash}");
@@ -529,6 +691,9 @@ fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
             chunk_block_hash(chunk),
             heights.join(" ")
         );
+        if let Some((from, to)) = layers {
+            dump_layers(chunk, from, to);
+        }
         let mut post = 0xcbf2_9ce4_8422_2325u64;
         let mut count = 0;
         for (section, list) in chunk.post_processing().sections().iter().enumerate() {
@@ -581,8 +746,10 @@ fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
             })
             .collect();
         block_entities.sort();
-        for line in block_entities {
-            println!("{line}");
+        if !brief {
+            for line in block_entities {
+                println!("{line}");
+            }
         }
         let mut structures = generator.structures_tag(center);
         // The oracle sorts each reference list by packed position.
@@ -601,6 +768,13 @@ fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
             count_of("References"),
             canonical_hash(&Tag::Compound(structures.clone())).cast_signed()
         );
+        // `--snbt`: the canonical text of the structures compound, for a field diff.
+        if snbt {
+            println!(
+                "KD {case} {}",
+                canonical_snbt(&Tag::Compound(structures.clone()))
+            );
+        }
         let (count, hash) = entity_hash(&proto.entities);
         println!("N {case} {count} {hash}");
         // `ENTITIES=1`: the centre's entities (the oracle's `-DentityDump` `NE` lines).

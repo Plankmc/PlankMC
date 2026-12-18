@@ -34,7 +34,6 @@
 //! them (a known difference).
 
 use plank_data::entities::MobCategory;
-use plank_data::shapes::Aabb;
 use plank_game::entity::EntityKind;
 use plank_game::entity::mob::natural::SpawnEntry;
 use plank_game::entity::mob::{placement, spawn, spawn_data, species::Species};
@@ -231,7 +230,7 @@ fn attempt(
         mob.mob.body.body_yaw = yaw;
     }
     if !placement::check_mob_rule(world, &entity, SpawnReason::ChunkGen, level)
-        || contains_liquid(world, &entity.base.bounding_box())
+        || !placement::check_spawn_obstruction_in_generation(world, &entity)
     {
         return Attempt::Failed;
     }
@@ -286,25 +285,6 @@ fn clamp(value: f64, min: f64, max: f64) -> f64 {
 )]
 fn floor(value: f64) -> i32 {
     value.floor() as i32
-}
-
-/// `Level.containsAnyLiquid(box)`.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "block coordinates of a mob's box"
-)]
-fn contains_liquid(world: &dyn BlockWorld, aabb: &Aabb) -> bool {
-    for x in aabb[0].floor() as i32..aabb[3].ceil() as i32 {
-        for y in aabb[1].floor() as i32..aabb[4].ceil() as i32 {
-            for z in aabb[2].floor() as i32..aabb[5].ceil() as i32 {
-                let state = world.state(BlockPos::new(x, y, z));
-                if !plank_game::fluids::state::fluid_state(state).is_empty() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 mod region;

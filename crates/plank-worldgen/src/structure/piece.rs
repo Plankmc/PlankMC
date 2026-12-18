@@ -401,6 +401,9 @@ pub fn create_chest_at(
 /// `setLootTable(table, seed)` on the container at `pos`, if it has a block entity.
 pub fn set_loot_table(level: &mut FeatureLevel<'_>, pos: BlockPos, table: &str, seed: i64) {
     if let Some(entity) = level.block_entity_mut(pos) {
+        // `saveAdditional` writes the loot table instead of `Items`; the fresh block entity's
+        // empty list is not saved beside it.
+        entity.nbt.remove("Items");
         entity.nbt.insert("LootTable", table.to_owned());
         // Vanilla leaves the seed out when it is zero.
         if seed != 0 {

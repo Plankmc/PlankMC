@@ -94,7 +94,18 @@ impl StructureGenerator for NetherFossilGenerator {
         let sea_level = env.heights.sea_level;
         let mut y = self.height.sample(random, env.heights);
         let column = env.base_column(x, z);
+        // 26.4 lands on a solid entry under an air entry; 26.3 on soul sand or a sturdy top
+        // face under air. Soul sand never occurs in a base column, whose solid entry is the
+        // default block with a sturdy top, so the two land on the same Y in noise worlds.
+        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
         while y > sea_level {
+            if version_26_4 {
+                y -= 1;
+                if column.is_empty(y + 1) && column.is_solid(y) {
+                    break;
+                }
+                continue;
+            }
             let current = column.block(y);
             y -= 1;
             let below = column.block(y);
