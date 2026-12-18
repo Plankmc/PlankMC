@@ -398,12 +398,11 @@ fn parse_json_layers(value: Option<&Value>) -> Result<Vec<FlatLayerSpec>, String
     let mut specs = Vec::with_capacity(items.len());
     let mut total = 0i64;
     for (index, layer) in items.iter().enumerate() {
-        match parse_json_layer(layer) {
-            Some(spec) => {
-                total = total.saturating_add(i64::from(spec.height));
-                specs.push(spec);
-            }
-            None => warn!("generator-settings: dropping layers[{index}], which does not decode"),
+        if let Some(spec) = parse_json_layer(layer) {
+            total = total.saturating_add(i64::from(spec.height));
+            specs.push(spec);
+        } else {
+            warn!("generator-settings: dropping layers[{index}], which does not decode");
         }
     }
     if total > MAX_FLAT_HEIGHT {
