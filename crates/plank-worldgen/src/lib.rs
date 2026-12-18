@@ -451,11 +451,11 @@ impl ChunkGenerator for FlatGenerator {
         _radius: i32,
         _horizontal: i32,
         _vertical: i32,
-    ) -> Option<BlockPos> {
+    ) -> Option<(BlockPos, Identifier)> {
         biomes
             .iter()
-            .any(|id| crate::biome_id(id.as_str()) == Some(self.biome))
-            .then_some(origin)
+            .find(|id| crate::biome_id(id.as_str()) == Some(self.biome))
+            .map(|id| (origin, id.clone()))
     }
 
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
