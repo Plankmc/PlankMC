@@ -29,6 +29,7 @@ pub mod chat;
 pub mod combat;
 pub mod command;
 pub mod debug;
+pub mod dialog;
 pub mod entity;
 pub mod explosion;
 pub mod inventory;
@@ -66,6 +67,7 @@ pub use debug::{
     DebugEvent, DebugEventValue, DebugSubscriptionRequest, MAX_DEBUG_SUBSCRIPTIONS,
     debug_subscription,
 };
+pub use dialog::{ClearDialog, CustomClickAction, DialogHolder, ShowDialog};
 pub use entity::{
     AddEntity, AddEntityMotion, AddTransientBlock, Animate, AttributeModifier, AttributeSnapshot,
     BundleDelimiter, DeltaStep, EntityDataItem, EntityDataValue, EntityEvent, EntityPositionSync,
@@ -1120,6 +1122,7 @@ serverbound_enum! {
         ContainerClose(ServerboundContainerClose),
         ContainerSlotStateChanged(ContainerSlotStateChanged),
         CustomPayload(ServerboundCustomPayload),
+        CustomClickAction(CustomClickAction),
         DebugSubscriptionRequest(DebugSubscriptionRequest),
         EditBook(EditBook),
         Interact(Interact),

@@ -1363,6 +1363,13 @@ impl Player {
             | S::SetBeacon(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
+            S::CustomClickAction(action) => {
+                debug!(
+                    "Received custom click action {} with payload {:?}",
+                    action.id,
+                    action.payload.as_ref()
+                );
+            }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }
     }

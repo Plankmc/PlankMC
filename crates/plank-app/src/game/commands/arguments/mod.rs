@@ -91,10 +91,10 @@ pub use nbt_pretty::to_pretty_component;
 pub use particle::ParticleArgument;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
-    FeatureArgument, IdentifierArgument, ProviderRef, ResourceArgument, ResourceKeyArgument,
-    ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef, ResourceRef,
-    StorageArgument, resource_exists,
+    ContextFloatProviderArgument, ContextIntProviderArgument, DialogArgument, DialogValue,
+    DimensionArgument, DimensionId, FeatureArgument, IdentifierArgument, ProviderRef,
+    ResourceArgument, ResourceKeyArgument, ResourceOrTagArgument, ResourceOrTagKeyArgument,
+    ResourceOrTagRef, ResourceRef, StorageArgument, registry_entries, resource_exists,
 };
 pub use scoreboard::{
     ObjectiveArgument, ObjectiveCriteriaArgument, OperationArgument, ScoreHolderArgument,

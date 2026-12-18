@@ -17,6 +17,7 @@ mod damage;
 mod data;
 mod defaultgamemode;
 mod deop;
+mod dialog;
 mod difficulty;
 pub(crate) mod effect;
 mod enchant;
@@ -93,6 +94,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     damage::register(registry);
     data::register(registry);
     defaultgamemode::register(registry);
+    dialog::register(registry);
     difficulty::register(registry);
     effect::register(registry);
     enchant::register(registry);

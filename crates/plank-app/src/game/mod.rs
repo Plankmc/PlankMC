@@ -884,6 +884,15 @@ impl ServerState {
             {
                 riding::on_open_inventory(self, connection);
             }
+            // Vanilla's server only logs a custom click action
+            // (`MinecraftServer.handleCustomClickAction` at debug).
+            S::CustomClickAction(action) => {
+                debug!(
+                    "Received custom click action {} with payload {:?}",
+                    action.id,
+                    action.payload.as_ref()
+                );
+            }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {
