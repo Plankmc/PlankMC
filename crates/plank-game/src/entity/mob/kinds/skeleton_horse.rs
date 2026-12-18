@@ -265,8 +265,9 @@ pub(crate) fn finalize(
     fin.mob_part();
 }
 
-/// `mobInteract`: an untamed skeleton horse cannot be used by items (`PASS`); a tamed one
-/// follows the abstract horse's rules.
+/// `SkeletonHorse.mobInteract`: an untamed skeleton horse passes to nothing; a tamed one
+/// follows `AbstractHorse.mobInteract` — with no `fedFood` branch, so food on foot mounts
+/// or equips instead of eating (a vehicle or a baby still passes to the `Animal` super).
 pub fn interact(
     cx: &mut super::super::MobCtx<'_>,
     player: i32,
@@ -274,9 +275,12 @@ pub fn interact(
 ) -> crate::interaction::use_on::InteractionResult {
     let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
     if !tamed {
-        return crate::interaction::use_on::InteractionResult::Pass;
+        // The official `PASS` ends the chain here (no `AbstractHorse` super for an
+        // untamed skeleton horse); the no-super pass keeps the dispatcher's shared
+        // `Animal` fallback out of it while the caller still sees a plain `Pass`.
+        return crate::interaction::use_on::InteractionResult::PassNoSuper;
     }
-    crate::entity::mob::kinds::horse::interact(cx, player, hand)
+    crate::entity::mob::kinds::horse::abstract_interact(cx, player, hand)
 }
 
 /// `aiStep`'s trap life: while trapped and not persistent, one tick of `SkeletonTrapTime`

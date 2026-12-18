@@ -80,6 +80,11 @@ pub enum SwingSource {
 pub enum InteractionResult {
     /// Nothing happened; the next handler may try.
     Pass,
+    /// Plank-internal: a mob kind answered `Pass` without calling its `super`
+    /// (`mobInteract` returned, for example, `fedFood`'s result directly). The mob
+    /// dispatcher turns it into [`InteractionResult::Pass`] without running the
+    /// shared `Animal` path the plain `Pass` would trigger.
+    PassNoSuper,
     /// Refused.
     Fail,
     /// The block wants the empty-hand interaction to run (`TRY_WITH_EMPTY_HAND`).

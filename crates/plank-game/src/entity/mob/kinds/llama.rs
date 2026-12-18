@@ -314,6 +314,10 @@ impl super::d1::Hooks for Hooks {
     ) -> super::super::breeding::BreedOffspring {
         get_breed_offspring(cx, partner)
     }
+
+    fn can_mate(&self, cx: &MobCtx<'_>, partner: i32) -> bool {
+        can_mate(cx, partner)
+    }
 }
 
 /// The NBT keys the kind's codec owns (the `AbstractHorse` keys are in [`HorseData`]).
@@ -494,6 +498,10 @@ pub fn interact_with(
         && let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
     {
+        // A foal holding a golden dandelion passes to the `Animal` super (the age lock).
+        if baby && item.name() == "minecraft:golden_dandelion" {
+            return InteractionResult::Pass;
+        }
         if is_food(item) {
             return fed_food(cx, player, item);
         }
@@ -507,11 +515,8 @@ pub fn interact_with(
             return InteractionResult::Success(SwingSource::Server);
         }
     }
-    // `super.mobInteract`: breeding food first, else the mount (and the body slot before it).
-    let bred = super::super::breeding::interact(cx, player, hand);
-    if bred.consumes_action() {
-        return bred;
-    }
+    // The `Animal` super is the dispatcher's fallback on `Pass`; what remains here is the
+    // body slot (a carpet) and then the mount.
     if let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
         && !baby
@@ -616,16 +621,21 @@ fn equip_chest(cx: &mut MobCtx<'_>) {
 }
 
 /// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
+/// official chain returns `fedFood`'s result directly, so the shared `Animal` path
+/// never runs (wheat does not breed the llama), but the caller still sees a plain
+/// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
         InteractionResult::Success(SwingSource::Server)
     } else {
-        InteractionResult::Pass
+        InteractionResult::PassNoSuper
     }
 }
 
 /// `Llama.handleEating`: wheat (10 s, temper 3, heal 2) and a hay block (90 s, temper 6,
-/// heal 10, in love when tamed and adult); heals, ages up and raises the temper.
+/// heal 10, in love when tamed and adult — that alone uses the hay block); heals, ages up
+/// and raises the temper, with the eat sound last.
 fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     let (age_up, temper, heal) = match item.name() {
         "minecraft:wheat" => (10, 3, 2.0_f32),
@@ -633,6 +643,15 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         _ => return false,
     };
     let mut used = false;
+    let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
+    if item.name() == "minecraft:hay_block" {
+        let age = super::super::breeding::age(cx.mob());
+        let in_love = super::super::breeding::is_in_love(cx.mob());
+        if tamed && age == 0 && !in_love {
+            super::super::breeding::set_in_love(cx, Some(player));
+            used = true;
+        }
+    }
     let health = cx.mob().living.health;
     let max = cx.mob().living.max_health();
     if health < max && heal > 0.0 {
@@ -647,7 +666,6 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         super::super::breeding::age_up(cx, age_up, false);
         used = true;
     }
-    let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
     let current = abstract_horse::with_horse(cx.mob(), |horse| horse.temper).unwrap_or(0);
     if temper > 0
         && (used || !tamed)
@@ -659,15 +677,32 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     }
     if used {
         eating(cx);
-        if item.name() == "minecraft:hay_block" {
-            let age = super::super::breeding::age(cx.mob());
-            let in_love = super::super::breeding::is_in_love(cx.mob());
-            if tamed && age == 0 && !in_love {
-                super::super::breeding::set_in_love(cx, Some(player));
-            }
-        }
     }
     used
+}
+
+/// `Llama.canMate`'s own part (the trader llama inherits it): both parents must be able to
+/// parent ([`abstract_horse::can_parent`]); the species pair and the love are shared.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    if partner == cx.id {
+        return false;
+    }
+    let own = abstract_horse::can_parent(
+        cx.mob(),
+        cx.base().vehicle.is_some(),
+        !cx.base().passenger_ids.is_empty(),
+    );
+    let Some(entity) = cx.world.context_ref().entities.get(partner) else {
+        return false;
+    };
+    let crate::entity::EntityKind::Mob(other) = &entity.kind else {
+        return false;
+    };
+    own && abstract_horse::can_parent(
+        other,
+        entity.base.vehicle.is_some(),
+        !entity.base.passenger_ids.is_empty(),
+    )
 }
 
 /// `eating()`: the mouth animation and the eat sound with a drawn pitch.
@@ -819,7 +854,7 @@ fn spawn_spit(cx: &mut MobCtx<'_>, start: Vec3, owner: u128, direction: Vec3) ->
     ))
 }
 
-/// `Llama.getBreedOffspring`: a llama child of the same species, the mixed attributes, the
+/// `Llama.getBreedOffspring`: a plain llama child, the mixed attributes, the
 /// strength `nextInt(max(parents)) + 1` (a 3 % bonus point) and one parent's variant.
 pub fn get_breed_offspring(
     cx: &mut MobCtx<'_>,
@@ -842,12 +877,8 @@ pub fn get_breed_offspring(
         return BreedOffspring::Generic;
     };
     let pos = cx.base().pos;
-    let trader = matches!(cx.mob().species, Species::TraderLlama(_));
-    let child_type = crate::entity::types::type_id(if trader {
-        "minecraft:trader_llama"
-    } else {
-        "minecraft:llama"
-    });
+    // `makeNewLlama` always creates a plain llama, trader parents included.
+    let child_type = crate::entity::types::type_id("minecraft:llama");
     let Some(child_type) = child_type else {
         return BreedOffspring::Generic;
     };
@@ -901,12 +932,8 @@ pub fn get_breed_offspring(
     } else {
         partner_data.variant
     };
-    // `makeNewLlama`: the child (a trader llama for a trader llama, persistent), after every
-    // parent draw.
+    // `makeNewLlama`: the child, after every parent draw.
     let mut child = super::super::spawn::create(cx.world, child_type, pos);
-    if trader && let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
-        child_mob.mob.persistence_required = true;
-    }
     if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
         for (name, value) in mixed {
             child_mob.living.attributes.set_base(name, value);
