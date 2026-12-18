@@ -100,7 +100,48 @@ fn ticks(state: &mut LivingState, ctx: &mut Ctx, n: usize) {
 }
 
 fn updated(effect: u32) -> LivingEvent {
-    LivingEvent::EffectUpdated { effect }
+    LivingEvent::EffectUpdated {
+        effect,
+        source: None,
+    }
+}
+
+/// `addEffect(effect, source)`: the source rides the added/updated event (the effects
+/// changed trigger reads it); the single-argument form carries none, as vanilla's does.
+#[test]
+fn an_added_effect_carries_its_source() {
+    let mut state = LivingState::new_player();
+    let mut ctx = Ctx::new();
+    let source = crate::entity::EntityRef::Stored(9);
+    assert!(add_effect_with_source(
+        &mut state,
+        &mut ctx,
+        instance("regeneration", 100, 0),
+        Some(source),
+    ));
+    assert_eq!(
+        ctx.take(),
+        vec![LivingEvent::EffectUpdated {
+            effect: id("regeneration"),
+            source: Some(source),
+        }]
+    );
+    // An update from the same source carries it too; a plain add carries none.
+    assert!(add_effect_with_source(
+        &mut state,
+        &mut ctx,
+        instance("regeneration", 200, 0),
+        Some(source),
+    ));
+    assert_eq!(
+        ctx.take(),
+        vec![LivingEvent::EffectUpdated {
+            effect: id("regeneration"),
+            source: Some(source),
+        }]
+    );
+    assert!(add_effect(&mut state, &mut ctx, instance("speed", 100, 0),));
+    assert_eq!(ctx.take(), vec![updated(id("speed"))]);
 }
 
 fn removed(effect: u32) -> LivingEvent {

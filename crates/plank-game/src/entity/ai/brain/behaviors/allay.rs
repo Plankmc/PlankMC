@@ -142,7 +142,7 @@ impl GoAndGiveItemsToTarget {
         let eye = cx.mob.eye_pos();
         let (dx, dy, dz) = (at.x - eye.x, at.y - eye.y, at.z - eye.z);
         if (dx * dx + dy * dy + dz * dz).sqrt() < 3.0 {
-            allay::ai::throw_item(cx, at);
+            allay::ai::throw_item(cx, memories, at);
             memories.set(
                 MemoryId::ItemPickupCooldownTicks,
                 crate::entity::ai::brain::memory::MemoryValue::Int(self.cooldown_duration),

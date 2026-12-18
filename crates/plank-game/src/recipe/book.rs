@@ -46,6 +46,10 @@ pub struct RecipeBook {
     pending: Vec<RecipeIdx>,
     /// Results taken by crafting since the last statistics award.
     pending_results: Vec<plank_items::ItemStack>,
+    /// Crafts since the last flush: the recipe and the grid stacks it consumed
+    /// (`RecipeCraftingHolder.awardUsedRecipes`' `itemStacks`), for the crafted
+    /// advancement trigger.
+    pending_crafted: Vec<(RecipeIdx, Vec<plank_items::ItemStack>)>,
     /// Recipes whose unlock advancement is done (see the module documentation).
     unlock_done: Vec<bool>,
 }
@@ -60,6 +64,7 @@ impl RecipeBook {
             settings: [TypeSettings::default(); 4],
             pending: Vec::new(),
             pending_results: Vec::new(),
+            pending_crafted: Vec::new(),
             unlock_done: vec![false; n],
         }
     }
@@ -245,5 +250,16 @@ impl RecipeBook {
     /// Results taken by crafting since the last call.
     pub fn take_pending_results(&mut self) -> Vec<plank_items::ItemStack> {
         std::mem::take(&mut self.pending_results)
+    }
+
+    /// Remembers one take of a result: the recipe and the ingredients it consumed,
+    /// for the `recipe_crafted` trigger of the flush.
+    pub fn note_crafted(&mut self, recipe: RecipeIdx, ingredients: Vec<plank_items::ItemStack>) {
+        self.pending_crafted.push((recipe, ingredients));
+    }
+
+    /// Crafts taken since the last call, in take order.
+    pub fn take_pending_crafted(&mut self) -> Vec<(RecipeIdx, Vec<plank_items::ItemStack>)> {
+        std::mem::take(&mut self.pending_crafted)
     }
 }

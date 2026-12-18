@@ -6,7 +6,7 @@
 //! effects, food, experience, respawn, M10b's impulse context) owns its keys.
 
 use plank_nbt::{Compound, Tag};
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use super::combat_tracker::CombatTracker;
 use super::damage::DamageSource;
@@ -56,6 +56,20 @@ pub struct LivingState {
     pub ticks_frozen: i32,
     /// `fallDistance` (`fall_distance`).
     pub fall_distance: f64,
+    /// `startingToFallPosition` (players): where the current fall began.
+    pub starting_to_fall_position: Option<Vec3>,
+    /// `enteredNetherPosition` (players, saved as `entered_nether_pos`): where the
+    /// player entered the nether, for the travel trigger on return.
+    pub entered_nether_position: Option<Vec3>,
+    /// `currentExplosionImpactPos` (players, saved as `last_explosion_impact_pos`).
+    pub current_explosion_impact_pos: Option<Vec3>,
+    /// `currentExplosionCause` (players): the entity that caused the explosion hit.
+    pub current_explosion_cause: Option<crate::award::EntityFact>,
+    /// `levitationStartPos` with its start time (players): where levitation began.
+    pub levitation_start: Option<(Vec3, i64)>,
+    /// `enteredLavaOnVehiclePosition` (players, not saved): where the player entered
+    /// lava on its vehicle, for the ride-in-lava trigger.
+    pub entered_lava_on_vehicle_position: Option<Vec3>,
     /// 26.4 `EntityFluidInteraction`: a water fluid was touched while moving since the last
     /// fluid update, so the fall distance is zeroed. Transient.
     pub touched_water: bool,
@@ -138,6 +152,12 @@ impl LivingState {
             air: MAX_AIR,
             ticks_frozen: 0,
             fall_distance: 0.0,
+            starting_to_fall_position: None,
+            entered_nether_position: None,
+            current_explosion_impact_pos: None,
+            current_explosion_cause: None,
+            levitation_start: None,
+            entered_lava_on_vehicle_position: None,
             touched_water: false,
             last_climbable_pos: None,
             last_hurt: 0.0,
@@ -211,6 +231,8 @@ impl LivingState {
                 }
                 _ => None,
             },
+            entered_nether_position: read_vec3(nbt, "entered_nether_pos"),
+            current_explosion_impact_pos: read_vec3(nbt, "last_explosion_impact_pos"),
             ..fresh
         };
         let max = state.max_health();
@@ -244,6 +266,12 @@ impl LivingState {
                 RAID_OMEN_POSITION_KEY,
                 Tag::IntArray(vec![pos.x, pos.y, pos.z]),
             );
+        }
+        if let Some(pos) = self.entered_nether_position {
+            out.insert("entered_nether_pos", vec3_tag(pos));
+        }
+        if let Some(pos) = self.current_explosion_impact_pos {
+            out.insert("last_explosion_impact_pos", vec3_tag(pos));
         }
         self.attributes.write_nbt(out);
         self.effects.write_nbt(out);
@@ -291,6 +319,32 @@ impl LivingState {
             .filter(|(_, time)| game_time - time <= KILL_CREDIT_TICKS)
             .map(|(id, _)| id)
     }
+}
+
+/// A `Vec3` as vanilla's codec writes it (a list of three doubles).
+fn vec3_tag(pos: Vec3) -> Tag {
+    Tag::List(vec![
+        Tag::Double(pos.x),
+        Tag::Double(pos.y),
+        Tag::Double(pos.z),
+    ])
+}
+
+/// A `Vec3` list of three doubles, when `key` holds one.
+fn read_vec3(nbt: &Compound, key: &str) -> Option<Vec3> {
+    let tags = nbt.list(key)?;
+    if tags.len() != 3 {
+        return None;
+    }
+    let component = |tag: &Tag| match tag {
+        Tag::Double(value) => Some(*value),
+        _ => None,
+    };
+    Some(Vec3::new(
+        component(&tags[0])?,
+        component(&tags[1])?,
+        component(&tags[2])?,
+    ))
 }
 
 /// A counter saved as a short, as vanilla narrows it.

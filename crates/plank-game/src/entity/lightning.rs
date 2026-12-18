@@ -248,6 +248,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     record.life -= 1;
     if record.life < 0 {
         if record.flashes == 0 {
+            fire_lightning_strike(world, players, id);
             super::remove_entity(world, id, RemovalReason::Discarded);
             return;
         }
@@ -297,12 +298,127 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     for target in &targets {
         thunder_hit(world, players, *target, id);
     }
+    fire_channeled(world, players, id, &targets);
     if let Some(record) = bolt_mut(world, id) {
         for target in targets {
             if !record.hit.contains(&target.id()) {
                 record.hit.push(target.id());
             }
         }
+    }
+}
+
+/// `CriteriaTriggers.CHANNELED_LIGHTNING`: the cause player's bolt struck `targets`.
+fn fire_channeled(
+    world: &mut dyn BlockWorld,
+    players: &dyn PlayerPort,
+    id: i32,
+    targets: &[EntityRef],
+) {
+    let Some(cause) = bolt(world.as_dyn(), id).and_then(|(_, record)| record.cause) else {
+        return;
+    };
+    let victims: Vec<crate::award::EntityFact> = targets
+        .iter()
+        .map(|target| match target {
+            EntityRef::Player(player) => crate::award::EntityFact {
+                entity_type: "minecraft:player".to_owned(),
+                position: players.living(*player).map(|living| living.feet),
+                ..crate::award::EntityFact::default()
+            },
+            EntityRef::Stored(other) => world.context_ref().entities.get(*other).map_or_else(
+                || crate::award::EntityFact::of("minecraft:unknown"),
+                crate::entity::mob::tame::fact_of,
+            ),
+        })
+        .collect();
+    world.context().award.trigger_facts(
+        cause,
+        crate::award::trigger::CHANNELED_LIGHTNING,
+        crate::award::TriggerFacts {
+            victims,
+            ..crate::award::TriggerFacts::default()
+        },
+    );
+}
+
+/// `CriteriaTriggers.LIGHTNING_STRIKE` as the bolt leaves: every player within 256
+/// blocks gets it with the bolt and the alive entities around it that it did not hit.
+fn fire_lightning_strike(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
+    let Some((base, record)) = bolt(world.as_dyn(), id) else {
+        return;
+    };
+    let bolt_pos = base.pos;
+    let blocks_set_on_fire = record.blocks_set_on_fire;
+    let hit: Vec<i32> = record.hit.clone();
+    let aabb = [
+        bolt_pos.x - DETECTION_RADIUS,
+        bolt_pos.y - DETECTION_RADIUS,
+        bolt_pos.z - DETECTION_RADIUS,
+        bolt_pos.x + DETECTION_RADIUS,
+        bolt_pos.y + 6.0 + DETECTION_RADIUS,
+        bolt_pos.z + DETECTION_RADIUS,
+    ];
+    let viewers: Vec<EntityRef> = world
+        .context_ref()
+        .entities
+        .query(&aabb, |entry| match entry {
+            IndexEntry::Entity(other) => {
+                other != id && !hit.contains(&other) && stored_alive(world.as_dyn(), other)
+            }
+            IndexEntry::Player(player) => {
+                !hit.contains(&player) && players.living(player).is_some_and(|l| l.alive)
+            }
+        })
+        .into_iter()
+        .map(|entry| match entry {
+            IndexEntry::Entity(other) => EntityRef::Stored(other),
+            IndexEntry::Player(player) => EntityRef::Player(player),
+        })
+        .collect();
+    let viewer_facts: Vec<crate::award::EntityFact> = viewers
+        .iter()
+        .map(|target| match target {
+            EntityRef::Player(player) => crate::award::EntityFact {
+                entity_type: "minecraft:player".to_owned(),
+                position: players.living(*player).map(|living| living.feet),
+                ..crate::award::EntityFact::default()
+            },
+            EntityRef::Stored(other) => world.context_ref().entities.get(*other).map_or_else(
+                || crate::award::EntityFact::of("minecraft:unknown"),
+                crate::entity::mob::tame::fact_of,
+            ),
+        })
+        .collect();
+    let nearby_players: Vec<(i32, Vec3)> = world
+        .players()
+        .iter()
+        .map(|facts| (facts.entity_id, facts.feet))
+        .collect();
+    for (player_id, feet) in nearby_players {
+        if feet.distance_squared(bolt_pos) >= 256.0 * 256.0 {
+            continue;
+        }
+        let lightning = crate::award::EntityFact {
+            entity_type: "minecraft:lightning_bolt".to_owned(),
+            position: Some(bolt_pos),
+            distance_delta: Some(Vec3::new(
+                bolt_pos.x - feet.x,
+                bolt_pos.y - feet.y,
+                bolt_pos.z - feet.z,
+            )),
+            blocks_set_on_fire: Some(blocks_set_on_fire),
+            ..crate::award::EntityFact::default()
+        };
+        world.context().award.trigger_facts(
+            player_id,
+            crate::award::trigger::LIGHTNING_STRIKE,
+            crate::award::TriggerFacts {
+                lightning: Some(lightning),
+                victims: viewer_facts.clone(),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
     }
 }
 

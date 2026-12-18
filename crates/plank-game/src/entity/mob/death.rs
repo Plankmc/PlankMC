@@ -215,6 +215,7 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
             .push(EntityEvent::PlayerKilledEntity {
                 player,
                 entity_type: entity_type.to_owned(),
+                victim_pos: pos,
                 source: source.clone(),
                 direct_entity_type,
                 source_entity_type,

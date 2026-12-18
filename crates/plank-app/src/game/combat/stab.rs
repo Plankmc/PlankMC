@@ -138,10 +138,40 @@ impl ServerState {
             };
             spear::kinetic_hits(&world, &attacker, &mut memory, ticks_used, now, &speed)
         };
+        let living_count = i32::try_from(
+            memory
+                .contacts()
+                .iter()
+                .filter(|(target, _)| match target {
+                    EntityRef::Player(_) => true,
+                    EntityRef::Stored(id) => self
+                        .block_changes
+                        .context
+                        .entities
+                        .get(*id)
+                        .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_))),
+                })
+                .count(),
+        )
+        .unwrap_or(i32::MAX);
         if let Some(player) = self.players.get_mut(&connection) {
             player.living_mut().weapons.kinetic = memory;
         }
+        let affected = !effects.is_empty();
         self.apply_attack(connection, effects);
+        // `CriteriaTriggers.SPEAR_MOBS_TRIGGER`: the living entities this charge stabbed.
+        if affected && living_count > 0 {
+            self.trigger_now(
+                connection,
+                super::super::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::SPEAR_MOBS,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        count: Some(living_count),
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
+        }
     }
 
     /// The kinetic charge's entity event 2 on the attacker, to its viewers and itself (B46).
@@ -206,7 +236,7 @@ impl ServerState {
         if let Some(amount) = hit.weapon_damage {
             self.damage_equipment(connection, hit.slot, amount);
         }
-        self.damage_indicators(remembered, mid_height(&hit.target_box));
+        self.damage_indicators(connection, remembered, mid_height(&hit.target_box));
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
         true
     }
@@ -296,6 +326,7 @@ impl ServerState {
             self.damage_equipment(connection, hit.slot, amount);
         }
         let health = self.mob_health(id).unwrap_or(0.0);
+        self.damage_dealt_stat(connection, health_before - health);
         self.indicators_for(health_before - health, mid_height(&hit.target_box));
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
         true

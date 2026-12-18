@@ -144,6 +144,35 @@ fn a_button_enchants_and_spends_levels_and_lapis() {
     }
 }
 
+/// A performed enchantment records the enchanted-item award (item and levels paid) for
+/// the menu output.
+#[test]
+fn a_button_records_the_enchanted_award() {
+    let mut h = harness(30, 777, 15);
+    h.put(SLOT_ITEM, stack("minecraft:diamond_sword", 1));
+    h.put(SLOT_LAPIS, stack("minecraft:lapis_lazuli", 5));
+    let mut out = crate::menu::MenuOutput::default();
+    assert!(h.with_logic(|core, logic, access| {
+        let player = PlayerState {
+            creative: false,
+            spectator: false,
+            present: true,
+            levels: 30,
+        };
+        logic.click_button(core, access, &player, 2, &mut out)
+    }));
+    assert_eq!(out.awards.len(), 1, "{:?}", out.awards);
+    match &out.awards[0] {
+        crate::menu::MenuAward::EnchantedItem { item, levels, .. } => {
+            assert_eq!(item.item().name(), "minecraft:diamond_sword");
+            assert_eq!(*levels, 3);
+        }
+        other @ crate::menu::MenuAward::BrewedPotion { .. } => {
+            panic!("not an enchanted award: {other:?}")
+        }
+    }
+}
+
 #[test]
 fn a_button_needs_levels_and_lapis() {
     let mut h = harness(30, 777, 15);

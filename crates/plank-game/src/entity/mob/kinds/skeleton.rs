@@ -170,10 +170,16 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 }
 
 /// The species part of `aiStep`: the freezing tracker (vanilla runs it at the start of
-/// `Skeleton.tick`), then the living flags.
+/// `Skeleton.tick`), then the living flags. 26.4's tracker also needs no freeze-immune
+/// wearables (`Skeleton` in the 26.4 tree); 26.3 tracked the powder snow alone.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
     let in_powder_snow = cx.base().in_powder_snow;
-    convert::tick_tracker(cx, &FREEZING, in_powder_snow);
+    let converting = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        in_powder_snow && !crate::entity::mob::tick::freeze_immune_wearer(cx.mob())
+    } else {
+        in_powder_snow
+    };
+    convert::tick_tracker(cx, &FREEZING, converting);
     if cx.entity().is_some() {
         sync_living_flags(cx);
     }

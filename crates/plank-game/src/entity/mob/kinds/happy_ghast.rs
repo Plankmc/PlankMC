@@ -630,25 +630,15 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     let sneaking = crate::entity::mob::steer::player_facts(cx.world.as_dyn(), player)
         .is_some_and(|facts| facts.sneaking);
-    if wearing_harness {
-        if !sneaking {
-            // The mount is the action, returned without the `Animal` super; the hand
-            // keeps its item (vanilla swings the arm, which the app would need a
-            // result for: a consuming result would run the food branch). The
-            // dispatcher turns the no-super pass into a plain `Pass` for the caller.
-            let _ = crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
-            return InteractionResult::PassNoSuper;
-        }
-        // A shears takes the harness off (`Equippable.canBeSheared`) and drops it.
-        if item.name() == "minecraft:shears" {
-            let harness = cx
-                .mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, plank_items::ItemStack::EMPTY);
-            super::sheep::spawn_with_offset(cx, harness, 0.0);
-            return InteractionResult::Success(SwingSource::Client);
-        }
+    if wearing_harness && !sneaking {
+        // The mount is the action, returned without the `Animal` super; the hand
+        // keeps its item (vanilla swings the arm, which the app would need a
+        // result for: a consuming result would run the food branch). The
+        // dispatcher turns the no-super pass into a plain `Pass` for the caller.
+        // Shears never reach this branch: the harness already came off in the
+        // generic equipment path, ahead of this interaction.
+        let _ = crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
+        return InteractionResult::PassNoSuper;
     }
     InteractionResult::Pass
 }

@@ -195,10 +195,18 @@ pub(crate) fn drop_event(player: &mut Player, drop: ItemDrop) -> WorldEvent {
     }
 }
 
+fn award_at(award: &plank_game::menu::MenuAward) -> usize {
+    match award {
+        plank_game::menu::MenuAward::BrewedPotion { at, .. }
+        | plank_game::menu::MenuAward::EnchantedItem { at, .. } => *at,
+    }
+}
+
 /// What a menu operation did between its packets.
 enum Effect {
     Drop(ItemDrop),
     Sound(plank_game::menu::EquipSound),
+    Award(plank_game::menu::MenuAward),
 }
 
 /// Delivers what a packet handler's menu operation produced, in vanilla's order: the packets,
@@ -211,6 +219,7 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
         drop_marks,
         equip_sounds,
         refused_locked: _,
+        awards,
     } = out;
     let end = packets.len();
     let mut effects: Vec<(usize, Effect)> = equip_sounds
@@ -223,6 +232,11 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
             Effect::Drop(drop),
         )
     }));
+    effects.extend(
+        awards
+            .into_iter()
+            .map(|award| (award_at(&award).min(end), Effect::Award(award))),
+    );
     // Stable: sounds before drops at the same point, each kind in its own order.
     effects.sort_by_key(|(at, _)| *at);
     let mut packets = packets.into_iter();
@@ -258,10 +272,57 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                 let event = drop_event(player, drop);
                 state.spawn_from_events(vec![event]);
             }
+            Effect::Award(award) => deliver_award(state, connection, award),
         }
     }
     if let Some(player) = state.players.get_mut(&connection) {
         send_packets(player, packets.collect());
+    }
+}
+
+/// Fires one menu award for the clicking player: the brewed or enchanted trigger, with
+/// the enchant statistic for an enchantment.
+fn deliver_award(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    award: plank_game::menu::MenuAward,
+) {
+    use plank_game::menu::MenuAward;
+
+    use super::advancements::TriggerEvent;
+    match award {
+        MenuAward::BrewedPotion { item, potion, .. } => {
+            state.trigger_now(
+                connection,
+                TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::BREWED_POTION,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(item),
+                        potion,
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
+        }
+        MenuAward::EnchantedItem { item, levels, .. } => {
+            if let Some(player) = state.players.get_mut(&connection) {
+                player.stats_mut().award(
+                    plank_game::stat::StatKey::custom(plank_game::award::stat::ENCHANT_ITEM),
+                    1,
+                );
+            }
+            state.trigger_now(
+                connection,
+                TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::ENCHANTED_ITEM,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(item),
+                        levels: Some(levels),
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
+        }
     }
 }
 
