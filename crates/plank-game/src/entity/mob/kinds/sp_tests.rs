@@ -436,6 +436,40 @@ fn skeleton_waist_deep_in_powder_snow_turns_into_a_stray() {
     assert_eq!(count_of(&h.world, "minecraft:stray"), 1);
 }
 
+/// 26.4's skeleton tracker also needs no freeze-immune wearables (as the zombie's); 26.3
+/// tracked only the powder snow, so the same skeleton still turns into a stray there.
+#[test]
+fn freeze_immune_wearables_stop_the_stray_conversion_only_in_26_4() {
+    let converts = |version| {
+        plank_data::game_data::with_version(version, || {
+            let mut h = Harness::new("minecraft:skeleton", AT);
+            let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+            h.world.put(BlockPos::new(0, 64, 0), snow);
+            let helmet = ItemId::from_name("minecraft:leather_helmet").unwrap();
+            record(&mut h)
+                .mob
+                .equipment
+                .set(EquipmentSlot::Head, ItemStack::of(helmet, 1));
+            for _ in 0..441 {
+                powder_pass(&mut h);
+                h.mob(skeleton::ai_step);
+                if h.world.context_ref().entities.get(h.id).is_none() {
+                    return true;
+                }
+            }
+            false
+        })
+    };
+    assert!(
+        converts(plank_data::GameVersion::V26_3),
+        "26.3: powder snow alone converts"
+    );
+    assert!(
+        !converts(plank_data::GameVersion::V26_4),
+        "26.4: leather stops it"
+    );
+}
+
 // ---- bogged ----
 
 fn give(h: &mut Harness, item: &str) {
