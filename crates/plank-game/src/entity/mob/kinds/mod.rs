@@ -506,6 +506,8 @@ impl Which {
                 | Self::Sheep
                 // M11d WF/FO/SN/GT/PN/NT/DM: the wolf, fox, sniffer, goat, polar bear, panda,
                 // nautilus and mooshroom are Animals.
+                // M11d CT: the cat is an Animal (its breeding feeding falls in love like any
+                // other animal's).
                 | Self::D1(
                     D1::Wolf
                         | D1::Fox
@@ -514,6 +516,7 @@ impl Which {
                         | D1::PolarBear
                         | D1::Panda
                         | D1::Nautilus
+                        | D1::Cat
                         | D1::Mooshroom,
                 )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
@@ -577,7 +580,8 @@ pub fn ate(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `Animal.playEatingSound` after a feeding: the pig's eat sound (other animals have none).
+/// `Animal.playEatingSound` after a feeding: each kind that overrides it plays its own
+/// eat sound (the other animals have none).
 pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
     if Which::of(&cx.mob().species) == Which::Pig {
         pig::play_eating_sound(cx);
@@ -589,6 +593,9 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
     } else if matches!(cx.mob().species, Species::Goat(_)) {
         // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
         goat::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Cat(_)) {
+        // M11d CT: `Cat.playEatingSound` (the sound variant's eat sound at 1.0/1.0).
+        cat::play_eating_sound(cx);
     }
 }
 
