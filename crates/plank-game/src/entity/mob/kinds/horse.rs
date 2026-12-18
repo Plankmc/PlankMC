@@ -390,7 +390,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if cx.mob().is_baby() {
         // The zombie horse's copy has no golden-dandelion branch: its foal is fed or
         // made mad like any other item use.
-        let golden = item == Some(ItemId::from_name("minecraft:golden_dandelion").unwrap());
+        let golden = item.is_some_and(|item| item.name() == "minecraft:golden_dandelion");
         if golden && !matches!(cx.mob().species, Species::ZombieHorse(_)) {
             return InteractionResult::Pass;
         }

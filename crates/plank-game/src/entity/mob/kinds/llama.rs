@@ -499,7 +499,7 @@ pub fn interact_with(
         && item != ItemId::AIR
     {
         // A foal holding a golden dandelion passes to the `Animal` super (the age lock).
-        if baby && item == ItemId::from_name("minecraft:golden_dandelion").unwrap() {
+        if baby && item.name() == "minecraft:golden_dandelion" {
             return InteractionResult::Pass;
         }
         if is_food(item) {

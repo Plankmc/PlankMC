@@ -512,6 +512,9 @@ impl Which {
                 // M11d CT: the cat is an Animal (its breeding feeding falls in love like any
                 // other animal's).
                 // M11d FR: the frog is an Animal.
+                // The rest of the official `Animal` subclasses: the horse family and the
+                // camels through `AbstractHorse`, the llamas through `AbstractChestedHorse`,
+                // the parrot through `TamableAnimal`, and the plain animal kinds.
                 | Self::D1(
                     D1::Wolf
                         | D1::Fox
@@ -522,13 +525,8 @@ impl Which {
                         | D1::Nautilus
                         | D1::Cat
                         | D1::Frog
-                        | D1::Mooshroom,
-                )
-                // The rest of the official `Animal` subclasses: the horse family and the
-                // camels through `AbstractHorse`, the llamas through `AbstractChestedHorse`,
-                // the parrot through `TamableAnimal`, and the plain animal kinds.
-                | Self::D1(
-                    D1::Horse
+                        | D1::Mooshroom
+                        | D1::Horse
                         | D1::Donkey
                         | D1::Mule
                         | D1::SkeletonHorse

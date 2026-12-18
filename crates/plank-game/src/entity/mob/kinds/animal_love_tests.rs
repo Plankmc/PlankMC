@@ -167,7 +167,7 @@ fn hurt_resets_love(world: &mut MemoryWorld, id: i32) {
         id,
     };
     on_hurt(&mut cx, &source, &outcome);
-    assert_eq!(in_love(&world, id), 0, "a hurt that went through ends love");
+    assert_eq!(in_love(world, id), 0, "a hurt that went through ends love");
 }
 
 #[test]
