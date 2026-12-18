@@ -229,18 +229,62 @@ fn stab_skips_dragon_parts_of_the_ridden_dragon_in_26_4() {
         };
         let part = list.ids().next().unwrap();
         world.context().entities.sync_parts(dragon, &list);
-        let mut rider = standing(1, Vec3::new(0.5, Y, 0.5));
+        // A rider id of its own: entity ids start at 1 and the dragon takes the first one,
+        // so reusing the arena's player 1 would make the rider ride itself in the lookup
+        // (real levels hand players and entities ids from one counter).
+        let mut rider = standing(1000, Vec3::new(0.5, Y, 0.5));
         rider.vehicle = Some(dragon);
         world.add_player(rider);
         (
-            can_hit(&world, 1, EntityRef::Stored(part)),
-            can_hit(&world, 1, EntityRef::Stored(dragon)),
+            can_hit(&world, 1000, EntityRef::Stored(part)),
+            can_hit(&world, 1000, EntityRef::Stored(dragon)),
         )
     };
     assert_eq!(run(), (true, false), "26.3: a part is its own root vehicle");
     game_data::with_version(GameVersion::V26_4, || {
         assert_eq!(run(), (false, false), "26.4: the part shares the graph");
     });
+}
+
+/// `getRootVehicle` and `getGraphRoot` have no step bound: a stack 65 vehicles deep still
+/// walks to the top, and the loop that would end the walk cannot be mounted (the mount
+/// refuses a passenger already in the vehicle's chain).
+#[test]
+fn stab_root_vehicle_and_graph_root_walk_a_long_chain_to_the_top() {
+    let mut world = MemoryWorld::new();
+    let chain: Vec<i32> = (0..66)
+        .map(|_| world.add_mob("minecraft:pig", Vec3::new(0.5, Y, 0.5)))
+        .collect();
+    for pair in chain.windows(2) {
+        assert!(
+            crate::entity::mount::mount(&mut world, pair[0], pair[1]),
+            "mount {} on {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    assert_eq!(
+        root_vehicle(&world, chain[0]),
+        chain[65],
+        "the top of 65 vehicles"
+    );
+    assert!(
+        !crate::entity::mount::mount(&mut world, chain[65], chain[0]),
+        "a vehicle loop is refused"
+    );
+    // A dragon part's graph root is its parent's root vehicle.
+    let dragon = world.add_mob("minecraft:ender_dragon", Vec3::new(10.5, Y, 0.5));
+    assert!(crate::entity::mob::kinds::ender_dragon::parts::ensure(
+        &mut world, dragon
+    ));
+    let list = match &world.context_ref().entities.get(dragon).unwrap().kind {
+        EntityKind::Mob(mob) => mob.mob.parts.clone().unwrap(),
+        _ => panic!("not a mob"),
+    };
+    let part = list.ids().next().unwrap();
+    world.context().entities.sync_parts(dragon, &list);
+    assert!(crate::entity::mount::mount(&mut world, dragon, chain[0]));
+    assert_eq!(graph_root(&world, part), chain[65]);
 }
 
 #[test]
