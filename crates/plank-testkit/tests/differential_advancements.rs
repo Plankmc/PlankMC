@@ -490,8 +490,17 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     let from = s.session("Alpha")?.mark();
     s.session("Alpha")?.set_carried_item(0).await?;
     s.session("Alpha")?.swap_hands().await?;
-    s.quietly("damage Alpha 9999 minecraft:generic").await?;
+    let damage_answer = s.rcon("damage Alpha 9999").await?;
     s.wait(Duration::from_millis(800)).await?;
+    anyhow::ensure!(
+        !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:adventure/totem_of_undying",
+        )
+        .is_empty(),
+        "totem: never completed (damage: {damage_answer})"
+    );
     put_scenario(s, "totem", from, "minecraft:adventure/totem_of_undying")?;
 
     Ok(())
