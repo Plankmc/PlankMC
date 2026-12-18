@@ -113,6 +113,17 @@ pub fn firework_step(motion: Vec3, shot_at_angle: bool, sideways_collision: bool
     )
 }
 
+/// `Entity.addDeltaMovement(increment)` as the 26.4 call sites use it: a non-finite
+/// increment is refused whole (the motion is unchanged). The 26.3 call sites added the
+/// increment plainly, as this still does there.
+pub fn add_delta_movement(motion: Vec3, increment: Vec3) -> Vec3 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 && !is_finite(increment) {
+        motion
+    } else {
+        add(motion, increment)
+    }
+}
+
 /// `Vec3.add`.
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
@@ -155,6 +166,17 @@ pub fn normalize(v: Vec3) -> Vec3 {
         Vec3::ZERO
     } else {
         Vec3::new(v.x / length, v.y / length, v.z / length)
+    }
+}
+
+/// The rise mob shots add per block of horizontal distance: 26.4's
+/// `Projectile.getTrajectoryCorrectionFactor` (`getGravity() × 4`, a double product);
+/// 26.3 hardcodes `distance × 0.2F` at the shoot sites (the float widened to double).
+pub fn trajectory_correction_factor(gravity: f64) -> f64 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        gravity * 4.0
+    } else {
+        f64::from(0.2_f32)
     }
 }
 

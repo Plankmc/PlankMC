@@ -27,7 +27,8 @@
 //! * **Bobbing**: the buoyancy `y + dy - blockY - liquidHeight` (nudged by 0.1 below 0.01),
 //!   the open-water flag, the out-of-water count (10 ticks make the hook not open water), and
 //!   in water [`catching_fish`] and, while a fish bites, the extra downward pulls from the
-//!   synchronised random seeded with the UUID's low bits xor the game time.
+//!   synchronised random (26.3: seeded with the UUID's low bits xor the game time at every
+//!   tick's start; 26.4: one stream seeded 0 at the cast and reseeded only before the drift).
 //!
 //! Then gravity 0.03 unless in water, on the ground or hooked, the move with collisions, the
 //! block contact pass, the rotation, the stop of a flying hook that touched ground or a wall,
@@ -60,7 +61,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::hit::MoveHit;
-use super::motion::{add, horizontal_distance, length, multiply, normalize, scale};
+use super::motion::{horizontal_distance, length, multiply, normalize, scale};
 use super::shoot::{degrees, set_pitch, set_yaw, update_rotation};
 use super::{Projectile, ProjectileKind, begin_tick, can_hit_entity, end_tick, get, owner};
 use crate::award::{stat, trigger};
@@ -144,6 +145,9 @@ pub struct FishingHookState {
     pub luck: i32,
     /// `lureSpeed`: ticks off the wait, from Lure.
     pub lure_speed: i32,
+    /// The synchronised random's 48-bit state, kept across ticks (26.4's stream, seeded 0 at
+    /// the cast; 26.3 reseeds it every tick and ignores this).
+    pub sync_state: i64,
 }
 
 impl Default for FishingHookState {
@@ -161,6 +165,7 @@ impl Default for FishingHookState {
             open_water: true,
             luck: 0,
             lure_speed: 0,
+            sync_state: JavaRandom::new(0).state(),
         }
     }
 }
@@ -370,7 +375,9 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     if state(world.as_dyn(), id).is_none() {
         return;
     }
-    // `syncronizedRandom.setSeed(uuid.leastSignificantBits ^ gameTime)`.
+    // The synchronised random's seed (`uuid.leastSignificantBits ^ gameTime`): 26.3 seeds it
+    // at every tick's start; 26.4 keeps the stream seeded 0 at the cast and reseeds it only
+    // before the bite drift in [`bob`], so the persisted state is loaded here.
     let Some(uuid) = world.context_ref().entities.get(id).map(|e| e.base.uuid) else {
         return;
     };
@@ -379,7 +386,16 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         reason = "the low 64 bits of the UUID"
     )]
     let least = (uuid as u64).cast_signed();
-    let mut sync = JavaRandom::new(least ^ world.game_time());
+    let seed = least ^ world.game_time();
+    let is_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let mut sync = if is_26_4 {
+        JavaRandom::from_state(
+            state(world.as_dyn(), id)
+                .map_or_else(|| JavaRandom::new(0).state(), |hook| hook.sync_state),
+        )
+    } else {
+        JavaRandom::new(seed)
+    };
     // `Projectile.tick`'s latch, then `Entity.tick`.
     begin_tick(world, players, id);
     let heights = fluid::update_fluid_state(world, EntityRef::Stored(id));
@@ -451,7 +467,18 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             return;
         }
         if current.state == HookState::Bobbing {
-            bob(world, id, block_pos, liquid_height, in_water, &mut sync);
+            bob(
+                world,
+                id,
+                block_pos,
+                liquid_height,
+                in_water,
+                &mut sync,
+                seed,
+            );
+            if is_26_4 && let Some(hook) = state_mut(world, id) {
+                hook.sync_state = sync.state();
+            }
             if !alive(world.as_dyn(), id) {
                 return;
             }
@@ -471,7 +498,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         set_motion(
             world,
             id,
-            Vec3::new(motion.x, motion.y - f64::from(GRAVITY), motion.z),
+            super::motion::add_delta_movement(motion, Vec3::new(0.0, -f64::from(GRAVITY), 0.0)),
         );
     }
     let motion = match world.context_ref().entities.get(id) {
@@ -626,6 +653,7 @@ fn bob(
     liquid_height: f32,
     in_water: bool,
     sync: &mut JavaRandom,
+    seed: i64,
 ) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
@@ -665,10 +693,17 @@ fn bob(
             hook.out_of_water_time = (hook.out_of_water_time - 1).max(0);
         }
         if hook.biting {
+            // 26.4: `setSynchronizedRandomSeed` reseeds the stream right before the drift.
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                sync.set_seed(seed);
+            }
             let first = sync.next_float();
             let second = sync.next_float();
             if let Some(entity) = world.context().entities.get_mut(id) {
-                entity.base.motion.y += -0.1 * f64::from(first) * f64::from(second);
+                entity.base.motion = super::motion::add_delta_movement(
+                    entity.base.motion,
+                    Vec3::new(0.0, -0.1 * f64::from(first) * f64::from(second), 0.0),
+                );
             }
         }
         catching_fish(world, id, block_pos, sync);
@@ -782,7 +817,13 @@ fn particles(
 /// Whether the block containing `(x, y, z)` is the water block (`is(Blocks.WATER)`).
 fn is_water_block(world: &dyn BlockWorld, x: f64, y: f64, z: f64) -> bool {
     let pos = BlockPos::new(floor(x), floor(y), floor(z));
-    crate::blocks::families::state::name(world.state(pos)) == "minecraft:water"
+    // 26.3 asks for a water block there; 26.4 for water fluid (`Fluids.WATER`), so a
+    // waterlogged block counts too.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        fluid_at(world, pos).is_water()
+    } else {
+        crate::blocks::families::state::name(world.state(pos)) == "minecraft:water"
+    }
 }
 
 /// `Entity.playSound` of the hook (NEUTRAL, at its position, unless silent).
@@ -1066,7 +1107,7 @@ fn pull_entity(world: &mut dyn BlockWorld, hook_id: i32, hooked: EntityRef, owne
         0.1,
     );
     if let Some(entity) = world.context().entities.get_mut(record) {
-        entity.base.motion = add(entity.base.motion, delta);
+        entity.base.motion = super::motion::add_delta_movement(entity.base.motion, delta);
     }
 }
 

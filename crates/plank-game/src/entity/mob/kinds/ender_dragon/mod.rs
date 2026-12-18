@@ -191,10 +191,36 @@ pub fn before_hurt(
     None
 }
 
-/// `igniteForSeconds(1.0F)`: twenty ticks of fire on a stored entity.
+/// `igniteForSeconds(1.0F)` of a stored entity, through Paper's combust event: the fire
+/// ticks rise to `⌊seconds × 20⌋` at least (never fall) and freezing clears; a cancelled
+/// event changes nothing.
 fn ignite(world: &mut dyn BlockWorld, id: i32) {
+    use crate::hooks::{Decision, EntityCombust};
+
+    let event = EntityCombust {
+        entity: EntityRef::Stored(id),
+        combuster: None,
+        seconds: 1.0,
+    };
+    let seconds = {
+        let context = world.context_ref();
+        let scope = context.hook_scope();
+        match context
+            .hooks
+            .ask(|hooks| hooks.entity_combust(scope, &event))
+        {
+            Decision::Cancel => return,
+            Decision::Modify(seconds) => seconds,
+            Decision::Allow => 1.0,
+        }
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a float")]
+    let ticks = (seconds * 20.0).floor() as i32;
     if let Some(entity) = world.context().entities.get_mut(id) {
-        entity.base.remaining_fire_ticks = 20;
+        if entity.base.remaining_fire_ticks < ticks {
+            entity.base.remaining_fire_ticks = ticks;
+        }
+        entity.base.ticks_frozen = 0;
     }
 }
 

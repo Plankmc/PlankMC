@@ -293,3 +293,21 @@ fn firework_used_on_block_paper_creative() {
     let mut empty = ItemStack::EMPTY;
     assert!(use_on_block(&mut world, 5, click, Direction::Up, &mut empty, false).is_none());
 }
+
+/// 26.4's firework boost goes through `addDeltaMovement`, which refuses a non-finite
+/// increment whole; 26.3's addition keeps it.
+#[test]
+fn boost_keeps_motion_for_a_non_finite_push_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let motion = Vec3::new(1.0, 2.0, 3.0);
+    let look = Vec3::new(f64::NAN, 0.0, 0.0);
+    let boosted = super::boost(motion, look);
+    assert!(
+        boosted.x.is_nan(),
+        "26.3 keeps the non-finite push: {boosted:?}"
+    );
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(super::boost(motion, look), motion);
+    });
+}

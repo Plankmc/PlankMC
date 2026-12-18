@@ -422,3 +422,71 @@ fn a_hooked_entity_is_followed_and_let_go_when_gone() {
     let after = hook(&world, id);
     assert_eq!((after.state, after.hooked_in), (HookState::Flying, None));
 }
+
+/// The splash check under the approaching fish: 26.3 asks for a water block at the fish
+/// position; 26.4 asks for water fluid there, so a waterlogged block counts.
+#[test]
+fn splash_check_reads_the_fluid_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut world = pool(2);
+    let wet_slab = plank_data::blocks::block("minecraft:oak_slab")
+        .unwrap()
+        .state_with(&[("waterlogged", "true")])
+        .unwrap();
+    world.put(BlockPos::new(4, 63, 0), wet_slab);
+    let check = |world: &MemoryWorld| {
+        (
+            is_water_block(world, 0.5, 63.5, 0.5),
+            is_water_block(world, 4.5, 63.5, 0.5),
+            is_water_block(world, 4.5, 62.5, 0.5),
+        )
+    };
+    assert_eq!(check(&world), (true, false, false), "26.3: blocks only");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(check(&world), (true, true, false), "26.4: the fluid counts");
+    });
+}
+
+/// The bite's dip draws from the synchronised random: seeded with the UUID xor the game
+/// time every tick in 26.3; in 26.4 one stream seeded 0 at the cast, reseeded only before
+/// the bite drift, so the dip that starts a bite is its first float.
+#[test]
+fn bite_dip_draws_from_the_synchronised_stream() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = pool(3);
+            world.context().entity_random = JavaRandom::new(42);
+            let facts = add_player(&mut world);
+            let id = bobbing(&mut world, &facts);
+            let hook = hook_mut(&mut world, id);
+            hook.time_until_hooked = 1;
+            hook.nibble = 0;
+            let uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
+            // `step` advances the game time before the entity tick runs.
+            let time = world.game_time() + 1;
+            world.step(1);
+            let motion = world.context_ref().entities.get(id).unwrap().base.motion;
+            let seed = match version {
+                GameVersion::V26_3 => {
+                    #[allow(clippy::cast_possible_truncation, reason = "UUID low bits")]
+                    let least = (uuid as u64).cast_signed();
+                    least ^ time
+                }
+                GameVersion::V26_4 => 0,
+            };
+            let dip = -0.4_f32 * next_float_between(&mut JavaRandom::new(seed), 0.6, 1.0);
+            // The tick's last act on the motion is the 0.92 drag.
+            let expected = f64::from(dip) * 0.92;
+            assert!(
+                (motion.y - expected).abs() < 1e-9,
+                "{version:?}: motion.y {} != dip {expected}",
+                motion.y
+            );
+        });
+    };
+    run(GameVersion::V26_3);
+    run(GameVersion::V26_4);
+}
