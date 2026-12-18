@@ -562,11 +562,12 @@ pub fn carries(world: &dyn BlockWorld, vehicle: i32, passenger: i32) -> bool {
         .is_some_and(|v| v.base.is_alive() && v.base.passenger_ids.contains(&passenger))
 }
 
-/// The root of `id`'s vehicle chain (a stored entity or a player), bounded against a stored
-/// loop (`getRootVehicle`).
+/// The root of `id`'s vehicle chain (a stored entity or a player): `Entity.getRootVehicle`,
+/// which walks until nothing rides anything. No loop can exist because mounting refuses one
+/// (`mount` and `mount_player` reject a passenger already in the vehicle's chain).
 pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
     let mut root = id;
-    for _ in 0..64 {
+    loop {
         let next = if players.living(root).is_some() {
             players.vehicle(root)
         } else {
@@ -581,7 +582,6 @@ pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -
             None => return root,
         }
     }
-    root
 }
 
 /// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the

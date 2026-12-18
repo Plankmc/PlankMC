@@ -615,17 +615,16 @@ pub fn can_hit_entity(
 }
 
 /// `Entity.getGraphRoot` in 26.4: a multipart entity's graph root is its parent's (only
-/// `EnderDragonPart` overrides it); every other entity's is its root vehicle. Bounded
-/// against a stored loop, as in [`root_vehicle`].
+/// `EnderDragonPart` overrides it); every other entity's is its root vehicle. The part links
+/// are a forest, so this walk ends like [`root_vehicle`]'s.
 fn graph_root(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
     let mut root = id;
-    for _ in 0..64 {
+    loop {
         match world.context_ref().entities.part(root) {
             Some(part) => root = part.parent,
             None => return root_vehicle(world, players, root),
         }
     }
-    root
 }
 
 /// `checkLeftOwner` of projectile `id` (B10; X1 B3): once per tick and until it latches,
@@ -648,7 +647,7 @@ pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id
         Some(owner) => {
             let world = world.as_dyn();
             let root = root_vehicle(world, players, owner.id());
-            !stack_touches(world, players, root, &area, 0)
+            !stack_touches(world, players, root, &area)
         }
     };
     if let Some(projectile) = get_mut(world, id) {
@@ -660,14 +659,9 @@ pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id
 /// Whether an entity of the stack from `id` up (itself and whoever rides it, directly or
 /// not) intersects `area`: any of them in 26.4, only a pickable one in 26.3
 /// (`EntitySelector.CAN_BE_PICKED`, so a spectating owner does not keep a 26.4 projectile
-/// back). The depth is bounded against a stored loop, as in [`root_vehicle`].
-fn stack_touches(
-    world: &dyn BlockWorld,
-    players: &dyn PlayerPort,
-    id: i32,
-    area: &Aabb,
-    depth: u8,
-) -> bool {
+/// back). `getSelfAndPassengers` has no depth bound and the passenger links are a forest
+/// (mounting refuses a loop), so the walk ends.
+fn stack_touches(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32, area: &Aabb) -> bool {
     let (entity, riders) = match world.context_ref().entities.get(id) {
         Some(stored) => (EntityRef::Stored(id), stored.base.passenger_ids.as_slice()),
         None => (EntityRef::Player(id), [].as_slice()),
@@ -675,10 +669,9 @@ fn stack_touches(
     let counts = plank_data::game_data::current() == plank_data::GameVersion::V26_4
         || is_pickable(world, players, entity);
     (counts && entity_box(world, entity).is_some_and(|b| intersects(area, &b)))
-        || (depth < 64
-            && riders
-                .iter()
-                .any(|rider| stack_touches(world, players, *rider, area, depth + 1)))
+        || riders
+            .iter()
+            .any(|rider| stack_touches(world, players, *rider, area))
 }
 
 /// The start of `Projectile.tick` for projectile `id`: `hasBeenShot` latches (the
