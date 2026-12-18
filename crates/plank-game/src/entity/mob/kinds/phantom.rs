@@ -193,7 +193,8 @@ pub fn set_size_entity(entity: &mut Entity, size: i32) {
         return;
     };
     set_size(mob, size);
-    let (width, height, _) = super::super::dimensions(type_id, &mob.species, false);
+    let (width, height, _) =
+        super::super::scaled_dimensions(type_id, &mob.species, false, super::super::scale_of(mob));
     entity.base.width = width;
     entity.base.height = height;
     super::super::spawn::sync_data(entity);

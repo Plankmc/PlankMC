@@ -92,6 +92,10 @@ pub(crate) struct GamePlayers<'a> {
     pub(crate) seed: i64,
     /// The players of the other levels, set aside while the level ticks (M12 Q3).
     pub(crate) away: &'a FxHashMap<ConnectionId, Player>,
+    /// The living events held behind a `FlushAwards` marker until the entity phase ends
+    /// and the server (whole again) flushes the awards at that point, then sends them
+    /// (the port alone cannot flush: the advancement machinery sits on the server).
+    pub(crate) held: Vec<(ConnectionId, Vec<LivingEvent>)>,
 }
 
 impl PlayerPort for GamePlayers<'_> {
@@ -150,6 +154,11 @@ impl PlayerPort for GamePlayers<'_> {
             // The last mob the player attacked is not tracked by the application yet.
             last_hurt: None,
             knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the attribute value to a float"
+            )]
+            scale: living.attributes.value("minecraft:scale") as f32,
         })
     }
 
@@ -662,7 +671,8 @@ impl GamePlayers<'_> {
         connection: ConnectionId,
         events: Vec<LivingEvent>,
     ) {
-        for event in events {
+        let mut events = events.into_iter();
+        while let Some(event) = events.next() {
             let seed = self.next_seed();
             let Some(player) = self.players.get_mut(&connection) else {
                 return;
@@ -871,6 +881,14 @@ impl GamePlayers<'_> {
                         self.tracking
                             .send_to_player_viewers(connection, &bytes, self.players);
                     }
+                }
+                // A shield-blocked hurt's triggers fired inside the hurt: hold the rest
+                // of this hurt's events behind the marker. The server flushes the awards
+                // at the marker's point when the entity phase ends, then sends them
+                // (`ServerState::tick_entity_phase`).
+                LivingEvent::FlushAwards => {
+                    self.held.push((connection, events.by_ref().collect()));
+                    return;
                 }
             }
         }
@@ -1272,6 +1290,7 @@ impl ServerState {
             entities: &mut self.entities,
             seed,
             away: &self.levels.away,
+            held: Vec::new(),
         };
         (world, players)
     }

@@ -191,6 +191,17 @@ pub(crate) fn formatted_team_name(team: &Team) -> TextComponent {
     formatted
 }
 
+/// `Objective.getFormattedDisplayName`: the display name in square brackets, carrying a
+/// hover of the objective name.
+pub(crate) fn formatted_objective_name(objective: &Objective) -> TextComponent {
+    use plank_types::text::HoverEvent;
+    let mut inner = objective.display_name.clone();
+    inner.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
+        objective.name.clone(),
+    ))));
+    TextComponent::translatable("chat.square_brackets", vec![inner])
+}
+
 /// `PlayerTeam.formatNameForTeam`: `base` (a decorated display name) rebuilt as an
 /// empty root carrying its style, with the team's prefix, the plain name and its suffix
 /// as extras, coloured by the team.
@@ -566,6 +577,47 @@ impl ServerState {
             .map_or_else(Vec::new, |team| team.players.iter().cloned().collect());
         for member in &members {
             self.refresh_waypoint_for_name(member);
+        }
+    }
+
+    /// The scoreboard half of a statistic award (`ServerPlayer.awardStat`): the amount
+    /// is added to the holder's entry in every objective whose criteria is this
+    /// statistic, and the new scores go out to everyone.
+    pub(in crate::game) fn mirror_stat_score(
+        &mut self,
+        key: &plank_game::stat::StatKey,
+        holder: &str,
+        amount: i32,
+    ) {
+        let criteria = key.criteria_name();
+        let mut packets = Vec::new();
+        {
+            let board = self.scoreboard_change();
+            let names: Vec<String> = board
+                .objective_names()
+                .filter(|name| {
+                    board
+                        .objective(name)
+                        .is_some_and(|objective| objective.criteria == criteria)
+                })
+                .map(str::to_owned)
+                .collect();
+            for name in names {
+                if let Some(value) = board.add_score(&name, holder, amount)
+                    && let Some(score) = board.score(&name, holder)
+                {
+                    packets.push(SetScore {
+                        owner: holder.to_owned(),
+                        objective: name,
+                        value: VarInt(value),
+                        display_name: score.display_name.clone(),
+                        number_format: score.number_format.as_ref().map(packet_format),
+                    });
+                }
+            }
+        }
+        for packet in &packets {
+            self.broadcast_scoreboard(packet);
         }
     }
 

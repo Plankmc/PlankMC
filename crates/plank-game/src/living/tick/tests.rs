@@ -747,7 +747,8 @@ fn mv_b2_player_fall_sounds_come_after_the_hurt() {
     let stone_fall = plank_data::physics::state(state_of("minecraft:stone"))
         .unwrap()
         .sound_type()
-        .fall_sound;
+        .fall_event()
+        .unwrap();
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
     let mut state = LivingState::new_player();

@@ -898,6 +898,7 @@ impl ServerState {
         // The creative drop throttles (M7).
         self.tick_items();
         // (b)–(d) The domain entity phase over the store, while the game runs normally.
+        let mut held = Vec::new();
         if self.tick_rate.runs_normally() {
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
@@ -905,6 +906,16 @@ impl ServerState {
             // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
             // the player port is held.
             plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
+            held = std::mem::take(&mut players.held);
+        }
+        // The port held the events behind a shield-blocked hurt's flush marker: the
+        // server flushes the awards queued so far first, then sends them, still before
+        // drain 2b's packets of the phase.
+        if !held.is_empty() {
+            self.flush_awards();
+            for (connection, events) in held {
+                self.apply_living_events(connection, events);
+            }
         }
         // Drain 2b: the phase's world side effects, then the entity outbox.
         self.drain_phase_outbox(mark);

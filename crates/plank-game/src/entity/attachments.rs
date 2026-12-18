@@ -110,26 +110,90 @@ const VEHICLE: &[(&str, f32)] = &[
     ("minecraft:zombified_piglin", 0.7),
 ];
 
-fn point([x, y, z]: [f32; 3]) -> Vec3 {
-    Vec3::new(f64::from(x), f64::from(y), f64::from(z))
+/// The baby variants' `PASSENGER` points (`BABY_DIMENSIONS` of each species, after the
+/// baby box's own scaling of the adult point where the official definition scales one).
+/// A baby type without an entry here takes the fallback point at its baby box top.
+const BABY_PASSENGER: &[(&str, &[[f32; 3]])] = &[
+    ("minecraft:axolotl", &up(0.1875)),
+    ("minecraft:cat", &up(0.3125)),
+    ("minecraft:chicken", &up(0.375)),
+    ("minecraft:cow", &up(0.75)),
+    ("minecraft:dolphin", &up(0.3125)),
+    // Donkey and mule: the chested horse's baby point, the type height plus 0.03125,
+    // halved with the box (heights 1.5 and 1.6).
+    ("minecraft:donkey", &[[0.0, 0.765_625, -0.3125 * 0.5]]),
+    ("minecraft:fox", &up(0.375)),
+    ("minecraft:goat", &up(0.53125)),
+    ("minecraft:hoglin", &up(0.875)),
+    // The horse family's baby points, scaled 0.7 with the box (height 1.6).
+    ("minecraft:horse", &up((1.6 - 0.125) * 0.7)),
+    ("minecraft:llama", &[[0.0, (1.87 - 0.25) * 0.5, -0.3 * 0.5]]),
+    ("minecraft:mooshroom", &up(0.75)),
+    ("minecraft:mule", &[[0.0, 0.815_625, -0.3125 * 0.5]]),
+    ("minecraft:nautilus", &up(0.5)),
+    ("minecraft:ocelot", &up(0.3125)),
+    ("minecraft:panda", &up(0.5625)),
+    ("minecraft:pig", &up(0.5)),
+    ("minecraft:polar_bear", &up(0.625)),
+    ("minecraft:sheep", &up(0.5625)),
+    ("minecraft:skeleton_horse", &up((1.6 - 0.25) * 0.7)),
+    ("minecraft:strider", &up(0.65625)),
+    // The turtle's adult point (0, height, -0.25) scaled 0.3 with its box (height 0.4).
+    ("minecraft:turtle", &[[0.0, 0.4 * 0.3, -0.25 * 0.3]]),
+    (
+        "minecraft:trader_llama",
+        &[[0.0, (1.87 - 0.25) * 0.5, -0.3 * 0.5]],
+    ),
+    ("minecraft:wolf", &up(0.4375)),
+    ("minecraft:zoglin", &up(0.875)),
+    ("minecraft:zombie_horse", &up((1.6 - 0.25) * 0.7)),
+];
+
+/// The baby variants' `VEHICLE` heights (`BABY_DIMENSIONS` of the zombie and piglin
+/// families). Every other baby type takes the fallback point at its feet.
+const BABY_VEHICLE: &[(&str, f32)] = &[
+    ("minecraft:drowned", 0.1875),
+    ("minecraft:frostbite", 0.1875),
+    ("minecraft:husk", 0.1875),
+    ("minecraft:piglin", 0.1875),
+    ("minecraft:zombie", 0.1875),
+    ("minecraft:zombie_villager", 0.125),
+    ("minecraft:zombified_piglin", 0.1875),
+];
+
+fn point([x, y, z]: [f32; 3], scale: f64) -> Vec3 {
+    Vec3::new(
+        f64::from(x) * scale,
+        f64::from(y) * scale,
+        f64::from(z) * scale,
+    )
 }
 
-/// The passenger attachment point `index` of the type `name` (clamped to its last point), or
-/// `None` for a type without an entry.
-pub fn passenger_point(name: &str, index: usize) -> Option<Vec3> {
-    let (_, points) = PASSENGER.iter().find(|(n, _)| *n == name)?;
+/// The passenger attachment point `index` of the type `name` (clamped to its last point),
+/// scaled by the vehicle's `getScale` (`getDimensions` scales the attachments), or
+/// `None` for a type without an entry. A baby takes its baby table's point, or `None`
+/// (the fallback at its baby box top) when its baby dimensions set no passenger point.
+pub fn passenger_point(name: &str, index: usize, baby: bool, scale: f64) -> Option<Vec3> {
+    let table = if baby { BABY_PASSENGER } else { PASSENGER };
+    let (_, points) = table.iter().find(|(n, _)| *n == name)?;
     let last = points.len().checked_sub(1)?;
-    points.get(index.min(last)).copied().map(point)
+    points
+        .get(index.min(last))
+        .copied()
+        .map(|p| point(p, scale))
 }
 
 /// The average of the type `name`'s `PASSENGER` points (`EntityAttachments.getAverage`,
-/// unrotated), or `(0, height, 0)` for a type without an entry (the fallback point).
+/// unrotated), scaled by `scale`, or `(0, height, 0)` for a type without an entry (the
+/// fallback point, whose `height` the caller already scaled). A baby averages its baby
+/// table, or the fallback when its baby dimensions set no passenger point.
 #[allow(
     clippy::cast_precision_loss,
     reason = "a type has at most a few points"
 )]
-pub fn passenger_average(name: &str, height: f64) -> Vec3 {
-    let Some((_, points)) = PASSENGER.iter().find(|(n, _)| *n == name) else {
+pub fn passenger_average(name: &str, height: f64, baby: bool, scale: f64) -> Vec3 {
+    let table = if baby { BABY_PASSENGER } else { PASSENGER };
+    let Some((_, points)) = table.iter().find(|(n, _)| *n == name) else {
         return Vec3::new(0.0, height, 0.0);
     };
     let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
@@ -139,21 +203,29 @@ pub fn passenger_average(name: &str, height: f64) -> Vec3 {
         z += f64::from(point[2]);
     }
     let count = points.len() as f64;
-    Vec3::new(x / count, y / count, z / count)
+    Vec3::new(x / count * scale, y / count * scale, z / count * scale)
 }
 
 /// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`'s height: a double, unlike the `ridingOffset` floats.
 pub const AVATAR_VEHICLE_HEIGHT: f64 = 0.6;
 
-/// The vehicle attachment height of the type `name`, or `None` for a type without an entry.
-pub fn vehicle_height(name: &str) -> Option<f64> {
+/// The vehicle attachment height of the type `name`, scaled by the rider's `getScale`, or
+/// `None` for a type without an entry. A baby rider takes its baby table's height, or
+/// `None` (the fallback at its feet) when its baby dimensions set no vehicle point.
+pub fn vehicle_height(name: &str, baby: bool, scale: f64) -> Option<f64> {
+    if baby {
+        return BABY_VEHICLE
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, y)| f64::from(*y) * scale);
+    }
     if matches!(name, "minecraft:player" | "minecraft:mannequin") {
-        return Some(AVATAR_VEHICLE_HEIGHT);
+        return Some(AVATAR_VEHICLE_HEIGHT * scale);
     }
     VEHICLE
         .iter()
         .find(|(n, _)| *n == name)
-        .map(|(_, y)| f64::from(*y))
+        .map(|(_, y)| f64::from(*y) * scale)
 }
 
 #[cfg(test)]
@@ -163,22 +235,84 @@ mod tests {
     #[test]
     fn lookups_follow_the_vanilla_builders() {
         assert_eq!(
-            passenger_point("minecraft:pig", 0),
+            passenger_point("minecraft:pig", 0, false, 1.0),
             Some(Vec3::new(0.0, f64::from(0.86875_f32), 0.0))
         );
         // A single-point type clamps its index; the ghast's four points do not.
         assert_eq!(
-            passenger_point("minecraft:llama", 3),
-            passenger_point("minecraft:llama", 0)
+            passenger_point("minecraft:llama", 3, false, 1.0),
+            passenger_point("minecraft:llama", 0, false, 1.0)
         );
         assert_eq!(
-            passenger_point("minecraft:happy_ghast", 1),
+            passenger_point("minecraft:happy_ghast", 1, false, 1.0),
             Some(Vec3::new(f64::from(-1.7_f32), 4.0, 0.0))
         );
-        assert_eq!(passenger_point("minecraft:cod", 0), None);
-        assert_eq!(vehicle_height("minecraft:player"), Some(0.6));
-        assert_eq!(vehicle_height("minecraft:ghast"), Some(f64::from(-0.5_f32)));
-        assert_eq!(vehicle_height("minecraft:pig"), None);
+        assert_eq!(passenger_point("minecraft:cod", 0, false, 1.0), None);
+        assert_eq!(vehicle_height("minecraft:player", false, 1.0), Some(0.6));
+        assert_eq!(
+            vehicle_height("minecraft:ghast", false, 1.0),
+            Some(f64::from(-0.5_f32))
+        );
+        assert_eq!(vehicle_height("minecraft:pig", false, 1.0), None);
+        // `getDimensions` scales the attachments by `getScale`.
+        assert_eq!(
+            passenger_point("minecraft:pig", 0, false, 2.0),
+            Some(Vec3::new(0.0, f64::from(0.86875_f32) * 2.0, 0.0))
+        );
+        assert_eq!(
+            passenger_average("minecraft:pig", 1.8, false, 2.0),
+            Vec3::new(0.0, f64::from(0.86875_f32) * 2.0, 0.0)
+        );
+        assert_eq!(
+            passenger_average("minecraft:cod", 0.9, false, 2.0),
+            Vec3::new(0.0, 0.9, 0.0),
+            "the fallback point is the caller's already-scaled box top"
+        );
+        assert_eq!(
+            vehicle_height("minecraft:zombie", false, 2.0),
+            Some(f64::from(0.7_f32) * 2.0)
+        );
+    }
+
+    /// A baby takes its baby dimensions' attachment table: the piglet's 0.5 passenger
+    /// point (not the adult pig's), a fallback where the baby dimensions set no point
+    /// (a baby zombie as a vehicle, a baby pig as a rider), and the zombie family's
+    /// baby vehicle heights.
+    #[test]
+    fn baby_lookups_take_the_baby_tables() {
+        assert_eq!(
+            passenger_point("minecraft:pig", 0, true, 1.0),
+            Some(Vec3::new(0.0, f64::from(0.5_f32), 0.0))
+        );
+        assert_eq!(
+            passenger_average("minecraft:cow", 0.7, true, 1.0),
+            Vec3::new(0.0, f64::from(0.75_f32), 0.0)
+        );
+        assert_eq!(passenger_point("minecraft:zombie", 0, true, 1.0), None);
+        assert_eq!(
+            passenger_average("minecraft:zombie", 0.98, true, 1.0),
+            Vec3::new(0.0, 0.98, 0.0),
+            "a baby zombie's passenger fallback is its baby box top"
+        );
+        assert_eq!(
+            vehicle_height("minecraft:zombie", true, 1.0),
+            Some(f64::from(0.1875_f32))
+        );
+        assert_eq!(
+            vehicle_height("minecraft:zombie_villager", true, 1.0),
+            Some(f64::from(0.125_f32))
+        );
+        assert_eq!(vehicle_height("minecraft:pig", true, 1.0), None);
+        assert_eq!(
+            passenger_point("minecraft:pig", 0, true, 2.0),
+            Some(Vec3::new(0.0, f64::from(0.5_f32) * 2.0, 0.0)),
+            "the baby point scales by getScale like the adult's"
+        );
+        // The horse family's baby points are the adult points scaled 0.7 with the box.
+        assert_eq!(
+            passenger_point("minecraft:horse", 0, true, 1.0),
+            Some(Vec3::new(0.0, f64::from((1.6_f32 - 0.125) * 0.7), 0.0))
+        );
     }
 
     /// Both are `Zombie`s with `ridingOffset(-0.7F)`, so a frostbite sits as high as a husk
@@ -186,11 +320,11 @@ mod tests {
     #[test]
     fn a_frostbite_sits_as_high_as_a_husk() {
         assert_eq!(
-            vehicle_height("minecraft:frostbite"),
-            vehicle_height("minecraft:husk")
+            vehicle_height("minecraft:frostbite", false, 1.0),
+            vehicle_height("minecraft:husk", false, 1.0)
         );
         assert_eq!(
-            vehicle_height("minecraft:frostbite"),
+            vehicle_height("minecraft:frostbite", false, 1.0),
             Some(f64::from(0.7_f32))
         );
     }

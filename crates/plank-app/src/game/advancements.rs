@@ -1005,6 +1005,15 @@ impl ServerState {
                 self.trigger(connection, event);
             }
         }
+        self.flush_awards();
+    }
+
+    /// Applies the awards queued so far and sends the advancement updates and their
+    /// announcements: the tail of [`Self::tick_advancements`], also run at once where a
+    /// rule's own point precedes the packets around it (a hurt a shield blocked in
+    /// full, whose triggers fire inside the hurt).
+    #[allow(clippy::too_many_lines)] // one block per award record kind, then the flush
+    pub(in crate::game) fn flush_awards(&mut self) {
         for record in self.awards.take() {
             match record {
                 AwardRecord::Stat {
@@ -1012,14 +1021,16 @@ impl ServerState {
                     key,
                     amount,
                 } => {
-                    if let Some(connection) = self
+                    let holder = self
                         .players
-                        .iter()
-                        .find(|(_, p)| p.entity_id() == player)
-                        .map(|(c, _)| *c)
-                        && let Some(p) = self.players.get_mut(&connection)
-                    {
-                        p.stats_mut().award(key, amount);
+                        .values_mut()
+                        .find(|p| p.entity_id() == player)
+                        .map(|p| {
+                            p.stats_mut().award(key.clone(), amount);
+                            p.name().to_owned()
+                        });
+                    if let Some(holder) = holder {
+                        self.mirror_stat_score(&key, &holder, amount);
                     }
                 }
                 AwardRecord::Trigger { player, trigger } => {
@@ -3050,6 +3061,46 @@ mod tests {
             },
         );
         assert!(adv_done(&fx.state, conn, "minecraft:story/deflect_arrow"));
+    }
+
+    /// A custom statistic award mirrors into every objective whose criteria is that
+    /// statistic (`ServerPlayer.awardStat`'s scoreboard half): two awards of 30 leave
+    /// the holder's entry at 60, as the counter itself.
+    #[test]
+    fn stat_awards_mirror_to_matching_objectives() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state
+            .scoreboard
+            .board
+            .add_objective(plank_game::scoreboard::Objective {
+                name: "blockedstat".to_owned(),
+                criteria: "minecraft.custom:minecraft.damage_blocked_by_shield".to_owned(),
+                display_name: TextComponent::text("blockedstat"),
+                render_type: plank_game::scoreboard::RenderType::Integer,
+                display_auto_update: false,
+                number_format: None,
+            });
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.award_stat(
+            player,
+            plank_game::stat::custom::DAMAGE_BLOCKED_BY_SHIELD,
+            30,
+        );
+        shared.award_stat(
+            player,
+            plank_game::stat::custom::DAMAGE_BLOCKED_BY_SHIELD,
+            30,
+        );
+        fx.state.tick_advancements();
+        assert_eq!(
+            fx.state
+                .scoreboard
+                .board
+                .score("blockedstat", "Alex")
+                .map(|score| score.value),
+            Some(60)
+        );
     }
 
     #[test]

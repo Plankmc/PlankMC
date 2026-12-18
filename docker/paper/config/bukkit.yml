@@ -1,0 +1,9 @@
+# Copied into /data of the long-lived reference servers (COPY_CONFIG_DEST in compose.yml).
+# Paper's default is a 4000 ms login throttle per address; several differential tests open
+# connections to one shared reference in a row, and a throttled one gets Paper's
+# "Connection throttled! Please wait before reconnecting." instead of the login response it
+# checks. 26.3 reads this file directly; 26.4 migrates it into config/paper-global.yml
+# (misc.connection-throttle) at startup and moves it to config/legacy-backup. Throwaway
+# servers set the same in crates/plank-testkit/src/paper.rs (BUKKIT_YML).
+settings:
+  connection-throttle: -1

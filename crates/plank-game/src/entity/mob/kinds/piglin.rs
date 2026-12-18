@@ -730,7 +730,8 @@ pub fn set_baby(entity: &mut crate::entity::Entity, baby: bool) {
     }
     apply_baby_speed(mob, baby);
     let type_id = base.type_id;
-    let (width, height, _) = super::super::dimensions(type_id, &mob.species, baby);
+    let (width, height, _) =
+        super::super::scaled_dimensions(type_id, &mob.species, baby, super::super::scale_of(mob));
     base.width = width;
     base.height = height;
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
