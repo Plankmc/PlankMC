@@ -3721,6 +3721,29 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn fires_player_generates_container_loot() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::LootGenerated("minecraft:archaeology/desert_pyramid".to_owned()),
+        );
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::InventoryChanged(Some(stack("minecraft:heart_pottery_sherd"))),
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/salvage_sherd"
+        ));
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::LootGenerated("minecraft:chests/bastion_treasure".to_owned()),
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/loot_bastion"));
+    }
+
     /// The triggers fired by the tests above, with the test that really fires each.
     const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
         (
@@ -3950,6 +3973,11 @@ mod tests {
             "fires_ride_entity_in_lava",
             fires_ride_entity_in_lava,
         ),
+        (
+            "minecraft:player_generates_container_loot",
+            "fires_player_generates_container_loot",
+            fires_player_generates_container_loot,
+        ),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
@@ -3962,10 +3990,6 @@ mod tests {
         (
             "minecraft:impossible",
             "vanilla never fires the impossible trigger",
-        ),
-        (
-            "minecraft:player_generates_container_loot",
-            "the loot_tables predicate field is not read",
         ),
     ];
 
@@ -4052,20 +4076,12 @@ mod tests {
     /// (see [`ADVANCEMENT_OPEN_AT_START`]).
     const ADVANCEMENT_OPEN: &[(&str, &str)] = &[
         (
-            "minecraft:adventure/craft_decorated_pot_using_only_sherds",
-            "a crafted recipe's ingredients are not passed to recipe_crafted",
-        ),
-        (
             "minecraft:adventure/minecraft_trials_edition",
             "the structures location predicate is not evaluated",
         ),
         (
             "minecraft:adventure/play_jukebox_in_meadows",
             "the jukebox_playable item predicate is not evaluated",
-        ),
-        (
-            "minecraft:adventure/salvage_sherd",
-            "the loot_tables predicate field is not read",
         ),
         (
             "minecraft:adventure/voluntary_exile",
@@ -4102,10 +4118,6 @@ mod tests {
         (
             "minecraft:nether/find_fortress",
             "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:nether/loot_bastion",
-            "the loot_tables predicate field is not read",
         ),
         (
             "minecraft:story/follow_ender_eye",
@@ -4191,10 +4203,8 @@ mod tests {
     const UNSUPPORTED_KEYS: &[&str] = &[
         "can_see_sky",
         "components",
-        "ingredients",
         "levels",
         "light",
-        "loot_tables",
         "nbt",
         "smokey",
         "source",

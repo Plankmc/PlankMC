@@ -1124,7 +1124,7 @@ impl Criterion {
             }
             "minecraft:player_generates_container_loot" => self
                 .conditions
-                .get("loot_table")
+                .get("loot_tables")
                 .is_some_and(|v| id_set_contains(v, context.loot_table)),
             "minecraft:player_interacted_with_entity"
             | "minecraft:player_sheared_equipment"
@@ -1279,14 +1279,22 @@ fn match_inventory(conditions: &Value, context: &TriggerContext<'_>) -> bool {
     }
 }
 
+/// `RecipeCraftedTrigger.matches`: each ingredient predicate consumes a distinct
+/// stack from the used ingredients (the pot's four sherds need four sherd stacks).
 fn match_ingredients(conditions: &Value, ingredients: &[ItemStack]) -> bool {
     let Some(list) = conditions.get("ingredients").and_then(Value::as_array) else {
         return true;
     };
+    let mut remaining: Vec<&ItemStack> = ingredients.iter().collect();
     list.iter().all(|predicate| {
-        ingredients
+        let Some(found) = remaining
             .iter()
-            .any(|stack| match_item_predicate(predicate, stack))
+            .position(|stack| match_item_predicate(predicate, stack))
+        else {
+            return false;
+        };
+        remaining.remove(found);
+        true
     })
 }
 
@@ -2633,6 +2641,59 @@ mod tests {
         assert!(criterion.matches(&context), "a returned fireball");
         context.direct_entity_type = Some("minecraft:arrow");
         assert!(!criterion.matches(&context), "another projectile");
+    }
+
+    /// `RecipeCraftedTrigger.matches`: every ingredient predicate consumes a distinct
+    /// stack, so one sherd cannot satisfy the pot's four sherd predicates.
+    #[test]
+    fn recipe_crafted_ingredients_match_distinct_stacks() {
+        let manager = AdvancementManager::vanilla();
+        let idx = manager
+            .by_id("minecraft:adventure/craft_decorated_pot_using_only_sherds")
+            .unwrap();
+        let criterion = &manager.get(idx).unwrap().criteria[0];
+        let sherd = ItemStack::of(
+            ItemId::from_name("minecraft:heart_pottery_sherd").unwrap(),
+            1,
+        );
+        let brick = ItemStack::of(ItemId::from_name("minecraft:brick").unwrap(), 1);
+        let mut context = TriggerContext::new("minecraft:overworld");
+        context.recipe = Some("minecraft:decorated_pot");
+        let one = [sherd.clone()];
+        context.ingredients = &one;
+        assert!(
+            !criterion.matches(&context),
+            "one sherd is not four ingredients"
+        );
+        let three_and_brick = [sherd.clone(), sherd.clone(), sherd.clone(), brick];
+        context.ingredients = &three_and_brick;
+        assert!(
+            !criterion.matches(&context),
+            "a brick is not a sherd ingredient"
+        );
+        let four = [sherd.clone(), sherd.clone(), sherd.clone(), sherd];
+        context.ingredients = &four;
+        assert!(criterion.matches(&context), "four sherds craft the pot");
+    }
+
+    /// `PlayerGeneratesContainerLootTrigger`: the condition field is `loot_tables`.
+    #[test]
+    fn container_loot_criterion_reads_the_loot_tables_field() {
+        let manager = AdvancementManager::vanilla();
+        let idx = manager.by_id("minecraft:adventure/salvage_sherd").unwrap();
+        let advancement = manager.get(idx).unwrap();
+        let criterion = advancement
+            .criteria
+            .iter()
+            .find(|criterion| criterion.name == "desert_pyramid")
+            .unwrap();
+        let mut context = TriggerContext::new("minecraft:overworld");
+        context.loot_table = Some("minecraft:archaeology/desert_pyramid");
+        assert!(criterion.matches(&context), "the pyramid table");
+        context.loot_table = Some("minecraft:archaeology/desert_well");
+        assert!(!criterion.matches(&context), "another table");
+        context.loot_table = None;
+        assert!(!criterion.matches(&context), "no table");
     }
 
     #[test]
