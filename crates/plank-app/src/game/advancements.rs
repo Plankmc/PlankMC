@@ -4019,6 +4019,34 @@ mod tests {
         );
     }
 
+    /// `kill_axolotl_target`: the axolotl's regeneration names the axolotl as the
+    /// effects-changed source.
+    #[test]
+    fn fires_kill_axolotl_target() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::EFFECTS_CHANGED,
+            plank_game::award::TriggerFacts {
+                effects: vec![plank_game::award::EffectFact {
+                    effect: "minecraft:regeneration".to_owned(),
+                    amplifier: 0,
+                    duration: 100,
+                    ambient: false,
+                    visible: true,
+                }],
+                source_entity: Some(fact_of_type("minecraft:axolotl")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/kill_axolotl_target"
+        ));
+    }
+
     /// The triggers fired by the tests above, with the test that really fires each.
     const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
         (
@@ -4348,10 +4376,7 @@ mod tests {
 
     /// Advancements that cannot complete yet, with the reason. This list may only shrink
     /// (see [`ADVANCEMENT_OPEN_AT_START`]).
-    const ADVANCEMENT_OPEN: &[(&str, &str)] = &[(
-        "minecraft:husbandry/kill_axolotl_target",
-        "the effect source entity is not tracked",
-    )];
+    const ADVANCEMENT_OPEN: &[(&str, &str)] = &[];
 
     /// The open advancement list when the package started.
     const ADVANCEMENT_OPEN_AT_START: &[&str] = &[
@@ -4428,14 +4453,7 @@ mod tests {
     /// Condition keys the evaluator refuses today, by the predicate family they belong to.
     /// A completed advancement may not contain one; as each family lands, its keys leave
     /// this list (Part 3) and the advancements above leave the open list with them.
-    const UNSUPPORTED_KEYS: &[&str] = &[
-        "can_see_sky",
-        "components",
-        "levels",
-        "light",
-        "nbt",
-        "source",
-    ];
+    const UNSUPPORTED_KEYS: &[&str] = &["can_see_sky", "components", "levels", "light", "nbt"];
 
     fn unsupported_key(value: &Value) -> Option<String> {
         match value {

@@ -97,9 +97,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
   trigger call sites and `/advancement`); every data trigger but `impossible` has a firing
   call site, guarded by firing tests in both game versions; light/can-see-sky/NBT
-  predicates (unused by today's data) and the effect
-  source entity still refuse, so `kill_axolotl_target` cannot complete yet (the
-  structures location predicate reads piece bounding boxes and completes). Scoreboards, teams and boss bars exist with team rules
+  predicates (unused by today's data) still refuse; the structures location
+  predicate reads piece bounding boxes and the effect source is tracked, so those
+  advancements complete. Scoreboards, teams and boss bars exist with team rules
   in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` and `stopwatch` are not there yet, and predicate registry
