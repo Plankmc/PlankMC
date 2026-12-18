@@ -481,6 +481,217 @@ fn bee_poppy_falls_in_love_but_a_wither_rose_only_poisons() {
     );
 }
 
+/// A second adult of `kind` beside the first, in love and ready to parent.
+fn add_partner(world: &mut MemoryWorld, kind: &str, tamed: bool) -> i32 {
+    let id = world.add_mob(&format!("minecraft:{kind}"), Vec3::new(10.5, 64.0, 8.5));
+    let mob = mob_mut(world, id);
+    mob.mob.ageable.as_mut().expect("ageable").age = 0;
+    mob.mob.ageable.as_mut().expect("ageable").in_love = 600;
+    let max_health = mob.living.max_health();
+    mob.living.health = max_health;
+    if tamed {
+        tame(world, id);
+    }
+    id
+}
+
+/// Puts the first mob in love (the partner from [`add_partner`] already is).
+fn set_in_love_pair(world: &mut MemoryWorld, id: i32) {
+    edit_ageable(world, id, |ageable| ageable.in_love = 600);
+}
+
+fn can_mate_pair(world: &mut MemoryWorld, mother: i32, partner: i32) -> bool {
+    let mut players = crate::entity::players::NoPlayers;
+    let cx = MobCtx {
+        world,
+        players: &mut players,
+        id: mother,
+    };
+    crate::entity::mob::breeding::can_mate(&cx, partner)
+}
+
+fn spawn_pair_child(world: &mut MemoryWorld, mother: i32, partner: i32) -> Option<i32> {
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id: mother,
+    };
+    crate::entity::mob::breeding::spawn_child(&mut cx, partner)
+}
+
+fn child_type(world: &MemoryWorld, child: i32) -> String {
+    let entity = world.context_ref().entities.get(child).expect("child");
+    crate::entity::types::type_name(entity.base.type_id)
+        .expect("a type name")
+        .to_owned()
+}
+
+fn assert_baby(world: &MemoryWorld, child: i32, kind: &str) {
+    assert_eq!(child_type(world, child), format!("minecraft:{kind}"));
+    let ageable = mob_of(world, child).mob.ageable.expect("ageable");
+    assert_eq!(ageable.age, -24000, "the child is a baby");
+}
+
+#[test]
+fn horse_pair_produces_a_horse_and_a_donkey_pair_a_mule() {
+    let (mut world, mother) = world_with("horse", "stick");
+    tame(&mut world, mother);
+    set_in_love_pair(&mut world, mother);
+    let father = add_partner(&mut world, "horse", true);
+    assert!(can_mate_pair(&mut world, mother, father));
+    let child = spawn_pair_child(&mut world, mother, father).expect("a foal");
+    assert_baby(&world, child, "horse");
+
+    let (mut world, mother) = world_with("horse", "stick");
+    tame(&mut world, mother);
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "donkey", true);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a mule foal");
+    assert_baby(&world, child, "mule");
+}
+
+#[test]
+fn donkey_pair_produces_a_donkey() {
+    let (mut world, mother) = world_with("donkey", "stick");
+    tame(&mut world, mother);
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "donkey", true);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a donkey foal");
+    assert_baby(&world, child, "donkey");
+}
+
+#[test]
+fn mule_skeleton_horse_and_zombie_horse_pairs_never_mate() {
+    for kind in ["mule", "skeleton_horse", "zombie_horse"] {
+        let (mut world, mother) = world_with(kind, "stick");
+        tame(&mut world, mother);
+        set_in_love_pair(&mut world, mother);
+        let partner = add_partner(&mut world, kind, true);
+        assert!(
+            !can_mate_pair(&mut world, mother, partner),
+            "{kind} never mates, even in love"
+        );
+    }
+}
+
+#[test]
+fn llama_pair_produces_a_llama_and_a_trader_pair_a_plain_llama() {
+    let (mut world, mother) = world_with("llama", "stick");
+    tame(&mut world, mother);
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "llama", true);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a llama calf");
+    assert_baby(&world, child, "llama");
+
+    // `TraderLlama` inherits `Llama.getBreedOffspring`, whose `makeNewLlama` creates a
+    // plain llama.
+    let (mut world, mother) = world_with("trader_llama", "stick");
+    tame(&mut world, mother);
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "trader_llama", true);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a llama calf");
+    assert_baby(&world, child, "llama");
+}
+
+#[test]
+fn ocelot_pair_produces_an_ocelot() {
+    let (mut world, mother) = world_with("ocelot", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "ocelot", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a kitten");
+    assert_baby(&world, child, "ocelot");
+}
+
+#[test]
+fn camel_pair_produces_a_camel() {
+    let (mut world, mother) = world_with("camel", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "camel", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a calf");
+    assert_baby(&world, child, "camel");
+}
+
+#[test]
+fn rabbit_pair_produces_a_rabbit() {
+    let (mut world, mother) = world_with("rabbit", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "rabbit", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a kit");
+    assert_baby(&world, child, "rabbit");
+}
+
+#[test]
+fn turtle_pair_sets_the_egg_without_a_child() {
+    let (mut world, mother) = world_with("turtle", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "turtle", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    assert_eq!(spawn_pair_child(&mut world, mother, partner), None);
+    match &mob_of(&world, mother).species {
+        Species::Turtle(data) => assert!(data.has_egg, "the mother carries the egg"),
+        other => panic!("not a turtle: {other:?}"),
+    }
+    for parent in [mother, partner] {
+        let ageable = mob_of(&world, parent).mob.ageable.expect("ageable");
+        assert_eq!(
+            (ageable.age, ageable.in_love),
+            (6000, 0),
+            "the parents are spent"
+        );
+    }
+}
+
+#[test]
+fn parrot_pair_never_mates() {
+    let (mut world, mother) = world_with("parrot", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "parrot", false);
+    assert!(
+        !can_mate_pair(&mut world, mother, partner),
+        "`Parrot.canMate` is false"
+    );
+}
+
+#[test]
+fn axolotl_pair_produces_an_axolotl() {
+    let (mut world, mother) = world_with("axolotl", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "axolotl", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a larva");
+    assert_baby(&world, child, "axolotl");
+}
+
+#[test]
+fn bee_pair_produces_a_bee() {
+    let (mut world, mother) = world_with("bee", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "bee", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a bee");
+    assert_baby(&world, child, "bee");
+}
+
+#[test]
+fn happy_ghast_pair_in_love_produces_a_ghastling() {
+    // Feeding never sets the love (point 1); the offspring code itself is the happy
+    // ghast's own.
+    let (mut world, mother) = world_with("happy_ghast", "stick");
+    set_in_love_pair(&mut world, mother);
+    let partner = add_partner(&mut world, "happy_ghast", false);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    let child = spawn_pair_child(&mut world, mother, partner).expect("a ghastling");
+    assert_baby(&world, child, "happy_ghast");
+}
+
 #[test]
 fn happy_ghast_food_never_sets_love_but_a_hurt_ends_it_and_a_baby_takes_the_lock() {
     let (mut world, id) = world_with("happy_ghast", "ghast_tear");
