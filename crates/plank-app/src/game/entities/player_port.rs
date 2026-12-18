@@ -1098,6 +1098,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
+            | EntityEvent::PlayerInsideBlock { .. }
             | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
@@ -1141,6 +1142,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
+        // The main drain runs the advancement trigger (it needs the game state).
+        | EntityEvent::PlayerInsideBlock { .. }
         | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }

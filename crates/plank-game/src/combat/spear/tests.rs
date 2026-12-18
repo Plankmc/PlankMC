@@ -185,6 +185,64 @@ fn stab_hits_every_entity_on_ray() {
     );
 }
 
+/// `PiercingWeapon.canHitEntity`'s last test: the jab skips everything sharing the
+/// attacker's root vehicle in 26.3 (`isPassengerOfSameVehicle`) and, in 26.4, its entity
+/// graph (`isPartOfSameEntityGraph`). The Attacker rides player 2, player 3 rides it too and
+/// player 4 rides nothing.
+#[test]
+fn stab_skips_the_attacker_stack() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut world = arena(&[2.2, 3.3, 4.4]);
+        let mut rider = standing(1, Vec3::new(0.5, Y, 0.5));
+        rider.vehicle = Some(2);
+        world.add_player(rider);
+        let mut passenger = standing(3, Vec3::new(3.3, Y, 0.5));
+        passenger.vehicle = Some(2);
+        world.add_player(passenger);
+        hit_targets(&world, &jabber(iron_spear()))
+    };
+    // 26.3: the vehicle and the other passenger of its stack are skipped.
+    assert_eq!(run(), [EntityRef::Player(4)]);
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run(), [EntityRef::Player(4)], "26.4: the same entity graph");
+    });
+}
+
+/// The one difference between the two rules: 26.3 asks the root vehicle, so a dragon part is
+/// its own root, while 26.4's graph root of a part is its parent dragon's. A player riding
+/// the dragon jabs the part in 26.3 only; the dragon itself is skipped in both.
+#[test]
+fn stab_skips_dragon_parts_of_the_ridden_dragon_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut world = arena(&[]);
+        let dragon = world.add_mob("minecraft:ender_dragon", Vec3::new(10.5, Y, 0.5));
+        assert!(crate::entity::mob::kinds::ender_dragon::parts::ensure(
+            &mut world, dragon
+        ));
+        let list = match &world.context_ref().entities.get(dragon).unwrap().kind {
+            EntityKind::Mob(mob) => mob.mob.parts.clone().unwrap(),
+            _ => panic!("not a mob"),
+        };
+        let part = list.ids().next().unwrap();
+        world.context().entities.sync_parts(dragon, &list);
+        let mut rider = standing(1, Vec3::new(0.5, Y, 0.5));
+        rider.vehicle = Some(dragon);
+        world.add_player(rider);
+        (
+            can_hit(&world, 1, EntityRef::Stored(part)),
+            can_hit(&world, 1, EntityRef::Stored(dragon)),
+        )
+    };
+    assert_eq!(run(), (true, false), "26.3: a part is its own root vehicle");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run(), (false, false), "26.4: the part shares the graph");
+    });
+}
+
 #[test]
 fn stab_damage_type_spear_and_sounds() {
     let world = arena(&[3.5]);

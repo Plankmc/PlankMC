@@ -512,6 +512,10 @@ pub(super) fn fly(
     let Some(entity) = world.context().entities.get_mut(id) else {
         return Flight::Gone;
     };
+    // `AbstractHurtingProjectile.applyInertia`: in water the official code also emits four
+    // BUBBLE particles at `pos − motion × 0.25` with the motion as their velocity (inline in
+    // 26.3, `Projectile.addBubbleParticles` in 26.4), but `Level.addParticle` is empty on a
+    // server (the client draws them): nothing is sent.
     entity.base.motion = hurting_motion(entity.base.motion, acceleration, inertia);
     let (pos, motion, block) = (entity.base.pos, entity.base.motion, entity.base.block_pos());
     let bounding_box = hurting_box(entity);

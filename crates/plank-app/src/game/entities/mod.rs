@@ -95,6 +95,7 @@ pub(crate) use drops::{CreativeDropThrottle, DropRate};
 pub(crate) use summon::{SummonError, spawn_egg_type};
 
 use super::ServerState;
+use super::advancements::TriggerEvent;
 use super::commands::arguments::PlayerView;
 use super::commands::{Anchor, CommandSource, PermissionSet, Sender};
 use super::player::Player;
@@ -1505,6 +1506,20 @@ impl ServerState {
             } => self.pearl_owner_travel(*owner, *pos, *cooldown),
             // M12 Q2: a stored entity's portal fired.
             EntityEvent::Portal { id, kind, entry } => self.entity_portal(*id, *kind, *entry),
+            // `ThrownEnderpearl.onInsideBlock`: the pearl's gateway reaches its owner: the
+            // `enter_block` trigger in both versions and, in 26.4, the fall distance reset.
+            EntityEvent::PlayerInsideBlock {
+                player,
+                state,
+                reset_fall,
+            } => {
+                if let Some(connection) = self.connection_of(*player) {
+                    if *reset_fall && let Some(owner) = self.players.get_mut(&connection) {
+                        owner.living_mut().fall_distance = 0.0;
+                    }
+                    self.trigger(connection, TriggerEvent::EnterBlock(*state));
+                }
+            }
             // M11c2 BB: a boss bar operation for one player.
             EntityEvent::BossBar(update) => self.send_boss_bar_update(update),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the

@@ -5,7 +5,8 @@
 //! `DATA_DANGEROUS` value).
 //!
 //! **Flight** (`tick`): the hurting-projectile tick (`super::hurting::fly`) with inertia
-//! 0.95 (0.73 for a dangerous blue skull), never burning.
+//! 0.95 (0.73 for a dangerous blue skull), 0.8 in water like every hurting projectile (the
+//! skull overrides only `getInertia`), never burning.
 //!
 //! **Hits**: an entity hit takes `wither_skull` 8 (direct the skull, causing its owner); a
 //! victim that survives runs no post-attack effects; a killed one heals the living owner 5. A
@@ -25,7 +26,7 @@ use plank_types::Vec3;
 
 use super::hit::MoveHit;
 use super::hurting;
-use super::motion::{normalize, scale};
+use super::motion::{FIREBALL_LIQUID_INERTIA, normalize, scale};
 use super::{DEFAULT_ACCELERATION_POWER, ProjectileKind, get, get_mut, owner};
 use crate::entity::data::{DataValue, index};
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
@@ -181,14 +182,21 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let Some(skull) = state(world.as_dyn(), id) else {
         return;
     };
-    let (acceleration, inertia) = (
-        skull.acceleration_power,
-        if skull.dangerous {
-            DANGEROUS_INERTIA
-        } else {
-            INERTIA
-        },
-    );
+    let (acceleration, dangerous) = (skull.acceleration_power, skull.dangerous);
+    // `getLiquidInertia` is 0.8 in water for every hurting projectile: a skull overrides
+    // only `getInertia`, so its dangerous 0.73 is the air value too.
+    let inertia = if world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.base.physics.in_water)
+    {
+        FIREBALL_LIQUID_INERTIA
+    } else if dangerous {
+        DANGEROUS_INERTIA
+    } else {
+        INERTIA
+    };
     let found = match hurting::fly(
         world,
         players,

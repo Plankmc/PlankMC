@@ -183,6 +183,51 @@ fn fireball_acceleration_inertia_s1() {
     assert_eq!(base(&world, id).motion.x, first * f64::from(0.8_f32));
 }
 
+/// `AbstractHurtingProjectile.getLiquidInertia` in water is 0.8 for every hurting projectile:
+/// a wither skull overrides only `getInertia`, so its 0.95 (0.73 dangerous) is the air value
+/// and water takes both to 0.8. The same in both versions.
+#[test]
+fn wither_skull_uses_the_liquid_inertia_in_water() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let water = block("minecraft:water");
+        let mut world = super::tests::world();
+        for x in 0..4 {
+            world.put(BlockPos::new(x, 64, 0), water);
+        }
+        let mut motions = Vec::new();
+        for dangerous in [false, true] {
+            let id = spawn(
+                &mut world,
+                "minecraft:wither_skull",
+                Vec3::new(0.5, 64.2, 0.5),
+                Vec3::new(0.0, 0.0, 0.2),
+            );
+            accelerate(&mut world, id, 0.0);
+            crate::entity::projectile::wither_skull::set_dangerous(&mut world, id, dangerous);
+            world.step(1);
+            let first = base(&world, id).motion.z;
+            world.step(1);
+            motions.push((dangerous, first, base(&world, id).motion.z));
+        }
+        motions
+    };
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for (dangerous, first, second) in run() {
+                let air = if dangerous { 0.73_f32 } else { 0.95_f32 };
+                assert_eq!(first, 0.2 * f64::from(air), "{version} {dangerous}");
+                assert_eq!(
+                    second,
+                    0.2 * f64::from(air) * f64::from(0.8_f32),
+                    "{version} {dangerous} in water"
+                );
+            }
+        });
+    }
+}
+
 /// B26: a fireball whose block position's chunk is not loaded is discarded; an owner that
 /// left the level does not discard it (`getOwner` never returns a removed entity).
 #[test]
