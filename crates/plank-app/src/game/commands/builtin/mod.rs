@@ -53,6 +53,7 @@ mod setblock;
 mod setworldspawn;
 mod sound;
 mod spawnpoint;
+mod spectate;
 mod stop;
 mod summon;
 mod swing;
@@ -109,6 +110,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     setblock::register(registry);
     spawnpoint::register(registry);
     setworldspawn::register(registry);
+    spectate::register(registry);
     sound::register(registry);
     summon::register(registry);
     swing::register(registry);
