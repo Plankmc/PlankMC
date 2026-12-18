@@ -356,7 +356,8 @@ pub trait ChunkGenerator: Send + Sync {
 
     /// `/locate biome`: the first position in vanilla's spiral around `origin` whose biome is
     /// one of `biomes` (registry ids), sampling every `horizontal` blocks in a column and
-    /// every `vertical` blocks in Y, within `radius` blocks. The default knows no biomes.
+    /// every `vertical` blocks in Y, within `radius` blocks, and that biome. The default knows
+    /// no biomes.
     fn locate_biome(
         &self,
         biomes: &[Identifier],
@@ -364,7 +365,7 @@ pub trait ChunkGenerator: Send + Sync {
         radius: i32,
         horizontal: i32,
         vertical: i32,
-    ) -> Option<BlockPos> {
+    ) -> Option<(BlockPos, Identifier)> {
         let _ = (biomes, origin, radius, horizontal, vertical);
         None
     }

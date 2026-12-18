@@ -1264,14 +1264,14 @@ impl BlockWorld for MemoryWorld {
 
     fn poi_find_closest(
         &self,
-        kind: crate::village::poi::PoiKind,
+        matches: &dyn Fn(crate::village::poi::PoiKind) -> bool,
         center: BlockPos,
         radius: i32,
         occupancy: crate::village::poi::Occupancy,
-    ) -> Option<BlockPos> {
+    ) -> Option<(crate::village::poi::PoiKind, BlockPos)> {
         self.poi
             .as_ref()?
-            .find_closest(|k| k == kind, center, radius, occupancy)
+            .find_closest_with_type(matches, center, radius, occupancy)
     }
 
     fn poi_sections_to_village(&self, pos: SectionPos) -> i32 {

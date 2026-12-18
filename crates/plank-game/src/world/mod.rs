@@ -945,16 +945,17 @@ pub trait BlockWorld {
         Vec::new()
     }
 
-    /// `PoiManager.findClosest`: the closest record of `kind` within `radius` of `center`.
-    /// The default has no POI index.
+    /// `PoiManager.findClosestWithType`: the closest record whose type `matches` within
+    /// `radius` of `center`, and its type (the first of the scan order on a tie). The default
+    /// has no POI index.
     fn poi_find_closest(
         &self,
-        kind: crate::village::poi::PoiKind,
+        matches: &dyn Fn(crate::village::poi::PoiKind) -> bool,
         center: BlockPos,
         radius: i32,
         occupancy: crate::village::poi::Occupancy,
-    ) -> Option<BlockPos> {
-        let _ = (kind, center, radius, occupancy);
+    ) -> Option<(crate::village::poi::PoiKind, BlockPos)> {
+        let _ = (matches, center, radius, occupancy);
         None
     }
 

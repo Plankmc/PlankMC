@@ -1743,7 +1743,7 @@ impl NoiseChunkGenerator {
     }
 
     /// `/locate biome` (see [`ChunkGenerator::locate_biome`]): vanilla's spiral of sample
-    /// columns, each sampling Y from the origin outwards.
+    /// columns, each sampling Y from the origin outwards; the position and the biome found.
     pub fn locate_biome(
         &self,
         targets: &[Identifier],
@@ -1751,10 +1751,10 @@ impl NoiseChunkGenerator {
         radius: i32,
         horizontal: i32,
         vertical: i32,
-    ) -> Option<BlockPos> {
-        let wanted: Vec<u32> = targets
+    ) -> Option<(BlockPos, Identifier)> {
+        let wanted: Vec<(u32, &Identifier)> = targets
             .iter()
-            .filter_map(|target| crate::biome_id(target.as_str()))
+            .filter_map(|target| Some((crate::biome_id(target.as_str())?, target)))
             .collect();
         if wanted.is_empty() {
             return None;
@@ -1769,8 +1769,8 @@ impl NoiseChunkGenerator {
             let (quart_x, quart_z) = (block_x >> 2, block_z >> 2);
             for block_y in &ys {
                 let biome = self.noise_biome(quart_x, block_y >> 2, quart_z);
-                if wanted.contains(&biome) {
-                    return Some(BlockPos::new(block_x, *block_y, block_z));
+                if let Some((_, name)) = wanted.iter().find(|(id, _)| *id == biome) {
+                    return Some((BlockPos::new(block_x, *block_y, block_z), (*name).clone()));
                 }
             }
         }
@@ -2084,7 +2084,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
         radius: i32,
         horizontal: i32,
         vertical: i32,
-    ) -> Option<BlockPos> {
+    ) -> Option<(BlockPos, Identifier)> {
         self.locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 
@@ -2270,7 +2270,7 @@ impl ChunkGenerator for OverworldGenerator {
         radius: i32,
         horizontal: i32,
         vertical: i32,
-    ) -> Option<BlockPos> {
+    ) -> Option<(BlockPos, Identifier)> {
         self.0
             .locate_biome(biomes, origin, radius, horizontal, vertical)
     }
@@ -2682,7 +2682,7 @@ mod m11b_tests {
         let biome = generator.biome_at(pos).expect("a biome at the origin");
         assert_eq!(
             generator.locate_biome(std::slice::from_ref(&biome), pos, 0, 32, 64),
-            Some(pos)
+            Some((pos, biome))
         );
     }
 }

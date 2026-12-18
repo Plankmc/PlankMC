@@ -385,10 +385,10 @@ pub fn set_closest_home_as_walk_target(
         return false;
     }
     let body_pos = cx.mob.base().block_pos();
-    let Some(closest) = cx
-        .mob
-        .world
-        .poi_find_closest(PoiKind::Home, body_pos, 48, Occupancy::Any)
+    let Some((_, closest)) =
+        cx.mob
+            .world
+            .poi_find_closest(&|kind| kind == PoiKind::Home, body_pos, 48, Occupancy::Any)
     else {
         return false;
     };
