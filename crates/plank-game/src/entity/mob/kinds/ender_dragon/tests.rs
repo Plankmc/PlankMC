@@ -284,9 +284,9 @@ fn static_crystal(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i
     crate::entity::add_fresh_entity(world, entity)
 }
 
-/// A stored arrow at `pos`.
-fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
-    let type_id = crate::entity::types::type_id("minecraft:arrow").unwrap();
+/// A stored projectile of `name` at `pos`.
+fn stored_projectile(world: &mut crate::world::memory::MemoryWorld, name: &str, pos: Vec3) -> i32 {
+    let type_id = crate::entity::types::type_id(name).unwrap();
     let info = crate::entity::types::info(type_id).unwrap();
     let id = world.context().entity_ids.next();
     let mut base = crate::entity::EntityBase::new(
@@ -301,10 +301,15 @@ fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
     let entity = crate::entity::Entity {
         base,
         kind: crate::entity::EntityKind::Projectile(Box::new(
-            crate::entity::projectile::Projectile::for_type("minecraft:arrow").unwrap(),
+            crate::entity::projectile::Projectile::for_type(name).unwrap(),
         )),
     };
     crate::entity::add_fresh_entity(world, entity)
+}
+
+/// A stored arrow at `pos`.
+fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
+    stored_projectile(world, "minecraft:arrow", pos)
 }
 
 /// The dragon's phase states with a context over a fresh world.
@@ -685,6 +690,68 @@ fn m11c2_de_sitting_refuses_arrows() {
         .base
         .remaining_fire_ticks;
     assert_eq!(arrow_fire, 20);
+}
+
+/// MV-C: 26.4 refuses every `#cannot_hurt_perching_ender_dragon` hit on a sitting dragon
+/// (and ignites its direct entity); 26.3 only refuses arrows and wind charges, so a thrown
+/// snowball from a player still hurts a perched dragon there.
+#[test]
+fn mv_c_sitting_refuses_tagged_hits_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+        record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+        let ball = stored_projectile(&mut world, "minecraft:snowball", Vec3::new(2.0, 64.0, 0.5));
+        let mut source = crate::living::damage::DamageSource::of("minecraft:thrown");
+        source.direct = Some(EntityRef::Stored(ball));
+        source.causing = Some(EntityRef::Player(0));
+        let before = mob(&world, id).living.health;
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+        let after = mob(&world, id).living.health;
+        let fire = world
+            .context_ref()
+            .entities
+            .get(ball)
+            .unwrap()
+            .base
+            .remaining_fire_ticks;
+        (outcome.hurt, before - after, fire)
+    };
+    // 26.3: not an arrow or a wind charge, so the player cause hurts it.
+    assert_eq!(run(), (true, 5.0, 0));
+    game_data::with_version(GameVersion::V26_4, || {
+        // 26.4: `minecraft:thrown` is in the tag: no hurt, the snowball burns.
+        assert_eq!(run(), (false, 0.0, 20));
+    });
+}
+
+/// MV-C: 26.3's sitting rule checks `AbstractArrow`, and a thrown trident is one (it extends
+/// `AbstractArrow`); the trident hit is refused and burns.
+#[test]
+fn mv_c_sitting_refuses_a_trident_in_26_3() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+    let spear = stored_projectile(&mut world, "minecraft:trident", Vec3::new(2.0, 64.0, 0.5));
+    let mut source = crate::living::damage::DamageSource::of("minecraft:trident");
+    source.direct = Some(EntityRef::Stored(spear));
+    source.causing = Some(EntityRef::Player(0));
+    let before = mob(&world, id).living.health;
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+    assert!(!outcome.hurt);
+    assert_eq!(mob(&world, id).living.health, before);
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(spear)
+            .unwrap()
+            .base
+            .remaining_fire_ticks,
+        20
+    );
 }
 
 /// A sitting dragon takes off after more than a quarter of its health from a player.
@@ -1158,5 +1225,21 @@ fn mv_b2_dragon_vertical_push_is_ten_times_stronger_in_26_4() {
     assert!((super::movement::vertical_push(2.0) - 0.02).abs() < 1.0e-12);
     game_data::with_version(GameVersion::V26_4, || {
         assert!((super::movement::vertical_push(2.0) - 0.2).abs() < 1.0e-12);
+    });
+}
+
+/// MV-C: 26.4's `addDeltaMovement` refuses a non-finite momentum, so a NaN push leaves the
+/// motion alone; 26.3's `setDeltaMovement(getDeltaMovement().add(...))` keeps the NaN.
+#[test]
+fn mv_b2_dragon_vertical_push_keeps_a_finite_motion_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut y = 1.0;
+    super::movement::apply_vertical_push(&mut y, f64::NAN);
+    assert!(y.is_nan());
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut y = 1.0;
+        super::movement::apply_vertical_push(&mut y, f64::NAN);
+        assert_eq!(y, 1.0);
     });
 }
