@@ -1601,8 +1601,10 @@ const KNOWN: &[Known] = &[
     Known {
         label: "tree op0: roots only Plank gives",
         paper: Expect::Is(""),
-        plank: Expect::Is("list"),
-        why: "Bukkit gives `list` to operators only",
+        plank: Expect::Is("list random"),
+        why: "Bukkit gives `list` to operators only, and Paper does not give `/random` \
+              to a level-0 player either (its command permission defaults to operators); \
+              Plank follows vanilla, where `/random` needs no permission",
     },
     Known {
         label: "tree op2: roots only Plank gives",
@@ -1620,8 +1622,8 @@ const KNOWN: &[Known] = &[
         label: "tree op2: implemented roots Plank holds back",
         paper: Expect::Is(""),
         plank: Expect::Is(
-            "ban ban-ip banlist deop kick op pardon pardon-ip save-all save-off save-on stop \
-             tick transfer whitelist",
+            "ban ban-ip banlist deop kick op pardon pardon-ip save-all save-off save-on \
+             setidletimeout stop tick transfer whitelist",
         ),
         why: "a level-2 operator gets every vanilla command on Paper (Bukkit permissions), \
               only the level <= 2 ones on Plank (vanilla)",

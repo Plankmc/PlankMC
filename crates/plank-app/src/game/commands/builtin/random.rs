@@ -14,7 +14,8 @@ use super::admin_common::suggest_from;
 use crate::game::chat::broadcast_advancement;
 use crate::game::commands::arguments::{IdentifierArgument, IntBounds, IntRangeArgument};
 use crate::game::commands::{
-    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, CommandSource, Context, Exec,
+    command_error_key,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS` (Paper: `minecraft.command.random.*`, read as level 2).
@@ -24,7 +25,11 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     let value = draw_tree(registry, "value", false);
     let roll = draw_tree(registry, "roll", true);
     let reset = literal("reset")
-        .requires(Requirement::Level(LEVEL))
+        // Paper's `minecraft.command.random.reset` predicate: like its custom
+        // predicates, the node is not restricted in the packet.
+        .requires(Requirement::custom(|s: &CommandSource| {
+            s.permissions.has_level(LEVEL)
+        }))
         .then(reset_all(registry))
         .then(reset_one(registry));
     registry.register(literal("random").then(value).then(roll).then(reset));
@@ -33,7 +38,10 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 /// `drawRandomValueTree`: the range, then the gamemaster-only named sequence.
 fn draw_tree(registry: &mut CommandRegistry, name: &'static str, announce: bool) -> Builder {
     let sequence = sequence_argument()
-        .requires(Requirement::Level(LEVEL))
+        // Paper's `minecraft.command.random.sequence.*` predicate (see above).
+        .requires(Requirement::custom(|s: &CommandSource| {
+            s.permissions.has_level(LEVEL)
+        }))
         .runs(registry, move |context, exec| {
             let id = context.argument::<Identifier>("sequence")?.clone();
             sample(context, exec, announce, Some(id))
