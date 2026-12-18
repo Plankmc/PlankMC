@@ -3853,6 +3853,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fires_allay_drop_item_on_block() {
+        let (mut fx, conn) = adv_fixture();
+        let pos = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let (hx, hy, hz) = (
+            pos.x.floor() as i32 + 2,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        );
+        let note = BlockPos::new(hx, hy, hz);
+        fx.state
+            .world
+            .chunks
+            .get_mut(note.chunk())
+            .unwrap()
+            .set_block(
+                usize::try_from(note.x.rem_euclid(16)).unwrap(),
+                note.y,
+                usize::try_from(note.z.rem_euclid(16)).unwrap(),
+                block_state("minecraft:note_block"),
+            );
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::ALLAY_DROP_ITEM_ON_BLOCK,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:cake")),
+                position: Some(Vec3::new(
+                    f64::from(note.x) + 0.5,
+                    f64::from(note.y) + 0.5,
+                    f64::from(note.z) + 0.5,
+                )),
+                block_state: Some(block_state("minecraft:note_block")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/allay_deliver_cake_to_note_block"
+        ));
+    }
+
     /// The triggers fired by the tests above, with the test that really fires each.
     const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
         (
@@ -4087,20 +4131,19 @@ mod tests {
             "fires_player_generates_container_loot",
             fires_player_generates_container_loot,
         ),
+        (
+            "minecraft:allay_drop_item_on_block",
+            "fires_allay_drop_item_on_block",
+            fires_allay_drop_item_on_block,
+        ),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
     /// [`TRIGGER_OPEN_AT_START`]).
-    const TRIGGER_OPEN: &[(&str, &str)] = &[
-        (
-            "minecraft:allay_drop_item_on_block",
-            "no allay drop call site",
-        ),
-        (
-            "minecraft:impossible",
-            "vanilla never fires the impossible trigger",
-        ),
-    ];
+    const TRIGGER_OPEN: &[(&str, &str)] = &[(
+        "minecraft:impossible",
+        "vanilla never fires the impossible trigger",
+    )];
 
     /// The open trigger list when the package started: the current open list must stay a
     /// subset of it.
@@ -4191,10 +4234,6 @@ mod tests {
         (
             "minecraft:end/find_end_city",
             "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:husbandry/allay_deliver_cake_to_note_block",
-            "allay_drop_item_on_block is not fired",
         ),
         (
             "minecraft:husbandry/bred_all_animals",
