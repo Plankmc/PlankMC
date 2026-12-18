@@ -26,7 +26,7 @@
 // Linear scripts.
 #![allow(clippy::too_many_lines)]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
 use plank_nbt::Compound;
@@ -269,6 +269,148 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("dash", 10).await?;
     lab.input(0).await?;
     lab.window("a camel dash charged", from, Style::QUIET, &camel_line);
+    Ok(())
+}
+
+// =============================================================================================
+// A ridden horse falls
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_horse_fall() {
+    differential("mounts_horse_fall", |lab| Box::pin(horse_fall_body(lab)));
+}
+
+/// Alpha, the controlling rider, moves the vehicle it rides to `at` (`move_vehicle`, recorded
+/// as one action): the lift and the drop of a client-authoritative vehicle.
+async fn move_vehicle(lab: &mut Lab<'_>, label: &str, at: [f64; 3], on_ground: bool) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&plank_protocol::packets::play::MoveVehicle {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The last number of a `data get entity` answer (`28.0f`), with the answer for the failure
+/// message that mentions it.
+fn answer_number(answer: &str) -> Option<f64> {
+    answer
+        .split_whitespace()
+        .filter_map(|word| word.trim_end_matches(['f', 'd']).parse::<f64>().ok())
+        .next_back()
+}
+
+/// The position of a `data get entity ... Pos` answer (`[2.5d, -51.0d, 0.5d]`).
+fn answer_pos(answer: &str) -> Option<[f64; 3]> {
+    let start = answer.find('[')?;
+    let end = start + answer[start..].find(']')?;
+    let mut values = answer[start + 1..end]
+        .split(',')
+        .filter_map(|word| word.trim().trim_end_matches(['f', 'd']).parse::<f64>().ok());
+    Some([values.next()?, values.next()?, values.next()?])
+}
+
+/// Whether a trace line is Alpha's `set_health` below the full 20 (its fall hurt).
+fn rider_fall_hurt(l: &str) -> bool {
+    (l.starts_with("set_health ")
+        && l.split_whitespace()
+            .nth(1)
+            .and_then(|word| word.parse::<f32>().ok())
+            .is_some_and(|health| health < 20.0))
+        || (l.starts_with("damage_event @Alpha ") && l.contains("minecraft:fall"))
+}
+
+/// [`mount_line`] for the horse fall: data value 18, the horse flags byte (tame 2, bred 8,
+/// eating 16, standing 32, open mouth 64), is compared with only the standing bit cleared.
+/// `AbstractHorse.hurtServer` rears a hurt horse one time in three, and that draw differs
+/// between the servers; every other bit of the byte still compares.
+fn horse_fall_line(l: &str) -> Option<String> {
+    let flags = (|| {
+        let at = l
+            .find("[18=b")
+            .map_or_else(|| l.find(", 18=b").map(|i| i + 6), |i| Some(i + 5))?;
+        let digits: String = l[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
+        digits.parse::<i32>().ok().map(|value| value & !32)
+    })();
+    mount_line(l).map(|l| match flags {
+        Some(value) => l.replace("18=<v>", &format!("18=b{value}")),
+        None => l,
+    })
+}
+
+async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let horse_nbt = format!(
+        "{{Tags:[\"m\"],PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
+         equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",
+        crate::differential_mobs::uuid_ints(offline_uuid(ALPHA))
+    );
+    // Mounted first, on the ground within reach; the fall is the client's lift and drop below.
+    let horse = lab
+        .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    let before = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
+        .await?;
+    let health_before = answer_number(&before)
+        .with_context(|| format!("the horse health before the fall: {before:?}"))?;
+    let from = lab.s.records().len();
+    move_vehicle(lab, "lift", [2.5, -51.0, 0.5], false).await?;
+    let lifted = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Pos")
+        .await?;
+    let lifted_pos = answer_pos(&lifted)
+        .with_context(|| format!("the horse position after the lift: {lifted:?}"))?;
+    anyhow::ensure!(
+        (lifted_pos[1] + 51.0).abs() < 0.01,
+        "the lift did not put the horse at y -51: {lifted:?}"
+    );
+    move_vehicle(lab, "drop", [2.5, -60.0, 0.5], true).await?;
+    lab.steps("landed", 4).await?;
+    let after = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
+        .await?;
+    let health_after = answer_number(&after)
+        .with_context(|| format!("the horse health after the fall: {after:?}"))?;
+    anyhow::ensure!(
+        health_after < health_before,
+        "the horse took no fall damage: {health_before} -> {health_after}"
+    );
+    lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
+    lab.require_lines(from, "the horse's fall damage", |l| {
+        l.starts_with(&format!("damage_event {horse} "))
+            || l.starts_with(&format!("hurt_animation {horse} "))
+            || (l.starts_with(&format!("entity_data {horse} ["))
+                && l.split("9=")
+                    .nth(1)
+                    .and_then(|value| value.split([',', ']']).next())
+                    .and_then(|value| value.trim_end_matches('f').parse::<f64>().ok())
+                    .is_some_and(|health| health < health_before))
+    })?;
+    lab.window("a ridden horse fell", from, Style::QUIET, &horse_fall_line);
     Ok(())
 }
 
