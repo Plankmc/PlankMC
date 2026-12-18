@@ -1190,6 +1190,9 @@ impl ServerState {
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
                 | LivingEvent::MotionToTrackers(_) => {}
+                // A shield-blocked hurt's triggers fired inside the hurt: their awards
+                // go out now, before the block sound behind this marker.
+                LivingEvent::FlushAwards => self.flush_awards(),
                 LivingEvent::MotionChanged => {
                     // `markHurt` only: `needsSync` is the knockback's ([`PlayerCtx::finish`]).
                     player.movement.vitals.body.hurt_marked = true;

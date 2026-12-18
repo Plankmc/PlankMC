@@ -1565,16 +1565,15 @@ fn block_fall_sound(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let sound_type = physics.sound_type();
-    MobCtx {
-        world,
-        players: &mut NoPlayers,
-        id,
+    // 26.4's block sound sets have optional events: a missing fall event plays nothing.
+    if let Some(sound) = sound_type.fall_event() {
+        MobCtx {
+            world,
+            players: &mut NoPlayers,
+            id,
+        }
+        .sound(sound, sound_type.volume * 0.5, sound_type.pitch * 0.75);
     }
-    .sound(
-        sound_type.fall_sound,
-        sound_type.volume * 0.5,
-        sound_type.pitch * 0.75,
-    );
 }
 
 /// `Entity.propagateFallToPassengers`: every current passenger by its own `causeFallDamage`.

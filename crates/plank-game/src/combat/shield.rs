@@ -18,7 +18,10 @@
 //! Back in the pipeline, a hit that took full damage plays the item's block sound
 //! ([`on_blocked`]) instead of the `damage_event` (unless the blocking item broke on the
 //! block: then the `damage_event` goes out, X2 S14), is never marked hurt, gets no
-//! `hurt_animation`, and gets the default knockback only when part of it went through.
+//! `hurt_animation`, and gets the default knockback only when part of it went through. A
+//! player hurt the item blocked in full fires its hurt triggers inside `actuallyHurt`
+//! instead (Paper's duplicate trigger point, before that sound), with the awards flushed
+//! at that point (the `FlushAwards` event).
 //! [`apply_item_blocking`] is vanilla's combined form (block and effects at once).
 //!
 //! Randomness: durability (Unbreaking) and the block and break sounds' pitches use the level
