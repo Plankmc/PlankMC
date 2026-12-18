@@ -478,6 +478,12 @@ fn section(coordinate: f32, sections: i32) -> i32 {
 /// `getHitSlot`: the slot a click on the shelf's front face (`facing`) points at: one row of
 /// three columns, left to right as the player sees them; `None` for another face.
 pub fn hit_slot(hit: &Hit, facing: Direction) -> Option<usize> {
+    hit_slot_grid(hit, facing, 1, 3)
+}
+
+/// `SelectableSlotContainer.getHitSlot` for a `rows` × `columns` grid on the front
+/// face (`facing`): rows run top to bottom, columns as the player sees them.
+pub fn hit_slot_grid(hit: &Hit, facing: Direction, rows: i32, columns: i32) -> Option<usize> {
     if hit.face != facing {
         return None;
     }
@@ -496,9 +502,9 @@ pub fn hit_slot(hit: &Hit, facing: Direction) -> Option<usize> {
         Direction::East => ((1.0 - along_z) as f32, height as f32),
         Direction::Down | Direction::Up => return None,
     };
-    let row = section(1.0 - up, 1);
-    let column = section(across, 3);
-    usize::try_from(column + row * 3).ok()
+    let row = section(1.0 - up, rows);
+    let column = section(across, columns);
+    usize::try_from(column + row * columns).ok()
 }
 
 /// `swapHotbar`: the shelves of the chain of the powered shelf at `pos` swap their slots with

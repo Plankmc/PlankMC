@@ -12,9 +12,9 @@
 //! | shulker box | every slot | every slot | every slot | no shulker box inside |
 //!
 //! Every other container exposes all of its slots on every face with no rule (chests, barrels,
-//! dispensers, droppers, hoppers; the crafter's own rule is in [`super::insert`]). Jukeboxes and
-//! shelves are package ST's (no container until then); chiseled bookshelves, decorated pots and
-//! lecterns stay no container (a known difference).
+//! dispensers, droppers, hoppers; the crafter's own rule is in [`super::insert`]); chiseled
+//! bookshelves and decorated pots are such containers too (their slot rules live in their
+//! own modules). Lecterns and shelves count as no container (a known difference).
 //!
 //! The composter's containers are made per access by the block (`ComposterBlock.getContainer`);
 //! their `changed` flag (one item per container) is the caller's.
