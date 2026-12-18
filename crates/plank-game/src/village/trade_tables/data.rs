@@ -422,8 +422,68 @@ impl TradeData {
 /// When the embedded data does not decode: the data and the decoder disagree, which the tests
 /// catch first.
 pub fn trade_data() -> &'static TradeData {
-    static DATA: OnceLock<TradeData> = OnceLock::new();
-    DATA.get_or_init(|| decode(VANILLA).unwrap_or_else(|error| panic!("trade data: {error}")))
+    // One cache per version: the 26.4 registrations patch the embedded 26.3 document.
+    static DATA: [OnceLock<TradeData>; 2] = [OnceLock::new(), OnceLock::new()];
+    let index = usize::from(plank_data::game_data::current() == plank_data::GameVersion::V26_4);
+    DATA[index].get_or_init(|| {
+        let mut data = decode(VANILLA).unwrap_or_else(|error| panic!("trade data: {error}"));
+        if index == 1 {
+            patch_26_4(&mut data);
+        }
+        data
+    })
+}
+
+/// The 26.4 registrations on top of the embedded 26.3 data: the farmer's cake costs one
+/// emerald, the weaponsmith's iron sword has three uses, and the wandering trader gains the
+/// icicle and ice crystal trades (one emerald for two icicles, two for an ice crystal) at
+/// their 26.4 tag positions (the icicle after the sulfur spike, the ice crystal last).
+fn patch_26_4(data: &mut TradeData) {
+    if let Some(cake) = data.trades.get_mut("minecraft:farmer/4/emerald_cake") {
+        cake.wants.count = ContextIntProvider::exactly(1);
+    }
+    if let Some(sword) = data
+        .trades
+        .get_mut("minecraft:weaponsmith/1/emerald_enchanted_iron_sword")
+    {
+        sword.max_uses = ContextIntProvider::exactly(3);
+    }
+    for (name, trade) in [
+        (
+            "minecraft:wandering_trader/emerald_icicle",
+            serde_json::json!({
+                "wants": {"id": "minecraft:emerald"},
+                "gives": {"id": "minecraft:icicle", "count": 2},
+                "max_uses": 5,
+                "reputation_discount": 0.05
+            }),
+        ),
+        (
+            "minecraft:wandering_trader/emerald_ice_crystal",
+            serde_json::json!({
+                "wants": {"id": "minecraft:emerald", "count": 2},
+                "gives": {"id": "minecraft:ice_crystal"},
+                "max_uses": 5,
+                "reputation_discount": 0.05
+            }),
+        ),
+    ] {
+        let trade = decode_trade(&trade).unwrap_or_else(|error| panic!("trade {name}: {error}"));
+        data.trades.insert(name.to_owned(), trade);
+    }
+    let tag = data
+        .tags
+        .get_mut("minecraft:wandering_trader/common")
+        .unwrap_or_else(|| panic!("no wandering trader common tag"));
+    let index = tag
+        .iter()
+        .position(|entry| entry == "minecraft:wandering_trader/emerald_sulfur_spike")
+        .unwrap_or_else(|| panic!("no sulfur spike trade in the wandering trader common tag"));
+    tag.insert(
+        index + 1,
+        "minecraft:wandering_trader/emerald_icicle".to_owned(),
+    );
+    tag.push("minecraft:wandering_trader/emerald_ice_crystal".to_owned());
 }
 
 /// Decodes the embedded document.

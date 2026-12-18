@@ -99,6 +99,7 @@ pub mod wolf;
 // M11d SK-M tranche C: the fox, rabbit, turtle, frog, tadpole and parrot species.
 pub mod fox;
 pub mod frog;
+pub mod frostbite;
 pub mod parrot;
 pub mod rabbit;
 pub mod tadpole;
@@ -177,6 +178,7 @@ enum Which {
     Generic,
     Zombie,
     Husk,
+    Frostbite,
     Skeleton,
     Cow,
     Chicken,
@@ -405,6 +407,7 @@ impl Which {
             Species::Generic | Species::EnderDragon(_) => Self::Generic,
             Species::Zombie(_) => Self::Zombie,
             Species::Husk(_) => Self::Husk,
+            Species::Frostbite(_) => Self::Frostbite,
             Species::Skeleton(_) => Self::Skeleton,
             Species::Cow(_) => Self::Cow,
             Species::Chicken(_) => Self::Chicken,
@@ -526,6 +529,7 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
     match Which::of(species) {
         Which::Zombie => zombie::register_goals(ai, type_id),
         Which::Husk => husk::register_goals(ai, type_id),
+        Which::Frostbite => frostbite::register_goals(ai, type_id),
         Which::Skeleton => skeleton::register_goals(ai, type_id),
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
@@ -612,6 +616,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::ai_step(cx),
         Which::Husk => husk::ai_step(cx),
+        Which::Frostbite => frostbite::ai_step(cx),
         Which::Skeleton => skeleton::ai_step(cx),
         Which::Chicken => chicken::ai_step(cx),
         Which::Slime => slime::ai_step(cx),
@@ -674,6 +679,7 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::on_hurt(cx, source, outcome),
         Which::Husk => husk::on_hurt(cx, source, outcome),
+        Which::Frostbite => frostbite::on_hurt(cx, source, outcome),
         Which::Enderman => enderman::after_hurt(cx, source, outcome),
         Which::Squid => squid::after_hurt(cx, source, outcome),
         Which::GlowSquid => glow_squid::after_hurt(cx, source, outcome),
@@ -714,6 +720,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Generic
         | Which::Zombie
         | Which::Husk
+        | Which::Frostbite
         | Which::Skeleton
         | Which::Spider
         | Which::CaveSpider
@@ -730,8 +737,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     if result == InteractionResult::Pass && which.is_animal() {
         let bred = breeding::interact(cx, player, hand);
-        // `interactOn` then tries the item on the mob: a dye on a sheep.
-        if bred == InteractionResult::Pass && which == Which::Sheep {
+        // `interactOn` then tries the item on the mob: in 26.3 `DyeItem.interactLivingEntity`
+        // dyes the sheep after its own interaction. 26.4 already did it in
+        // `Sheep.mobInteract`, before the breeding path.
+        if bred == InteractionResult::Pass
+            && which == Which::Sheep
+            && plank_data::game_data::current() != plank_data::GameVersion::V26_4
+        {
             return sheep::dye(cx, player, hand);
         }
         return bred;
@@ -747,6 +759,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     match Which::of(&mob.species) {
         Which::Zombie => zombie::sounds(mob, type_id),
         Which::Husk => husk::sounds(mob, type_id),
+        Which::Frostbite => frostbite::sounds(mob, type_id),
         Which::Skeleton => skeleton::sounds(mob, type_id),
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
@@ -795,6 +808,7 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::experience_reward(cx),
         Which::Husk => husk::experience_reward(cx),
+        Which::Frostbite => frostbite::experience_reward(cx),
         Which::Skeleton => skeleton::experience_reward(cx),
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
@@ -898,6 +912,7 @@ pub fn max_head_pitch(mob: &Mob) -> f32 {
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
     match Which::of(&cx.mob.mob().species) {
         Which::Skeleton => skeleton::perform_ranged_attack(cx, target, power),
+        Which::Frostbite => frostbite::perform_ranged_attack(cx, target, power),
         Which::Witch => {
             let _ = witch::perform_ranged_attack(cx, target, power);
         }
@@ -1014,6 +1029,7 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
         which,
         Which::Zombie
             | Which::Husk
+            | Which::Frostbite
             | Which::Skeleton
             | Which::Creeper
             | Which::Spider
@@ -1362,9 +1378,10 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     }
 }
 
-/// `getControllingPassenger() instanceof Player`'s kind gate: the pig and the strider need a
-/// saddle and their steering item in hand, the camel family a saddle, every other kind keeps
-/// the M11c1 answer (true).
+/// `getControllingPassenger() instanceof Player`'s kind gate, the one copy of the rule: the
+/// pig and the strider need a saddle and their steering item in hand, the horse family and
+/// the nautilus a saddle, the happy ghast its harness, a boat any player passenger (handled
+/// by the caller), and every other kind answers no (`Mob`'s method returns only a mob).
 pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
     match Which::of(&mob.species) {
         Which::Pig => pig::player_controls(mob, hands),
@@ -1373,7 +1390,7 @@ pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
         Which::C1(C1::ZombieNautilus) => zombie_nautilus::player_controls(mob),
         Which::D1(kind) => kind.hooks().player_controls(mob, hands),
         Which::E1(kind) => kind.hooks().player_controls(mob, hands),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -1741,6 +1758,7 @@ fn is_zombie_family(which: Option<Which>) -> bool {
         Some(
             Which::Zombie
                 | Which::Husk
+                | Which::Frostbite
                 | Which::C1(C1::Drowned | C1::ZombieVillager | C1::ZombifiedPiglin)
         )
     )

@@ -380,6 +380,9 @@ struct Facts {
     chest_menu_type: i32,
     chest_slot: ItemStack,
     chest_hotbar: ItemStack,
+    ice_ball_golem_health: String,
+    frostbite_spawn_health: String,
+    frostbite_loot: String,
     respawn: (String, i32, bool, i64, i32, u8),
 }
 
@@ -746,6 +749,92 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     session.close(open.container_id.0).await.unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
 
+    // The player's ice ball: an iron golem three blocks east is hit, its health drops. The
+    // throw is the item use (the ice ball's item), so this steps the item, the projectile and
+    // the hurt on both servers.
+    rcon.command("give Alpha minecraft:ice_ball").unwrap();
+    rcon.command(
+        "summon minecraft:iron_golem 3.5 -60 0.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+    )
+    .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    session
+        .use_item(InteractionHand::MainHand, -90.0, 10.0)
+        .await
+        .unwrap();
+    session.pump_for(Duration::from_millis(1500)).await.unwrap();
+    let ice_ball_golem_health = rcon
+        .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
+        .unwrap();
+    assert!(
+        !ice_ball_golem_health.contains("100.0f"),
+        "the ice ball hurt the golem: {ice_ball_golem_health}"
+    );
+    rcon.command("kill @e[type=minecraft:iron_golem]").unwrap();
+
+    // The frostbite spawn egg places a frostbite (full 24 health), and twenty killed
+    // frostbites drop their loot table's items: over enough kills the set of drops is the same
+    // on both servers (the counts are random, the set is not).
+    // Midnight: a frostbite is a zombie and burns in the day, which would change its health.
+    rcon.command("time set 18000").unwrap();
+    rcon.command("setblock 2 -60 2 minecraft:stone").unwrap();
+    rcon.command("item replace entity Alpha weapon.mainhand with minecraft:frostbite_spawn_egg")
+        .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    session
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(2, -60, 2),
+            direction::UP,
+            [0.5, 1.0, 0.5],
+        )
+        .await
+        .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    let frostbite_spawn_health = rcon
+        .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
+        .unwrap();
+    assert!(
+        frostbite_spawn_health.contains("24.0f"),
+        "the spawn egg placed a frostbite: {frostbite_spawn_health}"
+    );
+    rcon.command("kill @e[type=minecraft:item]").unwrap();
+    rcon.command("gamerule mob_drops true").unwrap();
+    for _ in 0..20 {
+        rcon.command(
+            "summon minecraft:frostbite 10.5 -60 10.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+        )
+        .unwrap();
+    }
+    rcon.command(
+        "item replace entity @e[type=minecraft:frostbite] weapon.mainhand with minecraft:air",
+    )
+    .unwrap();
+    // Out of pickup range: the drops must stay on the ground for the query.
+    rcon.command("tp Alpha 20 -60 20").unwrap();
+    // `/damage` runs the death pipeline (Plank's `/kill` removes a non-player entity
+    // without its loot), and the loot drops while the death animation runs.
+    let killed = rcon
+        .command("execute as @e[type=minecraft:frostbite] run damage @s 1000 minecraft:generic")
+        .unwrap();
+    session.pump_for(Duration::from_millis(2000)).await.unwrap();
+    let loot = rcon
+        .command("execute as @e[type=minecraft:item] run data get entity @s Item.id")
+        .unwrap();
+    let frostbite_loot: BTreeSet<String> = loot
+        .split('"')
+        .filter(|word| word.starts_with("minecraft:"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        frostbite_loot.contains("minecraft:rotten_flesh")
+            && frostbite_loot.contains("minecraft:ice_ball"),
+        "the frostbite loot: {loot} (kill: {killed})"
+    );
+    let frostbite_loot = frostbite_loot.into_iter().collect::<Vec<_>>().join(",");
+    rcon.command("gamerule mob_drops false").unwrap();
+    rcon.command("kill @e[type=minecraft:item]").unwrap();
+
     // Death and respawn: the server sends respawn and a fresh play login.
     let mark = session.mark();
     rcon.command("kill Alpha").unwrap();
@@ -820,6 +909,9 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
             chest_menu_type: open.menu_type.0,
             chest_slot,
             chest_hotbar,
+            ice_ball_golem_health,
+            frostbite_spawn_health,
+            frostbite_loot,
             respawn,
         },
         login,
@@ -942,6 +1034,9 @@ fn compare_facts(paper: &Facts, plank: &Facts, paper_login: &Login, plank_login:
         chest_menu_type,
         chest_slot,
         chest_hotbar,
+        ice_ball_golem_health,
+        frostbite_spawn_health,
+        frostbite_loot,
         respawn,
     );
     assert!(
@@ -1026,9 +1121,6 @@ struct AllowedDifferences {
     /// Whether every stored record must be compared (a skipped position fails): the proof
     /// that an upgraded world really runs its retrogen.
     must_compare_all: bool,
-    /// Whether a worldgen-only `_WG` heightmap may be absent on one side while the final
-    /// heightmaps are equal (a server load primes them when the source never stored them).
-    worldgen_heightmaps_may_be_missing: bool,
 }
 
 impl AllowedDifferences {
@@ -1049,7 +1141,6 @@ impl AllowedDifferences {
         normalize_counters: false,
         allow_missing: false,
         must_compare_all: false,
-        worldgen_heightmaps_may_be_missing: false,
     };
 }
 
@@ -2166,13 +2257,7 @@ fn compare_one_record(
             if differences.count("block") == block_differences {
                 // Every block state of the chunk is equal, and the heightmaps are computed
                 // from the blocks: they must be equal too.
-                compare_heightmaps(
-                    &record,
-                    &left,
-                    &right,
-                    allowed.worldgen_heightmaps_may_be_missing,
-                    differences,
-                );
+                compare_heightmaps(&record, &left, &right, differences);
             }
             compare_block_entities(
                 dimension,
@@ -2453,39 +2538,67 @@ impl<'a> Container<'a> {
     }
 }
 
-/// Compares the heightmaps of a chunk whose block states are all equal: they are computed
-/// from the blocks, so a difference means one side's stored heightmap does not follow them.
+/// The worldgen-only heightmaps: `Heightmap.Types` with `Usage.WORLDGEN`, which
+/// `keepAfterWorldgen` excludes (`Heightmap.java`) and a promoted `LevelChunk` drops
+/// (`LevelChunk.java`, it keeps only `ChunkStatus.FULL.heightmapsAfter()`).
+const WORLDGEN_HEIGHTMAPS: [&str; 2] = ["OCEAN_FLOOR_WG", "WORLD_SURFACE_WG"];
+
+/// Compares the heightmaps of a chunk whose block states are all equal, one line per
+/// heightmap type: they are computed from the blocks, so a difference means one side's
+/// stored heightmap does not follow them.
 fn compare_heightmaps(
     record: &str,
     left: &Compound,
     right: &Compound,
-    ignore_missing_wg: bool,
     differences: &mut Differences,
 ) {
-    let mut entries = Vec::new();
-    let cleanup = |value: &Tag| -> Tag {
-        let Tag::Compound(mut map) = value.clone() else {
-            return value.clone();
-        };
-        if ignore_missing_wg {
-            map.remove("WORLD_SURFACE_WG");
-            map.remove("OCEAN_FLOOR_WG");
-        }
-        Tag::Compound(map)
-    };
-    match (left.get("Heightmaps"), right.get("Heightmaps")) {
-        (Some(left), Some(right)) => {
-            nbt_differences(&cleanup(left), &cleanup(right), "Heightmaps", &mut entries);
-        }
-        (None, None) => {}
-        (left, right) => entries.push(NbtDifference {
-            path: "Heightmaps".to_owned(),
-            left: left.map_or_else(|| "absent".to_owned(), |_| "present".to_owned()),
-            right: right.map_or_else(|| "absent".to_owned(), |_| "present".to_owned()),
-        }),
+    let left_maps = left.compound("Heightmaps");
+    let right_maps = right.compound("Heightmaps");
+    let mut types: BTreeSet<&str> = BTreeSet::new();
+    for maps in [left_maps, right_maps].into_iter().flatten() {
+        types.extend(maps.iter().map(|(key, _)| key));
     }
-    for entry in &entries {
-        differences.add("heightmaps", || difference_text(record, entry));
+    let mut worldgen_only = 0;
+    for kind in types {
+        let left = left_maps.and_then(|maps| maps.long_array(kind));
+        let right = right_maps.and_then(|maps| maps.long_array(kind));
+        if left == right {
+            continue;
+        }
+        if WORLDGEN_HEIGHTMAPS.contains(&kind) && left.is_none() != right.is_none() {
+            // The worldgen-only maps are scratch data: a proto chunk promoted to a
+            // LevelChunk drops them (LevelChunk keeps only `FULL.heightmapsAfter()`), so a
+            // chunk the server generated again has none while an unread one keeps them.
+            // Which chunks load differs between runs, so this is run progress, counted.
+            worldgen_only += 1;
+            continue;
+        }
+        differences.add("heightmaps", || match (left, right) {
+            (Some(left), Some(right)) => {
+                let first = left.iter().zip(right).position(|(a, b)| a != b);
+                format!(
+                    "{record} Heightmaps.{kind}: {} vs {} longs, first difference at {first:?}",
+                    left.len(),
+                    right.len()
+                )
+            }
+            (left, right) => format!(
+                "{record} Heightmaps.{kind}: left {}, right {}",
+                left.map_or_else(
+                    || "absent".to_owned(),
+                    |left| format!("{} longs", left.len())
+                ),
+                right.map_or_else(
+                    || "absent".to_owned(),
+                    |right| format!("{} longs", right.len())
+                ),
+            ),
+        });
+    }
+    if worldgen_only > 0 {
+        println!(
+            "{record}: {worldgen_only} worldgen-only heightmaps present on one side only (run progress)"
+        );
     }
 }
 
@@ -2926,9 +3039,19 @@ fn plank_26_4_opens_a_reference_26_4_world() {
                 "summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}",
                 "Summoned new Armor Stand",
             ),
+            // Above the nether roof: free air, so the pig never suffocates. Its health
+            // staying at the maximum is proved right after the summon.
             (
-                "execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}",
+                "execute in minecraft:the_nether run summon minecraft:pig 0 200 0 {NoAI:1b,NoGravity:1b,Tags:[\"oracle_pig\"]}",
                 "Summoned new Pig",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=oracle_pig,limit=1] Health",
+                "10.0f",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=oracle_pig,limit=1] HurtTime",
+                "0s",
             ),
         ],
     );
@@ -5115,7 +5238,6 @@ const PROOF_UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     normalize_counters: true,
     allow_missing: false,
     must_compare_all: true,
-    worldgen_heightmaps_may_be_missing: true,
 };
 
 /// One stored chunk of `world` in the kept form.

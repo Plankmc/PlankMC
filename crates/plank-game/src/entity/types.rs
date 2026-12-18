@@ -165,3 +165,61 @@ mod tests {
         }
     }
 }
+
+/// The entity class of `type_id`, without the `net.minecraft.world.entity.` prefix
+/// (`monster.zombie.Frostbite`).
+pub fn class(type_id: i32) -> Option<&'static str> {
+    u16::try_from(type_id)
+        .ok()
+        .and_then(entity_type)
+        .map(|t| t.class)
+}
+
+/// `entity instanceof Zombie`: the zombie and every subclass of the 26.4 class tree (husk,
+/// drowned, frostbite, zombie villager, zombified piglin).
+pub fn is_zombie(type_id: i32) -> bool {
+    matches!(
+        class(type_id),
+        Some(
+            "monster.zombie.Zombie"
+                | "monster.zombie.Husk"
+                | "monster.zombie.Drowned"
+                | "monster.zombie.Frostbite"
+                | "monster.zombie.ZombieVillager"
+                | "monster.zombie.ZombifiedPiglin"
+        )
+    )
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+
+    /// Every registered entity whose class is under `monster.zombie` is a zombie (a new
+    /// zombie subclass is caught here), and there are exactly the six of 26.4.
+    #[test]
+    fn the_zombie_class_covers_every_zombie_type() {
+        let mut zombies = Vec::new();
+        for id in 0..plank_data::entities::ENTITY_TYPES.len() {
+            let Some(class) = class(i32::try_from(id).unwrap()) else {
+                continue;
+            };
+            if class.starts_with("monster.zombie.") {
+                assert!(is_zombie(i32::try_from(id).unwrap()), "{class}");
+                zombies.push(class);
+            }
+        }
+        zombies.sort_unstable();
+        assert_eq!(
+            zombies,
+            [
+                "monster.zombie.Drowned",
+                "monster.zombie.Frostbite",
+                "monster.zombie.Husk",
+                "monster.zombie.Zombie",
+                "monster.zombie.ZombieVillager",
+                "monster.zombie.ZombifiedPiglin",
+            ]
+        );
+    }
+}

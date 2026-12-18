@@ -1858,6 +1858,199 @@ mod tests {
         ("play", "clientbound", "minecraft:respawn"),
     ];
 
+    /// Every clientbound packet whose encoder asks for the version, with a sample that sets
+    /// the version-only field: a 26.3 session must read its wire form to the last byte.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one case per version-dependent packet"
+    )]
+    fn every_version_dependent_encoder_reads_back_in_26_3() {
+        use crate::packets::play::{
+            DeltaStep, ExplosionParticleInfo, LevelParticles, MoveEntityPos, MoveEntityPosRot,
+            PositionPath, PositionStep, StatValue, VecDelta, WeightedExplosionParticle,
+        };
+        use crate::types::{
+            EncodedStack, install_component_value_length, with_stack_decode_version,
+        };
+
+        install_items();
+        // The stack packets need the component measure; the first one installed wins.
+        let _ = install_component_value_length(|component_type, value| {
+            let ty = plank_items::ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
+            let mut reader = plank_items::wire::Reader::new(value);
+            reader
+                .nested(|r| plank_items::components::ComponentValue::read_wire(ty, r))
+                .ok()?;
+            Some(value.len() - reader.remaining().len())
+        });
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let decode = |packet: &[u8], body: &[u8]| {
+            let mut full = packet.to_vec();
+            full.extend_from_slice(body);
+            adapter.clientbound(State::Play, &full).unwrap()
+        };
+        let check = |name: &str, bytes: Vec<u8>, read: fn(&[u8]) -> bool| {
+            let translated = decode(&bytes, &[]);
+            let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
+            assert!(read(body), "{name}: 26.3 does not read it to the last byte");
+        };
+        let step = DeltaStep {
+            ticks: 2,
+            xa: 1,
+            ya: 2,
+            za: 3,
+        };
+        let pos = MoveEntityPos {
+            entity_id: VarInt(1),
+            delta: VecDelta::Stepped {
+                steps: vec![step],
+                start_immediately: true,
+            },
+            on_ground: true,
+        };
+        check(
+            "minecraft:move_entity_pos",
+            encode_packet(&pos).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<MoveEntityPos>(body)
+                })
+                .is_ok()
+            },
+        );
+        let rot = MoveEntityPosRot {
+            entity_id: VarInt(1),
+            delta: VecDelta::Stepped {
+                steps: vec![step],
+                start_immediately: true,
+            },
+            yaw: 1,
+            pitch: 2,
+            on_ground: true,
+        };
+        check(
+            "minecraft:move_entity_pos_rot",
+            encode_packet(&rot).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<MoveEntityPosRot>(body)
+                })
+                .is_ok()
+            },
+        );
+        let sync = EntityPositionSync {
+            entity_id: VarInt(1),
+            position: PositionPath::Stepped {
+                steps: vec![PositionStep {
+                    position: plank_types::Vec3::new(1.0, 2.0, 3.0),
+                    tick_offset: VarInt(2),
+                }],
+                start_immediately: true,
+            },
+            yaw: 4.0,
+            pitch: 5.0,
+            head_yaw: 6.0,
+            on_ground: true,
+        };
+        check(
+            "minecraft:entity_position_sync",
+            encode_packet(&sync).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<EntityPositionSync>(body)
+                })
+                .is_ok()
+            },
+        );
+        let explode = Explode {
+            center: plank_types::Vec3::new(1.0, 2.0, 3.0),
+            radius: 4.0,
+            block_count: 5,
+            player_knockback: Some(plank_types::Vec3::new(0.5, 0.5, 0.5)),
+            explosion_particle: Some(ParticleOptions::EXPLOSION),
+            explosion_sound: Some(SoundEventRef::Registry(1)),
+            block_particles: vec![WeightedExplosionParticle {
+                info: ExplosionParticleInfo {
+                    particle: ParticleOptions::POOF,
+                    scaling: 1.0,
+                    speed: 1.0,
+                },
+                weight: VarInt(1),
+            }],
+            play_sound: true,
+        };
+        check(
+            "minecraft:explode",
+            encode_packet(&explode).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<Explode>(body)
+                })
+                .is_ok()
+            },
+        );
+        let particles = LevelParticles::single(ParticleOptions::CurrentDown(0.5), 0.0, 1.0, 2.0);
+        check(
+            "minecraft:level_particles",
+            encode_packet(&particles).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<LevelParticles>(body)
+                })
+                .is_ok()
+            },
+        );
+        let transfer = Transfer {
+            host: "hub".to_owned(),
+            port: VarInt(25565),
+            properties: [("a".to_owned(), "b".to_owned())].into(),
+        };
+        check(
+            "minecraft:transfer",
+            encode_packet(&transfer).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<Transfer>(body)
+                })
+                .is_ok()
+            },
+        );
+        let stats = AwardStats {
+            stats: vec![StatValue {
+                stat_type: VarInt(0),
+                value: VarInt(0),
+                amount: VarInt(1),
+            }],
+        };
+        check(
+            "minecraft:award_stats",
+            encode_packet(&stats).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<AwardStats>(body)
+                })
+                .is_ok()
+            },
+        );
+        let slot = ContainerSetSlot {
+            container_id: VarInt(0),
+            state_id: VarInt(1),
+            slot: 36,
+            stack: EncodedStack::from_wire(vec![1, 1, 1, 0, 3, 7]),
+        };
+        check(
+            "minecraft:container_set_slot",
+            encode_packet(&slot).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<ContainerSetSlot>(body)
+                })
+                .is_ok()
+            },
+        );
+    }
+
     /// Every packet whose codec depends on the version is in the translation table (or has a
     /// dedicated branch), so a new one cannot be forgotten like `player_action` was.
     #[test]

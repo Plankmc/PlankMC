@@ -249,7 +249,10 @@ impl RemoveBlockGoal {
         }
         if self.ticks_since_reached_goal % 2 == 0 {
             cx.mob.base_mut().motion.y = -0.3;
-            if self.ticks_since_reached_goal % 6 == 0 && self.zombie {
+            // 26.4: a silent zombie stamps quietly and draws no pitch.
+            let silent = cx.mob.base().silent
+                && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+            if self.ticks_since_reached_goal % 6 == 0 && self.zombie && !silent {
                 let pitch = 0.9 + cx.mob.e().next_float() * 0.2;
                 block_sound(
                     cx.mob,
@@ -283,7 +286,11 @@ impl RemoveBlockGoal {
             for _ in 0..60 {
                 cx.mob.e().next_gaussian();
             }
-            if self.zombie {
+            // 26.4 `Zombie.ZombieAttackTurtleEggGoal`: no sound and no pitch draw for a
+            // silent zombie; 26.3 does both.
+            let silent = cx.mob.base().silent
+                && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+            if self.zombie && !silent {
                 let pitch = 0.9 + cx.mob.l().next_float() * 0.2;
                 block_sound(
                     cx.mob,

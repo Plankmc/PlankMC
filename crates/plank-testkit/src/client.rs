@@ -1924,7 +1924,18 @@ impl Session {
     /// player's own entity (entity event 24 + level). Fails when either does not happen within
     /// 30 s.
     pub async fn join_op(addr: SocketAddr, name: &str, level: u8) -> Result<Self> {
-        let mut session = Self::join(addr, name).await?;
+        let login = LoginOptions::for_version(addr, plank_data::GameVersion::default());
+        Self::join_op_login(addr, name, level, &login).await
+    }
+
+    /// [`Session::join_op`] speaking the login's version.
+    pub async fn join_op_login(
+        addr: SocketAddr,
+        name: &str,
+        level: u8,
+        login: &LoginOptions,
+    ) -> Result<Self> {
+        let mut session = Self::join_login(addr, name, login).await?;
         session.wait_ready().await?;
         let mut granted = None;
         session

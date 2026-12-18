@@ -232,3 +232,21 @@ fn m11e_br_panic_tick_tries_every_100_ticks_with_three() {
         crate::loot::random::LegacyRandom::new(7).next_long()
     );
 }
+
+/// Gates audit: 26.4 adds brittle ice to the floors a summoned iron golem refuses
+/// (`SpawnUtil.Strategy.LEGACY_IRON_GOLEM`).
+#[test]
+fn gates_no_golem_is_summoned_on_brittle_ice() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut h = village(usize::try_from(GOLEM_AGREEMENT).unwrap());
+        let ice = plank_data::blocks::default_state("minecraft:brittle_ice").unwrap();
+        for x in -16..=16 {
+            for z in -16..=16 {
+                h.world.put(plank_types::BlockPos::new(x, 63, z), ice);
+            }
+        }
+        let mut memories = slept(9_900);
+        let golem = h.run(|cx| spawn_golem_if_needed(cx, &mut memories, GOLEM_AGREEMENT));
+        assert_eq!(golem, None, "a golem stands on brittle ice");
+    });
+}

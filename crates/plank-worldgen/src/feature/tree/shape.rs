@@ -125,6 +125,10 @@ impl BlockWorld for ShapeWorld<'_, '_> {
     fn players(&self) -> &[PlayerFacts] {
         &[]
     }
+
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.level.meeting_point_near(center, radius)
+    }
 }
 
 /// `BlockState.updateShape` through the game rules.

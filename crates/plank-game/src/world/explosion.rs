@@ -18,9 +18,14 @@
 //!    entities. Within `2r` (feet distance): the direction from the centre to the eyes (a
 //!    TNT: its position), the exposure ([`seen_percent`]), the damage
 //!    `((1 − d) e)² + (1 − d) e) / 2 × 7 × 2r + 1` ([`damage_amount`]) through the hurt rules
-//!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction
-//!    (players: [`EntityEvent::PlayerPush`]; records: their motion and `needs_sync`); players
-//!    that are neither spectating nor flying in creative are recorded for the packet.
+//!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction.
+//!    26.3 pushes every victim (players: [`EntityEvent::PlayerPush`]; records: their motion
+//!    and `needs_sync`) and records a player's knockback for the packet when it is neither
+//!    spectating nor flying in creative. 26.4 pushes only what `isPushedByExplosions`
+//!    allows (not a passenger; a player also not spectating or flying in creative): a victim
+//!    controlled by a player has its impulse recorded for that player's `add_entity_motion`,
+//!    and the server simulates the push only when `canSimulateMovement` answers so (a
+//!    vehicle ridden by a player is simulated by the rider's client).
 //! 3. **Blocks** (an interaction other than KEEP): the list is shuffled with the level random,
 //!    then Paper walks it backwards keeping the non-air positions; each position's block runs
 //!    its `on_explosion_hit` ([`default_on_explosion_hit`]: the loot into the 16-stack
@@ -35,6 +40,19 @@
 //!
 //! The block count is the size of the final list (Paper's non-air list when blocks are
 //! touched, the raw position set for KEEP).
+//!
+//! # The decision point after the damage (26.4)
+//!
+//! `ServerExplosion.hurtEntities` reads `isPushedByExplosions`, the controlling passenger and
+//! `canSimulateMovement` after the victim's `hurtServer`. A stored victim is hurt at once in
+//! Plank, so its decision reads the post-hurt record (a victim its own blast killed keeps the
+//! 26.4 impulse, while [`push_stored`] refuses a dead victim's motion). A player's hurt is
+//! an [`EntityEvent::PlayerHurt`] drained later, so the player's decision uses its pre-hurt
+//! facts: in vanilla nothing in the hurt changes a player's spectator, creative-flying or
+//! passenger state (`die` does not dismount), whereas Plank's death dismounts the player at
+//! once (`player/death.rs`) - judging after the deferred hurt would push a dead ex-rider
+//! vanilla does not push. The application still runs the hurt before the push (the events
+//! drain in order) and sends every `add_entity_motion` before the `explode` packets.
 //!
 //! # Known differences (design §5)
 //!
@@ -332,6 +350,9 @@ pub struct ExplosionOutcome {
     /// Redirectable projectiles whose new owner is a player, as `(projectile, player)` entity
     /// ids: the application writes the player's UUID as the owner.
     pub redirected_to_players: Vec<(i32, i32)>,
+    /// The impulse 26.4 sends as `add_entity_motion`, `(pushed entity, controlling passenger or
+    /// itself, plain push)`: one per pushed entity, whatever the explode packet's range.
+    pub motions: Vec<(i32, i32, Vec3)>,
 }
 
 impl ExplosionOutcome {
@@ -785,6 +806,123 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
     out
 }
 
+/// The entity id of a victim.
+const fn victim_id(victim: &Victim) -> i32 {
+    match victim.entity {
+        EntityRef::Player(target) => target,
+        EntityRef::Stored(id) => id,
+    }
+}
+
+/// `Entity.isPushedByExplosions` (26.4): an entity that rides something is not pushed, and a
+/// player is also not pushed when spectating or flying in creative (`Player`'s override).
+/// Read after the victim's damage, as `ServerExplosion.hurtEntities` does.
+fn is_pushed_by_explosions(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    match entity {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .is_some_and(|facts| {
+                !facts.spectator && !facts.creative_flying && facts.vehicle.is_none()
+            }),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(|entity| entity.base.vehicle.is_none()),
+    }
+}
+
+/// `Entity.getControllingPassengerOrSelf() instanceof ServerPlayer`: the player controlling
+/// the victim, if any. A player answers itself (`Player` has no controlling-passenger
+/// override); a stored vehicle answers the first passenger when the riding rules make it a
+/// controlling player (a saddled horse, a boat, a steered pig, ...).
+fn player_controller(world: &dyn BlockWorld, entity: EntityRef) -> Option<i32> {
+    match entity {
+        EntityRef::Player(id) => Some(id),
+        EntityRef::Stored(id) => {
+            let record = world.context_ref().entities.get(id)?;
+            let can_carry_player = match &record.kind {
+                EntityKind::Mob(_) => true,
+                EntityKind::Vehicle(vehicle) => {
+                    matches!(
+                        vehicle.kind,
+                        crate::entity::vehicle::VehicleKind::Boat { .. }
+                    )
+                }
+                _ => false,
+            };
+            can_carry_player
+                .then(|| crate::entity::riding::controlling_player_in(world, id))
+                .flatten()
+        }
+    }
+}
+
+/// `Entity.canSimulateMovement` on a server (26.4): a player's move simulation is
+/// `AUTHORITATIVE_SIDE_AND_SERVER`, which answers true there; a stored entity's is
+/// `AUTHORITATIVE_SIDE`, i.e. `!isClientAuthoritative` (false exactly when the rider chain
+/// reaches a player: that player's client simulates it), except the kinds that simulate on
+/// both sides (TNT, items, falling blocks, projectiles, experience orbs).
+fn can_simulate_movement(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    match entity {
+        EntityRef::Player(_) => true,
+        EntityRef::Stored(id) => {
+            let Some(record) = world.context_ref().entities.get(id) else {
+                return false;
+            };
+            match &record.kind {
+                EntityKind::PrimedTnt(_)
+                | EntityKind::Item(_)
+                | EntityKind::FallingBlock(_)
+                | EntityKind::Projectile(_)
+                | EntityKind::ExperienceOrb(_) => true,
+                _ => !is_client_authoritative(world, id),
+            }
+        }
+    }
+}
+
+/// `Entity.isClientAuthoritative` (26.4): a player is; any other entity is when its
+/// controlling passenger is (so a boat or a saddled horse ridden by a player is simulated by
+/// that player's client).
+fn is_client_authoritative(world: &dyn BlockWorld, id: i32) -> bool {
+    if player_controller(world, EntityRef::Stored(id)).is_some() {
+        return true;
+    }
+    crate::entity::mount::controlling_passenger(world, id)
+        .is_some_and(|rider| is_client_authoritative(world, rider))
+}
+
+/// Applies a victim's push: a player's `Entity.pushFromExplosion` is the `PlayerPush`
+/// request (and 26.3's recorded knockback for the `explode` packet), a stored victim's is
+/// [`push_stored`].
+fn push_victim(
+    world: &mut dyn BlockWorld,
+    victim: &Victim,
+    push: Vec3,
+    modern: bool,
+    outcome: &mut ExplosionOutcome,
+) {
+    match victim.entity {
+        EntityRef::Player(target) => {
+            world
+                .context()
+                .events
+                .entities
+                .push(EntityEvent::PlayerPush {
+                    target,
+                    motion: push,
+                });
+            if !modern && victim.recorded {
+                outcome.knockback.push((target, push));
+            }
+        }
+        EntityRef::Stored(id) => push_stored(world, id, push),
+    }
+}
+
 /// `ServerExplosion.hurtEntities` (step 2 of the module documentation).
 pub fn hurt_entities(
     world: &mut dyn BlockWorld,
@@ -794,6 +932,9 @@ pub fn hurt_entities(
     if params.radius < 1.0e-5 {
         return;
     }
+    // 26.4's push rules (`isPushedByExplosions`, the impulse packet and
+    // `canSimulateMovement`); 26.3 pushes every victim.
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
     let diameter = f64::from(params.radius * 2.0);
     let center = params.center;
     let source = damage_source(world.as_dyn(), params);
@@ -858,27 +999,32 @@ pub fn hurt_entities(
             direction.y * strength,
             direction.z * strength,
         );
-        match victim.entity {
-            EntityRef::Player(target) => {
-                world
-                    .context()
-                    .events
-                    .entities
-                    .push(EntityEvent::PlayerPush {
-                        target,
-                        motion: push,
-                    });
-                if victim.recorded {
-                    outcome.knockback.push((target, push));
+        // 26.3 pushes every victim. 26.4 asks `isPushedByExplosions` (a passenger, a
+        // spectator or a creative flier is not pushed), sends the impulse of a
+        // player-controlled victim to that player (`add_entity_motion`) and simulates the
+        // push on the server only when `canSimulateMovement` answers so (the rider's client
+        // simulates a vehicle ridden by a player). Every decision is taken after the
+        // victim's own damage, as `ServerExplosion.hurtEntities` does.
+        if modern {
+            if is_pushed_by_explosions(world.as_dyn(), victim.entity) {
+                let controller = player_controller(world.as_dyn(), victim.entity);
+                if let Some(player) = controller {
+                    outcome.motions.push((victim_id(&victim), player, push));
                 }
-                outcome.hit_players.push((target, victim.feet));
-            }
-            EntityRef::Stored(id) => {
-                push_stored(world, id, push);
-                if is_redirectable(world.as_dyn(), id) {
-                    redirect(world, params, &source, id, outcome);
+                if controller.is_none() || can_simulate_movement(world.as_dyn(), victim.entity) {
+                    push_victim(world, &victim, push, modern, outcome);
                 }
             }
+        } else {
+            push_victim(world, &victim, push, modern, outcome);
+        }
+        if let EntityRef::Player(target) = victim.entity {
+            outcome.hit_players.push((target, victim.feet));
+        }
+        if let EntityRef::Stored(id) = victim.entity
+            && is_redirectable(world.as_dyn(), id)
+        {
+            redirect(world, params, &source, id, outcome);
         }
     }
 }

@@ -60,9 +60,12 @@ fn item_tagged(stack: &ItemStack, tag: &str) -> bool {
 /// `wantsToPickUp` (and `canHoldItem`) of a mob of type `type_id`.
 fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
     match crate::entity::types::type_name(type_id) {
-        Some("minecraft:zombie" | "minecraft:husk" | "minecraft:zombie_villager") => {
-            stack.item().name() != "minecraft:glow_ink_sac"
-        }
+        Some(
+            "minecraft:zombie"
+            | "minecraft:husk"
+            | "minecraft:zombie_villager"
+            | "minecraft:frostbite",
+        ) => stack.item().name() != "minecraft:glow_ink_sac",
         // ZF: the drowned refuses spears too; the zombified piglin takes what it can hold.
         Some("minecraft:drowned") => {
             stack.item().name() != "minecraft:glow_ink_sac"
@@ -403,6 +406,7 @@ fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: Equi
     let preferred = match type_name {
         Some("minecraft:skeleton") => Some("minecraft:skeleton_preferred_weapons"),
         Some("minecraft:drowned") => Some("minecraft:drowned_preferred_weapons"),
+        Some("minecraft:frostbite") => Some("minecraft:frostbite_preferred_weapons"),
         Some("minecraft:pillager") => Some("minecraft:pillager_preferred_weapons"),
         _ => None,
     };

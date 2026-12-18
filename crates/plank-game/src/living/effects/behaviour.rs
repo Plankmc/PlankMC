@@ -47,6 +47,8 @@ pub mod names_of {
     pub const WIND_CHARGED: &str = "minecraft:wind_charged";
     pub const OOZING: &str = "minecraft:oozing";
     pub const INFESTED: &str = "minecraft:infested";
+    pub const FREEZING: &str = "minecraft:freezing";
+    pub const WEAKNESS: &str = "minecraft:weakness";
 }
 
 /// The `minecraft:mob_effect` registry id of `name`.
@@ -92,7 +94,7 @@ pub fn should_apply_tick(effect: u32, duration: i32, amplifier: i32) -> bool {
         names_of::REGENERATION => every(50, duration, amplifier),
         names_of::POISON => every(25, duration, amplifier),
         names_of::WITHER => every(40, duration, amplifier),
-        names_of::HUNGER | names_of::ABSORPTION | names_of::BAD_OMEN => true,
+        names_of::HUNGER | names_of::ABSORPTION | names_of::BAD_OMEN | names_of::FREEZING => true,
         names_of::INSTANT_HEALTH | names_of::INSTANT_DAMAGE | names_of::SATURATION => duration >= 1,
         names_of::RAID_OMEN => duration == 1,
         _ => false,
@@ -210,6 +212,17 @@ pub fn apply_tick(
     ctx: &mut dyn LivingCtx,
     instance: &MobEffectInstance,
 ) -> bool {
+    // 26.4: the freezing effect freezes its entity for one tick every tick.
+    if effect_name(instance.effect) == names_of::FREEZING {
+        if state.fire_ticks <= 0
+            && !immune_to_freezing(ctx.entity_type())
+            && !wearing_freeze_immune(ctx)
+        {
+            state.ticks_frozen =
+                crate::living::tick::TICKS_REQUIRED_TO_FREEZE.min(state.ticks_frozen + 1);
+        }
+        return true;
+    }
     // M11e: the omen effects start raids (the village rules of `Raids.createOrExtendRaid`).
     match effect_name(instance.effect) {
         names_of::BAD_OMEN => return crate::village::omen_live::bad_omen_tick(state, ctx),
@@ -234,6 +247,59 @@ pub fn apply_tick(
         ),
     };
     run(state, ctx, action)
+}
+
+/// Whether the entity wears an item of `#minecraft:freeze_immune_wearables` (the armour slots).
+fn wearing_freeze_immune(ctx: &dyn LivingCtx) -> bool {
+    let Some(tag) =
+        plank_data::tags::static_tag("minecraft:item", "minecraft:freeze_immune_wearables")
+    else {
+        return false;
+    };
+    [
+        plank_items::components::equippable::EquipmentSlot::Head,
+        plank_items::components::equippable::EquipmentSlot::Chest,
+        plank_items::components::equippable::EquipmentSlot::Legs,
+        plank_items::components::equippable::EquipmentSlot::Feet,
+    ]
+    .iter()
+    .filter_map(|slot| {
+        plank_items::registry::id_of("minecraft:item", ctx.equipment(*slot).item().name())
+    })
+    .any(|id| tag.contains(id))
+}
+
+/// Whether `entity_type` is in the entity type tag `tag`.
+pub fn entity_type_tagged(entity_type: &str, tag: &str) -> bool {
+    let (Some(tag), Some(id)) = (
+        plank_data::tags::registry_tag("minecraft:entity_type", tag),
+        plank_items::registry::id_of("minecraft:entity_type", entity_type),
+    ) else {
+        return false;
+    };
+    tag.contains(id)
+}
+
+/// Whether `entity_type` is in `#minecraft:immune_to_freezing` (26.4; the tag replaced
+/// `#freeze_immune_entity_types`).
+pub fn immune_to_freezing(entity_type: &str) -> bool {
+    entity_type_tagged(entity_type, "minecraft:immune_to_freezing")
+}
+
+/// `LivingEntity.canBeAffected` in 26.4: one immunity tag per effect (it is final there, so
+/// the per-mob overrides of 26.3 are gone). Other effects are always accepted here.
+pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
+    let tag = match effect_name(effect) {
+        names_of::INFESTED => "minecraft:immune_to_infested",
+        names_of::FREEZING => "minecraft:immune_to_freezing",
+        names_of::OOZING => "minecraft:immune_to_oozing",
+        names_of::REGENERATION => "minecraft:immune_to_regeneration",
+        names_of::POISON => "minecraft:immune_to_poison",
+        names_of::WITHER => "minecraft:immune_to_wither",
+        names_of::WEAKNESS => "minecraft:immune_to_weakness",
+        _ => return true,
+    };
+    !entity_type_tagged(entity_type, tag)
 }
 
 /// `LivingEntity.isInvertedHealAndHarm`: the entity type is in

@@ -179,6 +179,16 @@ pub fn name_in_version(registry: &str, name: &str) -> bool {
     id_in_version(registry, name).is_some()
 }
 
+/// Whether the running version's own registry `registry` has an entry named `name`, including
+/// an entry only that version has (which [`id_in_version`] cannot name because it has no
+/// canonical id, like 26.3's `minecraft:intentionally_empty` sound).
+pub fn own_name_in_version(registry: &str, name: &str) -> bool {
+    let version = crate::game_data::current();
+    static_registry_for(version, registry)
+        .or_else(|| synced_registry_for(version, registry))
+        .is_some_and(|entries| entries.id_of(name).is_some())
+}
+
 /// Looks up a built-in (static) registry by name, e.g. `minecraft:block`.
 pub fn static_registry(name: &str) -> Option<&'static Registry> {
     STATIC_REGISTRIES
@@ -244,6 +254,77 @@ mod tests {
         let dims = synced_registry("minecraft:dimension_type").unwrap();
         assert_eq!(dims.id_of("minecraft:overworld"), Some(0));
         assert_eq!(dims.id_of("minecraft:the_nether"), Some(3));
+    }
+
+    /// The content gate over every registry, from the data tables (no typed list): a name
+    /// only one version has is known only there, a shared name in both. A registry added to
+    /// the data without a gate table fails here.
+    #[test]
+    fn every_registry_entry_follows_the_running_version() {
+        let both = [crate::GameVersion::V26_3, crate::GameVersion::V26_4];
+        for version in both {
+            crate::game_data::with_version(version, || {
+                for table in crate::translation::REGISTRIES {
+                    // Registries Plank does not keep (no static or synced table) cannot be
+                    // looked up by name in either version.
+                    if static_registry(table.registry).is_none()
+                        && synced_registry(table.registry).is_none()
+                    {
+                        continue;
+                    }
+                    for name in table.only_26_4 {
+                        assert_eq!(
+                            name_in_version(table.registry, name),
+                            version == crate::GameVersion::V26_4,
+                            "{} {name}",
+                            table.registry
+                        );
+                    }
+                    // A 26.3-only name is accepted by a 26.3 session through the
+                    // canonical stand-in its LEGACY decision names, and unknown in 26.4.
+                    for name in table.only_26_3 {
+                        if version == crate::GameVersion::V26_4 {
+                            assert!(
+                                !name_in_version(table.registry, name),
+                                "{} {name} is 26.3-only",
+                                table.registry
+                            );
+                        } else {
+                            let stands_for_it = crate::translation::LEGACY
+                                .iter()
+                                .find(|legacy| {
+                                    legacy.registry == table.registry && legacy.entry == *name
+                                })
+                                .is_some_and(|legacy| !legacy.canonical.is_empty());
+                            assert_eq!(
+                                name_in_version(table.registry, name),
+                                stands_for_it,
+                                "{} {name}",
+                                table.registry
+                            );
+                        }
+                    }
+                    let Some(registry) =
+                        static_registry(table.registry).or_else(|| synced_registry(table.registry))
+                    else {
+                        continue;
+                    };
+                    for (canonical, counterpart) in table.to_26_3.iter().enumerate() {
+                        if counterpart.is_none() {
+                            continue;
+                        }
+                        let Some(name) = registry.entries.get(canonical) else {
+                            continue;
+                        };
+                        assert!(
+                            name_in_version(table.registry, name),
+                            "{} {name} is shared",
+                            table.registry
+                        );
+                    }
+                }
+            });
+        }
     }
 
     #[test]

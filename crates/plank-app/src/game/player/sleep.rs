@@ -164,6 +164,8 @@ impl ServerState {
         player.set_sleeping(Some(SleepInfo { pos, timer: 0 }));
         player.set_sleep_counter(0);
         player.movement.vitals.body.motion = Vec3::default();
+        // `LivingEntity.startSleeping`: `needsSync` (the bed's position goes out at once).
+        player.movement.vitals.body.needs_sync = true;
         player.set_sleeping_pose();
         player.rest.reset();
         player.stats_mut().reset(plank_game::stat::StatKey::custom(

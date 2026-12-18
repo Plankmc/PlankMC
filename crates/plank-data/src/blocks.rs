@@ -129,14 +129,16 @@ impl Block {
         };
         let mut all_applied = true;
         for (name, value) in properties {
-            let applied = self
-                .properties
-                .iter()
-                .position(|p| p.name == name)
-                .and_then(|p| {
-                    indices[p] = self.properties[p].values.iter().position(|v| *v == value)?;
-                    Some(())
-                });
+            // A property of the canonical table that the running version lacks (26.3) is
+            // unknown here, like a name the block never had.
+            let applied = property_in_version(self, name).and_then(|property| {
+                let p = self
+                    .properties
+                    .iter()
+                    .position(|q| q.name == property.name)?;
+                indices[p] = property.values.iter().position(|v| *v == value)?;
+                Some(())
+            });
             all_applied &= applied.is_some();
         }
         LenientState {
@@ -252,6 +254,11 @@ pub fn default_state(name: &str) -> Option<u16> {
     block(name).map(|b| b.default_state)
 }
 
+/// Properties 26.4 added to a block 26.3 already has, as `(block, property)` from a
+/// comparison of `data/26.3/blocks.json` and `data/26.4/blocks.json`: the canonical table is
+/// 26.4's, so a 26.3 session must not know them (none went the other way).
+pub const PROPERTIES_ONLY_26_4: &[(&str, &str)] = &[("minecraft:jukebox", "playlist_mode")];
+
 /// The block `name` when the running version has it: the canonical 26.4 registry without
 /// the blocks 26.4 added (the block registry translation's `only_26_4`) in a 26.3 session.
 pub fn block_in_version(name: &str) -> Option<&'static Block> {
@@ -264,6 +271,44 @@ pub fn block_in_version(name: &str) -> Option<&'static Block> {
         .find(|table| table.registry == "minecraft:block")?;
     let index = u32::try_from(block_index(block.first_state)?).ok()?;
     translation.has_26_3(index).then_some(block)
+}
+
+/// The index and property of `name` in `block` when the running version has it: one scan of
+/// the block's properties, and a 26.3 session does not know the properties 26.4 added
+/// ([`PROPERTIES_ONLY_26_4`]).
+pub fn property_index_in_version(block: &Block, name: &str) -> Option<(usize, &'static Property)> {
+    let (index, property) = block
+        .properties
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.name == name)?;
+    if crate::game_data::current() == crate::GameVersion::V26_3
+        && PROPERTIES_ONLY_26_4.contains(&(block.name, name))
+    {
+        return None;
+    }
+    Some((index, property))
+}
+
+/// The property `name` of `block` when the running version has it (see
+/// [`property_index_in_version`]).
+pub fn property_in_version(block: &Block, name: &str) -> Option<&'static Property> {
+    property_index_in_version(block, name).map(|(_, property)| property)
+}
+
+/// The `(name, value)` properties of `state` as the running version writes them: in a 26.3
+/// session the properties 26.4 added are left out (26.3's state is the canonical one with
+/// them at their default).
+pub fn property_values_in_version(state: u16) -> Vec<(&'static str, &'static str)> {
+    let Some(block) = block_of_state(state) else {
+        return Vec::new();
+    };
+    block
+        .property_values(state)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, _)| property_in_version(block, name).is_some())
+        .collect()
 }
 
 /// Whether a state is one of the air blocks (`air`, `cave_air`, `void_air`).
@@ -371,6 +416,31 @@ mod tests {
         assert!(is_air(0));
         assert!(!is_air(default_state("minecraft:stone").unwrap()));
         assert!(is_air(default_state("minecraft:cave_air").unwrap()));
+    }
+
+    /// A property 26.4 added to a block 26.3 has is unknown to a 26.3 session (and a block
+    /// 26.4 added is not in its registry), in reading and in writing.
+    #[test]
+    fn a_property_of_the_other_version_is_unknown() {
+        let jukebox = block("minecraft:jukebox").unwrap();
+        crate::game_data::with_version(crate::GameVersion::V26_4, || {
+            assert!(block_in_version("minecraft:brittle_ice").is_some());
+            assert!(property_in_version(jukebox, "playlist_mode").is_some());
+            let lenient = jukebox.state_with_lenient([("playlist_mode", "true")]);
+            assert!(lenient.all_applied);
+            assert_eq!(property_of(lenient.state, "playlist_mode"), Some("true"));
+            assert_eq!(property_values_in_version(lenient.state).len(), 2);
+        });
+        crate::game_data::with_version(crate::GameVersion::V26_3, || {
+            assert!(block_in_version("minecraft:brittle_ice").is_none());
+            assert!(block_in_version("minecraft:jukebox").is_some());
+            assert!(property_in_version(jukebox, "playlist_mode").is_none());
+            let lenient = jukebox.state_with_lenient([("playlist_mode", "true")]);
+            assert!(!lenient.all_applied);
+            // Ignored: the canonical default stays.
+            assert_eq!(property_of(lenient.state, "playlist_mode"), Some("false"));
+            assert_eq!(property_values_in_version(lenient.state).len(), 1);
+        });
     }
 
     #[test]

@@ -152,9 +152,8 @@ fn mobdata_c1_matches_the_oracle() {
     );
 }
 
-/// Known differences: the hit of an equipment enchantment roll enchants nothing in Plank yet
-/// (M11a's `enchantment_rolls`; the oracle enchants the drowned's fishing rod).
-const KNOWN: [&str; 2] = ["S drowned hard 1", "P drowned hard 1"];
+/// Known differences of the oracle digests.
+const KNOWN: [&str; 0] = [];
 
 fn placement_name(placement: Placement) -> &'static str {
     match placement {
@@ -917,4 +916,49 @@ fn giant_has_no_goals_and_wants_light() {
         SpawnReason::Natural,
         &mut l
     ));
+}
+
+/// Gates audit: a drowned with a trident stands still once its target is within 10 blocks and
+/// was in sight for 5 ticks (`RangedAttackGoal.tick`, in both versions; only the frostbite's
+/// goal keeps moving). The goal is the one `registerGoals` gave the mob.
+#[test]
+fn gates_a_trident_drowned_stops_in_range() {
+    use crate::entity::ai::goal::target::gl_test_support::{add_mob, harness, night, set_target};
+    use crate::entity::ai::{NavRequest, RecordingNavigator};
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut h = harness("drowned", Vec3::new(0.5, 64.0, 0.5));
+        night(&mut h);
+        let target = add_mob(&mut h, "villager", Vec3::new(6.5, 64.0, 0.5));
+        set_target(&mut h, Some(EntityRef::Stored(target)));
+        let trident = plank_items::ItemId::from_name("minecraft:trident").unwrap();
+        let id = h.id;
+        let drowned = mob_mut(&mut h.world, id);
+        drowned
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::of(trident, 1));
+        let mut goal = drowned
+            .ai
+            .as_deref()
+            .unwrap()
+            .goals
+            .goals
+            .iter()
+            .find(|wrapped| wrapped.goal.java_name() == "DrownedTridentAttackGoal")
+            .unwrap()
+            .goal
+            .clone();
+        h.nav = RecordingNavigator::accepting();
+        assert!(h.run(|cx| goal.can_use(cx)));
+        h.run(|cx| goal.start(cx));
+        for _ in 0..8 {
+            h.run(|cx| goal.tick(cx));
+        }
+        h.nav.requests.last() == Some(&NavRequest::Stop)
+    };
+    let stopped = [GameVersion::V26_3, GameVersion::V26_4]
+        .map(|version| game_data::with_version(version, run));
+    assert_eq!(stopped, [true, true], "stopped in range (26.3, 26.4)");
 }

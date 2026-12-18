@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use plank_nbt::Tag;
 use plank_testkit::blocks_cases::pos_text;
+use plank_testkit::harness::ensure_paper_26_4;
 use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
     Kind, TickScript, TickServer, TickSetup, chunks_of, histogram_text, saved_states,
@@ -172,6 +173,21 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
 // =============================================================================================
 // Script helpers
 // =============================================================================================
+
+/// The three doubles of a `data get entity ... Pos` answer.
+fn parse_pos(answer: &str) -> Option<[f64; 3]> {
+    let list = answer.split_once('[')?.1.split_once(']')?.0;
+    let mut parts = list.split(',');
+    let mut next = || {
+        parts
+            .next()?
+            .trim()
+            .trim_end_matches(['d', 'f'])
+            .parse()
+            .ok()
+    };
+    Some([next()?, next()?, next()?])
+}
 
 const fn p(x: i32, y: i32, z: i32) -> BlockPos {
     BlockPos::new(x, y, z)
@@ -2107,4 +2123,206 @@ fn growth_helpers() {
     ];
     assert_eq!(changes_at(&changes, p(1, 2, 3)), "stone, air");
     assert_eq!(changes_at(&changes, p(0, 0, 0)), "-");
+}
+
+// =============================================================================================
+// 26.4 mechanics (MV-B): brittle ice, blue ice, the freezing effect, icicles and the
+// zombie/frostbite conversions, compared against Paper 26.4
+// =============================================================================================
+
+#[test]
+fn ice_mechanics_26_4() {
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default()
+    };
+    // The Paper 26.4 runtime comes from its reference container.
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential("ice_mechanics_26_4", &setup, |server| {
+        Box::pin(async move {
+            let mut s = start(server).await?;
+            // Midnight: no zombie burns in the open.
+            cmd(&mut s, "time set 18000").await?;
+            // 1. A zombie standing on brittle ice cracks it once per 24 ticks.
+            build(
+                &mut s,
+                &[
+                    set(p(8, 63, 8), "stone"),
+                    set(p(8, 64, 8), "brittle_ice"),
+                    "summon minecraft:zombie 8.5 64.0 8.5 {NoAI:1b,PersistenceRequired:1b}"
+                        .to_owned(),
+                ],
+            )
+            .await?;
+            let record = s.run_ticks(&format!("{RAW}brittle"), 26).await?.clone();
+            let changes = s.changes(&record, "Alpha");
+            s.put("brittle ice changes", changes_at(&changes, p(8, 64, 8)));
+            cmd(&mut s, "kill @e[type=minecraft:zombie]").await?;
+            // 2. Water beside blue ice turns into brittle ice.
+            build(
+                &mut s,
+                &[
+                    set(p(4, 63, 4), "stone"),
+                    set(p(4, 64, 4), "blue_ice"),
+                    set(p(4, 64, 5), "water"),
+                ],
+            )
+            .await?;
+            s.run_ticks(&format!("{RAW}blue"), 5).await?;
+            let answer = s.query("execute if block 4 64 5 minecraft:brittle_ice")?;
+            s.put("water beside blue ice", answer);
+            // 3. An icicle in block light 5 melts and falls.
+            build(
+                &mut s,
+                &[
+                    set(p(0, 68, 0), "packed_ice"),
+                    set(
+                        p(0, 67, 0),
+                        "icicle[vertical_direction=down,thickness=frustum,attached=true]",
+                    ),
+                    set(
+                        p(0, 66, 0),
+                        "icicle[vertical_direction=down,thickness=tip,attached=false]",
+                    ),
+                    set(p(1, 66, 0), "light"),
+                ],
+            )
+            .await?;
+            cmd(&mut s, "gamerule random_tick_speed 4096").await?;
+            s.run_ticks(&format!("{RAW}icicle"), 60).await?;
+            cmd(&mut s, "gamerule random_tick_speed 0").await?;
+            let answer = s.query("execute if block 0 66 0 minecraft:air")?;
+            s.put("icicle in light 5", answer);
+            // 4. The freezing effect fully freezes Alpha and hurts for 1.5 every 40 ticks.
+            build(
+                &mut s,
+                &["effect give Alpha minecraft:freezing 400 0".to_owned()],
+            )
+            .await?;
+            for (ticks, label) in [
+                (100, "player health 100"),
+                (60, "player health 160"),
+                (40, "player health 200"),
+            ] {
+                s.run_ticks(&format!("{RAW}freezing"), ticks).await?;
+                let answer = s.query("data get entity Alpha Health")?;
+                s.put(label, answer);
+                let frozen = s.query("data get entity Alpha TicksFrozen")?;
+                s.put(format!("{label} ticks"), frozen);
+            }
+            let answer = s.query("data get entity Alpha active_effects")?;
+            s.put("player effects", answer);
+            // 5. A zombie in powder snow converts to frostbite (which never converts back by freezing).
+            build(
+                &mut s,
+                &[
+                    set(p(20, 63, 20), "stone"),
+                    set(p(20, 64, 20), "powder_snow"),
+                    set(p(20, 65, 20), "powder_snow"),
+                    set(p(19, 64, 20), "stone"),
+                    set(p(21, 64, 20), "stone"),
+                    set(p(20, 64, 19), "stone"),
+                    set(p(20, 64, 21), "stone"),
+                    set(p(20, 66, 20), "stone"),
+                    "summon minecraft:zombie 20.5 64.0 20.5 {PersistenceRequired:1b}".to_owned(),
+                ],
+            )
+            .await?;
+            s.run_ticks(&format!("{RAW}convert"), 450).await?;
+            let answer = s.query("data get entity @e[type=minecraft:frostbite,limit=1] Health")?;
+            s.put(
+                "check: a frostbite at 450",
+                if answer.contains("entity data") {
+                    "true"
+                } else {
+                    answer.as_str()
+                },
+            );
+            s.put("frostbite after 450 ticks", answer);
+            s.run_ticks(&format!("{RAW}convert_back"), 450).await?;
+            let answer = s.query("data get entity @e[type=minecraft:frostbite,limit=1] Health")?;
+            s.put("frostbite after 900 ticks", answer);
+            cmd(&mut s, "kill @e[type=minecraft:zombie]").await?;
+            // 6. A dispenser shoots an ice ball.
+            build(
+                &mut s,
+                &[
+                    set(p(28, 63, 28), "stone"),
+                    set(p(28, 64, 28), "dispenser[facing=up]"),
+                    "item replace block 28 64 28 container.0 with minecraft:ice_ball".to_owned(),
+                    set(p(28, 63, 28), "redstone_block"),
+                ],
+            )
+            .await?;
+            s.run_ticks(&format!("{RAW}dispense"), 5).await?;
+            let answer = s.query("data get entity @e[type=minecraft:ice_ball,limit=1] Motion")?;
+            s.put(
+                "check: an ice ball was dispensed",
+                if answer.contains("entity data") {
+                    "true"
+                } else {
+                    answer.as_str()
+                },
+            );
+            cmd(&mut s, "kill @e[type=minecraft:ice_ball]").await?;
+            // 7. A frostbite shoots an ice ball at an iron golem twelve blocks away and
+            // hurts it before it can close to melee range.
+            build(
+                &mut s,
+                &[
+                    set(p(26, 63, 36), "stone"),
+                    set(p(38, 63, 36), "stone"),
+                    "summon minecraft:iron_golem 38.5 64.0 36.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}".to_owned(),
+                    "summon minecraft:frostbite 26.5 64.0 36.5 {PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
+                ],
+            )
+            .await?;
+            let full = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
+            let mut hurt_from = None;
+            for _ in 0..40 {
+                s.run_ticks(&format!("{RAW}frostbite_attack"), 5).await?;
+                let frostbite =
+                    s.query("data get entity @e[type=minecraft:frostbite,limit=1] Pos")?;
+                let health =
+                    s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
+                if health != full {
+                    hurt_from = Some(frostbite);
+                    break;
+                }
+            }
+            let golem = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Pos")?;
+            let distance = hurt_from
+                .as_deref()
+                .and_then(parse_pos)
+                .zip(parse_pos(&golem))
+                .map(|(a, b)| {
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+                });
+            s.put(
+                "check: the ice ball hurt the golem",
+                if hurt_from.is_some() { "true" } else { "false" },
+            );
+            s.put(
+                "check: it was hurt from more than 5 blocks",
+                match distance {
+                    Some(distance) if distance > 5.0 => "true",
+                    _ => "false",
+                },
+            );
+            // 8. A shulker attached to the bottom face cracks the brittle ice below it.
+            build(
+                &mut s,
+                &[
+                    set(p(12, 64, 12), "stone"),
+                    set(p(12, 65, 12), "brittle_ice"),
+                    "summon minecraft:shulker 12.5 66.0 12.5 {AttachFace:0b,PersistenceRequired:1b}".to_owned(),
+                ],
+            )
+            .await?;
+            s.run_ticks(&format!("{RAW}shulker"), 26).await?;
+            let answer = s.query("execute if block 12 65 12 minecraft:brittle_ice[age=2]")?;
+            s.put("shulker cracked brittle ice", answer);
+            finish(s).await
+        })
+    });
 }

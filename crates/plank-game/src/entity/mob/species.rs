@@ -39,6 +39,8 @@ pub enum Species {
     Zombie(ZombieData),
     /// `minecraft:husk`.
     Husk(ZombieData),
+    /// `minecraft:frostbite` (26.4).
+    Frostbite(FrostbiteData),
     /// `minecraft:skeleton`.
     Skeleton(SkeletonData),
     /// `minecraft:cow`.
@@ -225,6 +227,7 @@ impl Species {
         match crate::entity::types::type_name(type_id) {
             Some("minecraft:zombie") => Self::Zombie(ZombieData::default()),
             Some("minecraft:husk") => Self::Husk(ZombieData::default()),
+            Some("minecraft:frostbite") => Self::Frostbite(FrostbiteData::default()),
             Some("minecraft:skeleton") => Self::Skeleton(SkeletonData::default()),
             Some("minecraft:cow") => Self::Cow(CowData::default()),
             Some("minecraft:chicken") => Self::Chicken(ChickenData::default()),
@@ -332,6 +335,7 @@ impl Species {
             self,
             Self::Zombie(_)
                 | Self::Husk(_)
+                | Self::Frostbite(_)
                 | Self::Skeleton(_)
                 | Self::Stray(_)
                 | Self::Bogged(_)
@@ -597,6 +601,7 @@ impl Species {
             self,
             Self::Zombie(_)
                 | Self::Husk(_)
+                | Self::Frostbite(_)
                 | Self::Skeleton(_)
                 | Self::Creeper(_)
                 | Self::Spider(_)
@@ -749,7 +754,8 @@ impl Species {
     pub const fn zombie(&self) -> Option<&ZombieData> {
         match self {
             Self::Zombie(data) | Self::Husk(data) => Some(data),
-            Self::Drowned(DrownedData { zombie, .. })
+            Self::Frostbite(FrostbiteData { zombie, .. })
+            | Self::Drowned(DrownedData { zombie, .. })
             | Self::ZombieVillager(ZombieVillagerData { zombie, .. })
             | Self::ZombifiedPiglin(ZombifiedPiglinData { zombie, .. }) => Some(zombie),
             _ => None,
@@ -760,7 +766,8 @@ impl Species {
     pub const fn zombie_mut(&mut self) -> Option<&mut ZombieData> {
         match self {
             Self::Zombie(data) | Self::Husk(data) => Some(data),
-            Self::Drowned(DrownedData { zombie, .. })
+            Self::Frostbite(FrostbiteData { zombie, .. })
+            | Self::Drowned(DrownedData { zombie, .. })
             | Self::ZombieVillager(ZombieVillagerData { zombie, .. })
             | Self::ZombifiedPiglin(ZombifiedPiglinData { zombie, .. }) => Some(zombie),
             _ => None,
@@ -954,17 +961,18 @@ impl Species {
                     PIG_SOUND_VARIANTS,
                     &mut data.sound_variant,
                 );
+                crate::entity::mob::steer::load(&mut data.boost, nbt);
             }
             Self::Sheep(data) => {
                 data.sheared = nbt.boolean("Sheared").unwrap_or(false);
                 data.color = read_dye_byte(nbt.get("Color"));
             }
             Self::Zombie(data) | Self::Husk(data) => {
-                data.baby = nbt.boolean("IsBaby").unwrap_or(false);
-                data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
-                data.drowning
-                    .load(nbt, "InWaterTime", "DrownedConversionTime");
-                data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
+                super::kinds::zombie::load_data(data, nbt);
+            }
+            // `Frostbite.convertsWhenFreezing` is false: only the drowning tracker is saved.
+            Self::Frostbite(FrostbiteData { zombie: data, .. }) => {
+                super::kinds::zombie::load_data_with(data, nbt, true, false);
             }
             Self::Skeleton(data) => {
                 data.freezing
@@ -1117,6 +1125,7 @@ impl Species {
             Self::Pig(data) => {
                 out.insert("variant", data.variant);
                 out.insert("sound_variant", data.sound_variant);
+                crate::entity::mob::steer::save(&data.boost, out);
             }
             Self::Sheep(data) => {
                 out.insert("Sheared", data.sheared);
@@ -1124,11 +1133,10 @@ impl Species {
                 out.insert("Color", data.color as i8);
             }
             Self::Zombie(data) | Self::Husk(data) => {
-                out.insert("IsBaby", data.baby);
-                out.insert("CanBreakDoors", data.can_break_doors);
-                data.drowning
-                    .save(out, "InWaterTime", "DrownedConversionTime");
-                out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
+                super::kinds::zombie::save_data(data, out);
+            }
+            Self::Frostbite(FrostbiteData { zombie: data, .. }) => {
+                super::kinds::zombie::save_data_with(data, out, true, false);
             }
             Self::Skeleton(data) => {
                 data.freezing
@@ -1200,6 +1208,7 @@ pub const SPECIES_KEYS: &[&str] = &[
     "InWaterTime",
     "StrayConversionTime",
     "FreezingTime",
+    "FrostbiteConversionTime",
     "Paper.ShouldBurnInDay",
     "variant",
     "sound_variant",
@@ -1254,6 +1263,7 @@ pub use super::kinds::ender_dragon::EnderDragonData;
 pub use super::kinds::enderman::EndermanData;
 pub use super::kinds::endermite::EndermiteData;
 pub use super::kinds::evoker::EvokerData;
+pub use super::kinds::frostbite::FrostbiteData;
 pub use super::kinds::ghast::GhastData;
 pub use super::kinds::giant::GiantData;
 pub use super::kinds::guardian::GuardianData;
@@ -1557,6 +1567,8 @@ pub struct ZombieData {
     pub can_break_doors: bool,
     /// The drowning tracker (zombie to drowned, husk to zombie).
     pub drowning: ConversionTracker,
+    /// The freezing tracker (zombie to frostbite, frostbite/husk/drowned to zombie).
+    pub freezing: ConversionTracker,
     /// Paper's `shouldBurnInDay` (default true).
     pub should_burn_in_day: bool,
     /// `xpReward` multiplied in place by 2.5 at each baby experience call (research M2.6);
@@ -1570,6 +1582,7 @@ impl Default for ZombieData {
             baby: false,
             can_break_doors: false,
             drowning: ConversionTracker::default(),
+            freezing: ConversionTracker::default(),
             should_burn_in_day: true,
             xp_reward: None,
         }

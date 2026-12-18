@@ -711,7 +711,7 @@ fn is_solid_face(world: &dyn BlockWorld, fluid: u32, pos: BlockPos, side: Direct
         return true;
     }
     let ice = plank_data::physics::block_of_state(state)
-        .is_some_and(|b| matches!(b.class, "IceBlock" | "FrostedIceBlock"));
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
     !ice && blocks::families::state::sturdy(state, side)
 }
 
@@ -1485,5 +1485,20 @@ mod tests {
         // Beside ice it does not.
         wall.put(p(1, 0), s("ice"));
         assert_eq!(flow_vector(&wall, p(0, 0), falling), Vec3::ZERO);
+    }
+
+    /// Gates audit: 26.4's brittle ice is an ice block, so falling water beside it is not
+    /// pulled down (`FlowingFluid.isSolidFace`); stone beside it pulls.
+    #[test]
+    fn gates_brittle_ice_does_not_pull_falling_water_down() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for (name, pulls) in [("stone", true), ("ice", false), ("brittle_ice", false)] {
+                let mut world = MemoryWorld::new();
+                world.put(p(0, 0), water(8));
+                world.put(p(1, 0), s(name));
+                let flow = flow_vector(&world, p(0, 0), world.state(p(0, 0)));
+                assert_eq!(flow.y < 0.0, pulls, "{name}: {flow:?}");
+            }
+        });
     }
 }

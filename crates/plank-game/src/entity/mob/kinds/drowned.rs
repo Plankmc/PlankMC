@@ -80,12 +80,12 @@ pub struct DrownedData {
 impl DrownedData {
     /// `readAdditionalSaveData`: the zombie's.
     pub fn load(&mut self, nbt: &Compound) {
-        super::zombie::load_data(&mut self.zombie, nbt);
+        super::zombie::load_data_with(&mut self.zombie, nbt, false, true);
     }
 
     /// `addAdditionalSaveData`: the zombie's.
     pub fn save(&self, out: &mut Compound) {
-        super::zombie::save_data(&self.zombie, out);
+        super::zombie::save_data_with(&self.zombie, out, false, true);
     }
 }
 
@@ -166,7 +166,15 @@ fn wants_to_swim(world: &dyn BlockWorld, id: i32) -> bool {
 /// Whether the stored drowned `id` swims: under water (its eyes) and wanting to swim (the
 /// travel in water and the swimming flag of `updateSwimming`).
 pub fn swims(world: &dyn BlockWorld, id: i32) -> bool {
-    crate::entity::physics::fluid::eyes_in_water(world, EntityRef::Stored(id))
+    // Only the drowned sets the swimming flag this way: every mob with a target in water
+    // "wants to swim", so the species is part of the rule.
+    let is_drowned = world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind,
+            crate::entity::EntityKind::Mob(mob)
+                if matches!(mob.species, crate::entity::mob::species::Species::Drowned(_)))
+    });
+    is_drowned
+        && crate::entity::physics::fluid::eyes_in_water(world, EntityRef::Stored(id))
         && wants_to_swim(world, id)
 }
 
@@ -424,7 +432,11 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
 /// The species part of `aiStep` (`Zombie.tick`'s tail): no drowning conversion, the living
 /// flags.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    super::skeleton::sync_living_flags(cx);
+    // The drowned does not convert in water, only when freezing (into a zombie).
+    super::zombie::tick_freezing(cx);
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `tick` before the living tick: `true` when the mob left the level.
@@ -732,18 +744,12 @@ const ATTACK: MeleeAttackGoal = MeleeAttackGoal {
     ticks_until_attack: 0,
     last_can_use_check: 0,
     raise_arm_ticks: 0,
+    attack_interval: 20,
 };
 
-/// `DrownedTridentAttackGoal`'s ranged attack (speed 1, interval 40, radius 10).
-const TRIDENT_ATTACK: RangedAttackGoal = RangedAttackGoal {
-    speed: 1.0,
-    attack_interval_min: 40,
-    attack_interval_max: 40,
-    attack_radius: 10.0,
-    target: None,
-    attack_time: -1,
-    see_time: 0,
-};
+/// `DrownedTridentAttackGoal`'s ranged attack (speed 1, interval 40, radius 10), from the
+/// normal constructor so a new field cannot get a wrong value.
+const TRIDENT_ATTACK: RangedAttackGoal = RangedAttackGoal::with_intervals(1.0, 40, 40, 10.0);
 
 /// `DrownedGoToWaterGoal`'s state.
 #[derive(Debug, Clone, PartialEq)]

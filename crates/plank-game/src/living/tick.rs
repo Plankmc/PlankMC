@@ -89,6 +89,15 @@ pub struct PlayerBody {
     /// The marks the tracker pass left for the end of the server-side travel (set by the
     /// entity phase, see [`PlayerBody::marks_before_phase`]). `(hurt_marked, sync_motion)`.
     pub marks_after_travel: (bool, bool),
+    /// `Entity.needsSync`: the next tracker pass runs even off the update interval and
+    /// starts the first position step at once (26.4's start-immediately flag). Set by a
+    /// push, a knockback, a jump, going to bed and a load. Latched into
+    /// [`PlayerBody::needs_sync_before_phase`] at the start of the entity phase.
+    pub needs_sync: bool,
+    /// `needs_sync` as the entity phase found it: Paper's tracker pass runs before the
+    /// phase and Plank's after it, so the pass reads this one (and clears it); a mark set
+    /// during the phase counts in the next pass.
+    pub needs_sync_before_phase: bool,
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -115,6 +124,8 @@ impl PlayerBody {
             sync_motion: false,
             marks_before_phase: (false, false),
             marks_after_travel: (false, false),
+            needs_sync: false,
+            needs_sync_before_phase: false,
             location: LocationEffectState::default(),
             last_block: None,
         }
@@ -155,6 +166,10 @@ pub fn common_tick(state: &mut LivingState) {
 pub fn common_tick_body(body: &mut PlayerBody) {
     body.tick_count = body.tick_count.wrapping_add(1);
     body.marks_before_phase = (body.hurt_marked, body.sync_motion);
+    // `needsSync` as the entity phase found it: the tracker pass reads this one and
+    // clears it, so a mark set later in the phase counts in the next pass.
+    body.needs_sync_before_phase = body.needs_sync;
+    body.needs_sync = false;
 }
 
 /// What the player tick reads about the player that neither the living state nor the body
@@ -702,22 +717,28 @@ fn tick_freezing(
     equipment: &[ItemStack],
     report: &mut TickReport,
 ) {
-    let can_freeze = can_freeze(input.game_mode, equipment);
-    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); outside (or
-    // unable to freeze) the frozen ticks melt by 2.
-    if !(body.is_in_powder_snow && can_freeze) {
+    // 26.4 `Entity.canFreeze` also refuses an entity on fire (26.3 had no such rule).
+    let on_fire =
+        is_on_fire(state) && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let can_freeze = can_freeze(input.game_mode, equipment) && !on_fire;
+    let has_freezing = plank_data::effects::mob_effect_id("minecraft:freezing")
+        .is_some_and(|id| state.effects.has(u32::from(id)));
+    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); the freezing
+    // effect adds its own tick. Outside both (or unable to freeze) the frozen ticks melt by 2.
+    if !(can_freeze && (body.is_in_powder_snow || has_freezing)) {
         state.ticks_frozen = (state.ticks_frozen - 2).max(0);
     }
-    // `removeFrost`, then `tryAddFrost` at the legacy on-position.
-    state
-        .attributes
-        .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
+    // `updateFrozenEffectMovementSpeedPenalty`: the penalty is updated in place. 26.4 needs
+    // no supporting block; 26.3 adds it only above a non-air block.
     let below = ctx.world().state(block_containing(Vec3::new(
         input.feet.x,
         input.feet.y - 0.2,
         input.feet.z,
     )));
-    if !plank_data::blocks::is_air(below) && state.ticks_frozen > 0 {
+    state
+        .attributes
+        .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
+    if applies_frozen_speed_penalty(plank_data::blocks::is_air(below), state.ticks_frozen) {
         state.attributes.add_modifier(
             names::MOVEMENT_SPEED,
             powder_snow_modifier(state.ticks_frozen),
@@ -725,8 +746,22 @@ fn tick_freezing(
         );
     }
     if body.tick_count % 40 == 0 && is_fully_frozen(state) && can_freeze {
-        hurt(state, ctx, report, "minecraft:freeze", 1.0);
+        // The freezing effect hurts for half again as much.
+        hurt(
+            state,
+            ctx,
+            report,
+            "minecraft:freeze",
+            if has_freezing { 1.5 } else { 1.0 },
+        );
     }
+}
+
+/// Whether the frozen speed penalty is (re)added: while frozen, in 26.4 whatever the support
+/// block; in 26.3 only above a non-air block (`getBlockStateOnLegacy().isAir()` gate).
+fn applies_frozen_speed_penalty(below_air: bool, ticks_frozen: i32) -> bool {
+    let blocked = below_air && plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    !blocked && ticks_frozen > 0
 }
 
 /// The powder-snow slowdown for `ticks_frozen`: `−0.05 × percent frozen` (a float), `add_value`.

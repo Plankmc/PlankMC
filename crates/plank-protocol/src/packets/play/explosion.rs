@@ -89,7 +89,12 @@ impl Encode for Explode {
         self.block_count.encode(out)?;
         if writes_explosion_option() {
             self.explosion_particle.encode(out)?;
-            self.explosion_sound.encode(out)?;
+            // 26.4 has no play flag: a silent source sends no sound at all.
+            if self.play_sound {
+                self.explosion_sound.encode(out)?;
+            } else {
+                Option::<SoundEventRef>::None.encode(out)?;
+            }
         } else {
             self.player_knockback.encode(out)?;
             // 26.3's fields are not optional; the translation fills an absent one.
@@ -365,9 +370,11 @@ mod tests {
             // 26.4 has no knockback field and plays a present sound.
             let modern = round_trip_in(&packet, GameVersion::V26_4);
             prop_assert_eq!(modern.player_knockback, None);
-            prop_assert_eq!(modern.play_sound, packet.explosion_sound.is_some());
+            // A silent source writes no sound in 26.4.
+            let expected_sound = packet.play_sound.then(|| packet.explosion_sound.clone()).flatten();
+            prop_assert_eq!(modern.play_sound, modern.explosion_sound.is_some());
+            prop_assert_eq!(modern.explosion_sound, expected_sound);
             prop_assert_eq!(modern.explosion_particle, packet.explosion_particle);
-            prop_assert_eq!(modern.explosion_sound, packet.explosion_sound.clone());
             // The 26.3 session form keeps every field.
             let old = round_trip_in(&packet, GameVersion::V26_3);
             prop_assert_eq!(old.player_knockback, packet.player_knockback);

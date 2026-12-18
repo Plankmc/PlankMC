@@ -26,6 +26,7 @@ pub const DROWNING: TrackerSpec = TrackerSpec {
     total_conversion: 300,
     to_type: "minecraft:zombie",
     reason: TransformReason::Drowned,
+    sound: None,
 };
 
 /// `registerGoals`: the zombie's.
@@ -36,6 +37,9 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 /// The species part of `aiStep`: the drowning tracker (into a zombie), then the living flags.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
     super::zombie::tick_drowning(cx, &DROWNING);
+    if cx.entity().is_some() {
+        super::zombie::tick_freezing(cx);
+    }
 }
 
 /// The species part of `actuallyHurt` after a hurt: the zombie's reinforcements.

@@ -81,6 +81,30 @@ pub fn use_item_on(
     {
         let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
         world.set_block_default(hit.pos, air, UpdateFlags::ALL_IMMEDIATE);
+        // 26.4 plays the lighter's sound here (26.3 plays none) and draws its pitch first.
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            if flint_and_steel {
+                let pitch = context.random.next_float() * 0.4 + 0.8;
+                crate::fire::starter::play_sound(
+                    world,
+                    hit.pos,
+                    crate::fire::starter::FLINT_AND_STEEL_SOUND,
+                    pitch,
+                    None,
+                    crate::world::events::SoundSource::Players,
+                );
+            } else {
+                let pitch = (context.random.next_float() - context.random.next_float()) * 0.2 + 1.0;
+                crate::fire::starter::play_sound(
+                    world,
+                    hit.pos,
+                    crate::fire::starter::FIRE_CHARGE_SOUND,
+                    pitch,
+                    None,
+                    crate::world::events::SoundSource::Blocks,
+                );
+            }
+        }
         if flint_and_steel {
             hurt_held_item(stack, 1, placer, hand, context.random, &mut replies);
         } else {

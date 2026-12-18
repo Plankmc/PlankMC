@@ -438,9 +438,11 @@ pub fn is_valid_target(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) ->
                 && is_air(world.state(above))
                 && inside_build_height(world, above.y)
         }),
-        Target::FlowerBed | Target::SmallDripleaf | Target::TallFlower | Target::ShortDryGrass => {
-            true
+        Target::SmallDripleaf => {
+            plank_data::game_data::current() != plank_data::GameVersion::V26_4
+                || small_dripleaf_has_other_half(world, state, pos)
         }
+        Target::FlowerBed | Target::TallFlower | Target::ShortDryGrass => true,
         Target::BigDripleaf => big_dripleaf_room(world, above),
         Target::BigDripleafStem => dripleaf_head(world, state, pos)
             .is_some_and(|head| big_dripleaf_room(world, relative(head, Direction::Up))),
@@ -672,6 +674,13 @@ fn place_dripleaf_part(world: &mut dyn BlockWorld, block: &str, pos: BlockPos, f
 /// `BigDripleafBlock.placeWithRandomHeight`: a height of `nextInt(2, 5)` cut where the column
 /// meets something other than air, water or small dripleaf, stems up to the leaf at the top.
 fn small_dripleaf_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    // 26.4 checks the other half first (`isValidBonemealTarget`'s rule); 26.3 acts on the
+    // lower half alone.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && !small_dripleaf_has_other_half(world, state, pos)
+    {
+        return;
+    }
     let (state, pos) = if get(state, "half") == Some("lower") {
         (state, pos)
     } else {
@@ -699,6 +708,18 @@ fn small_dripleaf_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos)
         at = relative(at, Direction::Up);
     }
     place_dripleaf_part(world, BIG_DRIPLEAF, at, facing);
+}
+
+/// `SmallDripleafBlock.hasOtherHalf`: the block in the other half's position is this block in
+/// the opposite half.
+fn small_dripleaf_has_other_half(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    let (dir, other) = match get(state, "half") {
+        Some("lower") => (Direction::Up, "upper"),
+        Some("upper") => (Direction::Down, "lower"),
+        _ => return false,
+    };
+    let other_state = world.state(relative(pos, dir));
+    name(other_state) == SMALL_DRIPLEAF && get(other_state, "half") == Some(other)
 }
 
 /// `SeaPickleBlock.performBonemeal`: over a diamond five blocks wide around the pickle, at

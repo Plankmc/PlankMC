@@ -1168,8 +1168,10 @@ impl Player {
             body.motion.x += f64::from(-angle.sin()) * 0.2;
             body.motion.z += f64::from(angle.cos()) * 0.2;
         }
-        // `needsSync`: the next tracker pass sends the jump's motion to the trackers (S18).
+        // `needsSync`: the next tracker pass sends the jump's motion to the trackers (S18)
+        // and starts its position step at once.
         body.sync_motion = true;
+        body.needs_sync = true;
     }
 
     /// `Entity.move(PISTON or SHULKER_BOX, delta)` of the player (M10 D40, D42): a piston's
@@ -1491,6 +1493,7 @@ impl Player {
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.on_ground,
+            vehicle: self.vehicle(),
             // M11a: TK fills the real values.
             sprinting: false,
             invisible: false,
@@ -1507,6 +1510,7 @@ impl Player {
             )
             .and_then(|effect| self.living.effects.active.get(&effect))
             .map(|instance| instance.duration),
+            spawn_protection: None,
         }
     }
 
@@ -1875,8 +1879,10 @@ impl ServerState {
                         body.motion.y + sign * share.y,
                         body.motion.z + sign * share.z,
                     );
-                    // `Entity.push(x, y, z)`: the viewers get the motion (M10b FX2).
+                    // `Entity.push(x, y, z)`: the viewers get the motion (M10b FX2) and
+                    // `needsSync` opens the next update.
                     body.sync_motion = true;
+                    body.needs_sync = true;
                 }
             }
         }

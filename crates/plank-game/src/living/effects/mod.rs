@@ -446,6 +446,10 @@ impl Effects {
 /// infested, `immune_to_oozing` only oozing and `ignores_poison_and_regen` poison and
 /// regeneration; a mob in the first of them is not asked about poison.
 pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
+    // 26.4: `LivingEntity.canBeAffected` is final and reads one tag per effect.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        return behaviour::can_be_affected(entity_type, effect);
+    }
     let name = effect_name(effect);
     if !crate::entity::mob::kinds::spider::can_be_affected(entity_type, effect)
         || !crate::entity::mob::kinds::skeleton::can_be_affected(entity_type, name)

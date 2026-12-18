@@ -182,6 +182,9 @@ pub struct SculkSpreader {
     pub charge_decay_rate: i32,
     /// `additionalDecayRate`: one extra decay in this many.
     pub additional_decay_rate: i32,
+    /// `canPlaceShriekers`: false for the world-generation spreader in 26.4 (which then
+    /// draws no shrieker roll at all).
+    pub can_place_shriekers: bool,
     cursors: Vec<ChargeCursor>,
 }
 
@@ -195,6 +198,28 @@ impl SculkSpreader {
         charge_decay_rate: i32,
         additional_decay_rate: i32,
     ) -> Self {
+        Self::new_with_shriekers(
+            is_world_generation,
+            replaceable_blocks,
+            growth_spawn_cost,
+            no_growth_radius,
+            charge_decay_rate,
+            additional_decay_rate,
+            true,
+        )
+    }
+
+    /// [`Self::new`] with the `canPlaceShriekers` flag (26.4's second constructor).
+    #[allow(clippy::too_many_arguments, reason = "vanilla's constructor")]
+    pub fn new_with_shriekers(
+        is_world_generation: bool,
+        replaceable_blocks: &'static str,
+        growth_spawn_cost: i32,
+        no_growth_radius: i32,
+        charge_decay_rate: i32,
+        additional_decay_rate: i32,
+        can_place_shriekers: bool,
+    ) -> Self {
         Self {
             is_world_generation,
             replaceable_blocks,
@@ -202,6 +227,7 @@ impl SculkSpreader {
             no_growth_radius,
             charge_decay_rate,
             additional_decay_rate,
+            can_place_shriekers,
             cursors: Vec::new(),
         }
     }
@@ -211,9 +237,17 @@ impl SculkSpreader {
         Self::new(false, "minecraft:sculk_replaceable", 10, 4, 10, 5)
     }
 
-    /// `createWorldGenSpreader`.
+    /// `createWorldGenSpreader`: no shriekers in 26.4 (the flag is set, and 26.3 ignores it).
     pub fn world_gen() -> Self {
-        Self::new(true, "minecraft:sculk_replaceable_world_gen", 50, 1, 5, 10)
+        Self::new_with_shriekers(
+            true,
+            "minecraft:sculk_replaceable_world_gen",
+            50,
+            1,
+            5,
+            10,
+            false,
+        )
     }
 
     /// The cursors.

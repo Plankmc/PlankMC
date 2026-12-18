@@ -53,6 +53,17 @@ const fn clamp(value: i32, min: i32, max: i32) -> i32 {
     if value > max { max } else { value }
 }
 
+/// `getPageInRange`: the page clamped to the book, the upper bound floored at 0 in 26.4 (26.3
+/// could give −1 for a book without pages).
+fn page_in_range(page: i32, page_count: i32) -> i32 {
+    let max = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        (page_count - 1).max(0)
+    } else {
+        page_count - 1
+    };
+    clamp(page, 0, max)
+}
+
 /// `getPageCount`: a written book's pages, else a writable book's, else 0.
 pub fn page_count(book: &ItemSlot) -> i32 {
     let Some(book) = book.stack() else {
@@ -94,7 +105,7 @@ impl LecternLive {
             .compound(BOOK)
             .map_or(ItemSlot::Empty, ItemSlot::from_nbt);
         let page_count = page_count(&book);
-        let page = clamp(numeric_int(nbt, PAGE).unwrap_or(0), 0, page_count - 1);
+        let page = page_in_range(numeric_int(nbt, PAGE).unwrap_or(0), page_count);
         Self {
             book,
             page,
@@ -225,7 +236,7 @@ pub fn set_page(world: &mut dyn BlockWorld, pos: BlockPos, page: i32) -> bool {
     let Some(lectern) = live_lectern(world, pos) else {
         return false;
     };
-    let page = clamp(page, 0, lectern.page_count - 1);
+    let page = page_in_range(page, lectern.page_count);
     if page == lectern.page {
         return false;
     }
@@ -595,6 +606,22 @@ mod tests {
         assert_eq!(written.int(PAGE), Some(2));
         LecternLive::default().encode(&mut written);
         assert!(written.is_empty());
+    }
+
+    /// MV-B2: 26.4 floors the page bound at 0 (a book without pages keeps page 0); 26.3 keeps
+    /// the old `Mth.clamp(page, 0, pages - 1)` which gives −1.
+    #[test]
+    fn mv_b2_page_in_range_floors_the_bound_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        assert_eq!(super::page_in_range(0, 0), -1);
+        assert_eq!(super::page_in_range(5, 0), -1);
+        assert_eq!(super::page_in_range(7, 3), 2);
+        game_data::with_version(GameVersion::V26_4, || {
+            assert_eq!(super::page_in_range(0, 0), 0);
+            assert_eq!(super::page_in_range(5, 0), 0);
+            assert_eq!(super::page_in_range(7, 3), 2);
+        });
     }
 
     /// A signed (written) book on the lectern: its own pages count, turn and drive the

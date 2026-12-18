@@ -851,3 +851,32 @@ fn a_cart_push_marks_the_motion_for_the_tracker() {
         "both motions changed: {a_motion:?} {b_motion:?}"
     );
 }
+
+/// The removed local `Mth.sin`/`Mth.cos` copies computed the table value inline; over every
+/// index they agree with `util::mth` bit for bit.
+#[test]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "the index arithmetic of the old copy"
+)]
+fn mth_sin_cos_match_the_shared_table() {
+    const SCALE: f64 = 10_430.378_350_470_453;
+    for index in 0..65_536_i64 {
+        let value = index as f64 / SCALE;
+        let old_index = ((value * SCALE) as i64 & 65535) as f64;
+        let old_sin = f64::from((old_index / SCALE).sin() as f32);
+        assert_eq!(
+            f64::from(crate::util::mth::sin(value)),
+            old_sin,
+            "sin {index}"
+        );
+        let old_index = ((value * SCALE + 16_384.0) as i64 & 65535) as f64;
+        let old_cos = f64::from((old_index / SCALE).sin() as f32);
+        assert_eq!(
+            f64::from(crate::util::mth::cos(value)),
+            old_cos,
+            "cos {index}"
+        );
+    }
+}

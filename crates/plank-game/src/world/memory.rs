@@ -1239,6 +1239,10 @@ impl BlockWorld for MemoryWorld {
         self.poi.as_ref()?.get_type(pos)
     }
 
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.poi.as_ref()?.find_meeting_point(center, radius)
+    }
+
     fn poi_find_all_with_type(
         &self,
         kind: crate::village::poi::PoiKind,

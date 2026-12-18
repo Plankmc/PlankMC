@@ -686,6 +686,9 @@ pub struct PlayerFacts {
     pub spectator: bool,
     /// On the ground (the last accepted move).
     pub on_ground: bool,
+    /// The entity id of the vehicle the player rides (M11d SK-R: the player side of a rider
+    /// link; 26.4's explosion rules read it as `isPassenger`), `None` when it rides nothing.
+    pub vehicle: Option<i32>,
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
@@ -708,6 +711,9 @@ pub struct PlayerFacts {
     pub bad_omen: Option<i32>,
     /// The trial omen's remaining duration, if the effect is active.
     pub trial_omen: Option<i32>,
+    /// The spawn protection as it applies to this player (`isUnderSpawnProtection`), when the
+    /// level has a spawn point; the application fills it from its settings and op list.
+    pub spawn_protection: Option<crate::interaction::rules::SpawnProtection>,
 }
 
 impl PlayerFacts {
@@ -733,6 +739,7 @@ impl PlayerFacts {
             creative_flying: false,
             spectator: false,
             on_ground: true,
+            vehicle: None,
             sprinting: false,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
@@ -743,6 +750,7 @@ impl PlayerFacts {
             warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
             bad_omen: None,
             trial_omen: None,
+            spawn_protection: None,
         }
     }
 }
@@ -899,14 +907,12 @@ pub trait BlockWorld {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
     }
 
-    /// `PoiManager.find` for an occupied `minecraft:meeting` point within `radius` of `center`
-    /// (the wandering trader spawner's reference position): the first in the source's query
-    /// order, `None` when none is indexed. The default answers `None`; the application's level
-    /// answers from its POI index once PO supplies it (as [`BlockWorld::lightning_rods_in_square`]).
-    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
-        let _ = (center, radius);
-        None
-    }
+    /// `PoiManager.find` for a `minecraft:meeting` point within `radius` of `center` (the
+    /// wandering trader spawner's reference position): the first in the source's query order,
+    /// `None` when none is indexed. A level with a POI index answers it
+    /// ([`PoiManager::find_meeting_point`](crate::village::poi::PoiManager::find_meeting_point));
+    /// a view without one answers `None`.
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos>;
 
     /// The level's point-of-interest index, when the level keeps one (M11e BJ and BR: the
     /// villager job claims, the breeding bed claim and the golem agreement read village

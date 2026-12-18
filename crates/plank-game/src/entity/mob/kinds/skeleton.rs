@@ -55,6 +55,7 @@ pub const FREEZING: TrackerSpec = TrackerSpec {
     total_conversion: 300,
     to_type: "minecraft:stray",
     reason: TransformReason::Frozen,
+    sound: None,
 };
 
 /// `AbstractSkeleton.HARD_ATTACK_INTERVAL`.

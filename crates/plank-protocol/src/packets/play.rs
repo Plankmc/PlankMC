@@ -1183,9 +1183,14 @@ mod tests {
         };
         let main_bytes = encode_packet(&main).unwrap();
         let off_bytes = encode_packet(&off).unwrap();
-        let id = u8::try_from(cb::OPEN_BOOK).unwrap();
-        assert_eq!(main_bytes, [id, 0]);
-        assert_eq!(off_bytes, [id, 1]);
+        assert_eq!(main_bytes, [60, 0]);
+        assert_eq!(off_bytes, [60, 1]);
+        // A 26.3 session gets 26.3's packet id.
+        let old = crate::version::VersionAdapter::new(plank_data::GameVersion::V26_3);
+        for (canonical, hand) in [(&main_bytes, 0), (&off_bytes, 1)] {
+            let sent = old.clientbound(crate::State::Play, canonical).unwrap();
+            assert_eq!(sent, [59, hand]);
+        }
         assert_eq!(decode_exact::<OpenBook>(&main_bytes[1..]).unwrap(), main);
         assert_eq!(decode_exact::<OpenBook>(&off_bytes[1..]).unwrap(), off);
     }

@@ -317,6 +317,10 @@ impl BlockWorld for SpawnWorld<'_> {
     fn players(&self) -> &[PlayerFacts] {
         self.players
     }
+
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.chunks.poi.manager().find_meeting_point(center, radius)
+    }
 }
 
 #[cfg(test)]

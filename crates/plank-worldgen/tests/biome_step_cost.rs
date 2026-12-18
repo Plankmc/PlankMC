@@ -92,7 +92,7 @@ fn upgrading_a_stored_chunk() {
         // answered once in a real upgrade, never reused from an earlier round).
         black_box(run(ChunkPos::new(0, 0)));
         for round in 0..3 {
-            let base = i32::try_from(round).unwrap() * 3;
+            let base = round * 3;
             let start = Instant::now();
             let mut total = 0u64;
             for x in -1..=1 {
