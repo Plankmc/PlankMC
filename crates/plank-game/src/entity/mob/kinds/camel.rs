@@ -1051,6 +1051,9 @@ pub fn jump_cooldown(mob: &Mob) -> i32 {
 
 /// `Camel.mobInteract`: the held item (saddle equips), food, else a ride when fewer than two
 /// passengers; a sneaking player would open the horse screen, which the menu package owns.
+/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); anything else
+/// that cannot ride fails outright, except a baby holding a golden dandelion, which alone
+/// reaches the `Animal` super (the age lock).
 pub fn interact(
     cx: &mut MobCtx<'_>,
     player: i32,
@@ -1065,7 +1068,7 @@ pub fn interact(
         return if handle_eating(cx, player) {
             InteractionResult::Success(SwingSource::Server)
         } else {
-            InteractionResult::Pass
+            InteractionResult::PassNoSuper
         };
     }
     let passengers = cx.base().passenger_ids.len();
@@ -1076,7 +1079,18 @@ pub fn interact(
     {
         return InteractionResult::Consume;
     }
-    InteractionResult::Pass
+    let golden_holding =
+        super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|facts| {
+            facts
+                .hands
+                .iter()
+                .any(|item| item.name() == "minecraft:golden_dandelion")
+        });
+    if baby && golden_holding {
+        InteractionResult::Pass
+    } else {
+        InteractionResult::Fail
+    }
 }
 
 /// `Camel.handleEating`: heals 2, sets a tamed adult in love, ages a baby up by 10 seconds;
@@ -1427,10 +1441,11 @@ mod tests {
             902,
             plank_types::Vec3::new(4.5, 64.0, 0.5),
         ));
-        // A second player mounts, a third is refused.
+        // A second player mounts; with two riders aboard the next use fails outright
+        // (`Camel.mobInteract`'s `FAIL`, with no super).
         for (player, expected) in [
             (901, InteractionResult::Consume),
-            (902, InteractionResult::Pass),
+            (902, InteractionResult::Fail),
         ] {
             let mut players = world.memory_players().clone();
             let result = {

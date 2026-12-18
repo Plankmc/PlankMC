@@ -731,7 +731,9 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
     }
 }
 
-/// `mobInteract`: milking and brushing, else the breeding core for animals.
+/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
+/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let which = Which::of(&cx.mob().species);
     let result = match which {
@@ -761,6 +763,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::E1(kind) => e1!(kind, interact(cx, player, hand)),
         Which::C2(kind) => c2!(kind, interact(cx, player, hand)),
     };
+    // A kind that answered `Pass` without calling its super (an uneaten `fedFood`, an
+    // untamed skeleton horse): the caller sees a plain `Pass` and the item's own use
+    // goes on, but the shared `Animal` path below never runs for it.
+    if result == InteractionResult::PassNoSuper {
+        return InteractionResult::Pass;
+    }
     if result == InteractionResult::Pass && which.is_animal() {
         let bred = breeding::interact(cx, player, hand);
         // `interactOn` then tries the item on the mob: a dye on a sheep.

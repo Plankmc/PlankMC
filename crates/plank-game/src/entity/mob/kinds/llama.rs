@@ -619,14 +619,15 @@ fn equip_chest(cx: &mut MobCtx<'_>) {
 }
 
 /// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
-/// An uneaten item answers `Fail` here, not the `Pass` vanilla's server side returns: the
-/// official chain returns `fedFood`'s result directly, and a `Pass` would let the shared
-/// `Animal` path breed the llama on wheat.
+/// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
+/// official chain returns `fedFood`'s result directly, so the shared `Animal` path
+/// never runs (wheat does not breed the llama), but the caller still sees a plain
+/// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
         InteractionResult::Success(SwingSource::Server)
     } else {
-        InteractionResult::Fail
+        InteractionResult::PassNoSuper
     }
 }
 

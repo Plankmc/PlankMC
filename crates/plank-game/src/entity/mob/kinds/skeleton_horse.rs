@@ -272,9 +272,10 @@ pub fn interact(
 ) -> crate::interaction::use_on::InteractionResult {
     let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
     if !tamed {
-        // The official `PASS` ends the chain here (no `Animal` super for an untamed
-        // skeleton horse); `Fail` keeps the dispatcher's fallback out of it.
-        return crate::interaction::use_on::InteractionResult::Fail;
+        // The official `PASS` ends the chain here (no `AbstractHorse` super for an
+        // untamed skeleton horse); the no-super pass keeps the dispatcher's shared
+        // `Animal` fallback out of it while the caller still sees a plain `Pass`.
+        return crate::interaction::use_on::InteractionResult::PassNoSuper;
     }
     crate::entity::mob::kinds::horse::abstract_interact(cx, player, hand)
 }

@@ -481,6 +481,76 @@ fn bee_poppy_falls_in_love_but_a_wither_rose_only_poisons() {
     );
 }
 
+/// Wheat on a tamed, full-health adult horse or llama is not eaten (no heal, no
+/// temper, no love); the official `fedFood` answer is `PASS`, returned directly
+/// without the `Animal` super, so the whole chain answers `Pass` (the item's own
+/// use goes on) and the shared path never breeds them. An untamed skeleton horse
+/// likewise answers `PASS` outright, with no `AbstractHorse` super at all.
+#[test]
+fn uneaten_horse_family_food_passes_without_the_shared_path() {
+    for kind in ["horse", "donkey", "llama"] {
+        let (mut world, id) = world_with(kind, "wheat");
+        tame(&mut world, id);
+        let result = feed(&mut world, id);
+        assert_eq!(result, InteractionResult::Pass, "{kind}");
+        assert_eq!(in_love(&world, id), 0, "{kind} did not fall in love");
+        assert_eq!(love_events(&world, id), 0, "{kind}");
+    }
+
+    let (mut world, id) = world_with("skeleton_horse", "golden_carrot");
+    let result = feed(&mut world, id);
+    assert_eq!(result, InteractionResult::Pass);
+    assert_eq!(in_love(&world, id), 0);
+}
+
+/// A camel whose cactus is not eaten (full health and already in love) answers
+/// `fedFood`'s `PASS` without the `Animal` super: the kind answers `PassNoSuper`
+/// and the chain answers `Pass` without re-setting love. A baby camel holding
+/// anything else fails outright (`FAIL`, no super); only a golden dandelion
+/// reaches the super's age lock.
+#[test]
+fn camel_uneaten_cactus_and_baby_answers_stay_out_of_the_shared_path() {
+    let (mut world, id) = world_with("camel", "cactus");
+    edit_ageable(&mut world, id, |ageable| ageable.in_love = 600);
+    let mut players = world.memory_players().clone();
+    let result = {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        crate::entity::mob::kinds::camel::interact(&mut cx, PLAYER, Hand::Main)
+    };
+    assert_eq!(result, InteractionResult::PassNoSuper);
+    let result = feed(&mut world, id);
+    assert_eq!(result, InteractionResult::Pass);
+    assert_eq!(
+        in_love(&world, id),
+        600,
+        "the love was not set a second time"
+    );
+    assert_eq!(love_events(&world, id), 0);
+
+    // A baby camel with a stick: `FAIL`, and no age-up or love from the shared path.
+    let (mut world, id) = world_with("camel", "stick");
+    edit_ageable(&mut world, id, |ageable| ageable.age = -1000);
+    let result = feed(&mut world, id);
+    assert_eq!(result, InteractionResult::Fail);
+    assert_eq!(in_love(&world, id), 0);
+
+    // A baby camel with a golden dandelion reaches the super: the age lock toggles.
+    let (mut world, id) = world_with("camel", "golden_dandelion");
+    edit_ageable(&mut world, id, |ageable| ageable.age = -1000);
+    let result = feed(&mut world, id);
+    assert!(result.consumes_action(), "{result:?}");
+    let ageable = mob_of(&world, id).mob.ageable.expect("ageable");
+    assert!(
+        ageable.age_locked,
+        "a baby camel takes the golden dandelion"
+    );
+    assert_eq!(ageable.age, -24000);
+}
+
 /// A second adult of `kind` beside the first, in love and ready to parent.
 fn add_partner(world: &mut MemoryWorld, kind: &str, tamed: bool) -> i32 {
     let id = world.add_mob(&format!("minecraft:{kind}"), Vec3::new(10.5, 64.0, 8.5));
