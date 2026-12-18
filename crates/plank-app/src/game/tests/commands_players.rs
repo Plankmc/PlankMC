@@ -501,6 +501,30 @@ fn defaultgamemode_sets_the_mode_of_new_players() {
     drop(bravo);
 }
 
+/// `force-gamemode=true`: `/defaultgamemode` also enforces the new default on every
+/// online player (`enforceGameTypeForPlayers`); without the setting they keep their
+/// mode (the test above).
+#[test]
+fn force_gamemode_enforces_the_default_on_change() {
+    let (mut state, storage, rx) = state(2);
+    std::sync::Arc::make_mut(&mut state.settings).force_gamemode = true;
+    let alpha = join(&mut state, &storage, &rx, 1, "Alpha");
+    op(&mut state, "Alpha");
+    clear(&alpha);
+    command(&mut state, 1, "defaultgamemode creative");
+    assert_eq!(state.players[&1].game_mode(), GameMode::Creative);
+    assert_eq!(
+        lines(&alpha),
+        ["The default game mode is now Creative Mode"]
+    );
+    // A manual change stands until the next enforcement.
+    command(&mut state, 1, "gamemode survival");
+    assert_eq!(state.players[&1].game_mode(), GameMode::Survival);
+    command(&mut state, 1, "defaultgamemode adventure");
+    assert_eq!(state.players[&1].game_mode(), GameMode::Adventure);
+    drop(alpha);
+}
+
 // --- msg, say, me -----------------------------------------------------------------------------
 
 fn bound(chat_type: &str, name: &str, target: Option<&str>) -> ChatTypeBound {

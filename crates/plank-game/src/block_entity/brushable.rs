@@ -1,0 +1,791 @@
+//! Brushable blocks (suspicious sand and gravel): brushing progress, stages, resets,
+//! the archaeology loot roll, the drop, and the brush's own use tick.
+//!
+//! The live state (in the block-entity store) holds the revealed item, the hit
+//! direction, a pending loot table and seed, and the transient brush counters
+//! (cooldown, reset time) vanilla keeps off the save. Brushing more than 10 ticks
+//! apart is refused by the cooldown; ten accepted brushes complete the block: the
+//! item drops toward the hit face (split 10–30 by the level random), level event
+//! 3008 fires and the block turns into plain sand or gravel.
+
+use plank_items::ItemSlot;
+use plank_items::ItemStack;
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, GameMode};
+
+use crate::blocks::families::state::{self, with_int};
+use crate::interaction::clip::{self, ClipFluid};
+use crate::interaction::place_context::{Hand, Placer};
+use crate::loot::random::RandomSource;
+use crate::world::events::{Particle, SoundSource, WorldEvent};
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
+use crate::world::{BlockWorld, Direction, block_id, relative};
+
+/// `REQUIRED_BRUSHES_TO_BREAK`.
+pub const REQUIRED_BRUSHES: i32 = 10;
+/// `BRUSH_COOLDOWN_TICKS`.
+pub const COOLDOWN_TICKS: i64 = 10;
+/// `BRUSH_RESET_TICKS`.
+pub const RESET_TICKS: i64 = 40;
+/// Retraction interval of `checkReset` (`retractionSpeed`).
+pub const RETRACT_TICKS: i64 = 4;
+/// `BrushableBlock.TICK_DELAY` (the reset tick's delay).
+pub const TICK_DELAY: i32 = 2;
+
+/// The decoded brushable block entity: the revealed item (or a locked saved one), the
+/// first hit's direction, a pending loot table and seed, and the brush counters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrushableLive {
+    /// The item the block shows (empty while a loot table is pending).
+    pub item: ItemSlot,
+    /// The direction of the first brush (`hit_direction`).
+    pub hit_direction: Option<Direction>,
+    /// A pending archaeology loot table.
+    pub loot_table: Option<String>,
+    /// Its seed (0 walks the table's random sequence / the level random).
+    pub loot_seed: i64,
+    /// Accepted brushes since the count last reset.
+    pub brush_count: i32,
+    /// Game time at which the count starts retracting.
+    pub resets_at_tick: i64,
+    /// Game time the cooldown ends.
+    pub cooldown_ends_at_tick: i64,
+}
+
+impl BrushableLive {
+    /// Decodes from the saved compound (`loadAdditional`): a loot table wins over an
+    /// item; the counters start at zero and are not saved.
+    pub fn decode(nbt: &Compound) -> Self {
+        let loot_table = nbt.string("LootTable").map(str::to_owned);
+        let item = if loot_table.is_some() {
+            ItemSlot::Empty
+        } else {
+            nbt.compound("item")
+                .map_or(ItemSlot::Empty, ItemSlot::from_nbt)
+        };
+        let hit_direction = nbt
+            .byte("hit_direction")
+            .map(|b| Direction::ALL[i32::from(b).rem_euclid(6) as usize]);
+        Self {
+            item,
+            hit_direction,
+            loot_table,
+            loot_seed: nbt.long("LootTableSeed").unwrap_or(0),
+            brush_count: 0,
+            resets_at_tick: 0,
+            cooldown_ends_at_tick: 0,
+        }
+    }
+
+    /// Writes the owned keys (`saveAdditional`, plus the transient hit direction
+    /// through the update write-through): the loot table and its nonzero seed, else
+    /// a non-empty item; the stale keys go away first.
+    pub fn encode(&self, nbt: &mut Compound) {
+        for key in ["item", "hit_direction", "LootTable", "LootTableSeed"] {
+            nbt.remove(key);
+        }
+        if let Some(table) = &self.loot_table {
+            nbt.insert("LootTable", Tag::String(table.clone()));
+            if self.loot_seed != 0 {
+                nbt.insert("LootTableSeed", Tag::Long(self.loot_seed));
+            }
+        } else if let Ok(Some(tag)) = self.item.to_nbt() {
+            nbt.insert("item", Tag::Compound(tag));
+        }
+        if let Some(direction) = self.hit_direction {
+            #[allow(clippy::cast_possible_truncation, reason = "the legacy id is in 0..=5")]
+            nbt.insert("hit_direction", Tag::Byte(direction.ordinal() as i8));
+        }
+    }
+}
+
+/// Whether `state` is a brushable block (suspicious sand or gravel).
+pub fn is_brushable(state: u16) -> bool {
+    plank_data::physics::block_of_state(state).is_some_and(|b| b.class == "BrushableBlock")
+}
+
+/// The dusted stage of a brush count (0: none, 1: 1–2, 2: 3–5, 3: 6+).
+pub const fn completion_state(count: i32) -> i32 {
+    if count == 0 {
+        0
+    } else if count < 3 {
+        1
+    } else if count < 6 {
+        2
+    } else {
+        3
+    }
+}
+
+/// `unpackLootTable`: a pending table rolls its one item (the table's random
+/// sequence, or a fresh random from a nonzero seed; no shuffle or split, unlike a
+/// container fill) and is forgotten; the `GENERATE_LOOT` trigger goes to the award
+/// sink for a player brusher, and the block entity counts one `setChanged`. The
+/// archaeology tables carry no tool condition, so the brush tool of the loot
+/// context never decides an entry.
+fn unpack(world: &mut dyn BlockWorld, pos: BlockPos, live: &mut BrushableLive, user: i32) {
+    let Some(table) = live.loot_table.take() else {
+        return;
+    };
+    world.context().award.trigger_loot(user, &table);
+    let mut slots = vec![ItemSlot::Empty];
+    crate::loot::container::fill(
+        world,
+        &table,
+        live.loot_seed,
+        pos,
+        Some(crate::loot::container::Looter {
+            entity: user,
+            luck: 0.0,
+        }),
+        &mut slots,
+    );
+    live.item = slots.into_iter().next().unwrap_or_default();
+    world.context().block_entities.set_changed(pos);
+}
+
+/// The block a brushable block turns into at completion (plain sand or gravel; air
+/// for any other block carrying the entity).
+fn turns_into(state: u16) -> u16 {
+    let name = match state::name(state) {
+        "minecraft:suspicious_sand" => "minecraft:sand",
+        "minecraft:suspicious_gravel" => "minecraft:gravel",
+        _ => "minecraft:air",
+    };
+    plank_data::blocks::default_state(name).unwrap_or(0)
+}
+
+/// `brushingCompleted` + `dropContent`: the (possibly just-rolled) item drops toward
+/// the hit face, split 10–30 with no velocity, level event 3008 fires at the block,
+/// and the block becomes its plain block.
+fn complete(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    live: &mut BrushableLive,
+    state: u16,
+    user: i32,
+) {
+    unpack(world, pos, live, user);
+    if let Some(mut stack) = live.item.stack().cloned()
+        && !stack.is_empty()
+    {
+        let drop_direction = live.hit_direction.unwrap_or(Direction::Up);
+        let drop_pos = relative(pos, drop_direction);
+        let size = 0.25_f64;
+        let at = [
+            f64::from(drop_pos.x) + 0.5 * (1.0 - size) + size / 2.0,
+            f64::from(drop_pos.y) + 0.5 + 0.25 / 2.0,
+            f64::from(drop_pos.z) + 0.5 * (1.0 - size) + size / 2.0,
+        ];
+        let count = world.context().random.next_int_bounded(21) + 10;
+        let dropped = stack.split(count);
+        world.context().events.push(WorldEvent::SpawnItem {
+            pos: at,
+            stack: dropped,
+            motion: Some([0.0, 0.0, 0.0]),
+            pickup_delay: 10,
+            thrower: None,
+            owner: None,
+        });
+        live.item = ItemSlot::Empty;
+    }
+    world.context().events.push(WorldEvent::LevelEvent {
+        event: 3008,
+        pos,
+        data: i32::from(state),
+        global: false,
+        except: None,
+    });
+    world.set_block_default(pos, turns_into(state), UpdateFlags::ALL);
+}
+
+/// Schedules the reset tick (`BrushableBlock`'s two-tick schedule).
+fn schedule_reset(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    schedule_tick(
+        world,
+        TickKind::Block,
+        pos,
+        block_id(state),
+        TICK_DELAY,
+        TickPriority::Normal,
+    );
+}
+
+/// Writes the `dusted` stage (`setBlockAndUpdate`).
+fn set_dusted(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, stage: i32) {
+    world.set_block_default(pos, with_int(state, "dusted", stage), UpdateFlags::ALL);
+}
+
+/// One brush of the block at `pos` by `user` (the player id for the loot context and
+/// award) against face `direction` with `tool`: `true` when the block completes and
+/// turns into its plain block (the brush then wears one damage).
+pub fn brush(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    user: i32,
+    direction: Direction,
+    _tool: &ItemStack,
+) -> bool {
+    crate::block_entity::with_live_ticking(world, pos, |world, live| {
+        let crate::block_entity::LiveState::Brushable(state) = &mut live.state else {
+            return false;
+        };
+        if state.hit_direction.is_none() {
+            state.hit_direction = Some(direction);
+        }
+        let game_time = world.game_time();
+        state.resets_at_tick = game_time + RESET_TICKS;
+        if game_time < state.cooldown_ends_at_tick {
+            return false;
+        }
+        state.cooldown_ends_at_tick = game_time + COOLDOWN_TICKS;
+        unpack(world, pos, state, user);
+        let previous = completion_state(state.brush_count);
+        state.brush_count += 1;
+        let block_state = world.state(pos);
+        if state.brush_count >= REQUIRED_BRUSHES {
+            complete(world, pos, state, block_state, user);
+            return true;
+        }
+        schedule_reset(world, pos, block_state);
+        let next = completion_state(state.brush_count);
+        if previous != next {
+            set_dusted(world, pos, block_state, next);
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
+/// `BrushableBlockEntity.checkReset`: retract the count by two every
+/// [`RETRACT_TICKS`] once the reset time passes; at zero the hit direction and the
+/// counters clear; otherwise the reset tick reschedules.
+pub fn check_reset(world: &mut dyn BlockWorld, pos: BlockPos) {
+    crate::block_entity::with_live_ticking(world, pos, |world, live| {
+        let crate::block_entity::LiveState::Brushable(state) = &mut live.state else {
+            return;
+        };
+        if state.brush_count != 0 && world.game_time() >= state.resets_at_tick {
+            let block_state = world.state(pos);
+            let previous = completion_state(state.brush_count);
+            state.brush_count = (state.brush_count - 2).max(0);
+            let next = completion_state(state.brush_count);
+            if previous != next {
+                set_dusted(world, pos, block_state, next);
+            }
+            state.resets_at_tick = world.game_time() + RETRACT_TICKS;
+        }
+        if state.brush_count == 0 {
+            state.hit_direction = None;
+            state.resets_at_tick = 0;
+            state.cooldown_ends_at_tick = 0;
+        } else {
+            let block_state = world.state(pos);
+            schedule_reset(world, pos, block_state);
+        }
+    });
+}
+
+/// The revealed item of the brushable block at `pos` (empty without one pending or
+/// revealed; a pending loot table's item is not rolled by reading).
+pub fn item_of(world: &dyn BlockWorld, pos: BlockPos) -> ItemSlot {
+    if let Some(crate::block_entity::LiveState::Brushable(live)) = world
+        .context_ref()
+        .block_entities
+        .get(pos)
+        .map(|live| &live.state)
+    {
+        return live.item.clone();
+    }
+    world.block_entity(pos).map_or(ItemSlot::Empty, |entity| {
+        BrushableLive::decode(&entity.nbt).item
+    })
+}
+
+/// The dust of one brush attempt (`BrushItem.spawnDustParticles`): a block particle
+/// per grain at the hit, thrown sideways of the view by the brushing arm.
+fn dust(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    hit: &crate::interaction::place_context::Hit,
+    state: u16,
+    flip: f64,
+) {
+    let view = clip::view_vector(placer.pitch, placer.yaw);
+    let (xd, zd) = match hit.face {
+        Direction::Down | Direction::Up => (view.z, -view.x),
+        Direction::North => (1.0, -0.1),
+        Direction::South => (-1.0, 0.1),
+        Direction::West => (-0.1, -1.0),
+        Direction::East => (0.1, 1.0),
+    };
+    let count = world.context().random.next_int_between(7, 12);
+    for _ in 0..count {
+        let vx = xd * flip * 3.0 * world.context().random.next_double();
+        let vz = zd * flip * 3.0 * world.context().random.next_double();
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the particle speeds are floats"
+        )]
+        let (vx, vz) = (vx as f32, vz as f32);
+        world.context().events.push(WorldEvent::Particles {
+            particle: Particle::Block(state),
+            override_limiter: false,
+            always_show: false,
+            pos: [
+                hit.location.x
+                    - if hit.face == Direction::West {
+                        1.0e-6
+                    } else {
+                        0.0
+                    },
+                hit.location.y,
+                hit.location.z,
+            ],
+            dist: [0.0, 0.0, 0.0],
+            max_speed: [vx, 0.0, vz],
+            count: 1,
+        });
+    }
+}
+
+/// `BrushItem.onUseTick` for a living user mid-brush (`remaining` ticks left of the
+/// 200): recast the view, and every tenth tick at elapsed ≡ 5 (mod 10) dust, sound
+/// and one accepted brush; no block in view releases the use. A completed brush
+/// wears the held brush one damage (`hurtAndBreak` with its slot's break event).
+pub fn on_use_tick(
+    state: &mut crate::living::LivingState,
+    ctx: &mut dyn crate::living::LivingCtx,
+    stack: &ItemStack,
+    remaining: i32,
+) {
+    if remaining < 0 || !ctx.is_player() {
+        crate::inventory::use_state::release_using_item(state, ctx);
+        return;
+    }
+    let user = ctx.entity_id();
+    let hand = state.use_state.hand;
+    let infinite = ctx.abilities().instabuild;
+    let placer = Placer {
+        entity_id: user,
+        uuid: ctx.uuid(),
+        mode: if infinite {
+            GameMode::Creative
+        } else {
+            GameMode::Survival
+        },
+        yaw: ctx.yaw(),
+        pitch: ctx.pitch(),
+        eyes: ctx.eye_position(),
+        feet: ctx.position(),
+        secondary_use: false,
+        op_level: 0,
+    };
+    let range = if infinite { 5.0 } else { 4.5 };
+    let (from, to) = clip::hand_ray(&placer, range);
+    let Some(hit) = clip::clip(ctx.world(), from, to, ClipFluid::None) else {
+        crate::inventory::use_state::release_using_item(state, ctx);
+        return;
+    };
+    let elapsed = 200 - remaining + 1;
+    if elapsed % 10 != 5 {
+        return;
+    }
+    let slot = crate::inventory::use_state::slot_of(hand);
+    let mut worn = ctx.equipment(slot).clone();
+    let mut completed = false;
+    let mut broke = false;
+    {
+        let world = ctx.world();
+        let block_state = world.state(hit.pos);
+        if !plank_data::blocks::is_air(block_state) {
+            let flip = if hand == Hand::Main { 1.0 } else { -1.0 };
+            dust(world, &placer, &hit, block_state, flip);
+        }
+        let name = state::name(block_state);
+        let sound_name = match name {
+            "minecraft:suspicious_sand" => "minecraft:item.brush.brushing.sand",
+            "minecraft:suspicious_gravel" => "minecraft:item.brush.brushing.gravel",
+            _ => "minecraft:item.brush.brushing.generic",
+        };
+        if let Some(sound) = crate::blocks::sign::sound_id(sound_name) {
+            world.context().events.push(WorldEvent::Sound {
+                sound,
+                source: SoundSource::Blocks,
+                pos: [
+                    f64::from(hit.pos.x) + 0.5,
+                    f64::from(hit.pos.y) + 0.5,
+                    f64::from(hit.pos.z) + 0.5,
+                ],
+                volume: 1.0,
+                pitch: 1.0,
+                except: Some(user),
+            });
+        }
+        if is_brushable(block_state) {
+            completed = brush(world, hit.pos, user, hit.face, stack);
+            if completed {
+                let outcome = crate::inventory::durability::hurt_and_break(
+                    &mut worn,
+                    1,
+                    infinite,
+                    &mut world.context().random,
+                );
+                broke = outcome == crate::inventory::durability::Durability::Broke;
+            }
+        }
+    }
+    if completed {
+        ctx.set_equipment(slot, worn);
+        if broke {
+            ctx.events().push(crate::living::LivingEvent::EntityEvent(
+                crate::living::damage::break_event(slot),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_items::{ItemId, ItemSlot, ItemStack};
+    use plank_nbt::{Compound, Tag};
+    use plank_types::{BlockPos, GameMode, Vec3};
+    use plank_world::BlockEntity;
+
+    use super::*;
+    use crate::blocks::sign::SignEditors;
+    use crate::interaction::place_context::{Hand, Hit, Placer};
+    use crate::interaction::use_on::{
+        InteractionResult, UseContext, UseOutcome, UseReply, use_item_on,
+    };
+    use crate::living::{LivingCtx, LivingEvents, LivingState};
+    use crate::loot::random::LegacyRandom;
+    use crate::world::events::WorldEvent;
+    use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, Direction};
+
+    const POS: BlockPos = BlockPos::new(0, 64, 0);
+
+    fn stack(name: &str, count: i32) -> ItemStack {
+        ItemStack::of(ItemId::from_name(name).unwrap(), count)
+    }
+
+    fn world_with(block: &str, nbt: Compound) -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        world.put(
+            BlockPos::new(0, 63, 0),
+            plank_data::blocks::default_state("minecraft:stone").unwrap(),
+        );
+        let state = plank_data::blocks::default_state(block).unwrap();
+        world.put(POS, state);
+        let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of("minecraft:brushable_block"))
+            .unwrap();
+        let mut be = BlockEntity::new_at(kind, POS.x, POS.y, POS.z).unwrap();
+        be.nbt = nbt;
+        world.put_block_entity(POS, be);
+        world
+    }
+
+    fn loot_nbt(table: &str, seed: i64) -> Compound {
+        let mut nbt = Compound::new();
+        nbt.insert("LootTable", Tag::String(table.to_owned()));
+        if seed != 0 {
+            nbt.insert("LootTableSeed", Tag::Long(seed));
+        }
+        nbt
+    }
+
+    fn dusted(world: &MemoryWorld) -> Option<String> {
+        crate::blocks::families::state::get(world.state(POS), "dusted").map(ToOwned::to_owned)
+    }
+
+    /// Progress: the first brush rolls the loot table and shows the item, stages
+    /// follow the count, the cooldown refuses a too-fast brush, and the tenth
+    /// accepted brush completes the block (drop, level event 3008, plain sand).
+    #[test]
+    fn brush_progress_stages_cooldown_and_completion() {
+        let mut world = world_with(
+            "minecraft:suspicious_sand",
+            loot_nbt("minecraft:archaeology/desert_pyramid", 42),
+        );
+        let tool = stack("minecraft:brush", 1);
+        let brush_at = |world: &mut MemoryWorld, gt: i64| {
+            world.set_game_time(gt);
+            brush(world, POS, 7, Direction::South, &tool)
+        };
+        // First brush: accepted, item shown, stage 1.
+        assert!(!brush_at(&mut world, 100));
+        let shown = item_of(&world, POS);
+        let shown_stack = shown.stack().cloned().expect("loot rolled on first brush");
+        assert!(
+            [
+                "minecraft:archer_pottery_sherd",
+                "minecraft:miner_pottery_sherd",
+                "minecraft:prize_pottery_sherd",
+                "minecraft:skull_pottery_sherd",
+                "minecraft:diamond",
+                "minecraft:tnt",
+                "minecraft:gunpowder",
+                "minecraft:emerald",
+            ]
+            .contains(&shown_stack.item().name()),
+            "desert pyramid pool: {}",
+            shown_stack.item().name()
+        );
+        assert_eq!(dusted(&world).as_deref(), Some("1"));
+        // The loot table is gone from the saved keys, the item and hit direction stay.
+        let nbt = &world.block_entity(POS).unwrap().nbt;
+        assert!(nbt.string("LootTable").is_none(), "table unpacked");
+        assert!(nbt.compound("item").is_some(), "item saved");
+        assert_eq!(nbt.byte("hit_direction"), Some(3), "south");
+        // Cooldown: the next brush 5 ticks later does not count.
+        assert!(!brush_at(&mut world, 105));
+        assert_eq!(dusted(&world).as_deref(), Some("1"));
+        // Brushes at +10 each: stage 2 at the 3rd, stage 3 at the 6th.
+        for (index, gt) in [110, 120, 130, 140, 150].into_iter().enumerate() {
+            assert!(!brush_at(&mut world, gt), "brush {}", index + 2);
+        }
+        assert_eq!(dusted(&world).as_deref(), Some("3"));
+        for gt in [160, 170, 180] {
+            assert!(!brush_at(&mut world, gt));
+        }
+        world.context().events.drain().for_each(drop);
+        // The tenth accepted brush completes the block.
+        assert!(brush_at(&mut world, 190), "the tenth brush completes");
+        assert_eq!(
+            crate::blocks::families::state::name(world.state(POS)),
+            "minecraft:sand"
+        );
+        let events: Vec<_> = world.context().events.drain().collect();
+        let level_event = events.iter().any(
+            |event| matches!(event, WorldEvent::LevelEvent { event: 3008, pos, .. } if *pos == POS),
+        );
+        assert!(level_event, "brush-complete level event: {events:?}");
+        let dropped = events.iter().filter_map(|event| match event {
+            WorldEvent::SpawnItem { pos, stack, .. } => Some((*pos, stack.clone())),
+            _ => None,
+        });
+        let mut dropped: Vec<_> = dropped.collect();
+        assert_eq!(dropped.len(), 1, "one drop: {events:?}");
+        let (at, dropped_stack) = dropped.pop().unwrap();
+        assert_eq!(dropped_stack.item(), shown_stack.item());
+        assert_eq!(dropped_stack.count(), 1);
+        // South of the block, centred, at the item's centre height (64 + 0.625).
+        assert_eq!(at, [0.5, 64.625, 1.5]);
+        let _ = &mut dropped;
+    }
+
+    /// The reset: untouched brushing retracts two per four ticks once the reset
+    /// time passes, stages follow back down, and at zero the hit direction clears.
+    #[test]
+    fn brush_count_retracts_after_the_reset_time() {
+        let mut world = world_with(
+            "minecraft:suspicious_gravel",
+            loot_nbt("minecraft:archaeology/ocean_ruin_cold", 7),
+        );
+        let tool = stack("minecraft:brush", 1);
+        for gt in [0, 10, 20, 30] {
+            world.set_game_time(gt);
+            assert!(!brush(&mut world, POS, 7, Direction::East, &tool));
+        }
+        assert_eq!(
+            dusted(&world).as_deref(),
+            Some("2"),
+            "four brushes: stage 2"
+        );
+        // The last brush was at 30: resets at 70, then every 4 ticks while scheduled.
+        world.set_game_time(69);
+        check_reset(&mut world, POS);
+        assert_eq!(dusted(&world).as_deref(), Some("2"), "not yet");
+        world.set_game_time(70);
+        check_reset(&mut world, POS);
+        assert_eq!(
+            dusted(&world).as_deref(),
+            Some("1"),
+            "4 − 2 = 2 brushes: stage 1"
+        );
+        world.set_game_time(74);
+        check_reset(&mut world, POS);
+        assert_eq!(dusted(&world).as_deref(), Some("0"), "retracted to zero");
+        let nbt = &world.block_entity(POS).unwrap().nbt;
+        assert!(nbt.byte("hit_direction").is_none(), "hit direction cleared");
+        assert!(nbt.compound("item").is_some(), "the revealed item stays");
+    }
+
+    /// A stored item (no loot table) drops as itself at completion.
+    #[test]
+    fn brush_drops_the_stored_item() {
+        let mut nbt = Compound::new();
+        let item = stack("minecraft:emerald", 1).to_nbt().unwrap();
+        nbt.insert("item", Tag::Compound(item));
+        let mut world = world_with("minecraft:suspicious_sand", nbt);
+        let tool = stack("minecraft:brush", 1);
+        let mut completed_at = None;
+        for gt in (0..190).step_by(10) {
+            world.set_game_time(i64::from(gt));
+            if brush(&mut world, POS, 7, Direction::Up, &tool) {
+                completed_at = Some(gt);
+                break;
+            }
+        }
+        assert_eq!(completed_at, Some(90), "the tenth accepted brush completes");
+        let dropped: Vec<_> = world
+            .context()
+            .events
+            .drain()
+            .filter_map(|event| match event {
+                WorldEvent::SpawnItem { stack, .. } => Some(stack),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dropped, [stack("minecraft:emerald", 1)]);
+    }
+
+    /// The use tick: attempts at elapsed 5, 15, ... brush the block in view (sound,
+    /// stages), the tenth completes it and wears the brush once; looking away
+    /// releases the use.
+    #[test]
+    fn brush_use_tick_brushes_wears_and_releases() {
+        struct Ctx<'a> {
+            world: &'a mut MemoryWorld,
+            held: ItemStack,
+            events: LivingEvents,
+            worn: Option<ItemStack>,
+        }
+        impl LivingCtx for Ctx<'_> {
+            fn entity_id(&self) -> i32 {
+                7
+            }
+            fn world(&mut self) -> &mut dyn BlockWorld {
+                self.world
+            }
+            fn equipment(
+                &self,
+                slot: plank_items::components::equippable::EquipmentSlot,
+            ) -> &ItemStack {
+                let _ = slot;
+                &self.held
+            }
+            fn abilities(&self) -> crate::living::Abilities {
+                crate::living::Abilities {
+                    instabuild: false,
+                    ..Default::default()
+                }
+            }
+            fn events(&mut self) -> &mut LivingEvents {
+                &mut self.events
+            }
+            fn position(&self) -> Vec3 {
+                Vec3::new(0.5, 64.0, 2.5)
+            }
+            fn yaw(&self) -> f32 {
+                180.0
+            }
+            fn pitch(&self) -> f32 {
+                30.0
+            }
+            fn set_equipment(
+                &mut self,
+                _slot: plank_items::components::equippable::EquipmentSlot,
+                stack: ItemStack,
+            ) {
+                self.worn = Some(stack.clone());
+                self.held = stack;
+            }
+        }
+        let mut world = world_with(
+            "minecraft:suspicious_sand",
+            loot_nbt("minecraft:archaeology/desert_well", 3),
+        );
+        let mut state = LivingState::new_player();
+        state
+            .use_state
+            .start(Hand::Main, stack("minecraft:brush", 1), 200);
+        let mut ctx = Ctx {
+            world: &mut world,
+            held: stack("minecraft:brush", 1),
+            events: LivingEvents::new(),
+            worn: None,
+        };
+        for remaining in (1..=200).rev() {
+            let elapsed = 200 - remaining + 1;
+            ctx.world.set_game_time(i64::from(elapsed));
+            on_use_tick(
+                &mut state,
+                &mut ctx,
+                &stack("minecraft:brush", 1),
+                remaining,
+            );
+            if !state.use_state.is_using() {
+                break;
+            }
+        }
+        let state_after = ctx.world.state(POS);
+        assert_eq!(
+            crate::blocks::families::state::name(state_after),
+            "minecraft:sand",
+            "ten tick attempts completed the block"
+        );
+        let worn = ctx.worn.expect("the brush wore at completion");
+        assert_eq!(
+            worn.get(plank_items::ComponentType::DAMAGE),
+            Some(&plank_items::components::ComponentValue::Int(1)),
+            "one damage at completion"
+        );
+    }
+
+    /// `BrushItem.useOn`: a brush clicked on a block in view starts the use
+    /// (consume + the start reply); the block use itself does nothing.
+    #[test]
+    fn brush_use_on_starts_using() {
+        let mut world = world_with(
+            "minecraft:suspicious_sand",
+            loot_nbt("minecraft:archaeology/desert_well", 0),
+        );
+        let who = Placer {
+            entity_id: 7,
+            uuid: 0xAB,
+            mode: GameMode::Survival,
+            yaw: 180.0,
+            pitch: 0.0,
+            eyes: Vec3::new(0.5, 64.5, 2.5),
+            feet: Vec3::new(0.5, 64.0, 2.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let mut signs = SignEditors::new();
+        let mut random = LegacyRandom::new(1);
+        let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let mut context = UseContext {
+            fall_flying: false,
+            placer: &who,
+            signs: &mut signs,
+            random: &mut random,
+            containers: &mut hook,
+            sequences: None,
+            hotbar: None,
+        };
+        let mut held = stack("minecraft:brush", 1);
+        let outcome: UseOutcome = use_item_on(
+            &mut world,
+            &mut context,
+            Hand::Main,
+            &mut held,
+            &ItemStack::EMPTY,
+            Hit {
+                pos: POS,
+                face: Direction::South,
+                location: Vec3::new(0.5, 64.5, 1.0),
+                inside: false,
+            },
+        );
+        assert_eq!(outcome.result, InteractionResult::Consume);
+        assert_eq!(outcome.replies, [UseReply::StartUsing { hand: Hand::Main }]);
+        assert!(
+            matches!(item_of(&world, POS), ItemSlot::Empty),
+            "useOn only starts the use; the first brush tick rolls the loot"
+        );
+    }
+}

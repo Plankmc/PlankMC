@@ -784,6 +784,8 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 pub fn can_be_replaced(world: &dyn BlockWorld, state: u16, context: &PlaceContext<'_>) -> bool {
     use Family as F;
     match family(state) {
+        // `ScaffoldingBlock.canBeReplaced`: the held item is scaffolding.
+        F::Scaffolding => context.holds_item_of(state),
         F::Slab => stairs::slab_can_be_replaced(state, context),
         F::SnowLayer | F::Candle | F::SeaPickle | F::TurtleEgg | F::Segmented(_) => {
             counters::can_be_replaced(world, state, context)
@@ -1291,6 +1293,9 @@ impl BlockBehaviour for FamiliesBehaviour {
                 container::openers::trigger_event(world, state, pos, b0, b1)
             }
             R::EndGateway => gateway::trigger_event(world, state, pos, b0, b1),
+            // `DecoratedPotBlockEntity.triggerEvent`: event 1 with a wobble style
+            // (0 positive, 1 negative) starts the wobble.
+            R::Analog(AnalogKind::DecoratedPot) => b0 == 1 && (0..2).contains(&b1),
             _ => false,
         }
     }
@@ -1325,6 +1330,27 @@ impl BlockBehaviour for FamiliesBehaviour {
                 fire::place::player_will_destroy(world, state, pos, player);
             }
             Reactor::Tnt => crate::blocks::tnt::player_will_destroy(world, state, pos, player),
+            // `TripWireBlock.playerWillDestroy`: shears in the main hand disarm the
+            // string (flags 260) and post the `shear` game event before the break.
+            Reactor::Tripwire => {
+                let shears = world
+                    .players()
+                    .iter()
+                    .find(|p| p.entity_id == player)
+                    .is_some_and(|p| p.hands[0].name() == "minecraft:shears");
+                if shears {
+                    world.set_block_default(
+                        pos,
+                        with_bool(state, "disarmed", true),
+                        UpdateFlags::NONE,
+                    );
+                    world.post_game_event(
+                        crate::world::game_event::GameEvent::SHEAR,
+                        crate::world::game_event::block_center(pos),
+                        &crate::world::game_event::GameEventContext::of(EntityRef::Player(player)),
+                    );
+                }
+            }
             _ => {}
         }
     }

@@ -28,7 +28,8 @@
 //! * `loot_chests.json`: the same shape for the container tables `loot_table/chests/`,
 //!   `barrels/`, `dispensers/` and `pots/` (ids `minecraft:chests/...`), whose tables have type
 //!   `minecraft:chest`: the tables a `LootTable` of a container block entity or container entity
-//!   names.
+//!   names; and the `archaeology/` tables (type `minecraft:archaeology`, ids
+//!   `minecraft:archaeology/...`) a brushable block's `LootTable` names.
 //!
 //! Every assumption a decoder relies on is verified here, so a new version fails extraction
 //! instead of producing data the crates misread.
@@ -924,22 +925,35 @@ fn loot_entities(inputs: &Inputs<'_>) -> Result<Value> {
 // Container loot tables
 // ---------------------------------------------------------------------------------------------
 
-/// The directories of `loot_table/` whose tables fill containers (`RandomizableContainer`).
-const CONTAINER_LOOT_DIRS: [&str; 4] = ["chests", "barrels", "dispensers", "pots"];
+/// The directories of `loot_table/` whose tables fill containers (`RandomizableContainer`),
+/// with the table type each carries (archaeology's tables roll one item for a brush).
+const CONTAINER_LOOT_DIRS: [(&str, &str); 5] = [
+    ("chests", "minecraft:chest"),
+    ("barrels", "minecraft:chest"),
+    ("dispensers", "minecraft:chest"),
+    ("pots", "minecraft:chest"),
+    ("archaeology", "minecraft:archaeology"),
+];
 
 fn loot_chests(inputs: &Inputs<'_>) -> Result<Value> {
     let mut tables = Map::new();
     let mut references = BTreeSet::new();
-    for dir in CONTAINER_LOOT_DIRS {
+    for (dir, table_type) in CONTAINER_LOOT_DIRS {
         let files = registry_files(&inputs.pack.join("loot_table").join(dir))?;
         for (path_id, path) in &files {
             let name = &path_id["minecraft:".len()..];
             let id = format!("minecraft:{dir}/{name}");
             let table = read_json(path)?;
             ensure!(
-                table["type"] == "minecraft:chest",
-                "{id}: not a chest table"
+                table["type"] == table_type,
+                "{id}: not a {table_type} table"
             );
+            if dir == "archaeology" {
+                ensure!(
+                    table["random_sequence"] == id.as_str(),
+                    "{id}: unexpected random_sequence"
+                );
+            }
             check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
             tables.insert(id, table);
         }

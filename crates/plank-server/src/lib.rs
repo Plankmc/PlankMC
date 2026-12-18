@@ -215,6 +215,7 @@ impl LaunchConfig {
             view_distance: props.view_distance.clamp(2, 32),
             simulation_distance: props.simulation_distance.clamp(2, 32),
             game_mode: props.game_mode,
+            force_gamemode: props.force_gamemode,
             difficulty: props.difficulty,
             hardcore: props.hardcore,
             seed,

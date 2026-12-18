@@ -627,7 +627,8 @@ fn scaffolding_counts_its_distance_from_support() {
         p(0, 0, 0),
         crate::world::block_id(s("scaffolding"))
     ));
-    // Off the side of a supported scaffolding in the air: one further, a bottom piece.
+    // Off the side of a supported scaffolding in the air: the item builds at the end of
+    // the column (above the clicked scaffolding), not beside the clicked face.
     world.put(
         p(0, 5, 0),
         sw("scaffolding", &[("distance", "0"), ("bottom", "false")]),
@@ -638,21 +639,90 @@ fn scaffolding_counts_its_distance_from_support() {
         "scaffolding",
         face(p(0, 5, 0), Direction::East),
     );
-    let hanging = world.state(p(1, 5, 0));
-    assert_eq!(get(hanging, "distance"), Some("1"));
-    assert!(get_bool(hanging, "bottom"));
-    // Seven away cannot be placed.
+    let above = world.state(p(0, 6, 0));
+    assert_eq!(name(above), "minecraft:scaffolding");
+    assert_eq!(get(above, "distance"), Some("0"));
+    assert!(!get_bool(above, "bottom"));
+    assert_eq!(world.state(p(1, 5, 0)), 0);
+    // A distance-6 piece clicked on the side still builds above it (distance 6 < 7).
     world.put(
         p(0, 9, 0),
         sw("scaffolding", &[("distance", "6"), ("bottom", "true")]),
     );
-    let refused = place(
+    place(
         &mut world,
         &who,
         "scaffolding",
         face(p(0, 9, 0), Direction::East),
     );
-    assert_eq!(refused.result, InteractionResult::Fail);
+    let high = world.state(p(0, 10, 0));
+    assert_eq!(name(high), "minecraft:scaffolding");
+    assert_eq!(get(high, "distance"), Some("6"));
+}
+
+/// `ScaffoldingBlockItem.updatePlacementContext`: clicking a scaffolding with the item
+/// builds at the end of its column — up from a side face, along the player's horizontal
+/// direction from the top face (walking over further scaffolding to the first free
+/// cell), and along the clicked face while sneaking; a blocked end fails without using
+/// the item.
+#[test]
+fn scaffolding_item_builds_at_the_end_of_the_column() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    // A column of two on the stone.
+    world.put(
+        p(0, 0, 0),
+        sw("scaffolding", &[("distance", "0"), ("bottom", "false")]),
+    );
+    world.put(
+        p(0, 1, 0),
+        sw("scaffolding", &[("distance", "0"), ("bottom", "false")]),
+    );
+    // Side face, not sneaking: above the column.
+    place(
+        &mut world,
+        &north(),
+        "scaffolding",
+        face(p(0, 0, 0), Direction::East),
+    );
+    assert_eq!(name(world.state(p(0, 2, 0))), "minecraft:scaffolding");
+    assert_eq!(world.state(p(1, 0, 0)), 0);
+    // Top face: along the faced horizontal direction (east here).
+    let mut east = north();
+    east.yaw = -90.0;
+    east.eyes = Vec3::new(3.5, 1.62, 0.5);
+    east.feet = Vec3::new(3.5, 0.0, 0.5);
+    place(&mut world, &east, "scaffolding", top(p(0, 2, 0)));
+    assert_eq!(name(world.state(p(1, 2, 0))), "minecraft:scaffolding");
+    assert_eq!(world.state(p(0, 3, 0)), 0);
+    // Top face again: the walk passes the scaffolding just placed and lands beyond it.
+    place(&mut world, &east, "scaffolding", top(p(0, 2, 0)));
+    assert_eq!(name(world.state(p(2, 2, 0))), "minecraft:scaffolding");
+    // Sneaking on a side face: along that face (north), not up.
+    let mut sneaking = north();
+    sneaking.secondary_use = true;
+    place(
+        &mut world,
+        &sneaking,
+        "scaffolding",
+        face(p(0, 1, 0), Direction::North),
+    );
+    assert_eq!(name(world.state(p(0, 1, -1))), "minecraft:scaffolding");
+    // The end of the column blocked by stone: the placement fails, the stack is kept.
+    world.put(p(0, 3, 0), s("stone"));
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:scaffolding").unwrap(), 4);
+    let mut signs = SignEditors::new();
+    let placed = place_block_item(
+        &mut world,
+        &north(),
+        Hand::Main,
+        &mut stack,
+        face(p(0, 2, 0), Direction::East),
+        &mut signs,
+        true,
+    );
+    assert_eq!(placed.result, InteractionResult::Fail);
+    assert_eq!(stack.count(), 4);
 }
 
 #[test]
