@@ -1167,6 +1167,66 @@ pub fn cause_player_fall(
     (damage, outcome.hurt)
 }
 
+/// The landing dust of `LivingEntity.checkFallDamage`: `(block state, position, count)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandingDust {
+    /// The particle option's block state.
+    pub block: u16,
+    /// Where the burst starts (pulled to the landing block's border when it is a neighbour).
+    pub pos: Vec3,
+    /// How many particles.
+    pub count: i32,
+}
+
+/// `LivingEntity.checkFallDamage`'s block particles: when the fall power
+/// `floor(distance + 1e-6 − safe_fall_distance)` is above 0 and the landing block is not air,
+/// `150 × min(0.2 + power / 15, 2.5)` particles of the block at the feet (or at the border of
+/// the landing block when it is a neighbour), with zero spread and speed 0.15.
+pub fn landing_dust(
+    distance: f64,
+    safe_fall_distance: f64,
+    block: u16,
+    feet: Vec3,
+    pos: BlockPos,
+) -> Option<LandingDust> {
+    let power = (distance + 1.0E-6 - safe_fall_distance).floor().max(0.0);
+    if power <= 0.0 || plank_data::blocks::is_air(block) {
+        return None;
+    }
+    let (mut x, mut z) = (feet.x, feet.z);
+    #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+    let feet_block = (feet.x.floor() as i32, feet.z.floor() as i32);
+    if (pos.x, pos.z) != feet_block {
+        let x_diff = x - f64::from(pos.x) - 0.5;
+        let z_diff = z - f64::from(pos.z) - 0.5;
+        let max_diff = x_diff.abs().max(z_diff.abs());
+        x = f64::from(pos.x) + 0.5 + x_diff / max_diff * 0.5;
+        z = f64::from(pos.z) + 0.5 + z_diff / max_diff * 0.5;
+    }
+    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let count = (150.0 * scale) as i32;
+    Some(LandingDust {
+        block,
+        pos: Vec3::new(x, feet.y, z),
+        count,
+    })
+}
+
+/// Queues a landing's dust in the level's outbox (`ServerLevel.sendParticles`: the players
+/// within 32 blocks, with no limiter override).
+pub fn queue_landing_dust(world: &mut dyn BlockWorld, dust: &LandingDust) {
+    world.context().events.push(WorldEvent::Particles {
+        particle: crate::world::events::Particle::Block(dust.block),
+        override_limiter: false,
+        always_show: false,
+        pos: [dust.pos.x, dust.pos.y, dust.pos.z],
+        dist: [0.0; 3],
+        max_speed: [0.15; 3],
+        count: dust.count,
+    });
+}
+
 /// The fall sound of a landing that hurt (`getFallDamageSound`): `entity.player.small_fall`
 /// up to 4 damage, `entity.player.big_fall` above.
 pub fn fall_sound(damage: i32) -> &'static str {

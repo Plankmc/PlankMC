@@ -923,6 +923,7 @@ pub fn fall_step(
     in_water: bool,
     multiplier: f64,
 ) -> Option<Landing> {
+    let before_move_fall = *fall;
     if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         if delta_y < 0.0 {
             *fall -= delta_y;
@@ -951,6 +952,30 @@ pub fn fall_step(
             }
             EntityRef::Player(_) => false,
         };
+    // `LivingEntity.checkFallDamage`'s dust, before the block's `fallOn`: 26.3 uses the
+    // distance before the landing move's delta (its `checkFallDamage` ran before
+    // `Entity.checkFallDamage` subtracted `ya`), 26.4 the updated distance.
+    let dust_distance = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        *fall
+    } else {
+        before_move_fall
+    };
+    if context.kind != FallKind::None
+        && !strider_in_lava
+        && context.on_ground
+        && dust_distance > 0.0
+        && let EntityRef::Stored(id) = entity
+        && let Some(safe) = stored_living_safe_fall_distance(world.as_dyn(), id)
+        && let Some(dust) = crate::living::tick::landing_dust(
+            dust_distance,
+            safe,
+            context.effect_state,
+            context.pos,
+            context.effect_pos,
+        )
+    {
+        crate::living::tick::queue_landing_dust(world, &dust);
+    }
     let mut landing = None;
     match context.kind {
         // A no-op `checkFallDamage`: nothing at all.
@@ -1001,6 +1026,24 @@ pub fn fall_step(
         _ => {}
     }
     landing
+}
+
+/// The `safe_fall_distance` attribute of a stored living entity, `None` for anything else.
+fn stored_living_safe_fall_distance(world: &dyn BlockWorld, id: i32) -> Option<f64> {
+    let entity = world.context_ref().entities.get(id)?;
+    let type_id = u16::try_from(entity.base.type_id).ok()?;
+    if !plank_data::entities::entity_type(type_id)?.is_living() {
+        return None;
+    }
+    match &entity.kind {
+        EntityKind::Mob(mob) => Some(
+            mob.living
+                .attributes
+                .value(crate::attribute::definitions::names::SAFE_FALL_DISTANCE),
+        ),
+        // A stored living entity of another kind has the attribute's default.
+        _ => Some(3.0),
+    }
 }
 
 /// 26.3 `LivingEntity.checkFallDamage`'s first step (when not in water): the fluid update,

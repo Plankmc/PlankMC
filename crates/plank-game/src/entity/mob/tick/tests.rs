@@ -739,3 +739,60 @@ fn mv_b2_a_dead_horse_keeps_its_rider_for_the_fall_pass() {
     assert!(world.context_ref().entities.get(horse).is_some());
     assert!(health(&world, cow) < before);
 }
+
+/// R5: every stored living entity sends `LivingEntity.checkFallDamage`'s landing dust before
+/// the block's `fallOn`: the block's particles at the feet, the count from the fall power and
+/// the shared formula, speed 0.15.
+#[test]
+fn mv_b2_a_stored_living_landing_sends_landing_dust() {
+    let mut world = floor_world();
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let safe = mob(&world, cow)
+        .living
+        .attributes
+        .value("minecraft:safe_fall_distance");
+    world.context().events.drain().for_each(drop);
+    land_from(&mut world, cow, 5.0);
+    let dusts: Vec<_> = world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::Particles {
+                particle: crate::world::events::Particle::Block(state),
+                pos,
+                count,
+                max_speed,
+                dist,
+                override_limiter,
+                always_show,
+            } => Some((
+                *state,
+                *pos,
+                *count,
+                *max_speed,
+                *dist,
+                *override_limiter,
+                *always_show,
+            )),
+            _ => None,
+        })
+        .collect();
+    let power = (5.0 + 1.0E-6 - safe).floor().max(0.0);
+    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let expected = (150.0 * scale) as i32;
+    assert_eq!(
+        dusts,
+        [(
+            stone(),
+            [0.5, 64.0, 0.5],
+            expected,
+            [0.15, 0.15, 0.15],
+            [0.0, 0.0, 0.0],
+            false,
+            false
+        )]
+    );
+}
