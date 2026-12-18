@@ -697,6 +697,7 @@ impl VersionTranslate for ParticleOptions {
             | Self::Trail(_)
             | Self::Vibration(_)
             | Self::EntityEffect(_)
+            | Self::Power(_, _)
             | Self::CurrentDown(_)
             | Self::BubbleColumnUp(_) => {}
         }
