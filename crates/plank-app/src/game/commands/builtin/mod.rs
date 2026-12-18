@@ -56,6 +56,7 @@ mod stop;
 mod summon;
 mod tag;
 mod team;
+mod teammsg;
 mod teleport;
 mod tellraw;
 mod tick;
@@ -117,6 +118,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     bossbar::register(registry);
     scoreboard::register(registry);
     team::register(registry);
+    teammsg::register(registry);
     trigger::register(registry);
     worldborder::register(registry);
     // Dedicated server only (`commandSelection.includeDedicated`).
