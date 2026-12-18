@@ -678,19 +678,14 @@ fn in_water(cx: &MobCtx<'_>, player: i32) -> bool {
     crate::fluids::state::fluid_state(cx.world.state(block)).is_water()
 }
 
-/// Whether the player entity `player` stands in powder snow.
+/// Whether the player entity `player` is in powder snow (`isInPowderSnow`, the inside pass's
+/// flag on the player facts).
 fn in_powder_snow(cx: &MobCtx<'_>, player: i32) -> bool {
-    let Some(facts) = cx
-        .world
+    cx.world
         .players()
         .iter()
         .find(|facts| facts.entity_id == player)
-    else {
-        return false;
-    };
-    let pos = facts.feet;
-    let block = BlockPos::new(floor(pos.x), floor(pos.y), floor(pos.z));
-    crate::blocks::families::state::name(cx.world.state(block)) == "minecraft:powder_snow"
+        .is_some_and(|facts| facts.in_powder_snow)
 }
 
 /// `FollowMobGoal`: follows another mob of a different class within `area_size`.

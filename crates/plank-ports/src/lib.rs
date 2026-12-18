@@ -355,6 +355,14 @@ pub trait ChunkGenerator: Send + Sync {
         None
     }
 
+    /// `StructureManager.getStructureWithPieceAt` (the structures location predicate):
+    /// whether `pos` lies inside a piece of a start of one of `structures` (registry
+    /// ids) that the chunk at `pos` references. The default knows no structures.
+    fn structure_has_piece_at(&self, pos: BlockPos, structures: &[Identifier]) -> bool {
+        let _ = (pos, structures);
+        false
+    }
+
     /// `/locate biome`: the first position in vanilla's spiral around `origin` whose biome is
     /// one of `biomes` (registry ids), sampling every `horizontal` blocks in a column and
     /// every `vertical` blocks in Y, within `radius` blocks, and that biome. The default knows

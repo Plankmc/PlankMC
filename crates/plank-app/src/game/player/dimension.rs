@@ -257,6 +257,15 @@ impl ServerState {
             }
             state.leave_level(connection);
         });
+        // `ServerPlayer.changeDimension`: entering the nether from the overworld
+        // records where it was entered (in overworld coordinates).
+        let entered_pos = self.players.get(&connection).map(Player::pos);
+        if old_level.name() == Some("minecraft:overworld")
+            && transition.level.name() == Some("minecraft:the_nether")
+            && let (Some(player), Some(pos)) = (self.players.get_mut(&connection), entered_pos)
+        {
+            player.living_mut().entered_nether_position = Some(pos);
+        }
         if let Some(player) = self.players.get_mut(&connection) {
             player.set_level(transition.level);
         }
@@ -271,8 +280,41 @@ impl ServerState {
                     to: to.to_owned(),
                 },
             );
+            self.nether_travel_triggers(connection, from, to);
         }
         LevelChange::Moved
+    }
+
+    /// `triggerDimensionChangeTriggers`' nether part: returning from the nether fires
+    /// the travel trigger from the entry position; leaving the nether clears it.
+    fn nether_travel_triggers(&mut self, connection: ConnectionId, from: &str, to: &str) {
+        let entered = self.players.get_mut(&connection).and_then(|player| {
+            let entered = player.living_mut().entered_nether_position.take();
+            if to == "minecraft:the_nether" {
+                player.living_mut().entered_nether_position = entered;
+            }
+            entered
+        });
+        if from == "minecraft:the_nether"
+            && to == "minecraft:overworld"
+            && let Some(start) = entered
+        {
+            let pos = self
+                .players
+                .get(&connection)
+                .map_or(Vec3::ZERO, Player::pos);
+            self.trigger(
+                connection,
+                crate::game::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::NETHER_TRAVEL,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        start_position: Some(start),
+                        position: Some(pos),
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
+        }
     }
 
     /// The player on `connection` leaves the level worked on (`removePlayerImmediately`): it

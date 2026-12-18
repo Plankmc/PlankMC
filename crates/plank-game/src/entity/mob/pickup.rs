@@ -254,6 +254,36 @@ pub(crate) fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemSta
             item_entity,
             item: ItemRef::of(stack),
         });
+    // `LivingEntity.onItemPickup`: a player-thrown item taken by a mob fires the
+    // thrown-item trigger for the thrower, with this mob as the entity.
+    let thrower = cx
+        .world
+        .context_ref()
+        .entities
+        .get(item_entity)
+        .and_then(|entity| match &entity.kind {
+            EntityKind::Item(item) => item.thrower,
+            _ => None,
+        });
+    if let Some(thrower_uuid) = thrower
+        && let Some(player_facts) = cx
+            .world
+            .players()
+            .iter()
+            .find(|facts| facts.uuid == thrower_uuid)
+    {
+        let player = player_facts.entity_id;
+        let entity = super::tame::fact_of_cx(cx);
+        cx.world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::THROWN_ITEM_PICKED_UP_BY_ENTITY,
+            crate::award::TriggerFacts {
+                item: Some(stack.clone()),
+                entity: Some(entity),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
     let emptied = match cx
         .world
         .context()

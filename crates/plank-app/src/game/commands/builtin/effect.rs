@@ -669,7 +669,7 @@ impl ServerState {
         };
         let entity_id = VarInt(player.entity_id());
         match *event {
-            LivingEvent::EffectUpdated { effect } => {
+            LivingEvent::EffectUpdated { effect, .. } => {
                 if let Some(wire) = player.living_mut().effects.take_wire(effect) {
                     player.send(&update_packet(entity_id, &wire));
                 }

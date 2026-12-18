@@ -737,10 +737,17 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
     }
 }
 
-/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// The entity interaction with a mob: first the generic equipment-shearing path (shears
+/// take a shearable worn item off, ahead of every kind's own branches), then `mobInteract`:
+/// milking and brushing, else the breeding core for animals. A kind
 /// that answers [`InteractionResult::PassNoSuper`] returned without calling its
 /// super, so the breeding core is skipped and the caller sees a plain `Pass`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    // The entity interaction's equipment-shearing branch, ahead of every kind's own
+    // interaction (mounting included), as the official path is.
+    if super::equipment_shear::interact(cx, player, hand) {
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
+    }
     let which = Which::of(&cx.mob().species);
     let result = match which {
         Which::Cow => cow::interact(cx, player, hand),

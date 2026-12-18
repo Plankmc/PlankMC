@@ -209,6 +209,8 @@ fn set_tame(cx: &mut MobCtx<'_>, player: i32) {
     if let Some(base) = updated {
         sync_data(type_id, &base, &mut cx.base_mut().data);
     }
+    let fact = super::super::tame::fact_of_cx(cx);
+    cx.world.context().award.tamed_animal(player, &fact);
 }
 
 /// `TamableAnimal.feed(player, hand, stack, 2.0, 1.0)`: heal by the food's nutrition doubled,

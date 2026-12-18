@@ -19,17 +19,21 @@
 //! level event 2000 (the smoke, data = facing). In 26.4 (`DispenseBehavior.dispense`) the smoke
 //! goes first and the success sound after it: the click 1000 by default, but the flint and
 //! steel's use sound, the bottle fill sound or a projectile's launch sound where the behaviour
-//! has one; a failure is the failed click 1001. Some 26.4 behaviours also play a sound inside
+//! has one; a stopping failure is the failed click 1001 after the smoke, but a chain that ran
+//! out (the carved pumpkin's and the wither skull's when neither placing nor equipping took
+//! the item) plays the failed click before the smoke. Some 26.4 behaviours also play a sound inside
 //! their action: the primed TNT, the chest equip, the bucket pickup, the beehive shear, the
 //! bottle empty of mud, the plant growth's 1505 and the armor stand place. In M9 the domain sees
 //! no entities, so:
 //!
-//! * lookups of an entity in front (equipping armour, heads, saddles, a chest on a llama,
-//!   shearing a sheep, brushing an armadillo, feeding a sulfur cube) find nothing and take
-//!   vanilla's path for that case: equippable items, chests and sulfur-cube food are dropped;
-//!   shears without a full beehive, brushes, carved pumpkins and wither skeleton skulls fail
-//!   (1001; a pumpkin or skull is placed only when it completes a golem or a wither, which
-//!   needs entities: M10/M11);
+//! * equippable stacks equip the first entity in front that can take them
+//!   (`canEquipWithDispenser`: a mob gets a guaranteed drop and persistence, a player the
+//!   stack queued in its slot, an armor stand the stand's slot), else they are dropped;
+//!   a chest equips a tamed mount in front (26.4 with its equip sound), else it drops,
+//!   a carved pumpkin is placed when it completes a golem and a wither skeleton skull
+//!   when it completes the wither structure (both then run their spawn check), each else
+//!   equipped, else it fails; sulfur-cube food still drops, and shears without a full
+//!   beehive and brushes still fail (1001);
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
@@ -83,7 +87,7 @@
 //! (write-through, comparator updates). A block entity decoded again in between (replaced) is
 //! left alone.
 
-use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::equippable::{EquipmentSlot, Equippable};
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};
 
@@ -96,6 +100,8 @@ use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::sign::play_block_sound;
 use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
 use crate::entity::EntityKind;
+use crate::entity::index::IndexEntry;
+use crate::entity::mob::species::Species;
 use crate::fire;
 use crate::fluids;
 use crate::interaction::bottle::{is_water_bottle, water_bottle};
@@ -111,7 +117,7 @@ use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, PlayerEquipmentUpdate, PlayerFacts, relative};
 
 /// `DispenserBlock.TRIGGER_DURATION`: the tick after the rising edge.
 pub const TRIGGER_DELAY: i32 = 4;
@@ -474,9 +480,19 @@ enum Behaviour {
     Harness,
     /// An armor stand item: the stand spawns in front (v1.0).
     ArmorStand,
-    /// A dispensable equippable item and an armor stand in front with its slot free: the
-    /// stand wears it (v1.0).
-    EquipStand,
+    /// A chest (26.3's optional behaviour, 26.4's `EquipChestBehavior` then drop): a
+    /// tamed, unchested chested horse in front takes it, else it is dropped.
+    Chest,
+    /// A carved pumpkin (26.3's optional behaviour; 26.4's golem-then-equip chain): placed
+    /// when it completes a golem, else equipped, else the behaviour fails.
+    CarvedPumpkin,
+    /// A wither skeleton skull (26.3's optional behaviour; 26.4's wither-then-equip
+    /// chain): placed (and the wither check run) when it completes the structure, else
+    /// equipped, else the behaviour fails.
+    WitherSkull,
+    /// Any other dispensable equippable item (26.3's default method, 26.4's equipment
+    /// chain): the first entity in front that can take it wears it, else it is dropped.
+    Equip,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -529,7 +545,9 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "flint_and_steel" => Behaviour::FlintAndSteel,
         "bone_meal" => Behaviour::BoneMeal,
         "tnt" => Behaviour::Tnt,
-        "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
+        "brush" => Behaviour::Fail,
+        "carved_pumpkin" => Behaviour::CarvedPumpkin,
+        "wither_skeleton_skull" => Behaviour::WitherSkull,
         // M11d RD: the saddle row.
         "saddle" => Behaviour::Saddle,
         "armor_stand" => Behaviour::ArmorStand,
@@ -537,24 +555,32 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         _ if crate::entity::mob::kinds::happy_ghast::can_equip_harness(stack.item()) => {
             Behaviour::Harness
         }
-        "chest" => Behaviour::Default,
+        "chest" => Behaviour::Chest,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
         _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
         _ if name.ends_with("minecart") => minecart(world, source),
         _ if name.ends_with("_spawn_egg") && stack.has(ComponentType::ENTITY_DATA) => {
             Behaviour::SpawnEgg
         }
-        _ if crate::entity::static_entity::armor_stand::dispenser_target(
-            world,
-            source.target(),
-            stack,
-        )
-        .is_some() =>
-        {
-            Behaviour::EquipStand
-        }
-        // Other equippable items and sulfur-cube food find no entity: dropped.
+        // 26.3 routes every stack with an `equippable` component here (the default
+        // method); 26.4 only the stacks whose `dispense_behavior` is the equipment chain.
+        _ if equipment_reaches(stack) => Behaviour::Equip,
+        // Sulfur-cube food finds no entity: dropped.
         _ => Behaviour::Default,
+    }
+}
+
+/// Whether `stack` reaches the equipment behaviour: in 26.3 every stack with an
+/// `equippable` component (the default dispense method), in 26.4 only a stack whose
+/// `dispense_behavior` component is the equipment chain.
+fn equipment_reaches(stack: &ItemStack) -> bool {
+    if in_26_4() {
+        matches!(
+            stack.get(ComponentType::DISPENSE_BEHAVIOR),
+            Some(ComponentValue::Id(id)) if id.as_str() == "minecraft:equipment"
+        )
+    } else {
+        crate::menu::slot::equippable(stack).is_some()
     }
 }
 
@@ -617,10 +643,24 @@ fn spawn_boat(world: &mut dyn BlockWorld, source: &Source, stack: &ItemStack) ->
     kind.spawn(world, pos, yaw).is_some()
 }
 
+/// How a behaviour's `execute` ended, for the sound and smoke order of `dispense`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// A stopping success (`DispenseResult.Success` in 26.4).
+    Success,
+    /// A stopping failure: 26.4 plays the smoke, then the failed click.
+    Failure,
+    /// A chain that ran out (`DispenseResult.Failure` through every behaviour): 26.4 plays
+    /// the failed click, then the smoke. The carved pumpkin and the wither skull end here
+    /// when neither placing nor equipping took the item.
+    Exhausted,
+}
+
 /// `DefaultDispenseItemBehavior.dispense`: the behaviour's action, then the click (or the
 /// failed click) and the smoke. 26.4 (`DispenseBehavior.dispense`) plays the animation (smoke
-/// 2000) first and then the behaviour's success sound: the click 1000 by default, the flint
-/// and steel's use sound, the bottle fill's sound; a failure is 1001.
+/// 2000) first and then the behaviour's success or failure sound (1000 or 1001; the flint and
+/// steel's use sound and the bottle fill's sound where the behaviour has one), except a chain
+/// that ran out, whose failed click comes before the smoke.
 fn dispense(
     world: &mut dyn BlockWorld,
     source: &mut Source,
@@ -628,27 +668,42 @@ fn dispense(
     stack: ItemStack,
     behaviour: Behaviour,
 ) -> ItemStack {
-    let (result, success) = execute(world, source, slot, stack, behaviour);
+    let (result, outcome) = execute(world, source, slot, stack, behaviour);
     if in_26_4() {
-        level_event(world, SMOKE, source.pos, source.facing as i32);
-        if !success {
-            // FillBottle's failure falls through to the drop, whose click is 1000; the
-            // other failures are the failed click 1001.
-            let event = if behaviour == Behaviour::GlassBottle {
-                CLICK
-            } else {
-                FAIL
-            };
-            level_event(world, event, source.pos, 0);
-        } else if behaviour == Behaviour::FlintAndSteel {
-            play_flint_sound(world, source.target());
-        } else if behaviour == Behaviour::GlassBottle {
-            play_face_sound(world, source, "minecraft:item.bottle.fill", 1.0, 1.0);
-        } else {
-            level_event(world, CLICK, source.pos, 0);
+        match outcome {
+            Outcome::Exhausted => {
+                level_event(world, FAIL, source.pos, 0);
+                level_event(world, SMOKE, source.pos, source.facing as i32);
+            }
+            Outcome::Failure => {
+                level_event(world, SMOKE, source.pos, source.facing as i32);
+                // FillBottle's failure falls through to the drop, whose click is 1000; the
+                // other failures are the failed click 1001.
+                let event = if behaviour == Behaviour::GlassBottle {
+                    CLICK
+                } else {
+                    FAIL
+                };
+                level_event(world, event, source.pos, 0);
+            }
+            Outcome::Success => {
+                level_event(world, SMOKE, source.pos, source.facing as i32);
+                if behaviour == Behaviour::FlintAndSteel {
+                    play_flint_sound(world, source.target());
+                } else if behaviour == Behaviour::GlassBottle {
+                    play_face_sound(world, source, "minecraft:item.bottle.fill", 1.0, 1.0);
+                } else {
+                    level_event(world, CLICK, source.pos, 0);
+                }
+            }
         }
     } else {
-        level_event(world, if success { CLICK } else { FAIL }, source.pos, 0);
+        let event = if outcome == Outcome::Success {
+            CLICK
+        } else {
+            FAIL
+        };
+        level_event(world, event, source.pos, 0);
         level_event(world, SMOKE, source.pos, source.facing as i32);
     }
     result
@@ -745,8 +800,7 @@ fn default_dispense(world: &mut dyn BlockWorld, source: &Source, stack: ItemStac
     result
 }
 
-/// The behaviour's `execute`: the stack left in the slot and whether it succeeded (optional
-/// behaviours; the others always click).
+/// The behaviour's `execute`: the stack left in the slot and how it ended ([`Outcome`]).
 #[allow(clippy::too_many_lines, reason = "one arm per behaviour")]
 fn execute(
     world: &mut dyn BlockWorld,
@@ -754,18 +808,18 @@ fn execute(
     slot: usize,
     mut stack: ItemStack,
     behaviour: Behaviour,
-) -> (ItemStack, bool) {
+) -> (ItemStack, Outcome) {
     match behaviour {
-        Behaviour::Default => (default_execute(world, source, stack), true),
+        Behaviour::Default => (default_execute(world, source, stack), Outcome::Success),
         // The projectile behaviour runs before `dispense` (`dispense_from`).
-        Behaviour::Inert | Behaviour::Projectile => (stack, true),
+        Behaviour::Inert | Behaviour::Projectile => (stack, Outcome::Success),
         Behaviour::NestedDefault => {
             // 26.4: the boat/minecart behaviour fails, so the drop runs at the top level
             // (one smoke and click); 26.3 nested the default behaviour inside the outer one.
             if in_26_4() {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             } else {
-                (default_dispense(world, source, stack), true)
+                (default_dispense(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::Boat => {
@@ -773,7 +827,14 @@ fn execute(
             if spawned {
                 stack.shrink(1);
             }
-            (stack, spawned)
+            (
+                stack,
+                if spawned {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::Minecart => {
             if let Some(kind) =
@@ -812,7 +873,7 @@ fn execute(
                 );
                 stack.shrink(1);
             }
-            (stack, true)
+            (stack, Outcome::Success)
         }
         Behaviour::ArmorStand => {
             let direction = source.facing as i32;
@@ -845,35 +906,83 @@ fn execute(
                     }
                 }
             }
-            (stack, true)
+            (stack, Outcome::Success)
         }
-        Behaviour::EquipStand => {
-            if let Some((id, slot)) = crate::entity::static_entity::armor_stand::dispenser_target(
-                world,
-                source.target(),
-                &stack,
-            ) {
-                crate::entity::static_entity::armor_stand::dispenser_equip(
-                    world, id, slot, &mut stack,
-                );
-                (stack, true)
+        Behaviour::Chest => {
+            if equip_chest_in_front(world, source, &mut stack) {
+                (stack, Outcome::Success)
             } else {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             }
         }
-        Behaviour::Fail => (stack, false),
+        Behaviour::CarvedPumpkin => {
+            let target = source.target();
+            // 26.3's optional behaviour (26.4's chain head): place when the cell is air
+            // and a golem pattern completes (`canSpawnGolem`); placing runs the pumpkin's
+            // onPlace, which spawns the golem. 26.4 tries the sulfur cube next (its
+            // feeding behaviours are not wired); both then equip, and failing that the
+            // optional behaviour fails and keeps the pumpkin.
+            if state::is_air(world.state(target))
+                && crate::blocks::golem_pattern::can_spawn_golem(world.as_dyn(), target)
+            {
+                let pumpkin =
+                    plank_data::blocks::default_state("minecraft:carved_pumpkin").unwrap_or(0);
+                world.set_block_default(target, pumpkin, UpdateFlags::ALL);
+                world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(target),
+                    &GameEventContext::of_state(world.state(target)),
+                );
+                stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if equip_in_front(world, target, &mut stack) {
+                (stack, Outcome::Success)
+            } else {
+                (stack, Outcome::Exhausted)
+            }
+        }
+        Behaviour::WitherSkull => {
+            let target = source.target();
+            // 26.3's optional behaviour (26.4's chain head): place when the cell is air
+            // and `canSpawnMob` (the base pattern, not peaceful, above the floor), then
+            // run the wither spawn check on the placed skull; else equip, and failing
+            // that the optional behaviour fails and keeps the skull.
+            if state::is_air(world.state(target))
+                && crate::blocks::wither_build::can_spawn_mob(world.as_dyn(), target)
+            {
+                let segment = state::rotation_segment(state::to_y_rot(source.facing));
+                let skull = plank_data::blocks::default_state("minecraft:wither_skeleton_skull")
+                    .unwrap_or(0);
+                let skull = with_int(skull, "rotation", segment);
+                world.set_block_default(target, skull, UpdateFlags::ALL);
+                world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(target),
+                    &GameEventContext::of_state(world.state(target)),
+                );
+                let placed = world.state(target);
+                crate::blocks::wither_build::check_spawn(world, placed, target);
+                stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if equip_in_front(world, target, &mut stack) {
+                (stack, Outcome::Success)
+            } else {
+                (stack, Outcome::Exhausted)
+            }
+        }
+        Behaviour::Fail => (stack, Outcome::Failure),
         Behaviour::FilledBucket => {
             let target = source.target();
             if bucket::empty_contents(world, None, &stack, target, None) {
                 let empty = item("bucket");
                 (
                     consume_with_remainder(world, source, slot, stack, empty),
-                    true,
+                    Outcome::Success,
                 )
             } else if in_26_4() {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             } else {
-                (default_dispense(world, source, stack), true)
+                (default_dispense(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::EmptyBucket => {
@@ -889,26 +998,33 @@ fn execute(
                     let filled = item_of(filled.item());
                     (
                         consume_with_remainder(world, source, slot, stack, filled),
-                        true,
+                        Outcome::Success,
                     )
                 }
-                _ => (default_execute(world, source, stack), true),
+                _ => (default_execute(world, source, stack), Outcome::Success),
             }
         }
         Behaviour::ShulkerBox => {
             let placed = place_shulker_box(world, source, &mut stack);
-            (stack, placed)
+            (
+                stack,
+                if placed {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::GlassBottle => glass_bottle(world, source, slot, stack),
         Behaviour::Glowstone => {
             let target = source.target();
             let anchor = world.state(target);
             if state::name(anchor) != "minecraft:respawn_anchor" {
-                return (default_execute(world, source, stack), true);
+                return (default_execute(world, source, stack), Outcome::Success);
             }
             let charges = get_int(anchor, "charges").unwrap_or(0);
             if charges == 4 {
-                return (stack, false);
+                return (stack, Outcome::Failure);
             }
             // `RespawnAnchorBlock.charge`.
             world.set_block_default(
@@ -918,38 +1034,59 @@ fn execute(
             );
             play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
             stack.shrink(1);
-            (stack, true)
+            (stack, Outcome::Success)
         }
         Behaviour::Shears => {
             let harvested = shear_beehive(world, source.target());
             if harvested {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
-            (stack, harvested)
+            (
+                stack,
+                if harvested {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::Honeycomb => {
             let target = source.target();
             let Some(waxed) = waxed(world.state(target)) else {
-                return (default_execute(world, source, stack), true);
+                return (default_execute(world, source, stack), Outcome::Success);
             };
             world.set_block_default(target, waxed, UpdateFlags::ALL);
             level_event(world, WAX_ON, target, 0);
             play_block_sound(world, target, "minecraft:item.honeycomb.wax_on");
             stack.shrink(1);
-            (stack, true)
+            (stack, Outcome::Success)
         }
-        Behaviour::Potion => (potion(world, source, slot, stack), true),
+        Behaviour::Potion => (potion(world, source, slot, stack), Outcome::Success),
         Behaviour::FlintAndSteel => {
             let success =
                 fire::starter::dispense_flint_and_steel(world, source.target(), source.facing);
             if success {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
-            (stack, success)
+            (
+                stack,
+                if success {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::BoneMeal => {
             let grown = bone_meal::dispense(world, source.target(), &mut stack);
-            (stack, grown)
+            (
+                stack,
+                if grown {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
         Behaviour::SpawnEgg => {
             let spawned = match stack.get(ComponentType::ENTITY_DATA) {
@@ -971,26 +1108,16 @@ fn execute(
             if spawned.is_some() {
                 stack.shrink(1);
             }
-            (stack, true)
+            (stack, Outcome::Success)
         }
-        // M11d RD: `EquipmentDispenseItemBehavior` for a saddle: the first entity in front
-        // that can take it is equipped with a guaranteed drop and persistence; with none
-        // the saddle is dropped like the default behaviour.
-        Behaviour::Saddle => {
-            if equip_saddle_in_front(world, source.target(), &stack) {
-                stack.shrink(1);
-                (stack, true)
+        // M11d RD/HG: the saddle and harness rows are the equipment behaviour under
+        // their own names: the first entity in front that can take one is equipped with
+        // a guaranteed drop and persistence; with none it is dropped.
+        Behaviour::Equip | Behaviour::Saddle | Behaviour::Harness => {
+            if equip_in_front(world, source.target(), &mut stack) {
+                (stack, Outcome::Success)
             } else {
-                (default_execute(world, source, stack), true)
-            }
-        }
-        // M11d HG: `EquipmentDispenseItemBehavior` for a harness.
-        Behaviour::Harness => {
-            if equip_harness_in_front(world, source.target(), &stack) {
-                stack.shrink(1);
-                (stack, true)
-            } else {
-                (default_execute(world, source, stack), true)
+                (default_execute(world, source, stack), Outcome::Success)
             }
         }
         Behaviour::Tnt => {
@@ -998,7 +1125,14 @@ fn execute(
             if primed {
                 stack.shrink(1);
             }
-            (stack, primed)
+            (
+                stack,
+                if primed {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+            )
         }
     }
 }
@@ -1009,92 +1143,349 @@ fn item(name: &str) -> ItemStack {
         .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
 }
 
-/// `EquipmentDispenseItemBehavior.dispenseEquipment` for a saddle: the first mob whose box
-/// intersects the block in front, alive, saddleable, unsaddled and with an empty saddle slot,
-/// gets the saddle, a guaranteed drop and persistence. Whether one was equipped.
-fn equip_saddle_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemStack) -> bool {
-    let [x, y, z] = [pos.x, pos.y, pos.z];
+/// The chest behaviour (26.3's optional behaviour; 26.4's `EquipChestBehavior`): the first
+/// alive, tamed, unchested donkey, mule or llama whose box intersects the block in front
+/// takes the chest (slot 499: the chest flag and a fresh pack inventory); 26.4 also plays
+/// the mount's chest equip sound at that block, its pitch drawn from the level random.
+/// One chest is split off `stack` on success.
+fn equip_chest_in_front(
+    world: &mut dyn BlockWorld,
+    source: &Source,
+    stack: &mut ItemStack,
+) -> bool {
+    let pos = source.target();
     let aabb = [
-        f64::from(x),
-        f64::from(y),
-        f64::from(z),
-        f64::from(x) + 1.0,
-        f64::from(y) + 1.0,
-        f64::from(z) + 1.0,
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
     ];
-    let target = world
+    let candidates = world
         .context_ref()
         .entities
-        .entities_in(&aabb, |entity| {
-            let EntityKind::Mob(mob) = &entity.kind else {
-                return false;
+        .entities_in(&aabb, |entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(
+                        mob.species,
+                        Species::Donkey(_)
+                            | Species::Mule(_)
+                            | Species::Llama(_)
+                            | Species::TraderLlama(_)
+                    )
+            }
+            _ => false,
+        });
+    for id in candidates {
+        // The read side: unchested, tamed, and the species' equip sound.
+        let read = {
+            let Some(entity) = world.context_ref().entities.get(id) else {
+                continue;
             };
-            entity.base.is_alive()
-                && crate::entity::mob::saddle::is_saddleable_mob(mob)
-                && !crate::entity::mob::saddle::is_saddled(mob)
-                && mob.mob.equipment.get(EquipmentSlot::Saddle).is_empty()
-        })
-        .first()
-        .copied();
-    let Some(id) = target else {
-        return false;
-    };
-    let Some(entity) = world.context().entities.get_mut(id) else {
-        return false;
-    };
-    let EntityKind::Mob(mob) = &mut entity.kind else {
-        return false;
-    };
-    mob.mob
-        .equipment
-        .set(EquipmentSlot::Saddle, stack.copy_with_count(1));
-    mob.mob.drop_chances.set(EquipmentSlot::Saddle, 2.0);
-    mob.mob.persistence_required = true;
-    true
+            let EntityKind::Mob(mob) = &entity.kind else {
+                continue;
+            };
+            let (chested, sound) = match &mob.species {
+                Species::Donkey(data) => (data.chest.chested, "minecraft:entity.donkey.chest"),
+                Species::Mule(data) => (data.chest.chested, "minecraft:entity.mule.chest"),
+                Species::Llama(data) => (data.chested, "minecraft:entity.llama.chest"),
+                Species::TraderLlama(data) => (data.llama.chested, "minecraft:entity.llama.chest"),
+                _ => continue,
+            };
+            if chested || !horse_tamed(mob) {
+                continue;
+            }
+            (entity.base.type_id, sound)
+        };
+        let (type_id, sound) = read;
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return false;
+        };
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            return false;
+        };
+        match &mut mob.species {
+            Species::Donkey(data) => {
+                data.chest.chested = true;
+                crate::entity::mob::kinds::abstract_chested_horse::sync_data(
+                    type_id,
+                    &data.chest,
+                    &mut entity.base.data,
+                );
+            }
+            Species::Mule(data) => {
+                data.chest.chested = true;
+                crate::entity::mob::kinds::abstract_chested_horse::sync_data(
+                    type_id,
+                    &data.chest,
+                    &mut entity.base.data,
+                );
+            }
+            Species::Llama(data) => {
+                data.chested = true;
+                data.create_inventory();
+                crate::entity::mob::kinds::llama::sync_data(type_id, data, &mut entity.base.data);
+            }
+            Species::TraderLlama(data) => {
+                data.llama.chested = true;
+                data.llama.create_inventory();
+                crate::entity::mob::kinds::llama::sync_data(
+                    type_id,
+                    &data.llama,
+                    &mut entity.base.data,
+                );
+            }
+            _ => return false,
+        }
+        if in_26_4() {
+            // `EquipChestBehavior`: the equip sound at the block in front, its pitch
+            // `(nextFloat - nextFloat) * 0.2 + 1` from the level random.
+            let pitch = {
+                let random = &mut world.context().random;
+                (random.next_float() - random.next_float()) * 0.2 + 1.0
+            };
+            play_block_centre_sound(world, pos, sound, 1.0, pitch);
+        }
+        stack.shrink(1);
+        return true;
+    }
+    false
 }
 
-/// `EquipmentDispenseItemBehavior.dispenseEquipment` for a harness (M11d HG): the first
-/// happy ghast whose box intersects the block in front, alive, adult and with an empty body
-/// slot, gets the harness, a guaranteed drop and persistence. Whether one was equipped.
-fn equip_harness_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemStack) -> bool {
-    let [x, y, z] = [pos.x, pos.y, pos.z];
+/// What an entity in front would take from `equip_in_front`'s scan.
+enum Take {
+    Mob(i32),
+    Player(i32),
+    Stand(i32, EquipmentSlot),
+}
+
+/// `EquipmentDispenseItemBehavior.dispenseEquipment` (26.3) / `EquipDispenseBehavior.execute`
+/// (26.4): the first living entity whose box intersects the block in front and that can take
+/// `stack` (`canEquipWithDispenser`) gets one of it in the item's `equippable` slot; a mob
+/// also gets a guaranteed drop and persistence. One item is split off `stack` on success.
+fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemStack) -> bool {
+    let Some(equippable) = crate::menu::slot::equippable(stack).cloned() else {
+        return false;
+    };
+    if !equippable.dispensable {
+        return false;
+    }
+    let slot = equippable.slot;
     let aabb = [
-        f64::from(x),
-        f64::from(y),
-        f64::from(z),
-        f64::from(x) + 1.0,
-        f64::from(y) + 1.0,
-        f64::from(z) + 1.0,
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
     ];
-    let target = world
-        .context_ref()
-        .entities
-        .entities_in(&aabb, |entity| {
-            let EntityKind::Mob(mob) = &entity.kind else {
-                return false;
-            };
-            crate::entity::mob::kinds::happy_ghast::is_happy_ghast(&mob.species)
-                && entity.base.is_alive()
-                && crate::entity::mob::kinds::happy_ghast::can_use_body_slot(mob)
-                && mob.mob.equipment.get(EquipmentSlot::Body).is_empty()
-        })
-        .first()
-        .copied();
-    let Some(id) = target else {
-        return false;
-    };
-    let Some(entity) = world.context().entities.get_mut(id) else {
-        return false;
-    };
-    let EntityKind::Mob(mob) = &mut entity.kind else {
-        return false;
-    };
-    mob.mob
-        .equipment
-        .set(EquipmentSlot::Body, stack.copy_with_count(1));
-    mob.mob.drop_chances.set(EquipmentSlot::Body, 2.0);
-    mob.mob.persistence_required = true;
-    true
+    let entries = world.context_ref().entities.query(&aabb, |_| true);
+    let mut seen: Vec<i32> = Vec::new();
+    for entry in entries {
+        let take = match entry {
+            IndexEntry::Player(id) => {
+                let can = world
+                    .players()
+                    .iter()
+                    .find(|facts| facts.entity_id == id)
+                    .is_some_and(|facts| player_can_equip(facts, &equippable, slot));
+                can.then_some(Take::Player(id))
+            }
+            IndexEntry::Entity(id) => {
+                let Some(id) = world.context_ref().entities.resolve(id) else {
+                    continue;
+                };
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let Some(entity) = world.context_ref().entities.get(id) else {
+                    continue;
+                };
+                match &entity.kind {
+                    EntityKind::Mob(mob)
+                        if mob_can_equip(mob, entity.base.is_alive(), entity.base.type_id, &equippable, slot) =>
+                    {
+                        Some(Take::Mob(id))
+                    }
+                    EntityKind::Static(stored)
+                        if entity.base.is_alive()
+                            && crate::entity::static_entity::armor_stand::can_equip_with_dispenser(
+                                stored,
+                                entity.base.type_id,
+                                stack,
+                            )
+                            .is_some_and(|stand_slot| stand_slot == slot) =>
+                    {
+                        Some(Take::Stand(id, slot))
+                    }
+                    _ => None,
+                }
+            }
+        };
+        match take {
+            Some(Take::Mob(id)) => {
+                let Some(entity) = world.context().entities.get_mut(id) else {
+                    return false;
+                };
+                let EntityKind::Mob(mob) = &mut entity.kind else {
+                    return false;
+                };
+                let one = stack.split(1);
+                mob.mob.equipment.set(slot, one);
+                mob.mob.drop_chances.set(slot, 2.0);
+                mob.mob.persistence_required = true;
+                return true;
+            }
+            Some(Take::Player(id)) => {
+                let one = stack.split(1);
+                world
+                    .context()
+                    .player_equipment_updates
+                    .push(PlayerEquipmentUpdate {
+                        player: id,
+                        slot,
+                        stack: one,
+                    });
+                return true;
+            }
+            Some(Take::Stand(id, slot)) => {
+                crate::entity::static_entity::armor_stand::dispenser_equip(world, id, slot, stack);
+                return true;
+            }
+            None => {}
+        }
+    }
+    false
+}
+
+/// `Equippable.canBeEquippedBy(Holder<EntityType>)` for a type id.
+fn allows_type(equippable: &Equippable, type_id: i32) -> bool {
+    equippable
+        .allowed_entities
+        .as_ref()
+        .is_none_or(|set| crate::menu::slot::can_be_equipped_by(set, type_id))
+}
+
+/// `LivingEntity.canEquipWithDispenser` for a mob: alive (not removed, with health),
+/// `canUseSlot`, the type may wear it, the slot is empty and `canDispenserEquipIntoSlot`.
+fn mob_can_equip(
+    mob: &crate::entity::mob::Mob,
+    alive: bool,
+    type_id: i32,
+    equippable: &Equippable,
+    slot: EquipmentSlot,
+) -> bool {
+    alive
+        && mob.living.health > 0.0
+        && mob_can_use_slot(mob, slot)
+        && allows_type(equippable, type_id)
+        && mob.mob.equipment.get(slot).is_empty()
+        && mob_can_dispenser_equip(mob, slot)
+}
+
+/// `canUseSlot` of the mob kinds that restrict a slot (the rest keep the living default,
+/// true): the happy ghast's and sulfur cube's body slot and the pig's, strider's, horse
+/// family's and nautilus's saddle and body slots need an adult (and a tame mount).
+fn mob_can_use_slot(mob: &crate::entity::mob::Mob, slot: EquipmentSlot) -> bool {
+    let baby = mob.is_baby();
+    match &mob.species {
+        Species::HappyGhast(_) | Species::SulfurCube(_) if slot == EquipmentSlot::Body => !baby,
+        Species::Nautilus(_) | Species::ZombieNautilus(_)
+            if matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) =>
+        {
+            !baby && nautilus_tamed(mob)
+        }
+        // The camel's `isTamed` is always true, so it shares the pig's and strider's arm.
+        Species::Pig(_) | Species::Strider(_) | Species::Camel(_) | Species::CamelHusk(_)
+            if slot == EquipmentSlot::Saddle =>
+        {
+            !baby
+        }
+        Species::Donkey(_) | Species::Mule(_) if slot == EquipmentSlot::Saddle => {
+            !baby && horse_tamed(mob)
+        }
+        _ => true,
+    }
+}
+
+/// `canDispenserEquipIntoSlot`: a mob keeps `canPickUpLoot` unless its kind narrows it
+/// (the allay never, the dolphin, fox and panda the main hand only, the happy ghast and
+/// sulfur cube the body only) or widens it (the saddle animals and mounts their saddle
+/// and body slots when tamed, the nautilus likewise).
+fn mob_can_dispenser_equip(mob: &crate::entity::mob::Mob, slot: EquipmentSlot) -> bool {
+    let pickup = mob.mob.can_pick_up_loot;
+    match &mob.species {
+        Species::Allay(_) => false,
+        Species::Dolphin(_) | Species::Fox(_) | Species::Panda(_) => {
+            slot == EquipmentSlot::Mainhand && pickup
+        }
+        Species::HappyGhast(_) | Species::SulfurCube(_) => slot == EquipmentSlot::Body,
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => {
+            matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) || pickup
+        }
+        Species::Horse(_)
+        | Species::Donkey(_)
+        | Species::Mule(_)
+        | Species::SkeletonHorse(_)
+        | Species::ZombieHorse(_)
+        | Species::Llama(_)
+        | Species::TraderLlama(_) => {
+            (matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) && horse_tamed(mob))
+                || pickup
+        }
+        Species::Camel(_) | Species::CamelHusk(_) => {
+            matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) || pickup
+        }
+        Species::Pig(_) | Species::Strider(_) => slot == EquipmentSlot::Saddle || pickup,
+        _ => pickup,
+    }
+}
+
+/// An abstract horse's `isTamed`.
+fn horse_tamed(mob: &crate::entity::mob::Mob) -> bool {
+    crate::entity::mob::kinds::abstract_horse::with_horse(
+        mob,
+        crate::entity::mob::kinds::abstract_horse::HorseData::is_tamed,
+    )
+    .unwrap_or(false)
+}
+
+/// An abstract nautilus's `isTame`.
+fn nautilus_tamed(mob: &crate::entity::mob::Mob) -> bool {
+    mob.species
+        .nautilus_base()
+        .is_some_and(crate::entity::mob::kinds::abstract_nautilus::NautilusBase::is_tame)
+}
+
+/// `canEquipWithDispenser` for a player: alive and not a spectator, the player type may
+/// wear it and the slot is empty (a player keeps the living defaults for `canUseSlot` and
+/// `canDispenserEquipIntoSlot`). The facts carry no body or saddle stack; every vanilla
+/// equippable for those slots names mount types in `allowed_entities` and is refused in
+/// `allows_type` first.
+fn player_can_equip(facts: &PlayerFacts, equippable: &Equippable, slot: EquipmentSlot) -> bool {
+    let player_type = crate::entity::types::type_id("minecraft:player").unwrap_or(-1);
+    facts.alive
+        && !facts.spectator
+        && facts.game_mode != GameMode::Spectator
+        && allows_type(equippable, player_type)
+        && player_slot_empty(facts, slot)
+}
+
+/// Whether the player's `slot` holds nothing in the facts snapshot.
+fn player_slot_empty(facts: &PlayerFacts, slot: EquipmentSlot) -> bool {
+    match slot {
+        EquipmentSlot::Mainhand => facts.hands[0].is_air(),
+        EquipmentSlot::Offhand => facts.hands[1].is_air(),
+        EquipmentSlot::Feet => facts.armor[0].is_air(),
+        EquipmentSlot::Legs => facts.armor[1].is_air(),
+        EquipmentSlot::Chest => facts.armor[2].is_air(),
+        EquipmentSlot::Head => facts.head.is_air(),
+        EquipmentSlot::Body | EquipmentSlot::Saddle => true,
+    }
 }
 
 /// `new ItemStack(item)`.
@@ -1202,7 +1593,7 @@ fn glass_bottle(
     source: &mut Source,
     slot: usize,
     stack: ItemStack,
-) -> (ItemStack, bool) {
+) -> (ItemStack, Outcome) {
     let target = source.target();
     let block = world.state(target);
     if full_beehive(block) {
@@ -1210,16 +1601,16 @@ fn glass_bottle(
         let honey = item("honey_bottle");
         return (
             consume_with_remainder(world, source, slot, stack, honey),
-            true,
+            Outcome::Success,
         );
     }
     if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
         return (
             consume_with_remainder(world, source, slot, stack, water_bottle()),
-            true,
+            Outcome::Success,
         );
     }
-    (default_execute(world, source, stack), false)
+    (default_execute(world, source, stack), Outcome::Failure)
 }
 
 /// The potion behaviour: a water bottle turns a block of `#convertible_to_mud` in front into
@@ -2349,6 +2740,668 @@ mod tests {
             };
             mob
         }));
+    }
+
+    /// B103 item 1 (26.3): `EquipmentDispenseItemBehavior` equips the first entity in
+    /// front that can take the stack (`Mob.canEquipWithDispenser`): a loot-picking zombie
+    /// takes a helmet (a guaranteed drop and persistence follow), a wolf takes its armour
+    /// only when it may pick up loot, a horse takes body armour only when tamed, a player
+    /// takes armour and a shield into the free slot (queued for the application), and an
+    /// armor stand takes the helmet; otherwise the item is dropped.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per target kind")]
+    fn dispenser_equips_general_equipment() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn set_loot(world: &mut MemoryWorld, id: i32, value: bool) {
+            if let Some(entity) = world.context().entities.get_mut(id)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                mob.mob.can_pick_up_loot = value;
+            }
+        }
+        fn mob_of(world: &MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            mob
+        }
+
+        // A zombie that may pick up loot takes the helmet; with the head taken the next
+        // helmet is dropped.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("iron_helmet", 2))]);
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+        set_loot(&mut world, zombie, true);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "iron_helmet".into(), 1)]);
+        assert!(spawned(&world).is_empty());
+        let mob = mob_of(&world, zombie);
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+            "minecraft:iron_helmet"
+        );
+        assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Head), 2.0);
+        assert!(mob.mob.persistence_required);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "iron_helmet");
+
+        // The same zombie without loot picking: the helmet is dropped.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("iron_helmet", 1))]);
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+        set_loot(&mut world, zombie, false);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert!(
+            mob_of(&world, zombie)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Head)
+                .is_empty()
+        );
+
+        // Wolf armour: the wolf's body slot, only with loot picking allowed.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("wolf_armor", 1))]);
+        let wolf = world.add_mob("minecraft:wolf", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1, "a wolf that may not pick up loot");
+        dispenser(&mut world, "north", &[(0, stack("wolf_armor", 1))]);
+        clear_events(&mut world);
+        set_loot(&mut world, wolf, true);
+        fire(&mut world);
+        assert_eq!(
+            mob_of(&world, wolf)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Body)
+                .item()
+                .name(),
+            "minecraft:wolf_armor"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // Horse armour: only a tamed horse.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("iron_horse_armor", 1))]);
+        let horse = world.add_mob("minecraft:horse", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1, "an untamed horse");
+        dispenser(&mut world, "north", &[(0, stack("iron_horse_armor", 1))]);
+        clear_events(&mut world);
+        if let Some(entity) = world.context().entities.get_mut(horse)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            crate::entity::mob::kinds::abstract_horse::with_horse_mut(mob, |data| {
+                data.set_tamed(true);
+            });
+        }
+        fire(&mut world);
+        assert_eq!(
+            mob_of(&world, horse)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Body)
+                .item()
+                .name(),
+            "minecraft:iron_horse_armor"
+        );
+
+        // A player: chestplate into the chest slot and shield into the off hand, queued
+        // for the application; a spectator and an occupied slot are dropped instead.
+        let mut world = MemoryWorld::new();
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("iron_chestplate", 1)), (1, stack("shield", 1))],
+        );
+        world.add_player(crate::world::PlayerFacts::standing(
+            5,
+            Vec3::new(0.5, 64.0, -0.5),
+        ));
+        fire(&mut world);
+        fire(&mut world);
+        assert!(spawned(&world).is_empty());
+        let updates = &world.context_ref().player_equipment_updates;
+        assert_eq!(updates.len(), 2);
+        let slots: Vec<EquipmentSlot> = updates.iter().map(|update| update.slot).collect();
+        assert!(slots.contains(&EquipmentSlot::Chest), "{slots:?}");
+        assert!(slots.contains(&EquipmentSlot::Offhand), "{slots:?}");
+        assert_eq!(updates[0].player, 5);
+        assert_eq!(updates[0].stack.count(), 1);
+        assert!(summary(&mut world, P).is_empty());
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("iron_chestplate", 1))]);
+        let mut facts = crate::world::PlayerFacts::standing(5, Vec3::new(0.5, 64.0, -0.5));
+        facts.spectator = true;
+        world.add_player(facts);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1, "a spectator");
+        assert!(world.context_ref().player_equipment_updates.is_empty());
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("iron_chestplate", 1))]);
+        let mut facts = crate::world::PlayerFacts::standing(6, Vec3::new(0.5, 64.0, -0.5));
+        facts.armor[2] = ItemId::from_name("minecraft:diamond_chestplate").unwrap();
+        world.add_player(facts);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1, "the chest slot is taken");
+        assert!(world.context_ref().player_equipment_updates.is_empty());
+
+        // An armor stand in front takes the helmet (the stand behaviour's slot rules).
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("armor_stand", 1))]);
+        fire(&mut world);
+        dispenser(&mut world, "north", &[(0, stack("iron_helmet", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(spawned(&world).is_empty());
+        assert!(summary(&mut world, P).is_empty());
+        let stand = world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, EntityKind::Static(_)))
+            .expect("the stand");
+        let EntityKind::Static(stored) = &stand.kind else {
+            panic!("a stand");
+        };
+        assert_eq!(
+            crate::entity::static_entity::armor_stand::item_in(stored, EquipmentSlot::Head)
+                .item()
+                .name(),
+            "minecraft:iron_helmet"
+        );
+
+        // A baby pig cannot take a saddle (its saddle slot is adult-only).
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("saddle", 1))]);
+        let pig = world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(pig)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob.ageable = Some(crate::entity::mob::state::AgeableState {
+                age: -1,
+                ..Default::default()
+            });
+        }
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1, "a baby pig");
+        assert!(!crate::entity::mob::saddle::is_saddled(mob_of(&world, pig)));
+    }
+
+    /// B103 item 1 (26.4): the equipment chain equips the same way (the nautilus armour
+    /// onto a tamed nautilus included), with the smoke before the click.
+    #[test]
+    fn dispenser_equips_general_equipment_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("iron_nautilus_armor", 1))]);
+            let nautilus = world.add_mob("minecraft:nautilus", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(nautilus)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+                && let Some(base) = mob.species.nautilus_base_mut()
+            {
+                base.tame.tame = true;
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert!(spawned(&world).is_empty());
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(nautilus).unwrap().kind
+            else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Body).item().name(),
+                "minecraft:iron_nautilus_armor"
+            );
+            assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Body), 2.0);
+            assert!(mob.mob.persistence_required);
+        });
+    }
+
+    /// B103 item 2 (26.3): a chest equips the first tamed, unchested donkey, mule or llama
+    /// in front (silently here); an untamed mount, an already chested one and a horse get
+    /// the chest dropped.
+    #[test]
+    fn dispenser_puts_a_chest_on_a_tamed_mount() {
+        use crate::entity::EntityKind;
+        use crate::entity::mob::species::Species;
+
+        fn tame(world: &mut MemoryWorld, id: i32) {
+            if let Some(entity) = world.context().entities.get_mut(id)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                crate::entity::mob::kinds::abstract_horse::with_horse_mut(mob, |data| {
+                    data.set_tamed(true);
+                });
+            }
+        }
+        fn chested(world: &MemoryWorld, id: i32) -> bool {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            match &mob.species {
+                Species::Donkey(data) => data.chest.chested,
+                Species::Mule(data) => data.chest.chested,
+                Species::Llama(data) => data.chested,
+                Species::TraderLlama(data) => data.llama.chested,
+                _ => false,
+            }
+        }
+
+        for name in ["donkey", "mule", "llama"] {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("chest", 2))]);
+            let mount = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, -0.5));
+            tame(&mut world, mount);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "chest".into(), 1)],
+                "{name}"
+            );
+            assert!(spawned(&world).is_empty(), "{name}");
+            assert!(chested(&world, mount), "{name}");
+            assert!(world_sounds(&world).is_empty(), "{name}: no sound in 26.3");
+            // Already chested: the next chest is dropped.
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(spawned(&world).len(), 1, "{name}: chested");
+            assert_eq!(spawned(&world)[0].item, "chest", "{name}");
+        }
+
+        // Untamed, and a horse (no chest slot): dropped.
+        for name in ["donkey", "horse"] {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("chest", 1))]);
+            let mount = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, -0.5));
+            if name == "horse" {
+                tame(&mut world, mount);
+            }
+            fire(&mut world);
+            assert_eq!(spawned(&world).len(), 1, "{name}");
+            assert_eq!(spawned(&world)[0].item, "chest", "{name}");
+            assert!(!chested(&world, mount), "{name}");
+        }
+    }
+
+    /// B103 item 2 (26.4): `EquipChestBehavior` plays the mount's chest equip sound at the
+    /// block in front (a pitch drawn from the level random) before the smoke and click.
+    #[test]
+    fn dispenser_chest_sound_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.context().random = LegacyRandom::new(9);
+            dispenser(&mut world, "north", &[(0, stack("chest", 1))]);
+            let llama = world.add_mob("minecraft:llama", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(llama)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                crate::entity::mob::kinds::abstract_horse::with_horse_mut(mob, |data| {
+                    data.set_tamed(true);
+                });
+            }
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            // The slot draw, then the equip sound's two pitch draws.
+            let mut random = LegacyRandom::new(9);
+            let _ = random.next_int_bounded(1);
+            let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    "minecraft:entity.llama.chest".to_owned(),
+                    [0.5, 64.5, -0.5],
+                    1.0,
+                    pitch,
+                    SoundSource::Blocks,
+                )]
+            );
+            assert_eq!(world.state(front), 0);
+            assert!(summary(&mut world, P).is_empty());
+        });
+    }
+
+    /// B103 item 5: a carved pumpkin that completes a golem pattern is placed (the golem
+    /// spawns and the pattern clears); otherwise it is equipped like any equippable, and
+    /// with neither it fails and stays.
+    #[test]
+    fn dispenser_places_a_carved_pumpkin_that_completes_a_golem() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn golem(world: &MemoryWorld, name: &str) -> bool {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .any(|entity| crate::entity::types::type_name(entity.base.type_id) == Some(name))
+        }
+        let front = BlockPos::new(0, 64, -1);
+        let click_smoke = |world: &MemoryWorld| {
+            level_events(world)
+                .into_iter()
+                .filter(|(event, pos, _)| *pos == P && (*event == CLICK || *event == SMOKE))
+                .collect::<Vec<_>>()
+        };
+
+        // Snow: two snow blocks under the target.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+        world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert!(golem(&world, "minecraft:snow_golem"));
+        assert!(state::is_air(world.state(front)), "the pattern cleared");
+        assert!(state::is_air(world.state(BlockPos::new(0, 63, -1))));
+        assert_eq!(click_smoke(&world), vec![(CLICK, P, 0), (SMOKE, P, NORTH)]);
+        assert!(summary(&mut world, P).is_empty());
+
+        // Iron: the T of four iron blocks.
+        let mut world = MemoryWorld::new();
+        for x in [-1, 0, 1] {
+            world.put(BlockPos::new(x, 63, -1), sw("iron_block", &[]));
+        }
+        world.put(BlockPos::new(0, 62, -1), sw("iron_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert!(golem(&world, "minecraft:iron_golem"));
+        assert!(state::is_air(world.state(front)));
+        assert!(summary(&mut world, P).is_empty());
+
+        // Copper: one copper block under the target; it becomes the copper chest.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("copper_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert!(golem(&world, "minecraft:copper_golem"));
+        assert_eq!(
+            state::name(world.state(BlockPos::new(0, 63, -1))),
+            "minecraft:copper_chest"
+        );
+        assert_eq!(
+            state::get(world.state(BlockPos::new(0, 63, -1)), "facing"),
+            Some("north"),
+            "the placed pumpkin's default facing"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // No pattern: a loot-picking zombie wears it on its head.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(zombie)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob.can_pick_up_loot = true;
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(state::is_air(world.state(front)));
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+            "minecraft:carved_pumpkin"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // A blocked target places nothing and (with no entity) fails, keeping the pumpkin.
+        let mut world = MemoryWorld::new();
+        world.put(front, sw("stone", &[]));
+        world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+        world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+        assert_eq!(world.state(front), sw("stone", &[]));
+        assert!(!golem(&world, "minecraft:snow_golem"));
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "carved_pumpkin".into(), 1)]
+        );
+    }
+
+    /// B103 item 5 (26.4): the golem chain places with the smoke before the click, and the
+    /// equipment fallback equips the same way.
+    #[test]
+    fn dispenser_carved_pumpkin_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+            world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+            dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world).last(), Some(&(CLICK, P, 0)));
+            assert!(world.context_ref().entities.iter().any(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:snow_golem")
+            }));
+            assert!(state::is_air(world.state(front)));
+
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+            let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(zombie)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                mob.mob.can_pick_up_loot = true;
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind
+            else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+                "minecraft:carved_pumpkin"
+            );
+
+            // Neither pattern nor equip target: the 26.4 chain is exhausted, so the
+            // failed click comes before the smoke (26.3's optional behaviour agrees).
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+            assert!(spawned(&world).is_empty());
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "carved_pumpkin".into(), 1)]
+            );
+        });
+    }
+
+    /// B103 item 6: a wither skeleton skull that completes the wither structure is placed
+    /// (with the dispenser-facing rotation segment) and the wither spawn check runs;
+    /// without the structure it is equipped like any equippable, and with neither (or on
+    /// peaceful) it fails and stays.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per case")]
+    fn dispenser_places_a_wither_skull_that_completes_the_wither() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn has_wither(world: &MemoryWorld) -> bool {
+            world.context_ref().entities.iter().any(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
+            })
+        }
+        // The upright structure under the target: soul sand rows at y 63 (three) and y 62
+        // (middle), the other two skulls beside the target.
+        fn structure(world: &mut MemoryWorld, skulls: bool) {
+            for x in [-1, 0, 1] {
+                world.put(BlockPos::new(x, 63, -1), sw("soul_sand", &[]));
+            }
+            world.put(BlockPos::new(0, 62, -1), sw("soul_sand", &[]));
+            if skulls {
+                for x in [-1, 1] {
+                    world.put(
+                        BlockPos::new(x, 64, -1),
+                        sw("wither_skeleton_skull", &[("rotation", "0")]),
+                    );
+                }
+            }
+        }
+        let front = BlockPos::new(0, 64, -1);
+
+        // The full structure: the wither spawns, the pattern clears, one skull is used.
+        let mut world = MemoryWorld::new();
+        structure(&mut world, true);
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        fire(&mut world);
+        assert!(has_wither(&world));
+        assert!(state::is_air(world.state(front)), "the pattern cleared");
+        assert!(state::is_air(world.state(BlockPos::new(0, 63, -1))));
+        assert!(summary(&mut world, P).is_empty());
+        assert_eq!(
+            level_events(&world)
+                .into_iter()
+                .filter(|(_, pos, _)| *pos == P)
+                .collect::<Vec<_>>(),
+            vec![(CLICK, P, 0), (SMOKE, P, NORTH)]
+        );
+
+        // The base without the other skulls: the skull is placed with the north segment
+        // (8) and stays (the full pattern does not match).
+        let mut world = MemoryWorld::new();
+        structure(&mut world, false);
+        world.put(BlockPos::new(-1, 64, -1), sw("stone", &[]));
+        world.put(BlockPos::new(1, 64, -1), sw("stone", &[]));
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        fire(&mut world);
+        assert!(!has_wither(&world));
+        assert_eq!(
+            state::name(world.state(front)),
+            "minecraft:wither_skeleton_skull"
+        );
+        assert_eq!(state::get(world.state(front), "rotation"), Some("8"));
+        assert!(summary(&mut world, P).is_empty());
+
+        // No structure: a loot-picking zombie wears the skull.
+        let mut world = MemoryWorld::new();
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(zombie)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob.can_pick_up_loot = true;
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+            "minecraft:wither_skeleton_skull"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // Peaceful: not placed, and with no entity it fails and stays.
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 0;
+        structure(&mut world, true);
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        fire(&mut world);
+        assert!(!has_wither(&world));
+        assert!(state::is_air(world.state(front)));
+        assert_eq!(
+            level_events(&world)
+                .into_iter()
+                .filter(|(_, pos, _)| *pos == P)
+                .collect::<Vec<_>>(),
+            vec![(FAIL, P, 0), (SMOKE, P, NORTH)]
+        );
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "wither_skeleton_skull".into(), 1)]
+        );
+    }
+
+    /// B103 item 6 (26.4): the wither chain places with the smoke before the click.
+    #[test]
+    fn dispenser_wither_skull_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            for x in [-1, 0, 1] {
+                world.put(BlockPos::new(x, 63, -1), sw("soul_sand", &[]));
+                world.put(
+                    BlockPos::new(x, 64, -1),
+                    sw("wither_skeleton_skull", &[("rotation", "0")]),
+                );
+            }
+            world.put(BlockPos::new(0, 62, -1), sw("soul_sand", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, stack("wither_skeleton_skull", 1))],
+            );
+            // The middle skull cell is the dispenser's target: clear it for the dispense.
+            world.put(BlockPos::new(0, 64, -1), 0);
+            fire(&mut world);
+            assert_eq!(level_events(&world).last(), Some(&(CLICK, P, 0)));
+            assert!(world.context_ref().entities.iter().any(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
+            }));
+            assert!(summary(&mut world, P).is_empty());
+
+            // Neither structure nor equip target: the exhausted 26.4 chain plays the
+            // failed click before the smoke, and the skull stays.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, stack("wither_skeleton_skull", 1))],
+            );
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+            assert!(spawned(&world).is_empty());
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "wither_skeleton_skull".into(), 1)]
+            );
+        });
     }
 
     /// The `WorldEvent::Sound`s of the outbox: name, position, volume, pitch, source.

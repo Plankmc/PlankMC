@@ -923,3 +923,52 @@ fn m11d_be_pollinate_give_up_waits_two_hundred_ticks() {
          belongs at tick {expected}, not {search}"
     );
 }
+
+/// The pollinate tick that picks a new hover position around the flower draws the x offset
+/// and then the z offset as two separate floats, and afterwards the sound-chance float:
+/// one int and three floats in all. A seeded bee random shows that both offsets are
+/// consecutive draws, that x and z use different ones, and that the tick consumes exactly
+/// those draws.
+#[test]
+fn m11d_be_pollinate_hover_offsets_are_two_draws() {
+    // The goal's position-change chance and hover offset.
+    const POSITION_CHANGE_CHANCE: i32 = 25;
+    const HOVER_POS_OFFSET: f32 = 0.333_333_34;
+    // Seed 18: the position-change int is 0 and the two floats differ.
+    const SEED: i64 = 18;
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(SEED);
+    let flower = BlockPos::new(0, 64, 0);
+    let flower_center = Vec3::new(0.5, 64.6, 0.5);
+    h.mob(|cx| {
+        cx.base_mut().pos = flower_center;
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(flower);
+            data.hover_pos = Some(flower_center);
+            data.pollinating = true;
+        });
+    });
+    let mut expected = crate::util::java_random::JavaRandom::new(SEED);
+    assert_eq!(
+        expected.next_int(POSITION_CHANGE_CHANCE),
+        0,
+        "the seeded tick picks a new hover position"
+    );
+    let offset_x = (expected.next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+    let offset_z = (expected.next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+    expected.next_float(); // the sound chance
+    assert_ne!(offset_x, offset_z, "the two draws differ");
+    let mut goal = goals::PollinateGoal::default();
+    h.run(|cx| goal.tick(cx));
+    let hover = h
+        .mob(|cx| bee_data(cx).expect("the bee").hover_pos)
+        .expect("a hover position");
+    assert_eq!(hover.x, flower_center.x + f64::from(offset_x));
+    assert_eq!(hover.y, flower_center.y);
+    assert_eq!(hover.z, flower_center.z + f64::from(offset_z));
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expected.state(),
+        "the tick draws one int and three floats"
+    );
+}

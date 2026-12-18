@@ -16,8 +16,8 @@
 //! reads ([`facts`]) and the block behaviour's `on_projectile_hit`, before the projectile's
 //! own reaction.
 //!
-//! Statistics and advancements (`target_hit`, `TARGET_BLOCK_HIT`, the bell's `BELL_RING`) are
-//! no-op hooks (M10 D4); game events have no listener in Plank.
+//! The target block awards its `target_hit` statistic and trigger here; the bell's ring
+//! statistic remains a no-op hook; game events have no listener in Plank.
 
 use plank_items::ItemStack;
 use plank_types::{BlockPos, GameMode, Vec3};
@@ -252,6 +252,43 @@ fn target_hit(world: &mut dyn BlockWorld, state: u16, hit: &Hit, projectile: &Pr
     if !has_scheduled_tick(world.as_dyn(), TickKind::Block, hit.pos, block_id(state)) {
         world.set_block_default(hit.pos, with_int(state, "power", power), UpdateFlags::ALL);
         schedule_block_tick(world, hit.pos, state, duration);
+    }
+    // `TargetBlock.onProjectileHit`: a player owner's TARGET_HIT statistic and trigger.
+    if let Some(EntityRef::Player(owner)) = projectile.owner.filter(|_| projectile.owner_is_player)
+    {
+        let projectile_pos = world
+            .context_ref()
+            .entities
+            .get(projectile.id)
+            .map(|entity| entity.base.pos);
+        let owner_pos = world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == owner)
+            .map(|facts| facts.feet);
+        let delta = match (projectile_pos, owner_pos) {
+            (Some(at), Some(from)) => Some(Vec3::new(at.x - from.x, at.y - from.y, at.z - from.z)),
+            _ => None,
+        };
+        let award = &mut world.context().award;
+        award.award_stat(owner, crate::award::stat::TARGET_HIT, 1);
+        award.trigger_facts(
+            owner,
+            crate::award::trigger::TARGET_HIT,
+            crate::award::TriggerFacts {
+                signal_strength: Some(power),
+                position: Some(hit.location),
+                projectile: Some(crate::award::EntityFact {
+                    entity_type: types::type_name(projectile.type_id)
+                        .unwrap_or("minecraft:unknown")
+                        .to_owned(),
+                    position: projectile_pos,
+                    distance_delta: delta,
+                    ..crate::award::EntityFact::default()
+                }),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
     }
 }
 

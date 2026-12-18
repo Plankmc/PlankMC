@@ -194,6 +194,17 @@ pub(super) fn use_charged(
         &shot,
         &mut *context.random,
     );
+    world.context().award.trigger_item(
+        archer.entity_id,
+        crate::award::trigger::SHOT_CROSSBOW,
+        stack,
+    );
+    world.context().award.award(
+        archer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
     let replies = if broke {
         vec![UseReply::ItemBroke { hand }]
     } else {

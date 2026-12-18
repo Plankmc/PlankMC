@@ -71,6 +71,9 @@ pub fn check_spawn(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     spawn::sync_data(&mut entity);
     let position = entity.base.pos;
     if let Some(id) = spawn::add_mob(world, entity, SpawnReason::BuildWither) {
+        // `WitherSkullBlock.checkSpawn`: players within the box inflated by 50 get
+        // the summoned trigger (vanilla fires it before the wither joins the level).
+        super::golem_pattern::award_summoned(world, id, 50.0);
         world.post_game_event(
             crate::world::game_event::GameEvent::ENTITY_PLACE,
             position,
@@ -171,9 +174,27 @@ pub fn translate(
     )
 }
 
+/// `WitherSkullBlock.canSpawnMob(level, pos, stack)` for the skull item: at least two
+/// blocks above the world floor, not on peaceful, and the base pattern (the two lower rows,
+/// the skull row unconstrained) matches over `pos`.
+pub fn can_spawn_mob(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    pos.y >= world.min_y() + 2
+        && world.context_ref().environment.difficulty != 0
+        && find_base(world, pos).is_some()
+}
+
+/// `BlockPattern.find` of the base pattern (the skull row unconstrained).
+pub fn find_base(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
+    find_with(world, origin, true)
+}
+
 /// `BlockPattern.find(level, origin)`: the first match over the 3×3×3 cube after `origin`, in
 /// vanilla's walk order (position x, y, z; then forwards; then up).
 pub fn find(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
+    find_with(world, origin, false)
+}
+
+fn find_with(world: &dyn BlockWorld, origin: BlockPos, base: bool) -> Option<PatternMatch> {
     for z in 0..PATTERN_SIZE {
         for y in 0..PATTERN_SIZE {
             for x in 0..PATTERN_SIZE {
@@ -188,7 +209,7 @@ pub fn find(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
                             forwards,
                             up,
                         };
-                        if matches(world, &found) {
+                        if matches(world, &found, base) {
                             return Some(found);
                         }
                     }
@@ -199,15 +220,16 @@ pub fn find(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
     None
 }
 
-/// `BlockPattern.matches`: every cell of the pattern at its translated position.
-fn matches(world: &dyn BlockWorld, found: &PatternMatch) -> bool {
+/// `BlockPattern.matches`: every cell of the pattern at its translated position (with
+/// `base`, the skull row is unconstrained, as in the base pattern).
+fn matches(world: &dyn BlockWorld, found: &PatternMatch, base: bool) -> bool {
     for right in 0..PATTERN_SIZE {
         for down in 0..PATTERN_SIZE {
             let pos = translate(found.origin, found.forwards, found.up, right, down, 0);
             let state = world.state(pos);
             let ok = match down {
-                // "^^^": the three skulls.
-                0 => is_wither_skull(state),
+                // "^^^": the three skulls (unconstrained in the base pattern).
+                0 => base || is_wither_skull(state),
                 // "###": the three base blocks.
                 1 => is_base(state),
                 // "~#~": air, base, air.
@@ -289,5 +311,64 @@ fn update_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
                 world.context().block_entities.set_changed(pos);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::{BlockPos, Vec3};
+
+    use super::check_spawn;
+    use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, PlayerFacts};
+
+    fn block(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    /// `WitherSkullBlock.checkSpawn`: building the wither fires the summoned trigger
+    /// (with the wither) for players within the box inflated by 50, and not beyond.
+    #[test]
+    fn building_a_wither_awards_the_summoned_trigger() {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 2;
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        world.add_player(PlayerFacts::standing(7, Vec3::new(8.5, 64.0, 20.5)));
+        world.add_player(PlayerFacts::standing(9, Vec3::new(8.5, 64.0, 80.5)));
+        let skull = block("minecraft:wither_skeleton_skull");
+        for x in 7..=9 {
+            world.put(BlockPos::new(x, 66, 8), skull);
+            world.put(BlockPos::new(x, 65, 8), block("minecraft:soul_sand"));
+        }
+        world.put(BlockPos::new(8, 64, 8), block("minecraft:soul_sand"));
+        check_spawn(&mut world, skull, BlockPos::new(7, 66, 8));
+        let withers = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
+            })
+            .count();
+        assert_eq!(withers, 1, "the wither spawned");
+        let recorded = awards.facts.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|(player, trigger, facts)| {
+                *player == 7
+                    && *trigger == crate::award::trigger::SUMMONED_ENTITY
+                    && facts
+                        .entity
+                        .as_ref()
+                        .is_some_and(|entity| entity.entity_type == "minecraft:wither")
+            }),
+            "the near player got the summoned trigger with the wither: {recorded:?}"
+        );
+        assert!(
+            !recorded.iter().any(|(player, trigger, _)| {
+                *player == 9 && *trigger == crate::award::trigger::SUMMONED_ENTITY
+            }),
+            "the far player got no summoned trigger: {recorded:?}"
+        );
     }
 }

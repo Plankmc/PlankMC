@@ -1032,11 +1032,12 @@ impl PollinateGoal {
         let mut should_set_wanted = true;
         if arrived {
             if cx.mob.e().next_int(POSITION_CHANGE_CHANCE) == 0 {
-                let offset = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+                let offset_x = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+                let offset_z = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
                 let hover = Vec3::new(
-                    flower_pos.x + f64::from(offset),
+                    flower_pos.x + f64::from(offset_x),
                     flower_pos.y,
-                    flower_pos.z + f64::from(offset),
+                    flower_pos.z + f64::from(offset_z),
                 );
                 set(cx, |data| data.hover_pos = Some(hover));
                 cx.nav.stop();

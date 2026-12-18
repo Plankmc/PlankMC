@@ -225,6 +225,69 @@ impl TameData {
     }
 }
 
+/// The advancement fact of a stored mob: its type, baby flag, variant component (cat,
+/// wolf or frog), equipment by slot and position, for the tame and interact triggers.
+pub fn fact_of(entity: &crate::entity::Entity) -> crate::award::EntityFact {
+    use plank_items::components::equippable::EquipmentSlot;
+    let entity_type = crate::entity::types::type_name(entity.base.type_id)
+        .unwrap_or("minecraft:unknown")
+        .to_owned();
+    let mut fact = crate::award::EntityFact {
+        entity_type,
+        position: Some(entity.base.pos),
+        on_ground: Some(entity.base.on_ground),
+        ..crate::award::EntityFact::default()
+    };
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return fact;
+    };
+    fact.is_baby = Some(mob.is_baby());
+    let mut variant = |key: &str, value: &'static str| {
+        fact.components.push((
+            key.to_owned(),
+            if value.contains(':') {
+                value.to_owned()
+            } else {
+                format!("minecraft:{value}")
+            },
+        ));
+    };
+    match &mob.species {
+        super::species::Species::Cat(data) => variant("minecraft:cat/variant", data.variant),
+        super::species::Species::Wolf(data) => variant("minecraft:wolf/variant", data.variant),
+        super::species::Species::Frog(data) => variant("minecraft:frog/variant", data.variant),
+        _ => {}
+    }
+    for (slot, name) in [
+        (EquipmentSlot::Mainhand, "mainhand"),
+        (EquipmentSlot::Offhand, "offhand"),
+        (EquipmentSlot::Feet, "feet"),
+        (EquipmentSlot::Legs, "legs"),
+        (EquipmentSlot::Chest, "chest"),
+        (EquipmentSlot::Head, "head"),
+        (EquipmentSlot::Body, "body"),
+        (EquipmentSlot::Saddle, "saddle"),
+    ] {
+        let stack = mob.mob.equipment.get(slot).clone();
+        if !stack.is_empty() {
+            fact.equipment.push((name.to_owned(), stack));
+        }
+    }
+    fact
+}
+
+/// [`fact_of`] of the mob behind a context, with only the type when it left the store.
+pub fn fact_of_cx(cx: &MobCtx<'_>) -> crate::award::EntityFact {
+    cx.entity().map_or_else(
+        || {
+            crate::award::EntityFact::of(
+                crate::entity::types::type_name(cx.type_id()).unwrap_or("minecraft:unknown"),
+            )
+        },
+        fact_of,
+    )
+}
+
 /// The UUID of an `Owner` tag, `None` unless it is the canonical four-int array.
 fn owner_of(tag: &Tag) -> Option<u128> {
     match tag {

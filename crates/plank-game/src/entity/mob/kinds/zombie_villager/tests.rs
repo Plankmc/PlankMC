@@ -291,6 +291,35 @@ fn m11e_zc_golden_apple_without_weakness_only_consumes() {
     );
 }
 
+/// `ZombieVillager.finishConversion`: completing the cure fires the cured trigger for
+/// the starter, with the zombie and the villager it became.
+#[test]
+fn finishing_a_cure_awards_the_cured_trigger_to_the_starter() {
+    let mut c = cure_world();
+    let awards = crate::award::RecordingAwards::default();
+    c.world.context().award = Box::new(awards.clone());
+    add_effect(&mut c, "minecraft:weakness", 200, 0);
+    with_cx(&mut c, |cx| interact(cx, PLAYER, Hand::Main));
+    zombie_mut(&mut c).cure.conversion_time = 1;
+    assert!(!tick(&mut c), "the zombie converted");
+    let recorded = awards.facts.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|(player, trigger, facts)| {
+            *player == PLAYER
+                && *trigger == crate::award::trigger::CURED_ZOMBIE_VILLAGER
+                && facts
+                    .zombie
+                    .as_ref()
+                    .is_some_and(|zombie| zombie.entity_type == "minecraft:zombie_villager")
+                && facts
+                    .villager
+                    .as_ref()
+                    .is_some_and(|villager| villager.entity_type == "minecraft:villager")
+        }),
+        "the starter got the cured trigger with zombie and villager: {recorded:?}"
+    );
+}
+
 #[test]
 fn m11e_zc_other_items_pass_to_the_zombie() {
     let mut c = cure_world();

@@ -612,6 +612,48 @@ fn sheep_and_pig_uses_change_the_hand_item() {
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
 }
 
+/// Shearing a worn item (here a pig's saddle) off a mob damages the shears by one; a second
+/// use with nothing to shear leaves them alone.
+#[test]
+fn shearing_equipment_damages_the_shears() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let pig = summon(
+        &mut state,
+        "minecraft:pig",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    let saddled = |state: &ServerState| {
+        let entity = state.block_changes.context.entities.get(pig).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob");
+        };
+        mob::saddle::is_saddled(mob)
+    };
+    hold(&mut state, "minecraft:saddle", 1);
+    state.handle_interact(1, pig, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert!(saddled(&state), "the saddle equipped");
+    hold(&mut state, "minecraft:shears", 1);
+    state.handle_interact(1, pig, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert!(!saddled(&state), "the shears took the saddle off");
+    let shears = state.players[&1].main_hand_stack();
+    assert_eq!(shears.item().name(), "minecraft:shears");
+    assert_eq!(shears.damage(), 1);
+    // Nothing left to shear: the shears take no further damage.
+    state.handle_interact(1, pig, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(state.players[&1].main_hand_stack().damage(), 1);
+}
+
 /// A glowing effect added to a stored mob reaches the client in its next `entity_data`:
 /// the particle list (index 10) and the glowing bit (6) of the shared flags (index 0).
 #[test]

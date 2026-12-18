@@ -89,6 +89,11 @@ pub(super) fn release(
         );
         ctx.world().context().random = random;
         store_weapon(state, ctx, slot, weapon, broke);
+        let player = ctx.entity_id();
+        ctx.world()
+            .context()
+            .award
+            .award(player, crate::stat::StatKind::Used, "minecraft:bow", 1);
     }
     let pitch = {
         let random = &mut ctx.world().context().random;

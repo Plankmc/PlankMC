@@ -17,7 +17,7 @@
 //! its old state, the golem is spawned at the pattern's spawn cell (the bottom snow block, or
 //! the bottom middle iron block) at `+0.5 / +0.05 / +0.5` with yaw 0, an iron golem player
 //! created, through the `entity.spawn` hook with `BUILD_SNOWMAN` or `BUILD_IRONGOLEM`; then
-//! every cell tells its neighbours. The advancement trigger is not ported.
+//! every cell tells its neighbours. Nearby players get the summoned-entity trigger.
 
 use plank_types::{BlockPos, Vec3};
 
@@ -132,6 +132,24 @@ const COPPER: Pattern = Pattern {
     body: Body::Copper,
 };
 
+/// The base patterns of `canSpawnGolem`: the bodies alone, the head row unconstrained.
+const SNOW_BASE: Pattern = Pattern {
+    rows: &[" ", "#", "#"],
+    body: Body::Block("minecraft:snow_block"),
+};
+
+/// The iron base pattern.
+const IRON_BASE: Pattern = Pattern {
+    rows: &["~ ~", "###", "~#~"],
+    body: Body::Block("minecraft:iron_block"),
+};
+
+/// The copper base pattern.
+const COPPER_BASE: Pattern = Pattern {
+    rows: &[" ", "#"],
+    body: Body::Copper,
+};
+
 impl Pattern {
     /// The width of the pattern.
     fn width(&self) -> i32 {
@@ -155,6 +173,8 @@ impl Pattern {
     fn cell_matches(&self, world: &dyn BlockWorld, pos: BlockPos, cell: char) -> bool {
         let state = world.state(pos);
         match cell {
+            // A space is unconstrained (the base patterns' head row).
+            ' ' => true,
             '^' => is_pumpkin_head(state),
             '#' => match self.body {
                 Body::Block(name) => block_name(state) == name,
@@ -213,6 +233,14 @@ impl Pattern {
         }
         None
     }
+}
+
+/// `CarvedPumpkinBlock.canSpawnGolem`: whether a pumpkin head at `pos` would complete a
+/// golem pattern (the base patterns: snow, then iron, then copper).
+pub fn can_spawn_golem(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    SNOW_BASE.find(world, pos).is_some()
+        || IRON_BASE.find(world, pos).is_some()
+        || COPPER_BASE.find(world, pos).is_some()
 }
 
 /// `CarvedPumpkinBlock.onPlace`: a pumpkin head placed over a new block tries the golem
@@ -418,6 +446,49 @@ fn update_pattern(world: &mut dyn BlockWorld, cleared: &[(BlockPos, u16)]) {
     }
 }
 
+/// `CriteriaTriggers.SUMMONED_ENTITY.trigger(player, summoned)` for every player whose
+/// box intersects the summoned entity's box inflated by `inflate` (`getEntitiesOfClass`
+/// of the inflated bounding box): the golem's 5, the wither's 50.
+pub(crate) fn award_summoned(world: &mut dyn BlockWorld, id: i32, inflate: f64) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let fact = crate::entity::mob::tame::fact_of(entity);
+    let area = entity.bounding_box();
+    let inflated = [
+        area[0] - inflate,
+        area[1] - inflate,
+        area[2] - inflate,
+        area[3] + inflate,
+        area[4] + inflate,
+        area[5] + inflate,
+    ];
+    let players: Vec<i32> = world
+        .players()
+        .iter()
+        .filter(|player| {
+            let theirs = player.bounding_box;
+            theirs[0] < inflated[3]
+                && theirs[3] > inflated[0]
+                && theirs[1] < inflated[4]
+                && theirs[4] > inflated[1]
+                && theirs[2] < inflated[5]
+                && theirs[5] > inflated[2]
+        })
+        .map(|player| player.entity_id)
+        .collect();
+    for player in players {
+        world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::SUMMONED_ENTITY,
+            crate::award::TriggerFacts {
+                entity: Some(fact.clone()),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+}
+
 /// `spawnGolemInWorld`'s golem: created, snapped to the cell, player created for an iron
 /// golem, added through the spawn hook with `reason`.
 fn spawn_golem(
@@ -444,5 +515,11 @@ fn spawn_golem(
         }
     }
     spawn::sync_data(&mut golem);
-    spawn::add_mob(world, golem, reason)
+    let added = spawn::add_mob(world, golem, reason);
+    if let Some(id) = added {
+        // `spawnGolemInWorld`: the nearby players get the summoned trigger, then the
+        // pattern blocks are updated by the caller.
+        award_summoned(world, id, 5.0);
+    }
+    added
 }

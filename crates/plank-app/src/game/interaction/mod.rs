@@ -102,6 +102,9 @@ pub(in crate::game) struct HandOnMob<'a> {
     pub caught: Option<ItemStack>,
     /// The held saddle equipped into an unsaddled mob (M11d RD).
     pub saddle_equipped: bool,
+    /// A worn item was sheared off the mob (`sheared_equipment`): the shears in hand take
+    /// one damage.
+    pub sheared_equipment: bool,
     /// The mob's answer.
     pub result: plank_game::interaction::use_on::InteractionResult,
 }
@@ -290,6 +293,7 @@ impl ServerState {
     ///   the fish left): `ItemUtils.createFilledResult` with that bucket;
     /// * M11b: a sheep sheared (a server swing): the shears take 1 damage (`hurtAndBreak`);
     ///   a sheep dyed (a client swing): one dye used.
+    /// * worn equipment sheared off any mob (`sheared_equipment`): the shears take 1 damage.
     /// * M11c1 CU: a sulfur cube sheared or lit with flint and steel: 1 damage; lit with a fire
     ///   charge or fed a swallowable item: one used; picked up with an empty bucket: its bucket
     ///   (`caught`).
@@ -313,11 +317,13 @@ impl ServerState {
             age_lock_toggled,
             caught,
             saddle_equipped,
+            sheared_equipment,
             result,
         } = used;
         let item = before.item();
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
+        let bucket_caught = caught.is_some();
         let filled = if type_name == "minecraft:cow" && name == "minecraft:bucket" {
             plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
         } else if name == "minecraft:water_bucket"
@@ -345,6 +351,9 @@ impl ServerState {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if sheared_equipment {
+            // The generic equipment path took a worn item off: the shears take 1 damage.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if type_name == "minecraft:iron_golem"
             && name == "minecraft:iron_ingot"
             && result == InteractionResult::Success(SwingSource::Server)
@@ -385,13 +394,21 @@ impl ServerState {
         {
             // M11d WF: the wolf armour goes onto the body slot.
             self.consume_hand_item(connection, hand);
-        } else if type_name == "minecraft:wolf"
-            && name == "minecraft:shears"
-            && result == InteractionResult::Success(SwingSource::Client)
-        {
-            // M11d WF: shears take the armour off and take one damage.
-            self.damage_hand_item(connection, hand, before, 1);
         } else if let Some(filled) = filled {
+            // `Bucketable.bucketMobPickup`: a caught fish or sulfur cube in a bucket
+            // fires the filled-bucket trigger with the filled stack.
+            if bucket_caught {
+                self.trigger_now(
+                    connection,
+                    crate::game::advancements::TriggerEvent::Facts {
+                        trigger: plank_game::award::trigger::FILLED_BUCKET,
+                        facts: Box::new(plank_game::award::TriggerFacts {
+                            item: Some(filled.clone()),
+                            ..plank_game::award::TriggerFacts::default()
+                        }),
+                    },
+                );
+            }
             let infinite_materials = self
                 .players
                 .get(&connection)
@@ -444,9 +461,6 @@ impl ServerState {
         {
             // M11d HG: the harness went into the body slot.
             self.consume_hand_item(connection, hand);
-        } else if type_name == "minecraft:happy_ghast" && name == "minecraft:shears" {
-            // M11d HG: the shears took the harness off.
-            self.damage_hand_item(connection, hand, before, 1);
         } else if saddle_equipped {
             // M11d RD: the saddle went into the mob's saddle slot.
             self.consume_hand_item(connection, hand);

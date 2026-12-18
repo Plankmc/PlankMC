@@ -1000,3 +1000,28 @@ fn a_dismount_clears_a_link_whose_vehicle_is_gone() {
     assert!(dismount_player(&mut world, &mut players, PLAYER));
     assert_eq!(players.vehicle(PLAYER), None);
 }
+
+/// `getRootVehicle` has no step bound: a stack 65 vehicles deep still walks to the top, and
+/// the loop that would end the walk cannot be mounted (the passenger is already in the
+/// vehicle's chain).
+#[test]
+fn root_vehicle_walks_a_long_chain_to_the_top() {
+    let mut world = world();
+    let chain: Vec<i32> = (0..66)
+        .map(|_| world.add_mob("minecraft:pig", AT))
+        .collect();
+    for pair in chain.windows(2) {
+        assert!(
+            mount(&mut world, pair[0], pair[1]),
+            "mount {} on {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    let players = MemoryPlayers::new();
+    assert_eq!(super::root_vehicle(&world, &players, chain[0]), chain[65]);
+    assert!(
+        !mount(&mut world, chain[65], chain[0]),
+        "a vehicle loop is refused"
+    );
+}
