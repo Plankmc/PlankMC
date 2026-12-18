@@ -604,6 +604,7 @@ fn placing_a_minecart_item_on_a_rail_spawns_it() {
         let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let containers: &mut ContainerUse<'_> = &mut no_containers;
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: &placer,
             signs: &mut signs,

@@ -53,7 +53,7 @@ use plank_game::interaction::rules::{
     within_world_border,
 };
 use plank_game::interaction::use_on::{
-    self, InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
+    self, GiveItem, InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
 };
 use plank_game::inventory::player::SELECTION_SIZE;
 use plank_game::world::BlockWorld;
@@ -358,6 +358,7 @@ impl ServerState {
             .players
             .get(&connection)
             .is_some_and(super::super::player::Player::is_fall_flying);
+        let luck = self.luck_of(connection);
         let mut hotbar = self.hotbar(connection);
         let before = hotbar.clone();
         let mut menu = None;
@@ -386,6 +387,7 @@ impl ServerState {
                     Some(result)
                 };
             let mut context = UseContext {
+                luck,
                 fall_flying,
                 placer,
                 signs: &mut interaction.signs,
@@ -489,21 +491,21 @@ impl ServerState {
                     self.send_overlay(connection, too_high_message(*limit));
                 }
                 UseReply::StartUsing { hand } => self.start_brushing(connection, *hand),
-                // A book taken out of a chiseled bookshelf: into the inventory, or
-                // dropped from the player when it does not fit.
-                UseReply::GiveItem { stack } => {
-                    let mut stack = stack.clone();
-                    let infinite = self
-                        .players
-                        .get(&connection)
-                        .is_some_and(|p| p.game_mode() == plank_types::GameMode::Creative);
-                    let added = self
-                        .players
-                        .get_mut(&connection)
-                        .is_some_and(|p| p.inventory_mut().items.add(&mut stack, infinite));
-                    if !added && !stack.is_empty() {
-                        self.drop_from_player(connection, stack, false);
-                    }
+                // A stack the use hands to the player (`createFilledResult`'s inventory
+                // part, a book taken out of a chiseled bookshelf): into the inventory, or
+                // dropped from the player when it does not fit; `unless_present` skips an
+                // equal stack already held (the creative filled result).
+                UseReply::GiveItem {
+                    stack,
+                    unless_present,
+                } => {
+                    self.give_after_use(
+                        connection,
+                        GiveItem {
+                            stack: stack.clone(),
+                            unless_present: *unless_present,
+                        },
+                    );
                 }
             }
         }

@@ -3,8 +3,9 @@
 //! and `LeapAtTargetGoal` (M11b CS).
 //!
 //! Hits go through DR's [`crate::entity::mob::attack::do_hurt_target`], arrows through
-//! [`crate::entity::mob::kinds::perform_ranged_attack`]. The swing animation has no outbox
-//! event yet (a known gap).
+//! [`crate::entity::mob::kinds::perform_ranged_attack`]. A hit swings the main hand first
+//! (`Mob.swingForAttack`: the held item's attack animation, sent by the tracker as
+//! `swing_animation`), then hurts, as vanilla's `checkAndPerformAttack` does.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::{ComponentType, ComponentValue};
@@ -313,6 +314,7 @@ impl MeleeAttackGoal {
             && cx.sensing.has_line_of_sight(cx.mob, target)
         {
             self.ticks_until_attack = adjusted_tick_delay(true, self.attack_interval);
+            crate::entity::mob::attack::swing_for_attack(cx.mob);
             crate::entity::mob::attack::do_hurt_target(cx.mob, target);
         }
     }

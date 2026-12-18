@@ -160,6 +160,16 @@ pub mod custom {
     pub const RAID_WIN: &str = "minecraft:raid_win";
     /// `Stats.RAID_TRIGGER`.
     pub const RAID_TRIGGER: &str = "minecraft:raid_trigger";
+    /// `Stats.USE_CAULDRON`.
+    pub const USE_CAULDRON: &str = "minecraft:use_cauldron";
+    /// `Stats.FILL_CAULDRON`.
+    pub const FILL_CAULDRON: &str = "minecraft:fill_cauldron";
+    /// `Stats.CLEAN_ARMOR`.
+    pub const CLEAN_ARMOR: &str = "minecraft:clean_armor";
+    /// `Stats.CLEAN_BANNER`.
+    pub const CLEAN_BANNER: &str = "minecraft:clean_banner";
+    /// `Stats.CLEAN_SHULKER_BOX`.
+    pub const CLEAN_SHULKER_BOX: &str = "minecraft:clean_shulker_box";
 }
 
 #[cfg(test)]

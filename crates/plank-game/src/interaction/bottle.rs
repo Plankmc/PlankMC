@@ -277,6 +277,7 @@ mod tests {
                         _: u16|
          -> Option<InteractionResult> { None };
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: who,
             signs: &mut signs,

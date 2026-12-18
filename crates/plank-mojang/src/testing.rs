@@ -9,11 +9,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 
 use crate::cache::Assets;
 use crate::templates::TemplateSelection;
-use crate::version::game_version;
+use crate::version::{GameVersion, game_version};
 
 /// The cache folder tests share: `target/mojang-cache` at the workspace root, unless
 /// `PLANK_MOJANG_CACHE` names another.
@@ -29,7 +29,40 @@ pub fn cache_dir() -> PathBuf {
 
 /// The verified official jar for the targeted release, downloaded on first use.
 pub fn assets() -> Result<Assets> {
-    Assets::ensure(crate::version::current(), &cache_dir())
+    ensure_locked(crate::version::current())
+}
+
+/// [`Assets::ensure`] while holding the cache's cross-process lock: one test process
+/// downloads the jar, the others wait and then find it verified in the cache.
+fn ensure_locked(version: &'static GameVersion) -> Result<Assets> {
+    let dir = cache_dir();
+    with_lock(&dir, || Assets::ensure(version, &dir))?
+}
+
+/// The cache's lock file, held by a test process while it fetches a jar.
+const LOCK_FILE: &str = ".fetch.lock";
+
+/// Runs `f` while this process holds the cache's lock file in `dir`.
+///
+/// A cold cache has every parallel test process downloading the same 62 MB jar, sharing the
+/// link; the download has a 30 s budget for the whole response, so under that load it times
+/// out while a single download finishes. The lock is advisory (the file is never written)
+/// and released when the holder finishes or exits.
+fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Result<T> {
+    use std::fs::OpenOptions;
+
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let lock_path = dir.join(LOCK_FILE);
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("locking {}", lock_path.display()))?;
+    Ok(f())
 }
 
 /// Installs the English translation subset into `plank_data::lang`, once.
@@ -59,7 +92,7 @@ fn install_templates_once() -> Result<()> {
     for version in plank_data::game_version::ALL {
         let release = game_version(version.name())
             .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
-        let assets = Assets::ensure(release, &cache_dir())?;
+        let assets = ensure_locked(release)?;
         let tables = plank_data::worldgen::tables(version);
         let templates = assets.templates(&TemplateSelection {
             features: tables.features,
@@ -75,4 +108,52 @@ fn install_templates_once() -> Result<()> {
 pub fn install() -> Result<()> {
     install_lang()?;
     install_templates()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The cache lock keeps a second holder out until the first one lets go: without it both
+    /// sections run at once.
+    #[test]
+    fn the_cache_lock_serializes_holders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first_entered, first_entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let first = thread::spawn({
+            let dir = dir.path().to_path_buf();
+            move || {
+                with_lock(&dir, || {
+                    first_entered.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                })
+                .unwrap();
+            }
+        });
+        first_entered_rx.recv().unwrap();
+        let (second_entered, second_entered_rx) = mpsc::channel();
+        let second = thread::spawn({
+            let dir = dir.path().to_path_buf();
+            move || {
+                with_lock(&dir, || second_entered.send(()).unwrap()).unwrap();
+            }
+        });
+        assert!(
+            second_entered_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "the second holder entered while the first held the lock"
+        );
+        release.send(()).unwrap();
+        second_entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the second holder enters after the first releases");
+        first.join().unwrap();
+        second.join().unwrap();
+    }
 }

@@ -369,9 +369,11 @@ fn skeleton_turns_into_a_stray() {
         .equipment
         .set(EquipmentSlot::Mainhand, bow);
     for _ in 0..440 {
+        powder_pass(&mut h);
         h.mob(skeleton::ai_step);
         assert!(h.world.context_ref().entities.get(h.id).is_some());
     }
+    powder_pass(&mut h);
     h.mob(skeleton::ai_step);
     assert!(h.world.context_ref().entities.get(h.id).is_none());
     assert_eq!(count_of(&h.world, "minecraft:stray"), 1);
@@ -397,6 +399,41 @@ fn skeleton_turns_into_a_stray() {
         e,
         crate::world::events::WorldEvent::LevelEvent { event: 1048, .. }
     )));
+}
+
+/// Runs the inside pass over the mob's current box (a still mob: one zero-length move), the
+/// pass that sets `isInPowderSnow` for any touched powder snow.
+fn powder_pass(h: &mut Harness) {
+    let pos = h.world.context_ref().entities.get(h.id).unwrap().base.pos;
+    crate::entity::physics::inside::apply_effects_from_blocks(
+        &mut h.world,
+        crate::entity::EntityRef::Stored(h.id),
+        &[(pos, pos)],
+    );
+}
+
+/// A skeleton waist-deep in powder snow over a step turns into a stray: the tracker reads
+/// the inside pass's flag, not the feet block.
+#[test]
+fn skeleton_waist_deep_in_powder_snow_turns_into_a_stray() {
+    let mut h = Harness::new("minecraft:skeleton", AT);
+    let stone = plank_data::blocks::default_state("minecraft:stone_slab").unwrap();
+    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+    // The step: a slab in the feet block, powder snow at the waist.
+    h.world.put(BlockPos::new(0, 64, 0), stone);
+    h.world.put(BlockPos::new(0, 65, 0), snow);
+    let entity = h.world.context().entities.get_mut(h.id).unwrap();
+    entity.base.pos = Vec3::new(0.5, 64.5, 0.5);
+    entity.base.old_pos = entity.base.pos;
+    for _ in 0..440 {
+        powder_pass(&mut h);
+        h.mob(skeleton::ai_step);
+        assert!(h.world.context_ref().entities.get(h.id).is_some());
+    }
+    powder_pass(&mut h);
+    h.mob(skeleton::ai_step);
+    assert!(h.world.context_ref().entities.get(h.id).is_none());
+    assert_eq!(count_of(&h.world, "minecraft:stray"), 1);
 }
 
 // ---- bogged ----

@@ -297,7 +297,7 @@ impl ServerState {
     }
 
     /// `Player.getLuck`: the player's `luck` attribute (a fishing rod's reel-in adds it).
-    fn luck_of(&self, connection: ConnectionId) -> f32 {
+    pub(super) fn luck_of(&self, connection: ConnectionId) -> f32 {
         self.players.get(&connection).map_or(0.0, |player| {
             // The attribute is a double; vanilla's `getLuck` casts it to a float.
             #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]

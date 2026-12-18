@@ -391,6 +391,11 @@ fn run(
 /// fluids it is in, `None` once the mob left the store.
 pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     let pre_tick_air = mob_of(world.as_dyn(), id)?.0.air;
+    // `Entity.baseTick`: last tick's powder snow flag becomes `wasInPowderSnow`.
+    if let Some((base, _)) = mob_mut(world, id) {
+        base.was_in_powder_snow = base.in_powder_snow;
+        base.in_powder_snow = false;
+    }
     // `Entity.baseTick`.
     let fluids = fluid::update_fluid_state(world, EntityRef::Stored(id));
     let mut body = ContactBody::of_stored(world.as_dyn(), id)?;
@@ -1382,9 +1387,7 @@ pub(crate) fn freezing(world: &mut dyn BlockWorld, id: i32) {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
-    let feet = base.block_pos();
-    let in_powder_snow =
-        crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
+    let in_powder_snow = base.in_powder_snow;
     let can_freeze = can_freeze(
         base.type_id,
         mob,
@@ -1594,8 +1597,7 @@ fn is_sun_burn_tick(cx: &mut MobCtx<'_>) -> bool {
     };
     let in_rain = crate::world::weather::is_raining_at(world, feet)
         || crate::world::weather::is_raining_at(world, containing(pos.x, top, pos.z));
-    let in_powder_snow =
-        crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
+    let in_powder_snow = base.in_powder_snow || base.was_in_powder_snow;
     let sees_sky = crate::world::light::sky_light(world, eye_block) >= 15;
     light > 0.5
         && cx.e().next_float() * 30.0 < (light - 0.4) * 2.0
