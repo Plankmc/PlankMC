@@ -50,6 +50,16 @@ use crate::world::game_event::{GameEvent, GameEventContext};
 /// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
 /// Whether it now rides.
 pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
+    mount_impl(world, passenger, vehicle, false)
+}
+
+/// `startRiding(vehicle, force = true, events = true)` of `/ride`: the passenger
+/// capacity (`canAddPassenger`) is not asked.
+pub fn mount_force(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
+    mount_impl(world, passenger, vehicle, true)
+}
+
+fn mount_impl(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32, force: bool) -> bool {
     if passenger == vehicle {
         return false;
     }
@@ -60,6 +70,9 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
     if !rider.base.is_alive() || !ridden.base.is_alive() || rider.base.vehicle == Some(vehicle) {
         return false;
     }
+    if !could_accept_passenger(ridden) || !type_serializable(ridden) {
+        return false;
+    }
     // No loop: the passenger may not carry the vehicle, directly or not.
     let mut up = ridden.base.vehicle;
     while let Some(id) = up {
@@ -68,7 +81,7 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
         }
         up = store.get(id).and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(world.as_dyn(), ridden) {
+    if !force && !can_add_passenger(world.as_dyn(), ridden) {
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
@@ -123,6 +136,26 @@ pub fn mount_player(
     player: i32,
     vehicle: i32,
 ) -> bool {
+    mount_player_impl(world, players, player, vehicle, false)
+}
+
+/// [`mount_player`] with `startRiding`'s force (`/ride`): no capacity question.
+pub fn mount_player_force(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) -> bool {
+    mount_player_impl(world, players, player, vehicle, true)
+}
+
+fn mount_player_impl(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+    force: bool,
+) -> bool {
     if player == vehicle {
         return false;
     }
@@ -141,6 +174,9 @@ pub fn mount_player(
     {
         return false;
     }
+    if !could_accept_passenger(ridden) || !type_serializable(ridden) {
+        return false;
+    }
     // No loop: the vehicle may not carry the player, directly or not.
     let mut up = ridden.base.vehicle;
     while let Some(id) = up {
@@ -153,7 +189,7 @@ pub fn mount_player(
             .get(id)
             .and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(world.as_dyn(), ridden) {
+    if !force && !can_add_passenger(world.as_dyn(), ridden) {
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
@@ -785,6 +821,21 @@ fn is_baby(entity: &Entity) -> bool {
 /// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
 /// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
 /// that becomes one needs that check here.
+/// `Entity.couldAcceptPassenger`: markers and ominous item spawners refuse every
+/// passenger.
+fn could_accept_passenger(vehicle: &Entity) -> bool {
+    !matches!(
+        super::types::type_name(vehicle.base.type_id),
+        Some("minecraft:marker" | "minecraft:ominous_item_spawner")
+    )
+}
+
+/// `EntityType.canSerialize`: a vehicle of a type that cannot serialize refuses the
+/// mount (players, leash knots, lightning bolts, fishing bobbers).
+fn type_serializable(vehicle: &Entity) -> bool {
+    super::types::info(vehicle.base.type_id).is_none_or(|info| info.serializable)
+}
+
 fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
     if let Some(answer) = super::vehicle::boat::can_add_passenger(world, vehicle) {
         return answer;

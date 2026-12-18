@@ -718,7 +718,7 @@ fn allowed_in_unquoted_name(unit: u16) -> bool {
 }
 
 /// `TagParser.parseCompoundAsArgument`, with the SNBT error turned into a command error.
-fn read_compound(reader: &mut StringReader) -> Result<Compound, CommandSyntaxError> {
+pub(crate) fn read_compound(reader: &mut StringReader) -> Result<Compound, CommandSyntaxError> {
     match plank_nbt::snbt::parse_compound_prefix(reader.units(), reader.cursor()) {
         Ok((compound, end)) => {
             reader.set_cursor(end);
