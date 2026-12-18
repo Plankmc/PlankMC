@@ -357,6 +357,9 @@ fn a_burning_mob_does_not_freeze_in_26_4() {
             let entity = world.context().entities.get_mut(id).unwrap();
             entity.base.ticks_frozen = 140;
             entity.base.tick_count = 40;
+            // What the inside pass sets for the powder snow under the mob (the pass itself
+            // would extinguish the fire this test needs).
+            entity.base.in_powder_snow = true;
             let before = mob(&world, id).living.health;
             freezing(&mut world, id);
             let after = mob(&world, id).living.health;
@@ -379,6 +382,91 @@ fn a_burning_mob_does_not_freeze_in_26_4() {
     // Fire-immune types are never on fire.
     assert!(!super::on_fire(type_of("blaze"), 100));
     assert!(super::on_fire(type_of("zombie"), 100));
+}
+
+/// Runs the inside pass over the mob's current box (a still mob: one zero-length move), the
+/// pass that sets `isInPowderSnow` for any touched powder snow.
+fn inside_pass(world: &mut MemoryWorld, id: i32) {
+    let pos = world.context_ref().entities.get(id).unwrap().base.pos;
+    crate::entity::physics::inside::apply_effects_from_blocks(
+        world,
+        crate::entity::EntityRef::Stored(id),
+        &[(pos, pos)],
+    );
+}
+
+fn powder() -> u16 {
+    plank_data::blocks::default_state("minecraft:powder_snow").unwrap()
+}
+
+fn slab() -> u16 {
+    plank_data::blocks::default_state("minecraft:stone_slab").unwrap()
+}
+
+/// The freezing pass reads the inside pass's powder snow flag, not the feet block: a zombie
+/// waist-deep in powder snow over a step keeps its frozen ticks.
+#[test]
+fn freezing_reads_the_powder_snow_flag_of_the_inside_pass() {
+    let mut world = floor_world();
+    world.put(BlockPos::new(0, 64, 0), slab());
+    world.put(BlockPos::new(0, 65, 0), powder());
+    let id = add(&mut world, "zombie", Vec3::new(0.5, 64.5, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world.step(100);
+    let frozen = world
+        .context_ref()
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .ticks_frozen;
+    assert_eq!(frozen, 100);
+}
+
+/// The sunburn check reads the inside pass's powder snow flag, not the feet block: a zombie
+/// waist-deep in powder snow over a step never catches fire.
+#[test]
+fn sunburn_ignores_a_mob_in_powder_snow() {
+    let mut world = sun_world(true);
+    world.put(BlockPos::new(0, 64, 0), slab());
+    world.put(BlockPos::new(0, 65, 0), powder());
+    let id = add(&mut world, "zombie", Vec3::new(0.5, 64.5, 0.5), |_| {});
+    world.context().entity_random.set_seed(3);
+    inside_pass(&mut world, id);
+    run_sunburn(&mut world, id, 400);
+    let fire = world
+        .context_ref()
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .remaining_fire_ticks;
+    assert_eq!(fire, 0);
+}
+
+/// `wasInPowderSnow` blocks the burn for the tick after the mob leaves powder snow.
+#[test]
+fn sunburn_ignores_the_tick_after_powder_snow() {
+    let mut world = sun_world(true);
+    let id = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    world.context().entity_random.set_seed(3);
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .was_in_powder_snow = true;
+    run_sunburn(&mut world, id, 400);
+    let fire = world
+        .context_ref()
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .remaining_fire_ticks;
+    assert_eq!(fire, 0);
 }
 
 /// Gates audit: `LivingEntity.canBeAffected` for stored mobs, through the path every effect

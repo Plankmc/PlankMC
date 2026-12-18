@@ -896,6 +896,7 @@ fn player_snapshot(
                         && player.is_flying(),
                     spectator: player.is_spectator(),
                     on_ground: player.on_ground(),
+                    in_powder_snow: player.vitals().body.is_in_powder_snow,
                     vehicle: player.vehicle(),
                     // M11a: what the mobs' AI reads of a player.
                     sprinting: tracking.is_sprinting(connection),
@@ -976,6 +977,7 @@ pub(crate) fn player_snapshot_full(
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.on_ground(),
+                in_powder_snow: player.vitals().body.is_in_powder_snow,
                 vehicle: player.vehicle(),
                 // M11a: what the mobs' AI reads of a player.
                 sprinting: tracking.is_sprinting(connection),

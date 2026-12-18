@@ -75,9 +75,17 @@ fn chest_placement(world: &dyn BlockWorld, fresh: u16, context: &PlaceContext<'_
     let mut facing = context.horizontal_direction().opposite();
     let secondary = context.is_secondary_use_active();
     let clicked_face = context.clicked_face();
+    // `candidatePartnerFacing`: a plain chest pairs only with its own block; a copper
+    // chest pairs with any copper chest (`CopperChestBlock.chestCanConnectTo`).
+    let copper = super::tier2_tools::is_copper_chest(fresh);
     let partner = |direction: Direction| {
         let neighbour = world.state(relative(pos, direction));
-        (same_block(neighbour, fresh) && get(neighbour, "type") == Some("single"))
+        let connects = if copper {
+            super::tier2_tools::is_copper_chest(neighbour)
+        } else {
+            same_block(neighbour, fresh)
+        };
+        (connects && get(neighbour, "type") == Some("single"))
             .then(|| get_dir(neighbour, "facing"))
             .flatten()
     };
@@ -100,7 +108,14 @@ fn chest_placement(world: &dyn BlockWorld, fresh: u16, context: &PlaceContext<'_
             kind = "right";
         }
     }
-    with(with_dir(fresh, "facing", facing), "type", kind)
+    let state = with(with_dir(fresh, "facing", facing), "type", kind);
+    if copper {
+        // `CopperChestBlock.getStateForPlacement`: the placed half takes the pair's
+        // least-oxidized stage.
+        super::tier2_tools::least_oxidized_placement(world, state, pos)
+    } else {
+        state
+    }
 }
 
 /// `ChestBlock.getConnectedDirection`.

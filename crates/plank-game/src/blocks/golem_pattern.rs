@@ -26,7 +26,7 @@ use crate::entity::{EntityKind, mob::species::Species};
 use crate::hooks::SpawnReason;
 use crate::world::flags::UPDATE_LIMIT;
 use crate::world::flags::UpdateFlags;
-use crate::world::{BlockWorld, Direction};
+use crate::world::{BlockWorld, Direction, relative};
 
 /// The step vector of a direction.
 fn step(direction: Direction) -> (i32, i32, i32) {
@@ -316,15 +316,19 @@ fn copper_weather(state: u16) -> crate::entity::mob::kinds::copper_golem::Weathe
     WeatherState::Unaffected
 }
 
-/// `replaceCopperBlockWithChest`: the copper block becomes the copper chest of its stage,
-/// facing the pumpkin. The chest is single: the pairing with a neighbour chest is not done.
-/// `copper_state` is the block's state read before the pattern was cleared.
+/// `replaceCopperBlockWithChest` (`CopperChestBlock.getFromCopperBlock`): the copper
+/// block becomes the copper chest of its stage, facing the pumpkin, paired with a
+/// single copper chest neighbour on either side (`getChestType`) and at the pair's
+/// least-oxidized stage. `copper_state` is the block's state read before the pattern
+/// was cleared.
 fn replace_copper_block_with_chest(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     facing: &str,
     copper_state: u16,
 ) {
+    use crate::blocks::families::state::{clockwise, counter_clockwise, get, get_dir, with};
+    use crate::blocks::families::tier2_tools;
     let copper = block_name(copper_state);
     // The plain copper block maps to the plain copper chest (the fallback).
     let chest = match copper {
@@ -343,6 +347,24 @@ fn replace_copper_block_with_chest(
     let Some(state) = chest_block.state_with(&[("facing", facing)]) else {
         return;
     };
+    let Some(facing_dir) = get_dir(state, "facing") else {
+        return;
+    };
+    let partner_facing = |direction: Direction| {
+        let neighbour = world.state(relative(pos, direction));
+        (tier2_tools::is_copper_chest(neighbour) && get(neighbour, "type") == Some("single"))
+            .then(|| get_dir(neighbour, "facing"))
+            .flatten()
+    };
+    let kind = if partner_facing(clockwise(facing_dir)) == Some(facing_dir) {
+        "left"
+    } else if partner_facing(counter_clockwise(facing_dir)) == Some(facing_dir) {
+        "right"
+    } else {
+        "single"
+    };
+    let state =
+        tier2_tools::least_oxidized_placement(world.as_dyn(), with(state, "type", kind), pos);
     world.set_block(pos, state, UpdateFlags::ALL, UPDATE_LIMIT);
 }
 

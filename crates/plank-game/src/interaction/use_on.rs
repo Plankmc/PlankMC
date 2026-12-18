@@ -7,7 +7,8 @@
 //! 2. unless the player sneaks with something in a hand, the clicked block reacts first:
 //!    its `useItemOn` (redstone ore and note blocks through [`redstone::interact`]; sign
 //!    applicators; a hanging sign item clicked under a hanging sign passes through; lecterns;
-//!    a shovel douses a lit campfire), then, for the main hand, its `useWithoutItem` (sign
+//!    a shovel douses a lit campfire; cauldrons take buckets, bottles and washing), then, for
+//!    the main hand, its `useWithoutItem` (sign
 //!    editor, doors, trapdoors and fence gates opened by hand, a moving piston without its
 //!    block entity removed, the redstone blocks through [`redstone::interact`], and
 //!    containers and other menu blocks through [`ContainerUse`]);
@@ -164,6 +165,9 @@ pub enum UseReply {
     GiveItem {
         /// The stack.
         stack: ItemStack,
+        /// Skip it when the inventory already holds an equal stack (a creative player's
+        /// filled result: `Inventory.contains`, same item and components).
+        unless_present: bool,
     },
     /// The placement ran past the top of the world (`sendBuildLimitMessage`): the
     /// `build.tooHigh` overlay with this limit (a scaffolding column's end above the
@@ -207,7 +211,7 @@ pub type ContainerUse<'h> =
     dyn FnMut(&mut dyn BlockWorld, &Placer, BlockPos, u16) -> Option<InteractionResult> + 'h;
 
 /// The user's side of one use: their hands, the sign editors, the level random (sound
-/// pitches), the container hook, the loot random sequences and the hotbar.
+/// pitches), the container hook, the loot random sequences, the hotbar and their luck.
 pub struct UseContext<'a, 'h> {
     /// The player.
     pub placer: &'a Placer,
@@ -228,6 +232,8 @@ pub struct UseContext<'a, 'h> {
     /// Whether the player glides (`isFallFlying`): a firework rocket's `useOn` then passes, so
     /// the `use` that follows attaches the rocket.
     pub fall_flying: bool,
+    /// The player's `luck` attribute (`Player.getLuck`): a vault's key roll reads it.
+    pub luck: f32,
 }
 
 impl UseContext<'_, '_> {
@@ -499,23 +505,31 @@ fn block_use_item_on(
     {
         return outcome;
     }
-    // V1: a vault takes a key while active (its state machine ejects the reward).
+    // A vault takes a key while active (its state machine ejects the reward); without
+    // its block entity the click asks for the empty hand, as in vanilla.
     if state::name(state) == "minecraft:vault" {
         let vault_state = crate::block_entity::vault::VaultState::of(state);
         if !stack.is_empty() && vault_state == crate::block_entity::vault::VaultState::Active {
+            if world.block_entity(hit.pos).is_none() {
+                return UseOutcome::of(InteractionResult::TryWithEmptyHand);
+            }
             let placer = context.placer;
             crate::block_entity::vault::try_insert_key(
                 world,
                 hit.pos,
                 placer.entity_id,
                 placer.uuid,
-                0.0,
+                context.luck,
                 placer.infinite_materials(),
                 stack,
             );
             return UseOutcome::of(InteractionResult::Success(SwingSource::Server));
         }
         return UseOutcome::of(InteractionResult::TryWithEmptyHand);
+    }
+    // Cauldrons: buckets, bottles and washing by hand (`CauldronInteractions`).
+    if let Some(outcome) = crate::blocks::cauldron::use_item_on(world, context, stack, state, hit) {
+        return outcome;
     }
     if let Some(outcome) = m10_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
@@ -1115,6 +1129,7 @@ mod tests {
         let mut random = LegacyRandom::new(1);
         let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: who,
             signs: &mut signs,

@@ -12,14 +12,19 @@
 //!   (the tilt-up sound). A neighbour signal resets it at its tick or when a neighbour changes.
 //!   Sounds: volume 1, pitch `0.8 + 0.4 × nextFloat` from the level random.
 //!
-//! Not here: turning a leaf into a stem when a leaf is placed on top, and dropping a leaf
-//! whose support goes (`updateShape`, not routed to this module: see the M10 W4 RS hand-off).
+//! The conversions (`updateShape`): a leaf with a leaf put on top becomes a stem (its own
+//! facing and waterlogging kept, the tilt gone); a leaf whose support below goes becomes
+//! air at once (dropping through the usual update-or-destroy); a stem that can no longer
+//! survive — the support below or the stem/leaf above gone — schedules its tick one tick
+//! out and then breaks with its drop. Bone-meal growth of the leaf and the stem lives in
+//! [`crate::interaction::bone_meal`].
 
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{
-    get, get_dir, in_tag, is_water_source, name, with_bool, with_dir,
+    default_of, get, get_bool, get_dir, in_tag, is_water_source, name, with_bool, with_dir,
 };
+use crate::blocks::shape_update::ShapeUpdate;
 use crate::entity::EntityRef;
 use crate::entity::physics::inside::InsideEffectCollector;
 use crate::interaction::place_context::PlaceContext;
@@ -27,9 +32,9 @@ use crate::loot::random::RandomSource;
 use crate::redstone::interact::play_sound;
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::events::SoundSource;
-use crate::world::flags::UpdateFlags;
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::ticks::schedule_block_tick;
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, destroy_block, relative};
 
 const LEAF: &str = "minecraft:big_dripleaf";
 const DOWN: &str = "minecraft:block.big_dripleaf.tilt_down";
@@ -86,6 +91,55 @@ impl Tilt {
 pub fn can_survive(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = world.state(relative(pos, Direction::Down));
     matches!(name(below), LEAF | STEM) || in_tag(below, "minecraft:supports_big_dripleaf")
+}
+
+/// `BigDripleafStemBlock.canSurvive`: a stem or `#supports_big_dripleaf` below, and a
+/// stem or the leaf above.
+pub fn stem_can_survive(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let below = world.state(relative(pos, Direction::Down));
+    let above = world.state(relative(pos, Direction::Up));
+    (matches!(name(below), STEM) || in_tag(below, "minecraft:supports_big_dripleaf"))
+        && matches!(name(above), STEM | LEAF)
+}
+
+/// `canSurvive` of a leaf or stem state at `pos`.
+pub fn survives(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    if name(state) == STEM {
+        stem_can_survive(world, pos)
+    } else {
+        can_survive(world, pos)
+    }
+}
+
+/// `updateShape` of the leaf and its stem (see the module documentation). Water ticks
+/// are scheduled here (the families' pre-schedule skips this family): the leaf only
+/// when it stays, the stem either way, as in vanilla.
+pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
+    let state = update.state;
+    let pos = update.pos;
+    if name(state) == STEM {
+        if matches!(update.direction, Direction::Down | Direction::Up)
+            && !stem_can_survive(world.as_dyn(), pos)
+        {
+            schedule_block_tick(world, pos, state, 1);
+        }
+        if get_bool(state, "waterlogged") {
+            crate::blocks::families::schedule_water_tick(world, pos);
+        }
+        return state;
+    }
+    if update.direction == Direction::Down && !can_survive(world.as_dyn(), pos) {
+        return 0;
+    }
+    if get_bool(state, "waterlogged") {
+        crate::blocks::families::schedule_water_tick(world, pos);
+    }
+    if update.direction == Direction::Up && name(update.neighbor_state) == LEAF {
+        return default_of(STEM).map_or(state, |stem| {
+            crate::blocks::families::tier2_tools::with_properties_of(stem, state)
+        });
+    }
+    state
 }
 
 /// `BigDripleafBlock.getStateForPlacement` for the default state `default`; `None` refuses
@@ -150,8 +204,15 @@ pub fn entity_inside(
     }
 }
 
-/// `BigDripleafBlock.tick`: the next tilt step, or the reset under a neighbour signal.
+/// `BigDripleafStemBlock.tick` (a stem that can no longer survive breaks with its drop)
+/// and `BigDripleafBlock.tick`: the next tilt step, or the reset under a neighbour signal.
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    if name(state) == STEM {
+        if !stem_can_survive(world.as_dyn(), pos) {
+            destroy_block(world, pos, true, None, UPDATE_LIMIT);
+        }
+        return;
+    }
     if name(state) != LEAF {
         return;
     }
@@ -319,5 +380,214 @@ mod tests {
         assert!(can_survive(&world, p(0, 64, 0)));
         world.put(p(0, 63, 0), s("glass"));
         assert!(!can_survive(&world, p(0, 64, 0)));
+    }
+
+    fn state_with(block: &str, properties: &[(&str, &str)]) -> u16 {
+        plank_data::blocks::block(&format!("minecraft:{block}"))
+            .unwrap()
+            .state_with(properties)
+            .unwrap()
+    }
+
+    /// A leaf with a leaf put on top becomes a stem (`updateShape` towards the leaf
+    /// above), keeping facing and waterlogging; the new leaf keeps the facing below.
+    #[test]
+    fn leaf_above_turns_the_lower_leaf_into_a_stem() {
+        let mut world = MemoryWorld::new();
+        let leaf = p(0, 64, 0);
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(
+            leaf,
+            state_with(
+                "big_dripleaf",
+                &[
+                    ("facing", "east"),
+                    ("waterlogged", "true"),
+                    ("tilt", "partial"),
+                ],
+            ),
+        );
+        world.set_block_default(
+            p(0, 65, 0),
+            state_with("big_dripleaf", &[("facing", "east")]),
+            UpdateFlags::ALL,
+        );
+        let stem = world.state(leaf);
+        assert_eq!(name(stem), STEM);
+        assert_eq!(get_dir(stem, "facing"), Some(Direction::East));
+        assert!(crate::blocks::families::state::get_bool(
+            stem,
+            "waterlogged"
+        ));
+        assert_eq!(name(world.state(p(0, 65, 0))), LEAF);
+    }
+
+    /// A leaf that loses its support to below becomes air at once (`updateShape`),
+    /// dropping its item through the update-or-destroy.
+    #[test]
+    fn leaf_without_support_below_breaks_with_its_drop() {
+        let mut world = MemoryWorld::new();
+        let leaf = p(0, 64, 0);
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(leaf, s("big_dripleaf"));
+        world.set_block_default(p(0, 63, 0), s("air"), UpdateFlags::ALL);
+        assert_eq!(world.state(leaf), s("air"));
+        let drops: Vec<BlockPos> = world
+            .context()
+            .events
+            .drain()
+            .filter_map(|event| match event {
+                crate::world::events::WorldEvent::DropResources { pos, .. } => Some(pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drops, [leaf]);
+    }
+
+    /// A stem whose support goes — the block below it, or the leaf above it — schedules
+    /// its tick one tick out and then breaks with its drop; the leaf on top of a broken
+    /// stem goes with it at once (also dropping).
+    #[test]
+    fn stem_breaks_a_tick_after_its_support_goes() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(
+            p(0, 64, 0),
+            state_with("big_dripleaf_stem", &[("facing", "east")]),
+        );
+        world.put(
+            p(0, 65, 0),
+            state_with("big_dripleaf", &[("facing", "east")]),
+        );
+        world.set_block_default(p(0, 63, 0), s("air"), UpdateFlags::ALL);
+        assert_eq!(
+            name(world.state(p(0, 64, 0))),
+            STEM,
+            "the stem waits for its tick"
+        );
+        world.step(1);
+        assert_eq!(world.state(p(0, 64, 0)), s("air"));
+        assert_eq!(
+            world.state(p(0, 65, 0)),
+            s("air"),
+            "the leaf loses its stem"
+        );
+        let drops: Vec<BlockPos> = world
+            .context()
+            .events
+            .drain()
+            .filter_map(|event| match event {
+                crate::world::events::WorldEvent::DropResources { pos, .. } => Some(pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drops, [p(0, 64, 0), p(0, 65, 0)], "stem and leaf both drop");
+
+        // Losing the leaf above breaks the stem the same way.
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(
+            p(0, 64, 0),
+            state_with("big_dripleaf_stem", &[("facing", "east")]),
+        );
+        world.put(
+            p(0, 65, 0),
+            state_with("big_dripleaf", &[("facing", "east")]),
+        );
+        world.set_block_default(p(0, 65, 0), s("air"), UpdateFlags::ALL);
+        world.step(1);
+        assert_eq!(world.state(p(0, 64, 0)), s("air"));
+    }
+
+    /// Placing a big dripleaf item: on a stem the leaf takes the stem's facing (not the
+    /// placer's), and on a leaf the lower leaf becomes a stem.
+    #[test]
+    fn placing_a_leaf_keeps_the_facing_below() {
+        use plank_items::ItemStack;
+        use plank_types::{GameMode, Vec3};
+
+        use crate::blocks::sign::SignEditors;
+        use crate::interaction::place_context::{Hand, Hit, Placer};
+        use crate::interaction::use_on::{UseContext, use_item_on};
+        use crate::loot::random::LegacyRandom;
+
+        fn place_leaf(world: &mut MemoryWorld, below: BlockPos) {
+            // The placer faces north; the stem below faces east.
+            let who = Placer {
+                entity_id: 7,
+                uuid: 0xAB,
+                mode: GameMode::Survival,
+                yaw: 180.0,
+                pitch: 90.0,
+                eyes: Vec3::new(0.5, 66.62, 0.5),
+                feet: Vec3::new(0.5, 65.0, 0.5),
+                secondary_use: false,
+                op_level: 0,
+            };
+            let mut held = ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:big_dripleaf").unwrap(),
+                1,
+            );
+            let mut signs = SignEditors::new();
+            let mut random = LegacyRandom::new(1);
+            let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+            let mut context = UseContext {
+                luck: 0.0,
+                fall_flying: false,
+                placer: &who,
+                signs: &mut signs,
+                random: &mut random,
+                containers: &mut hook,
+                sequences: None,
+                hotbar: None,
+            };
+            let outcome = use_item_on(
+                world,
+                &mut context,
+                Hand::Main,
+                &mut held,
+                &ItemStack::EMPTY,
+                Hit {
+                    pos: below,
+                    face: Direction::Up,
+                    location: Vec3::new(0.5, f64::from(below.y) + 1.0, 0.5),
+                    inside: false,
+                },
+            );
+            assert!(outcome.result.consumes_action(), "{outcome:?}");
+        }
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(
+            p(0, 64, 0),
+            state_with("big_dripleaf_stem", &[("facing", "east")]),
+        );
+        place_leaf(&mut world, p(0, 64, 0));
+        let leaf = world.state(p(0, 65, 0));
+        assert_eq!(name(leaf), LEAF);
+        assert_eq!(get_dir(leaf, "facing"), Some(Direction::East));
+        assert_eq!(
+            name(world.state(p(0, 64, 0))),
+            STEM,
+            "the stem stays a stem"
+        );
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(
+            p(0, 64, 0),
+            state_with("big_dripleaf", &[("facing", "east")]),
+        );
+        place_leaf(&mut world, p(0, 64, 0));
+        assert_eq!(
+            get_dir(world.state(p(0, 65, 0)), "facing"),
+            Some(Direction::East)
+        );
+        assert_eq!(
+            name(world.state(p(0, 64, 0))),
+            STEM,
+            "the lower leaf became a stem"
+        );
     }
 }
