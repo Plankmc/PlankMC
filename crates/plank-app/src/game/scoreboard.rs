@@ -508,10 +508,34 @@ impl ServerState {
 
     /// Copies the board's teams into every level's rules, so combat, targeting and collision
     /// see the current alliances, friendly fire, collision and visibility settings.
+    /// A player whose team changed gets their waypoint connections
+    /// recreated (Paper's remake on team change, so receivers see the new
+    /// icon color).
     pub(in crate::game) fn sync_team_rules(&mut self) {
         let rules = plank_game::scoreboard::TeamRules::from_scoreboard(&self.scoreboard.board);
         for changes in self.all_block_changes_mut() {
             changes.context.teams = rules.clone();
+        }
+        let mut changed = Vec::new();
+        for (connection, player) in &self.players {
+            let new =
+                self.scoreboard
+                    .board
+                    .player_team(player.name())
+                    .map_or((None, None), |team| {
+                        (
+                            Some(team.name.clone()),
+                            team.color.map(super::tracking::team_color_rgb),
+                        )
+                    });
+            if self.tracking.team_state_of(player.name()) != new {
+                changed.push(*connection);
+            }
+        }
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        for connection in changed {
+            self.tracking
+                .refresh_waypoint(connection, &mut self.players);
         }
     }
 

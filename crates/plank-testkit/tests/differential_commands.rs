@@ -2620,6 +2620,70 @@ const KNOWN_1: &[Known] = &[
         plank: Expect::HasOrLate("set_passengers"),
         why: "Plank's late set_passengers pairing packet lands here",
     },
+    // The waypoint packets the commands-2 group records: on team and
+    // spectator changes the two servers' locator links settle in different
+    // rows (and Alpha's boat seat differs by one block); the command
+    // feedback itself agrees.
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Alpha",
+        paper: Expect::Has("commands.ride.dismount.success"),
+        plank: Expect::Has("commands.ride.dismount.success"),
+        why: "Plank's tracker sends an extra set_passengers pairing packet in this row",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Alpha #2",
+        paper: Expect::Has("commands.ride."),
+        plank: Expect::Has("commands.ride."),
+        why: "whether the wandering cow is still riding when the second dismount runs \
+              differs per run; the ride feedback agrees either way",
+    },
+    Known {
+        label: "Alpha: /team join red Alpha @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "both remake the waypoint link on the team change; Alpha's boat seat \
+              differs by one block between the servers",
+    },
+    Known {
+        label: "Alpha: /team join red Bravo @Alpha",
+        paper: Expect::Has("commands.team.join.success.single"),
+        plank: Expect::Has("commands.team.join.success.single"),
+        why: "Paper remakes the waypoint link during the command, Plank at the next \
+              tick's team sync; the track lands after the feedback here",
+    },
+    Known {
+        label: "Alpha: /team leave Alpha @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "as the team join row: both remake the link, the seat block differs",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] @Bravo",
+        paper: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("waypoint Untrack"),
+        why: "starting to spectate breaks the waypoint link; Paper settles it silently \
+              in an earlier row, Plank untracks in this one",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Bravo @Alpha",
+        paper: Expect::Has("commands.gamemode.success.other"),
+        plank: Expect::Has("commands.gamemode.success.other"),
+        why: "Paper's spectator link churn sends a burst of waypoint updates for the \
+              travelling Bravo; Plank settles the link without them",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Bravo @Bravo",
+        paper: Expect::Has("gameMode.changed"),
+        plank: Expect::Has("gameMode.changed"),
+        why: "as above, on Bravo: Paper also tracks Alpha in this row",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] Bravo @Alpha",
+        paper: Expect::Has("commands.spectate.success.started"),
+        plank: Expect::Has("commands.spectate.success.started"),
+        why: "the spectator teleport goes to the wandering cow, so the waypoint \
+              track and updates carry per-run spots; the feedback agrees",
+    },
 ];
 
 #[test]

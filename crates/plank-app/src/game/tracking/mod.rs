@@ -233,6 +233,10 @@ pub(crate) struct Tracking {
     /// a black team's color is `0x303030`, any other team's its `rgb()`), refreshed
     /// from the scoreboard by the state before the passes that send waypoints.
     team_rgb: FxHashMap<String, u32>,
+    /// Each player's team (name and color override) as last synced, so a team
+    /// change is spotted and the waypoint connections remade (Paper remakes
+    /// them on any team change, even without a color change).
+    team_state: FxHashMap<String, (Option<String>, Option<u32>)>,
     /// Non-player entities by entity id (M7 D26).
     entities: FxHashMap<i32, EntityTracker>,
     /// The level the game works on (M12, `game::levels`): a non-player entity added now
@@ -252,19 +256,37 @@ impl Tracking {
     /// `0x303030`).
     pub(in crate::game) fn set_team_colors(&mut self, board: &plank_game::scoreboard::Scoreboard) {
         self.team_rgb.clear();
+        self.team_state.clear();
         for team in board.all_teams() {
-            let Some(color) = team.color else {
-                continue;
-            };
-            let rgb = if color == plank_game::scoreboard::TeamColor::Black {
-                0x0030_3030
-            } else {
-                color.rgb()
-            };
+            let rgb = team.color.map(team_color_rgb);
             for member in &team.players {
-                self.team_rgb.insert(member.clone(), rgb);
+                if let Some(rgb) = rgb {
+                    self.team_rgb.insert(member.clone(), rgb);
+                }
+                self.team_state
+                    .insert(member.clone(), (Some(team.name.clone()), rgb));
             }
         }
+    }
+
+    /// The stored team state of `name`: their team and color override as
+    /// last synced (`(None, None)` when they had no team).
+    pub(in crate::game) fn team_state_of(&self, name: &str) -> (Option<String>, Option<u32>) {
+        self.team_state.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Paper's waypoint remake on a team change: every receiver's connection
+    /// to `source` is recreated (a track with the current icon, no untrack
+    /// first). Used when a player's team color override changed.
+    pub(in crate::game) fn refresh_waypoint(
+        &mut self,
+        source: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.refresh(&views, source, &mut out);
+        send_waypoints(players, out);
     }
 
     /// `ServerWaypointManager.remakeConnections` after a `/waypoint modify`:
@@ -556,6 +578,16 @@ fn encode_delta(base: Vec3, path: &PositionPath) -> Option<VecDelta> {
 // =============================================================================================
 // Locator bar
 // =============================================================================================
+
+/// The transmitted team color override (`cloneAndAssignStyle`): black maps
+/// to `0x303030`, any other color is its `rgb()`.
+pub(in crate::game) fn team_color_rgb(color: plank_game::scoreboard::TeamColor) -> u32 {
+    if color == plank_game::scoreboard::TeamColor::Black {
+        0x0030_3030
+    } else {
+        color.rgb()
+    }
+}
 
 /// What the waypoint logic reads about a player.
 #[derive(Debug, Clone)]
@@ -921,6 +953,21 @@ impl Waypoints {
             self.links.remove(&(receiver, source));
             out.push((receiver, Waypoint::untrack(uuid)));
         }
+        for receiver in views.keys() {
+            if *receiver != source {
+                self.create(views, *receiver, source, out);
+            }
+        }
+    }
+
+    /// `remakeConnections` without the untrack: each receiver's connection
+    /// is recreated in place (a track with the current icon).
+    fn refresh(
+        &mut self,
+        views: &BTreeMap<ConnectionId, WaypointView>,
+        source: ConnectionId,
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
         for receiver in views.keys() {
             if *receiver != source {
                 self.create(views, *receiver, source, out);
