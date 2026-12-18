@@ -122,6 +122,17 @@ impl ServerState {
                 true
             }
             item_use::UseStart::Started => {
+                // `ServerPlayer.updateUsingItem`: the using-item trigger at the start.
+                self.trigger_now(
+                    connection,
+                    crate::game::advancements::TriggerEvent::Facts {
+                        trigger: plank_game::award::trigger::USING_ITEM,
+                        facts: Box::new(plank_game::award::TriggerFacts {
+                            item: Some(stack.clone()),
+                            ..plank_game::award::TriggerFacts::default()
+                        }),
+                    },
+                );
                 // Paper sends the used stack before the start's sound (a spear's
                 // `item.spear.use`).
                 self.resend_used_stack(connection, use_state::slot_of(hand), stack);
@@ -223,6 +234,16 @@ impl ServerState {
             ConsumeStart::NotConsumable => false,
             ConsumeStart::Refused => true,
             ConsumeStart::Started(_) => {
+                self.trigger_now(
+                    connection,
+                    crate::game::advancements::TriggerEvent::Facts {
+                        trigger: plank_game::award::trigger::USING_ITEM,
+                        facts: Box::new(plank_game::award::TriggerFacts {
+                            item: Some(stack.clone()),
+                            ..plank_game::award::TriggerFacts::default()
+                        }),
+                    },
+                );
                 self.resend_used_stack(connection, use_state::slot_of(hand), stack);
                 self.sync_use_flags(connection);
                 true

@@ -298,6 +298,8 @@ pub mod stat {
     pub const TRADED_WITH_VILLAGER: &str = "minecraft:traded_with_villager";
     /// `Stats.TARGET_HIT`.
     pub const TARGET_HIT: &str = "minecraft:target_hit";
+    /// `Stats.ENCHANT_ITEM`.
+    pub const ENCHANT_ITEM: &str = "minecraft:enchant_item";
 }
 
 /// Advancement criteria trigger ids (`CriteriaTriggers.*`) the rules fire.

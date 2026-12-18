@@ -48,7 +48,7 @@ pub enum UseKind {
     Shield,
     /// A `kinetic_weapon` (spears).
     Spear,
-    /// `minecraft:spyglass` (not started in M10b).
+    /// `minecraft:spyglass`.
     Spyglass,
     /// `minecraft:goat_horn` (not started in M10b).
     GoatHorn,
@@ -145,8 +145,8 @@ pub fn start(
             loadable
         }
         UseKind::Trident => !shoot::trident_refused(ctx, stack),
-        UseKind::Shield | UseKind::Spear => true,
-        UseKind::Consumable | UseKind::Spyglass | UseKind::GoatHorn | UseKind::None => {
+        UseKind::Shield | UseKind::Spear | UseKind::Spyglass => true,
+        UseKind::Consumable | UseKind::GoatHorn | UseKind::None => {
             return UseStart::NotUsed;
         }
     };

@@ -60,6 +60,49 @@ fn run(world: &mut MemoryWorld, id: i32) {
     tick(&mut cx);
 }
 
+/// A mob picking up a player-thrown item fires `thrown_item_picked_up_by_entity` for the
+/// thrower, with the item and the picking mob as the entity.
+#[test]
+fn mob_pickup_of_a_thrown_item_awards_its_thrower() {
+    let mut world = MemoryWorld::new();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    world.add_player(crate::world::PlayerFacts::standing(
+        9,
+        Vec3::new(-3.5, 64.0, 0.5),
+    ));
+    let zombie = looter(&mut world, "minecraft:zombie");
+    let spec = SpawnSpec {
+        pos: [1.2, 64.0, 0.5],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: Some(9),
+    };
+    let sword_id = world.context().entity_ids.next();
+    let sword = crate::entity::add_fresh_entity(
+        &mut world,
+        item::new_entity(sword_id, 1, item("minecraft:iron_sword", 1), &spec, 0.0),
+    );
+    run(&mut world, zombie);
+    let recorded = awards.facts.lock().unwrap().clone();
+    let thrown: Vec<_> = recorded
+        .into_iter()
+        .filter(|(_, trigger, _)| *trigger == "minecraft:thrown_item_picked_up_by_entity")
+        .collect();
+    assert_eq!(thrown.len(), 1, "{thrown:?}");
+    let (player, _, facts) = &thrown[0];
+    assert_eq!(*player, 9);
+    assert_eq!(
+        facts.item.as_ref().unwrap().item().name(),
+        "minecraft:iron_sword"
+    );
+    assert_eq!(
+        facts.entity.as_ref().unwrap().entity_type,
+        "minecraft:zombie"
+    );
+    let _ = sword;
+}
+
 /// A zombie picks up a sword next to it: the main hand, a guaranteed drop, persistence, the
 /// take animation, the item gone.
 #[test]

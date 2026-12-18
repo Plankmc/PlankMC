@@ -322,7 +322,7 @@ impl MenuLogic for EnchantmentMenu {
         access: &mut Access<'_>,
         _player: &PlayerState,
         button: i32,
-        _out: &mut MenuOutput,
+        out: &mut MenuOutput,
     ) -> bool {
         let Ok(slot) = usize::try_from(button) else {
             return false;
@@ -365,6 +365,11 @@ impl MenuLogic for EnchantmentMenu {
         for (id, level) in list {
             upgrade_enchantment(&mut enchanted, id, level);
         }
+        out.awards.push(crate::menu::MenuAward::EnchantedItem {
+            at: out.packets.len(),
+            item: enchanted.clone(),
+            levels: cost,
+        });
         set_local(access, SLOT_ITEM, enchanted);
         if !creative {
             currency.shrink(cost);

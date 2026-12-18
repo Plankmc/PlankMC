@@ -1059,7 +1059,8 @@ impl ServerState {
     /// game rule.
     pub(in crate::game) fn trigger(&mut self, connection: ConnectionId, event: TriggerEvent) {
         let announce = self.game_rules().get_bool("show_advancement_messages");
-        let enriched = self.enriched_player_fact(connection);
+        let watching = matches!(&event, TriggerEvent::Facts { trigger, .. } if *trigger == plank_game::award::trigger::USING_ITEM);
+        let enriched = self.enriched_player_fact(connection, watching);
         let world = TriggerWorld {
             chunks: &self.world.chunks,
             zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
@@ -1072,48 +1073,139 @@ impl ServerState {
     /// The player's fact enriched with the world facts the player predicates read: the
     /// block stepped on and the vehicle with its other passenger.
     fn enriched_player_fact(
-        &self,
+        &mut self,
         connection: ConnectionId,
+        watching: bool,
     ) -> Option<plank_game::award::EntityFact> {
-        let player = self.players.get(&connection)?;
-        let inventory = player.advancement_inventory();
-        let pos = player.pos();
-        let mut fact = player_fact_of(player, &inventory, pos);
-        let below = BlockPos::new(
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                pos.x.floor() as i32
-            },
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                pos.y.floor() as i32 - 1
-            },
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                pos.z.floor() as i32
-            },
-        );
-        fact.stepping_on = self.world.chunks.get(below.chunk()).map(|chunk| {
-            chunk.block(
-                usize::try_from(below.x.rem_euclid(16)).unwrap_or(0),
-                below.y,
-                usize::try_from(below.z.rem_euclid(16)).unwrap_or(0),
+        let (pos, yaw, pitch, entity_id) = {
+            let player = self.players.get(&connection)?;
+            (
+                player.pos(),
+                player.yaw(),
+                player.pitch(),
+                player.entity_id(),
             )
-        });
-        if let Some(vehicle_id) = player.vehicle() {
-            fact.vehicle_type =
-                Some(self.entity_type_name(plank_game::entity::EntityRef::Stored(vehicle_id)));
-            if let Some(vehicle) = self.block_changes.context.entities.get(vehicle_id) {
-                fact.passenger_type = vehicle
-                    .base
-                    .passenger_ids
-                    .iter()
-                    .copied()
-                    .find(|&id| id != player.entity_id())
-                    .map(|id| self.entity_type_name(plank_game::entity::EntityRef::Stored(id)));
+        };
+        let mut fact = {
+            let player = self.players.get(&connection)?;
+            let inventory = player.advancement_inventory();
+            let mut fact = player_fact_of(player, &inventory, pos);
+            let below = BlockPos::new(
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.x.floor() as i32
+                },
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.y.floor() as i32 - 1
+                },
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.z.floor() as i32
+                },
+            );
+            fact.stepping_on = self.world.chunks.get(below.chunk()).map(|chunk| {
+                chunk.block(
+                    usize::try_from(below.x.rem_euclid(16)).unwrap_or(0),
+                    below.y,
+                    usize::try_from(below.z.rem_euclid(16)).unwrap_or(0),
+                )
+            });
+            if let Some(vehicle_id) = player.vehicle() {
+                fact.vehicle_type =
+                    Some(self.entity_type_name(plank_game::entity::EntityRef::Stored(vehicle_id)));
+                if let Some(vehicle) = self.block_changes.context.entities.get(vehicle_id) {
+                    fact.passenger_type = vehicle
+                        .base
+                        .passenger_ids
+                        .iter()
+                        .copied()
+                        .find(|&id| id != player.entity_id())
+                        .map(|id| self.entity_type_name(plank_game::entity::EntityRef::Stored(id)));
+                }
             }
+            fact
+        };
+        if watching {
+            fact.looking_at_type = self.looking_at_type(connection, pos, yaw, pitch, entity_id);
         }
         Some(fact)
+    }
+
+    /// `PlayerPredicate.lookingAt`: the type of the nearest non-spectator entity on the
+    /// player's eye ray (100 blocks), when the line of sight to it is clear.
+    fn looking_at_type(
+        &mut self,
+        connection: ConnectionId,
+        feet: Vec3,
+        yaw: f32,
+        pitch: f32,
+        entity_id: i32,
+    ) -> Option<String> {
+        let eye_height = if self.tracking.is_crouching(connection) {
+            1.269_999_980_926_513_7
+        } else {
+            1.620_000_004_768_371_6
+        };
+        let eye = Vec3::new(feet.x, feet.y + eye_height, feet.z);
+        let view = plank_game::interaction::clip::view_vector(pitch, yaw);
+        let to = Vec3::new(
+            eye.x + view.x * 100.0,
+            eye.y + view.y * 100.0,
+            eye.z + view.z * 100.0,
+        );
+        let aabb = [
+            eye.x.min(to.x) - 1.0,
+            eye.y.min(to.y) - 1.0,
+            eye.z.min(to.z) - 1.0,
+            eye.x.max(to.x) + 1.0,
+            eye.y.max(to.y) + 1.0,
+            eye.z.max(to.z) + 1.0,
+        ];
+        let mut best: Option<(f64, String)> = None;
+        let mut consider = |t: f64, entity_type: String| {
+            if best.as_ref().is_none_or(|(at, _)| t < *at) {
+                best = Some((t, entity_type));
+            }
+        };
+        let store = &self.block_changes.context.entities;
+        for id in store.entities_in(&aabb, |entity| entity.base.is_alive()) {
+            let Some(entity) = store.get(id) else {
+                continue;
+            };
+            if let Some(t) = ray_box(eye, view, entity.base.bounding_box()) {
+                consider(
+                    t,
+                    plank_game::entity::types::type_name(entity.base.type_id)
+                        .unwrap_or("minecraft:unknown")
+                        .to_owned(),
+                );
+            }
+        }
+        for other in self.players.values() {
+            if other.entity_id() == entity_id || other.is_spectator() {
+                continue;
+            }
+            let p = other.pos();
+            let b = [p.x - 0.3, p.y, p.z - 0.3, p.x + 0.3, p.y + 1.8, p.z + 0.3];
+            if let Some(t) = ray_box(eye, view, b) {
+                consider(t, "minecraft:player".to_owned());
+            }
+        }
+        let (t, entity_type) = best?;
+        let end = Vec3::new(eye.x + view.x * t, eye.y + view.y * t, eye.z + view.z * t);
+        let world_blocks = self.level_blocks();
+        if let Some(hit) =
+            plank_game::interaction::clip::clip_collider(&world_blocks, eye, end, false)
+        {
+            let dist = (hit.location.x - eye.x).powi(2)
+                + (hit.location.y - eye.y).powi(2)
+                + (hit.location.z - eye.z).powi(2);
+            if dist.sqrt() < t - 1e-4 {
+                return None;
+            }
+        }
+        Some(entity_type)
     }
 
     /// Runs `event` at the rule's call site (`awardKillScore`): rewards, the level-up sound
@@ -1514,6 +1606,35 @@ pub(crate) fn trigger_with_fact(
         }
     }
     granted_total
+}
+
+/// The entry distance of the ray `eye + t·dir` into the box `[min, max]`, when it hits.
+fn ray_box(eye: Vec3, dir: Vec3, b: [f64; 6]) -> Option<f64> {
+    let mut tmin = 0.0f64;
+    let mut tmax = f64::INFINITY;
+    for (origin, direction, min, max) in [
+        (eye.x, dir.x, b[0], b[3]),
+        (eye.y, dir.y, b[1], b[4]),
+        (eye.z, dir.z, b[2], b[5]),
+    ] {
+        if direction.abs() < 1e-12 {
+            if origin < min || origin > max {
+                return None;
+            }
+        } else {
+            let mut t1 = (min - origin) / direction;
+            let mut t2 = (max - origin) / direction;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmax < tmin {
+                return None;
+            }
+        }
+    }
+    (tmax >= 0.0).then_some(tmin.max(0.0))
 }
 
 /// The player's own facts for the player predicates (`equipment`, `stepping_on` is added
@@ -2886,6 +3007,167 @@ mod tests {
     }
 
     #[test]
+    fn fires_filled_bucket() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_item(
+            player,
+            plank_game::award::trigger::FILLED_BUCKET,
+            &stack("minecraft:axolotl_bucket"),
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/axolotl_in_a_bucket"
+        ));
+    }
+
+    #[test]
+    fn fires_using_item() {
+        let (mut fx, conn) = adv_fixture();
+        let (pos, yaw, pitch) = {
+            let player = &fx.state.players[&conn];
+            (player.pos(), player.yaw(), player.pitch())
+        };
+        let view = plank_game::interaction::clip::view_vector(pitch, yaw);
+        let at = Vec3::new(pos.x + view.x * 3.0, pos.y + 1.0, pos.z + view.z * 3.0);
+        fx.state
+            .summon_entity("minecraft:parrot", at, None)
+            .unwrap();
+        hold_item(&mut fx.state, conn, "spyglass", 1);
+        assert!(fx.state.start_using(
+            conn,
+            plank_game::interaction::place_context::Hand::Main,
+            &stack("minecraft:spyglass"),
+        ));
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/spyglass_at_parrot"
+        ));
+    }
+
+    #[test]
+    fn fires_brewed_potion() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::BREWED_POTION,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:potion")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/brew_potion"));
+    }
+
+    #[test]
+    fn fires_enchanted_item() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::ENCHANTED_ITEM,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:diamond_sword")),
+                levels: Some(3),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:story/enchant_item"));
+    }
+
+    #[test]
+    fn fires_crafter_recipe_crafted() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::CRAFTER_RECIPE_CRAFTED,
+            plank_game::award::TriggerFacts {
+                recipe: Some("minecraft:crafter".to_owned()),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/crafters_crafting_crafters"
+        ));
+    }
+
+    #[test]
+    fn fires_thrown_item_picked_up_by_entity() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::THROWN_ITEM_PICKED_UP_BY_ENTITY,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:gold_ingot")),
+                entity: Some(plank_game::award::EntityFact {
+                    entity_type: "minecraft:piglin".to_owned(),
+                    is_baby: Some(false),
+                    ..plank_game::award::EntityFact::default()
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:nether/distract_piglin"
+        ));
+    }
+
+    #[test]
+    fn fires_thrown_item_picked_up_by_player() {
+        let (mut fx, conn) = adv_fixture();
+        let allay = summon_near(&mut fx.state, conn, "minecraft:allay");
+        let allay_uuid = fx
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(allay)
+            .unwrap()
+            .base
+            .uuid;
+        let item_pos = fx.state.players[&conn].pos();
+        let spec = plank_game::entity::item::SpawnSpec {
+            pos: [item_pos.x + 1.0, item_pos.y, item_pos.z],
+            motion: [0.0; 3],
+            pickup_delay: 0,
+            thrower: Some(allay_uuid),
+        };
+        let next_id = fx.state.block_changes.context.entity_ids.next();
+        let item_entity = plank_game::entity::item::new_entity(
+            next_id,
+            0x1234,
+            stack("minecraft:cake"),
+            &spec,
+            0.0,
+        );
+        let (mut world, _players) = fx.state.entity_phase_parts();
+        plank_game::entity::add_fresh_entity(&mut world, item_entity);
+        for _ in 0..10 {
+            fx.state.tick(Instant::now());
+            pump(&mut fx.state, &fx.storage, &fx.channel);
+            if adv_done(
+                &fx.state,
+                conn,
+                "minecraft:husbandry/allay_deliver_item_to_player",
+            ) {
+                return;
+            }
+        }
+        panic!("the player never picked up the allay's cake");
+    }
+
+    #[test]
     fn fires_bred_animals() {
         let (mut fx, conn) = adv_fixture();
         let player = fx.state.players[&conn].entity_id();
@@ -3036,6 +3318,37 @@ mod tests {
         ),
         ("minecraft:used_totem", "fires_used_totem", fires_used_totem),
         ("minecraft:target_hit", "fires_target_hit", fires_target_hit),
+        (
+            "minecraft:filled_bucket",
+            "fires_filled_bucket",
+            fires_filled_bucket,
+        ),
+        ("minecraft:using_item", "fires_using_item", fires_using_item),
+        (
+            "minecraft:brewed_potion",
+            "fires_brewed_potion",
+            fires_brewed_potion,
+        ),
+        (
+            "minecraft:enchanted_item",
+            "fires_enchanted_item",
+            fires_enchanted_item,
+        ),
+        (
+            "minecraft:crafter_recipe_crafted",
+            "fires_crafter_recipe_crafted",
+            fires_crafter_recipe_crafted,
+        ),
+        (
+            "minecraft:thrown_item_picked_up_by_entity",
+            "fires_thrown_item_picked_up_by_entity",
+            fires_thrown_item_picked_up_by_entity,
+        ),
+        (
+            "minecraft:thrown_item_picked_up_by_player",
+            "fires_thrown_item_picked_up_by_player",
+            fires_thrown_item_picked_up_by_player,
+        ),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
@@ -3050,20 +3363,16 @@ mod tests {
             "minecraft:bee_nest_destroyed",
             "no nest destruction call site",
         ),
-        ("minecraft:brewed_potion", "no brewing stand take call site"),
-        ("minecraft:crafter_recipe_crafted", "no crafter call site"),
         (
             "minecraft:cured_zombie_villager",
             "no cure completion call site",
         ),
         ("minecraft:effects_changed", "no effects change call site"),
-        ("minecraft:enchanted_item", "no enchanting take call site"),
         (
             "minecraft:fall_after_explosion",
             "no fall tracking call site",
         ),
         ("minecraft:fall_from_height", "no fall tracking call site"),
-        ("minecraft:filled_bucket", "no bucket fill call site"),
         ("minecraft:hero_of_the_village", "no raid win call site"),
         (
             "minecraft:impossible",
@@ -3092,15 +3401,6 @@ mod tests {
         ),
         ("minecraft:slide_down_block", "no honey slide call site"),
         ("minecraft:summoned_entity", "no summon call site"),
-        (
-            "minecraft:thrown_item_picked_up_by_entity",
-            "no pickup call site",
-        ),
-        (
-            "minecraft:thrown_item_picked_up_by_player",
-            "no pickup call site",
-        ),
-        ("minecraft:using_item", "no item use start call site"),
     ];
 
     /// The open trigger list when the package started: the current open list must stay a
@@ -3194,10 +3494,6 @@ mod tests {
             "a crafted recipe's ingredients are not passed to recipe_crafted",
         ),
         (
-            "minecraft:adventure/crafters_crafting_crafters",
-            "crafter_recipe_crafted is not fired",
-        ),
-        (
             "minecraft:adventure/fall_from_world_height",
             "fall_from_height is not fired",
         ),
@@ -3230,18 +3526,6 @@ mod tests {
             "the loot_tables predicate field is not read",
         ),
         (
-            "minecraft:adventure/spyglass_at_dragon",
-            "using_item is not fired",
-        ),
-        (
-            "minecraft:adventure/spyglass_at_ghast",
-            "using_item is not fired",
-        ),
-        (
-            "minecraft:adventure/spyglass_at_parrot",
-            "using_item is not fired",
-        ),
-        (
             "minecraft:adventure/summon_iron_golem",
             "summoned_entity is not fired",
         ),
@@ -3271,14 +3555,6 @@ mod tests {
             "allay_drop_item_on_block is not fired",
         ),
         (
-            "minecraft:husbandry/allay_deliver_item_to_player",
-            "thrown_item_picked_up_by_player is not fired",
-        ),
-        (
-            "minecraft:husbandry/axolotl_in_a_bucket",
-            "filled_bucket is not fired",
-        ),
-        (
             "minecraft:husbandry/bred_all_animals",
             "turtle, frog and sniffer breeding has no child in vanilla either, so those criteria never match",
         ),
@@ -3295,29 +3571,12 @@ mod tests {
             "bee_nest_destroyed is not fired",
         ),
         (
-            "minecraft:husbandry/tactical_fishing",
-            "filled_bucket is not fired",
-        ),
-        (
-            "minecraft:husbandry/tadpole_in_a_bucket",
-            "filled_bucket is not fired",
-        ),
-        (
-            "minecraft:husbandry/uh_oh",
-            "player_interacted_with_entity and thrown_item_picked_up_by_entity are not fired",
-        ),
-        (
             "minecraft:nether/all_effects",
             "effects_changed is not fired",
         ),
         (
             "minecraft:nether/all_potions",
             "effects_changed is not fired",
-        ),
-        ("minecraft:nether/brew_potion", "brewed_potion is not fired"),
-        (
-            "minecraft:nether/distract_piglin",
-            "thrown_item_picked_up_by_entity is not fired",
         ),
         ("minecraft:nether/fast_travel", "nether_travel is not fired"),
         (
@@ -3347,10 +3606,6 @@ mod tests {
         (
             "minecraft:story/cure_zombie_villager",
             "cured_zombie_villager is not fired",
-        ),
-        (
-            "minecraft:story/enchant_item",
-            "enchanted_item is not fired",
         ),
         (
             "minecraft:story/follow_ender_eye",
@@ -3443,17 +3698,14 @@ mod tests {
         "ingredients",
         "levels",
         "light",
-        "looking_at",
         "loot_tables",
         "nbt",
-        "potion",
         "predicates",
         "smokey",
         "source",
         "start_position",
         "structures",
         "type_specific/lightning",
-        "type_specific/player",
     ];
 
     fn unsupported_key(value: &Value, trigger: &str) -> Option<String> {

@@ -1052,11 +1052,33 @@ impl Criterion {
             }
             "minecraft:consume_item"
             | "minecraft:filled_bucket"
-            | "minecraft:using_item"
             | "minecraft:used_totem"
             | "minecraft:shot_crossbow"
             | "minecraft:fishing_rod_hooked" => {
                 match_item_field(self.conditions.get("item"), context.item)
+            }
+            "minecraft:using_item" => {
+                match_item_field(self.conditions.get("item"), context.item)
+                    && match_player_entity(self.conditions.get("player"), context)
+            }
+            "minecraft:brewed_potion" => {
+                match_player_entity(self.conditions.get("player"), context)
+                    && match_potion_field(self.conditions.get("potion"), context)
+            }
+            "minecraft:enchanted_item" => {
+                match_player_entity(self.conditions.get("player"), context)
+                    && match_item_field(self.conditions.get("item"), context.item)
+                    && match_bounds(
+                        self.conditions.get("levels"),
+                        context.enchant_levels.map(f64::from),
+                    )
+            }
+            "minecraft:crafter_recipe_crafted" => {
+                match_player_entity(self.conditions.get("player"), context)
+                    && context
+                        .recipe
+                        .is_some_and(|r| recipe_ids(&self.conditions).any(|x| x == r))
+                    && match_ingredients(&self.conditions, context.ingredients)
             }
             "minecraft:enter_block" | "minecraft:slide_down_block" => {
                 match_block_field(self.conditions.get("blocks"), context.block_state)
@@ -1111,6 +1133,7 @@ impl Criterion {
                 match_entity(self.conditions.get("entity"), context)
                     && match_item_field(self.conditions.get("item"), context.item)
                     && match_location(self.conditions.get("location"), context)
+                    && match_player_entity(self.conditions.get("player"), context)
             }
             "minecraft:killed_by_arrow" => {
                 match_victims_distinct(self.conditions.get("victims"), context)
@@ -1182,11 +1205,8 @@ impl Criterion {
             "minecraft:hero_of_the_village"
             | "minecraft:slept_in_bed"
             | "minecraft:avoid_vibration"
-            | "minecraft:brewed_potion"
-            | "minecraft:enchanted_item"
             | "minecraft:cured_zombie_villager"
-            | "minecraft:kill_mob_near_sculk_catalyst"
-            | "minecraft:crafter_recipe_crafted" => {
+            | "minecraft:kill_mob_near_sculk_catalyst" => {
                 // Conditions that need state Plank does not pass (potion contents, entity
                 // predicates of a rider) are not evaluated: an empty condition always holds.
                 self.conditions
@@ -1287,6 +1307,16 @@ fn holder_set_items(value: &Value) -> Vec<ItemId> {
         }
         Value::Array(list) => list.iter().flat_map(holder_set_items).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// `PotionsPredicate`: a potion id (or holder set of them) against the brewed potion.
+fn match_potion_field(field: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    match field {
+        None => true,
+        Some(value) => context
+            .potion
+            .is_some_and(|potion| id_set_contains(value, Some(potion))),
     }
 }
 
@@ -1480,6 +1510,16 @@ fn match_entity_fact_of(
         owned = crate::award::EntityFact::of(fallback_type.unwrap_or(""));
         &owned
     };
+    // Term combinators (`inverted`, `all_of`, `any_of`) over sub-predicates of this entity.
+    if matches!(
+        object
+            .get("type")
+            .and_then(Value::as_str)
+            .map(strip_namespace),
+        Some("inverted" | "all_of" | "any_of")
+    ) {
+        return match_terms_fact(Some(predicate), context, Some(fact));
+    }
     match_entity_object(inner, context, fact)
 }
 
@@ -1751,7 +1791,7 @@ fn match_location(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bo
         None => true,
         Some(value) => {
             if value.get("type").is_some() {
-                match_one_term(value, context)
+                match_terms(Some(value), context)
             } else {
                 match_location_predicate(value, context)
             }
@@ -2015,6 +2055,14 @@ fn block_pos(pos: Vec3) -> BlockPos {
 /// The predicate terms of a block event (`all_of`, `any_of`, `inverted`, `location_check`,
 /// `match_tool`, `match_block`, ...).
 fn match_terms(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    match_terms_fact(value, context, context.player_fact.or(context.entity_fact))
+}
+
+fn match_terms_fact(
+    value: Option<&Value>,
+    context: &TriggerContext<'_>,
+    fact: Option<&crate::award::EntityFact>,
+) -> bool {
     let Some(value) = value else {
         return true;
     };
@@ -2029,17 +2077,21 @@ fn match_terms(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
         "all_of" => object
             .get("terms")
             .and_then(Value::as_array)
-            .is_none_or(|terms| terms.iter().all(|term| match_one_term(term, context))),
+            .is_none_or(|terms| terms.iter().all(|term| match_one_term(term, context, fact))),
         "any_of" => object
             .get("terms")
             .and_then(Value::as_array)
-            .is_some_and(|terms| terms.iter().any(|term| match_one_term(term, context))),
-        "inverted" => !match_one_term(object.get("term").unwrap_or(&Value::Null), context),
-        _ => match_one_term(value, context),
+            .is_some_and(|terms| terms.iter().any(|term| match_one_term(term, context, fact))),
+        "inverted" => !match_one_term(object.get("term").unwrap_or(&Value::Null), context, fact),
+        _ => match_one_term(value, context, fact),
     }
 }
 
-fn match_one_term(term: &Value, context: &TriggerContext<'_>) -> bool {
+fn match_one_term(
+    term: &Value,
+    context: &TriggerContext<'_>,
+    fact: Option<&crate::award::EntityFact>,
+) -> bool {
     let Some(object) = term.as_object() else {
         return false;
     };
@@ -2083,8 +2135,8 @@ fn match_one_term(term: &Value, context: &TriggerContext<'_>) -> bool {
                 .block_state
                 .is_some_and(|state| match_holder_set_block(blocks, state))
         }),
-        "entity_properties" => match_entity(Some(term), context),
-        "all_of" | "any_of" | "inverted" => match_terms(Some(term), context),
+        "entity_properties" => match_entity_fact_of(Some(term), context, fact, None),
+        "all_of" | "any_of" | "inverted" => match_terms_fact(Some(term), context, fact),
         _ => false,
     }
 }
