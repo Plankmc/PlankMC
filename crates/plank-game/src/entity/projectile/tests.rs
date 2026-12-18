@@ -626,6 +626,30 @@ fn left_owner_latch_first_tick() {
     assert!(get(&world, clear).unwrap().common.left_owner);
 }
 
+/// `getSelfAndPassengers` has no depth bound: a rider 70 levels up the stack still counts.
+#[test]
+fn the_owner_stack_walk_has_no_depth_limit() {
+    let mut world = world();
+    let players = MemoryPlayers::new();
+    let root = record(&mut world, "minecraft:tnt", v(0.5, 64.0, 0.5));
+    let mut last = root;
+    for level in 0..70 {
+        let rider = record(
+            &mut world,
+            "minecraft:tnt",
+            v(100.5 + f64::from(level), 64.0, 0.5),
+        );
+        base_mut(&mut world, last).passenger_ids.push(rider);
+        last = rider;
+    }
+    // Only the deepest rider's box is in the area.
+    let area: Aabb = [169.4, 64.0, 0.0, 170.6, 65.0, 1.0];
+    assert!(
+        stack_touches(&world, &players, root, &area),
+        "the rider 70 levels up is reached"
+    );
+}
+
 /// A cow at `feet` with the riders 500 and 501 on it, `up` blocks above its feet.
 fn ridden_cow(world: &mut MemoryWorld, feet: Vec3, up: f64) -> i32 {
     let cow =
