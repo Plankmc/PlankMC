@@ -419,6 +419,28 @@ mod tests {
         assert_eq!(server.state.players[&1].vehicle(), None);
     }
 
+    /// A mounted cow stays mounted while the world ticks (the horse wanders).
+    #[test]
+    fn passenger_persists_over_ticks() {
+        use super::super::kill::tests::tick;
+        let mut server = server();
+        server.run("summon minecraft:horse 0 -60 0");
+        server.run("summon minecraft:cow 1 -60 1");
+        server.chats();
+        let horse = entity_id(&mut server, "minecraft:horse");
+        let cow = entity_id(&mut server, "minecraft:cow");
+        server.run("ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1]");
+        assert_eq!(server.only_key(), "commands.ride.mount.success");
+        assert_eq!(vehicle_of(&server, cow), Some(horse));
+        for _ in 0..60 {
+            tick(&mut server);
+        }
+        assert_eq!(vehicle_of(&server, cow), Some(horse));
+        assert!(passengers_of(&server, horse).contains(&cow));
+        server.run("ride @e[type=minecraft:cow,limit=1] dismount");
+        assert_eq!(server.only_key(), "commands.ride.dismount.success");
+    }
+
     /// Another dimension is its own refusal (checked before the mount attempt).
     #[test]
     fn wrong_dimension() {
