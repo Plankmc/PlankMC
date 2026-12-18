@@ -182,6 +182,17 @@ pub fn resource_exists(registry: &str, id: &str) -> bool {
     }
 }
 
+/// Whether the running version's registry `registry` has a tag `id`: the synchronized
+/// tag tables, and for the (never synchronized) structure registry its own tag tables.
+pub fn tag_exists(registry: &str, id: &str) -> bool {
+    if registry == "minecraft:worldgen/structure" {
+        let version = plank_data::game_data::current();
+        plank_data::tags::structure_tag(version, id).is_some()
+    } else {
+        plank_data::tags::registry_tag(registry, id).is_some()
+    }
+}
+
 /// `resource(registry)` (`ResourceArgument`): an element that must exist in the registry
 /// (`argument.resource.not_found` otherwise, at the end of the identifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,16 +505,29 @@ impl ArgumentType<CommandSource> for ResourceOrTagArgument {
 }
 
 /// `resource_or_tag_key(registry)` (`ResourceOrTagKeyArgument`): an element or tag key of a
-/// registry; the command checks existence.
+/// registry; the command checks existence (26.4's checked form checks while parsing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceOrTagKeyArgument {
     registry: Identifier,
+    /// 26.4 declares this argument as the checked `resource_or_tag`: an unknown id or
+    /// tag fails while parsing instead of in the command's getter.
+    checked_in_26_4: bool,
 }
 
 impl ResourceOrTagKeyArgument {
     /// An argument for element and tag keys of `registry`.
     pub fn new(registry: Identifier) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            checked_in_26_4: false,
+        }
+    }
+
+    /// Parses as a checked element-or-tag in 26.4 (26.3 keeps the unchecked key).
+    #[must_use]
+    pub fn checked_in_26_4(mut self) -> Self {
+        self.checked_in_26_4 = true;
+        self
     }
 
     /// The registry.
@@ -515,6 +539,32 @@ impl ResourceOrTagKeyArgument {
 impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
         let (id, tag) = read_tagged_identifier(reader)?;
+        if self.checked_in_26_4
+            && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        {
+            // 26.4's `ResourceOrTagArgument` refuses an unknown element or tag while
+            // parsing, at the end of the identifier.
+            let exists = if tag {
+                tag_exists(self.registry.as_str(), id.as_str())
+            } else {
+                resource_exists(self.registry.as_str(), id.as_str())
+            };
+            if !exists {
+                let key = if tag {
+                    "argument.resource_tag.not_found"
+                } else {
+                    "argument.resource.not_found"
+                };
+                return Err(command_error(
+                    key,
+                    vec![
+                        text_arg(id.to_string()),
+                        text_arg(self.registry.to_string()),
+                    ],
+                )
+                .with_context(reader));
+            }
+        }
         Ok(ArgumentValue::new(ResourceOrTagRef {
             registry: self.registry.clone(),
             id,
@@ -870,6 +920,54 @@ mod tests {
                 assert_eq!(value::<ResourceRef, _>(argument, known).id, id(known));
             });
         }
+    }
+
+    /// `/locate structure`'s argument: the unchecked key of 26.3 (any id or `#tag`
+    /// parses) and the checked element-or-tag of 26.4 (an unknown id or tag fails
+    /// while parsing with its error, arguments and cursor; a known structure or
+    /// structure tag parses in both).
+    #[test]
+    fn locate_structure_argument_is_checked_in_26_4() {
+        let argument =
+            ResourceOrTagKeyArgument::new(id("minecraft:worldgen/structure")).checked_in_26_4();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let parsed = value::<ResourceOrTagRef, _>(&argument, "minecraft:nope");
+            assert_eq!(parsed.id, id("minecraft:nope"));
+            assert!(!parsed.tag);
+            let parsed = value::<ResourceOrTagRef, _>(&argument, "#minecraft:nope");
+            assert_eq!(parsed.id, id("minecraft:nope"));
+            assert!(parsed.tag);
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(
+                failure(&argument, "minecraft:nope"),
+                (
+                    "argument.resource.not_found".into(),
+                    vec![
+                        "minecraft:nope".into(),
+                        "minecraft:worldgen/structure".into()
+                    ],
+                    Some("minecraft:nope".len())
+                )
+            );
+            assert_eq!(
+                failure(&argument, "#minecraft:nope"),
+                (
+                    "argument.resource_tag.not_found".into(),
+                    vec![
+                        "minecraft:nope".into(),
+                        "minecraft:worldgen/structure".into()
+                    ],
+                    Some("#minecraft:nope".len())
+                )
+            );
+            let parsed = value::<ResourceOrTagRef, _>(&argument, "minecraft:village_plains");
+            assert_eq!(parsed.id, id("minecraft:village_plains"));
+            assert!(!parsed.tag);
+            let parsed = value::<ResourceOrTagRef, _>(&argument, "#minecraft:village");
+            assert_eq!(parsed.id, id("minecraft:village"));
+            assert!(parsed.tag);
+        });
     }
 
     #[test]

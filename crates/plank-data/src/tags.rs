@@ -382,4 +382,96 @@ mod tests {
         assert!(registry_tag("minecraft:nope", "minecraft:leaves").is_none());
         assert!(registry_tag("minecraft:block", "leaves").is_none());
     }
+
+    /// The structure tags both versions carry (not sent to clients): the same 33 tag
+    /// names, every id an index into that version's structures table, with the official
+    /// members (the nested `dolphin_located` already resolved).
+    #[test]
+    fn structure_tags_match_the_official_lists_in_both_versions() {
+        let expected_names = [
+            "minecraft:abandoned_camp",
+            "minecraft:cats_spawn_as_black",
+            "minecraft:cats_spawn_in",
+            "minecraft:dolphin_located",
+            "minecraft:eye_of_ender_located",
+            "minecraft:mineshaft",
+            "minecraft:ocean_ruin",
+            "minecraft:on_abandoned_camp_bamboo_jungle",
+            "minecraft:on_abandoned_camp_birch_forest",
+            "minecraft:on_abandoned_camp_cherry_grove",
+            "minecraft:on_abandoned_camp_dappled_forest",
+            "minecraft:on_abandoned_camp_flower_forest",
+            "minecraft:on_abandoned_camp_pale_garden",
+            "minecraft:on_abandoned_camp_swamp",
+            "minecraft:on_abandoned_camp_windswept_forest",
+            "minecraft:on_ancient_city_maps",
+            "minecraft:on_buried_trial_chambers_maps",
+            "minecraft:on_desert_pyramid_maps",
+            "minecraft:on_desert_village_maps",
+            "minecraft:on_jungle_pyramid_maps",
+            "minecraft:on_mineshaft_maps",
+            "minecraft:on_ocean_monument_maps",
+            "minecraft:on_ocean_ruin_warm_maps",
+            "minecraft:on_plains_village_maps",
+            "minecraft:on_savanna_village_maps",
+            "minecraft:on_snowy_village_maps",
+            "minecraft:on_swamp_hut_maps",
+            "minecraft:on_taiga_village_maps",
+            "minecraft:on_treasure_maps",
+            "minecraft:on_woodland_mansion_maps",
+            "minecraft:ruined_portal",
+            "minecraft:shipwreck",
+            "minecraft:village",
+        ];
+        for version in [crate::GameVersion::V26_3, crate::GameVersion::V26_4] {
+            let tags = structure_tags(version);
+            let names: Vec<&str> = tags.iter().map(|tag| tag.name).collect();
+            assert_eq!(names, expected_names, "{version}");
+            assert!(tags.iter().all(|tag| !tag.ids.is_empty()), "{version}");
+            let structures = crate::worldgen::tables(version).structures;
+            let members = |name: &str| -> Vec<&'static str> {
+                structure_tag(version, name)
+                    .unwrap_or_else(|| panic!("{name} in {version}"))
+                    .ids
+                    .iter()
+                    .map(|&index| structures.get(usize::try_from(index).unwrap()).unwrap().0)
+                    .collect()
+            };
+            assert_eq!(
+                members("minecraft:village"),
+                [
+                    "minecraft:village_plains",
+                    "minecraft:village_desert",
+                    "minecraft:village_savanna",
+                    "minecraft:village_snowy",
+                    "minecraft:village_taiga",
+                ],
+                "{version}"
+            );
+            assert_eq!(
+                members("minecraft:on_treasure_maps"),
+                ["minecraft:buried_treasure"],
+                "{version}"
+            );
+            assert_eq!(
+                members("minecraft:eye_of_ender_located"),
+                ["minecraft:stronghold"],
+                "{version}"
+            );
+            assert_eq!(
+                members("minecraft:dolphin_located"),
+                [
+                    "minecraft:ocean_ruin_cold",
+                    "minecraft:ocean_ruin_warm",
+                    "minecraft:shipwreck",
+                    "minecraft:shipwreck_beached",
+                ],
+                "{version}"
+            );
+            assert!(
+                structure_tag(version, "minecraft:nope").is_none(),
+                "{version}"
+            );
+        }
+    }
 }
