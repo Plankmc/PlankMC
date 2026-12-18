@@ -132,6 +132,24 @@ const COPPER: Pattern = Pattern {
     body: Body::Copper,
 };
 
+/// The base patterns of `canSpawnGolem`: the bodies alone, the head row unconstrained.
+const SNOW_BASE: Pattern = Pattern {
+    rows: &[" ", "#", "#"],
+    body: Body::Block("minecraft:snow_block"),
+};
+
+/// The iron base pattern.
+const IRON_BASE: Pattern = Pattern {
+    rows: &["~ ~", "###", "~#~"],
+    body: Body::Block("minecraft:iron_block"),
+};
+
+/// The copper base pattern.
+const COPPER_BASE: Pattern = Pattern {
+    rows: &[" ", "#"],
+    body: Body::Copper,
+};
+
 impl Pattern {
     /// The width of the pattern.
     fn width(&self) -> i32 {
@@ -155,6 +173,8 @@ impl Pattern {
     fn cell_matches(&self, world: &dyn BlockWorld, pos: BlockPos, cell: char) -> bool {
         let state = world.state(pos);
         match cell {
+            // A space is unconstrained (the base patterns' head row).
+            ' ' => true,
             '^' => is_pumpkin_head(state),
             '#' => match self.body {
                 Body::Block(name) => block_name(state) == name,
@@ -213,6 +233,14 @@ impl Pattern {
         }
         None
     }
+}
+
+/// `CarvedPumpkinBlock.canSpawnGolem`: whether a pumpkin head at `pos` would complete a
+/// golem pattern (the base patterns: snow, then iron, then copper).
+pub fn can_spawn_golem(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    SNOW_BASE.find(world, pos).is_some()
+        || IRON_BASE.find(world, pos).is_some()
+        || COPPER_BASE.find(world, pos).is_some()
 }
 
 /// `CarvedPumpkinBlock.onPlace`: a pumpkin head placed over a new block tries the golem

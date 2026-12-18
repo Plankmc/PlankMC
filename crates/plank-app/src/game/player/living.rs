@@ -1036,6 +1036,28 @@ impl ServerState {
         }
     }
 
+    /// The equipment stacks rules with no player port queued for a player (a dispenser's
+    /// equip behaviour): each goes into its slot (`LivingEntity.setItemSlot`), in the tick
+    /// the rule queued it.
+    pub(in crate::game) fn drain_player_equipment_updates(&mut self) {
+        let updates = std::mem::take(&mut self.block_changes.context.player_equipment_updates);
+        if updates.is_empty() {
+            return;
+        }
+        let facts = self.player_facts();
+        for update in updates {
+            let Some(connection) = self.connection_of(update.player) else {
+                continue;
+            };
+            let outcome = self.with_player_living(connection, &facts, |_, _, ctx| {
+                ctx.set_equipment(update.slot, update.stack);
+            });
+            if let Some(((), events)) = outcome {
+                self.apply_living_events(connection, events);
+            }
+        }
+    }
+
     /// Runs the damage pipeline for the player with entity id `target` (an entity outbox
     /// `PlayerHurt`, `/damage`, `/kill`), sending its packets where vanilla does.
     pub(in crate::game) fn hurt_player(&mut self, target: i32, source: &DamageSource, amount: f32) {
