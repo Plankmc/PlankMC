@@ -20,8 +20,10 @@ const NETHER: &str = "minecraft:the_nether";
 /// The end's level stem key.
 const END: &str = "minecraft:the_end";
 
-/// The tallest a superflat layer stack may be (`DimensionType.Y_SIZE`): vanilla's
-/// `FlatLayerInfo` and `FlatLevelGeneratorSettings.validateHeight` reject anything taller.
+/// The tallest one superflat layer may be (`DimensionType.Y_SIZE`, the flat layer codec's
+/// height range). A stack summing past it is kept as written (measured on Paper: the
+/// height-sum check fails with the settings as its partial result) and generation clips
+/// it to the dimension; see [`parse_flat_settings_json`].
 const MAX_FLAT_HEIGHT: i64 = 4064;
 
 /// A world preset (`minecraft:worldgen/world_preset`): the level stems a new world stores.
@@ -297,26 +299,21 @@ fn parse_stem(name: &str, stem: &Compound, generate_structures: bool) -> StoredG
     parsed.unwrap_or_else(|why| malformed(&kind, &why))
 }
 
-/// Decodes `minecraft:flat` settings (vanilla `FlatLevelGeneratorSettings.CODEC`).
+/// Decodes `minecraft:flat` settings (vanilla `FlatLevelGeneratorSettings.CODEC`). A stack
+/// summing past the dimension height reads back as written: Paper stores such a world
+/// (measured), generation clips it, and this read is also Plank's own creation read-back.
 fn parse_flat(generator: &Compound, generate_structures: bool) -> Result<FlatSettings, String> {
     let settings = generator
         .compound("settings")
         .ok_or("no settings compound")?;
     let layers = settings.list("layers").ok_or("no layers list")?;
-    let mut total = 0i64;
     let mut specs = Vec::with_capacity(layers.len());
     for (index, layer) in layers.iter().enumerate() {
         let spec = layer
             .as_compound()
             .and_then(parse_layer)
             .ok_or_else(|| format!("layer {index} is not a valid {{block, height}} compound"))?;
-        total += i64::from(spec.height);
         specs.push(spec);
-    }
-    if total > MAX_FLAT_HEIGHT {
-        return Err(format!(
-            "the layers are {total} blocks tall, more than {MAX_FLAT_HEIGHT}"
-        ));
     }
     // `biome` and `structure_overrides` are lenient optional fields: a value that does not
     // decode is the same as no value.
@@ -356,13 +353,17 @@ fn parse_layer(layer: &Compound) -> Option<FlatLayerSpec> {
 /// same way, and Paper keeps the official reader): the flat settings codec over a JSON
 /// object. An empty text is the empty object, as the properties reader substitutes it.
 ///
-/// The codec's strict fields reject the whole value (`Err`, and the caller keeps the flat
-/// preset): `layers` must be a list of `{block, height}` objects with a known block and an
-/// integer height in `0..=4064` (a number written `2.0` counts), the heights must not sum
-/// past 4064, and `lakes`/`features`, when present, must be booleans. Ids without a
-/// namespace mean `minecraft:`, everywhere.
+/// The official reader uses the codec's partial result when the codec fails with one
+/// (measured on Paper 26.3 and 26.4, which store the partial settings): a `layers`
+/// element that does not decode (unknown block, a height that is missing, not an integer
+/// or outside `0..=4064`; a number written `2.0` counts as an integer) is dropped and the
+/// remaining layers are used, heights summing past 4064 keep the settings as written
+/// (logged), and a `lakes`/`features` that is not a boolean reads as false (logged).
+/// Only a value with no partial settings fails the whole decode (`Err`, and the caller
+/// keeps the flat preset): text that is not a JSON object, or `layers` missing or not a
+/// list. Ids without a namespace mean `minecraft:`, everywhere.
 ///
-/// The lenient fields fall back inside the settings instead: a biome that is absent, not a
+/// The lenient fields also fall back inside the settings: a biome that is absent, not a
 /// string or not a known biome reads as plains (logged, as vanilla logs it), and a
 /// `structure_overrides` that is not one id or a list of known structure-set ids (a `#tag`
 /// entry is kept as written) drops the whole field, which means every structure set.
@@ -379,15 +380,17 @@ pub fn parse_flat_settings_json(text: &str) -> Result<FlatSettings, String> {
     Ok(FlatSettings {
         layers: parse_json_layers(object.get("layers"))?,
         biome: parse_json_biome(object.get("biome")),
-        features: parse_json_bool(object, "features")?,
-        lakes: parse_json_bool(object, "lakes")?,
+        features: parse_json_bool(object, "features"),
+        lakes: parse_json_bool(object, "lakes"),
         structure_overrides: parse_json_structure_overrides(object.get("structure_overrides")),
         generate_structures: false,
     })
 }
 
-/// The `layers` of `generator-settings` JSON: known blocks, integer heights, the sum
-/// capped at the dimension height, as the flat codec reads them.
+/// The `layers` of `generator-settings` JSON, as the flat codec's partial result carries
+/// them: elements that do not decode are dropped (logged), the rest are used as written,
+/// a height sum past the dimension height included (logged). Only a missing or non-list
+/// `layers` has no partial result.
 fn parse_json_layers(value: Option<&Value>) -> Result<Vec<FlatLayerSpec>, String> {
     let Some(Value::Array(items)) = value else {
         return Err("generator-settings needs a `layers` array".to_owned());
@@ -395,40 +398,31 @@ fn parse_json_layers(value: Option<&Value>) -> Result<Vec<FlatLayerSpec>, String
     let mut specs = Vec::with_capacity(items.len());
     let mut total = 0i64;
     for (index, layer) in items.iter().enumerate() {
-        let Some(layer) = layer.as_object() else {
-            return Err(format!("layers[{index}] must be an object"));
-        };
-        let Some(block) = layer.get("block").and_then(Value::as_str) else {
-            return Err(format!("layers[{index}] needs a `block` string"));
-        };
-        let Some(block) = normalized(block) else {
-            return Err(format!(
-                "layers[{index}]: `{block}` is not a valid block id"
-            ));
-        };
-        if plank_data::blocks::block(&block).is_none() {
-            return Err(format!("layers[{index}]: unknown block `{block}`"));
+        match parse_json_layer(layer) {
+            Some(spec) => {
+                total = total.saturating_add(i64::from(spec.height));
+                specs.push(spec);
+            }
+            None => warn!("generator-settings: dropping layers[{index}], which does not decode"),
         }
-        let Some(height) = json_int(layer.get("height")) else {
-            return Err(format!("layers[{index}] needs an integer `height`"));
-        };
-        if !(0..=MAX_FLAT_HEIGHT).contains(&height) {
-            return Err(format!(
-                "layers[{index}]: height {height} is outside 0..={MAX_FLAT_HEIGHT}"
-            ));
-        }
-        total += height;
-        specs.push(FlatLayerSpec::new(
-            block,
-            u32::try_from(height).unwrap_or_default(),
-        ));
     }
     if total > MAX_FLAT_HEIGHT {
-        return Err(format!(
-            "the layers are {total} blocks tall, more than {MAX_FLAT_HEIGHT}"
-        ));
+        error!("Sum of layer heights is > {MAX_FLAT_HEIGHT}, using the layers as written");
     }
     Ok(specs)
+}
+
+/// One `{block, height}` layer of `generator-settings` JSON: a known block at an integer
+/// height in `0..=4064`.
+fn parse_json_layer(layer: &Value) -> Option<FlatLayerSpec> {
+    let layer = layer.as_object()?;
+    let block = normalized(layer.get("block")?.as_str()?)?;
+    plank_data::blocks::block(&block)?;
+    let height = json_int(layer.get("height"))?;
+    if !(0..=MAX_FLAT_HEIGHT).contains(&height) {
+        return None;
+    }
+    Some(FlatLayerSpec::new(block, u32::try_from(height).ok()?))
 }
 
 /// A JSON number as an integer: plain integers, and floats with no fractional part.
@@ -464,13 +458,16 @@ fn parse_json_biome(value: Option<&Value>) -> String {
     }
 }
 
-/// A `lakes`/`features` flag of `generator-settings` JSON: absent is false, a present
-/// non-boolean rejects the whole value.
-fn parse_json_bool(object: &serde_json::Map<String, Value>, key: &str) -> Result<bool, String> {
+/// A `lakes`/`features` flag of `generator-settings` JSON: absent is false, a boolean is
+/// itself, and anything else reads as false (the codec's partial result, logged).
+fn parse_json_bool(object: &serde_json::Map<String, Value>, key: &str) -> bool {
     match object.get(key) {
-        None => Ok(false),
-        Some(Value::Bool(flag)) => Ok(*flag),
-        Some(_) => Err(format!("`{key}` must be a boolean")),
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => {
+            warn!("generator-settings: `{key}` is not a boolean, using false");
+            false
+        }
     }
 }
 
@@ -816,16 +813,6 @@ mod tests {
                 ),
             ),
             (
-                "too tall",
-                flat(Compound::new().with(
-                    "layers",
-                    Tag::List(vec![
-                        layer("minecraft:stone", 4000i32),
-                        layer("minecraft:dirt", 65i32),
-                    ]),
-                )),
-            ),
-            (
                 "layer not a compound",
                 flat(Compound::new().with("layers", Tag::List(vec![Tag::from("stone")]))),
             ),
@@ -837,6 +824,29 @@ mod tests {
                 "{name}: {kind}"
             );
         }
+    }
+
+    #[test]
+    fn stored_layers_past_the_dimension_height_read_back_as_written() {
+        // A world created with a height sum past 4064 stores the layers as written
+        // (measured on Paper); generation clips them to the dimension.
+        let data = data_with(flat(Compound::new().with(
+            "layers",
+            Tag::List(vec![
+                layer("minecraft:stone", 4000i32),
+                layer("minecraft:dirt", 65i32),
+            ]),
+        )));
+        let StoredGenerator::Flat(settings) = generator_of(&data) else {
+            panic!("expected flat");
+        };
+        assert_eq!(
+            settings.layers,
+            [
+                FlatLayerSpec::new("minecraft:stone", 4000),
+                FlatLayerSpec::new("minecraft:dirt", 65),
+            ]
+        );
     }
 
     #[test]
@@ -1221,27 +1231,94 @@ mod tests {
     }
 
     #[test]
-    fn generator_settings_json_invalid_values_are_errors() {
+    fn generator_settings_json_without_a_layers_list_is_an_error() {
+        // Only a value with no partial settings at all fails the whole decode (and keeps
+        // the preset): the layers field itself must be a list.
         for text in [
             "",
             "not json",
             "[]",
             "{}",
+            r#"{"biome":"minecraft:desert"}"#,
             r#"{"layers":{}}"#,
-            r#"{"layers":["stone"]}"#,
-            r#"{"layers":[{"height":1}]}"#,
-            r#"{"layers":[{"block":"minecraft:stone"}]}"#,
-            r#"{"layers":[{"block":"minecraft:stone","height":-1}]}"#,
-            r#"{"layers":[{"block":"minecraft:stone","height":1.5}]}"#,
-            r#"{"layers":[{"block":"minecraft:stone","height":4065}]}"#,
-            r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}]}"#,
-            r#"{"layers":[{"block":"minecraft:no_such_block","height":1}]}"#,
-            r#"{"layers":[{"block":"BAD BLOCK","height":1}]}"#,
-            r#"{"layers":[{"block":"minecraft:stone","height":1}],"lakes":"true"}"#,
-            r#"{"layers":[{"block":"minecraft:stone","height":1}],"features":1}"#,
+            r#"{"layers":"stone"}"#,
+            r#"{"layers":5,"lakes":"true"}"#,
         ] {
             assert!(parse_flat_settings_json(text).is_err(), "accepted: {text}");
         }
+    }
+
+    #[test]
+    fn generator_settings_json_partial_results_are_used() {
+        // Measured on Paper 26.3 and 26.4: the codec's partial settings are used when a
+        // layer element fails (the layer is dropped), when the heights sum past the
+        // dimension height (the settings are used as written), and when `lakes` or
+        // `features` is not a boolean (the flag reads false).
+        let good = r#"{"block":"minecraft:stone","height":3}"#;
+        let bedrock = r#"{"block":"minecraft:bedrock","height":1}"#;
+        for bad in [
+            r#"{"block":"minecraft:no_such_block","height":5}"#,
+            r#"{"block":"minecraft:stone","height":5000}"#,
+            r#"{"block":"minecraft:stone","height":-1}"#,
+            r#"{"block":"minecraft:stone","height":1.5}"#,
+            r#"{"block":"minecraft:stone"}"#,
+            r#"{"height":1}"#,
+            r#"{"block":"BAD BLOCK","height":1}"#,
+            r#""stone""#,
+        ] {
+            let text = format!(r#"{{"layers":[{bedrock},{bad},{good}]}}"#);
+            let parsed = parse_flat_settings_json(&text).unwrap();
+            assert_eq!(
+                parsed.layers,
+                [
+                    FlatLayerSpec::new("minecraft:bedrock", 1),
+                    FlatLayerSpec::new("minecraft:stone", 3),
+                ],
+                "{text}"
+            );
+        }
+        // Every layer bad: the partial settings are a list with no layers.
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"minecraft:no_such_block","height":1}]}"#,
+        )
+        .unwrap();
+        assert!(parsed.layers.is_empty());
+        // Heights summing past 4064: used as written (and stored as written).
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.layers,
+            [
+                FlatLayerSpec::new("minecraft:stone", 4000),
+                FlatLayerSpec::new("minecraft:dirt", 65),
+            ]
+        );
+        let data = world_gen_settings_for_preset(3, &WorldPreset::Flat(parsed.clone()), true);
+        let StoredGenerator::Flat(read) = generator_of(&data) else {
+            panic!("expected flat");
+        };
+        assert_eq!(
+            read,
+            FlatSettings {
+                generate_structures: true,
+                ..parsed
+            }
+        );
+        // Non-boolean flags read as false; the layers still apply.
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"minecraft:stone","height":1}],"lakes":"true"}"#,
+        )
+        .unwrap();
+        assert!(!parsed.lakes);
+        assert_eq!(parsed.layers, [FlatLayerSpec::new("minecraft:stone", 1)]);
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"minecraft:stone","height":1}],"features":1}"#,
+        )
+        .unwrap();
+        assert!(!parsed.features);
+        assert_eq!(parsed.layers, [FlatLayerSpec::new("minecraft:stone", 1)]);
     }
 
     #[test]

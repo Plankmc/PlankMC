@@ -1998,11 +1998,8 @@ max-fluid-ticks = 2
                 generate_structures: false,
             })
         );
-        // A value the flat codec cannot read keeps the preset's classic settings.
-        for invalid in [
-            "{}",
-            r#"{"layers":[{"block":"minecraft:nope","height":1}]}"#,
-        ] {
+        // A value with no partial settings keeps the preset's classic settings.
+        for invalid in ["{}", r#"{"layers":"stone"}"#] {
             let parsed = parse_level_type_for("minecraft:flat", invalid, true);
             assert_eq!(
                 parsed.preset,
@@ -2010,6 +2007,24 @@ max-fluid-ticks = 2
                 "{invalid}"
             );
         }
+        // A partial codec result is used as written (measured on Paper 26.3 and 26.4): the
+        // one bad layer drops out, leaving a void world.
+        let parsed = parse_level_type_for(
+            "minecraft:flat",
+            r#"{"layers":[{"block":"minecraft:nope","height":1}]}"#,
+            true,
+        );
+        assert_eq!(
+            parsed.preset,
+            WorldPreset::Flat(FlatSettings {
+                layers: Vec::new(),
+                biome: "minecraft:plains".to_owned(),
+                features: false,
+                lakes: false,
+                structure_overrides: None,
+                generate_structures: false,
+            })
+        );
         // An existing world keeps its stored generator, whatever the property now says.
         let parsed = parse_level_type_for("minecraft:flat", custom, false);
         assert_eq!(parsed.preset, WorldPreset::Flat(FlatSettings::classic()));

@@ -24,6 +24,9 @@
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
 //! * [`flat_generator_settings_differential`]: a custom flat world from `generator-settings`:
 //!   the same spawn and spawn chunk (layers and biome included) on both servers.
+//! * [`flat_generator_settings_partial_differential`]: `generator-settings` the flat codec
+//!   only partly reads (a bad layer, a height sum past the dimension height, a non-boolean
+//!   flag): the same stored generator, spawn and spawn chunk on both servers.
 //!
 //! Differences this suite found in Plank when it was written, all fixed since: a cross-level
 //! `tp` and the portal arrivals sent their rotation flags as vanilla's, not Paper's; the border
@@ -1273,6 +1276,123 @@ fn flat_generator_settings_differential() {
         "custom flat worlds differ:\n{}",
         problems.join("\n")
     );
+}
+
+/// `generator-settings` the flat codec only partly reads: the official reader logs the
+/// error and uses the partial settings (measured on Paper 26.3 and 26.4). For each case
+/// both servers must store the same generator, spawn the same way and send the same spawn
+/// chunk: a bad layer drops out of the list, a height sum past the dimension height is
+/// stored as written, a non-boolean `lakes`/`features` reads as false, and an empty list
+/// is a void world.
+#[test]
+fn flat_generator_settings_partial_differential() {
+    const CASES: [(&str, &str); 6] = [
+        (
+            "unknown block",
+            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:no_such_block","height":5},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+        ),
+        (
+            "height 5000",
+            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":5000}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+        ),
+        (
+            "sum past 4064",
+            r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+        ),
+        (
+            "lakes string",
+            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":"true","structure_overrides":[]}"#,
+        ),
+        (
+            "features number",
+            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":1,"lakes":false,"structure_overrides":[]}"#,
+        ),
+        (
+            "empty layers",
+            r#"{"layers":[],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, json) in CASES {
+        println!("== {name}");
+        let (paper, plank) = on_both(|kind| {
+            let server = Server::start_flat(kind, json);
+            server.quiet_rules();
+            let trace = runtime().block_on(async {
+                let mut session = Session::join(server.addr(), "DimLevel").await.unwrap();
+                session.wait_ready().await.unwrap();
+                settle(&mut session).await;
+                session.disconnect().await.unwrap()
+            });
+            let stored = match server {
+                Server::Paper(paper) => {
+                    let scratch = tempfile::tempdir().unwrap();
+                    let dest = scratch.path().join("captured");
+                    paper.stop_and_copy_world(&dest).unwrap();
+                    stored_generator(&dest)
+                }
+                Server::Plank(plank) => {
+                    let world = plank.shutdown();
+                    stored_generator(world.path())
+                }
+            };
+            (trace, stored)
+        });
+        let (paper_trace, paper_stored) = paper;
+        let (plank_trace, plank_stored) = plank;
+        let mut problems = compare::login_diff(
+            &compare::first_login(&paper_trace).unwrap(),
+            &compare::first_login(&plank_trace).unwrap(),
+        );
+        let (paper_rows, plank_rows) = (first_rows(&paper_trace), first_rows(&plank_trace));
+        if paper_rows != plank_rows {
+            problems.push(format!(
+                "world spawn and position: paper {paper_rows:?}, plank {plank_rows:?}"
+            ));
+        }
+        if paper_stored != plank_stored {
+            problems.push(format!(
+                "stored generator: paper {paper_stored}, plank {plank_stored}"
+            ));
+        }
+        let paper_views = compare::chunk_views(&paper_trace, OVERWORLD_SECTIONS).unwrap();
+        let plank_views = compare::chunk_views(&plank_trace, OVERWORLD_SECTIONS).unwrap();
+        match (paper_views.get(&(0, 0)), plank_views.get(&(0, 0))) {
+            (Some(paper_chunk), Some(plank_chunk)) => {
+                problems.extend(
+                    compare::diff_chunk(paper_chunk, plank_chunk)
+                        .into_iter()
+                        .filter(|line| !line.contains("light"))
+                        .take(5),
+                );
+            }
+            _ => problems.push("the spawn chunk [0, 0] was not sent on both servers".to_owned()),
+        }
+        if !problems.is_empty() {
+            failures.push(format!("{name}:\n  {}", problems.join("\n  ")));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "partial flat settings differ:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// The overworld generator stored in a copied Paper world (`world_gen_settings`).
+fn stored_generator(world: &Path) -> String {
+    for file in [
+        world.join("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat"),
+        world.join("data/minecraft/world_gen_settings.dat"),
+    ] {
+        if file.exists() {
+            let root = read_gzip_nbt(&file).unwrap().expect("saved data");
+            let data = root.compound("data").expect("data compound");
+            let (_, stems) = plank_anvil::level::parse_world_gen_settings(data).unwrap();
+            return format!("{:?}", stems[0].1);
+        }
+    }
+    "missing world_gen_settings".to_owned()
 }
 
 // ---------------------------------------------------------------------------------------------
