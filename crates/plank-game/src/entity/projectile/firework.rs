@@ -265,7 +265,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     };
     let found = match found {
         Flight::Gone => return,
-        Flight::Miss => None,
+        // A rocket never flies the hurting flight, so `TooHigh` cannot arise here.
+        Flight::Miss | Flight::TooHigh => None,
         Flight::Hit(hit) => Some(hit),
     };
     // The rest of the tick also runs for a rocket that exploded on a hit: its first tick
