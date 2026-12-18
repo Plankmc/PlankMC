@@ -159,7 +159,8 @@ pub fn before_hurt(
                 return Some(HurtOutcome::default());
             }
         } else if let Some(EntityRef::Stored(projectile)) = source.direct {
-            // `AbstractDragonSittingPhase.onHurt` (26.3): arrows and wind charges only.
+            // `AbstractDragonSittingPhase.onHurt` (26.3): arrows and wind charges only
+            // (the thrown trident is an `AbstractArrow` too).
             let is_arrow_or_wind = world.context_ref().entities.get(projectile).is_some_and(
                 |entity| {
                     matches!(
@@ -169,6 +170,7 @@ pub fn before_hurt(
                                 projectile.kind,
                                 crate::entity::projectile::ProjectileKind::Arrow(_)
                                     | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
+                                    | crate::entity::projectile::ProjectileKind::Trident(_)
                                     | crate::entity::projectile::ProjectileKind::WindCharge(_)
                             )
                     )

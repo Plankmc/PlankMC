@@ -727,6 +727,33 @@ fn mv_c_sitting_refuses_tagged_hits_in_26_4() {
     });
 }
 
+/// MV-C: 26.3's sitting rule checks `AbstractArrow`, and a thrown trident is one (it extends
+/// `AbstractArrow`); the trident hit is refused and burns.
+#[test]
+fn mv_c_sitting_refuses_a_trident_in_26_3() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+    let spear = stored_projectile(&mut world, "minecraft:trident", Vec3::new(2.0, 64.0, 0.5));
+    let mut source = crate::living::damage::DamageSource::of("minecraft:trident");
+    source.direct = Some(EntityRef::Stored(spear));
+    source.causing = Some(EntityRef::Player(0));
+    let before = mob(&world, id).living.health;
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+    assert!(!outcome.hurt);
+    assert_eq!(mob(&world, id).living.health, before);
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(spear)
+            .unwrap()
+            .base
+            .remaining_fire_ticks,
+        20
+    );
+}
+
 /// A sitting dragon takes off after more than a quarter of its health from a player.
 #[test]
 fn m11c2_de_sitting_damage_forces_takeoff() {
