@@ -2245,6 +2245,28 @@ async fn commands_1_script(server: &Server) -> Report {
     s.quietly("summon minecraft:oak_boat 4 -60 4 {UUID:[I;143,154,165,176]}");
     s.settle().await;
 
+    // `/ride` on the boat, before the cow can wander into it on its own (mobs board
+    // boats), and the cow is moved away before the second dismount for the same reason.
+    for command in [
+        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:oak_boat,limit=1] mount @e[type=minecraft:cow,limit=1]",
+        "ride @e[type=minecraft:cow,limit=1] mount @s",
+        "ride @e[type=minecraft:cow,limit=1] dismount",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.quietly("tp @e[type=minecraft:cow,limit=1] 20 -60 20");
+    s.settle().await;
+    s.run("Alpha", "ride @e[type=minecraft:cow,limit=1] dismount")
+        .await;
+    for command in [
+        "ride @s mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @s dismount",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
     // `/tag`.
     for command in [
         "tag @s add hero",
@@ -2357,20 +2379,6 @@ async fn commands_1_script(server: &Server) -> Report {
     s.run("Alpha", "random reset *").await;
     s.run("Bravo", "random reset *").await;
     s.run_masked("Bravo", "random value 1..100", true).await;
-
-    // `/ride` on the boat (stationary in both worlds, unlike a wandering horse).
-    for command in [
-        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
-        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
-        "ride @e[type=minecraft:oak_boat,limit=1] mount @e[type=minecraft:cow,limit=1]",
-        "ride @e[type=minecraft:cow,limit=1] mount @s",
-        "ride @e[type=minecraft:cow,limit=1] dismount",
-        "ride @e[type=minecraft:cow,limit=1] dismount",
-        "ride @s mount @e[type=minecraft:oak_boat,limit=1]",
-        "ride @s dismount",
-    ] {
-        s.run("Alpha", command).await;
-    }
 
     // `/particle` (back at the fixed spots after the ride section).
     s.quietly("tp Alpha 0 -60 0");
@@ -2513,6 +2521,18 @@ const KNOWN_1: &[Known] = &[
         paper: Expect::Has("set_passengers other"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "as above",
+    },
+    Known {
+        label: "Alpha: /tag @s list @Alpha",
+        paper: Expect::Has("commands.tag.list.single.success"),
+        plank: Expect::Has("commands.tag.list.single.success"),
+        why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world may land in this row on either side",
+    },
+    Known {
+        label: "Alpha: /tag @s list @Bravo",
+        paper: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as above, on Bravo",
     },
     Known {
         label: "Alpha: /rotate @e[type=minecraft:cow,limit=1] 30 10 @Alpha",
