@@ -617,6 +617,68 @@ pub fn is_copper_chest(state: u16) -> bool {
     in_tag(state, "minecraft:copper_chests") && state::has(state, "type")
 }
 
+/// Whether `state` is a waxed copper chest (its block name carries the wax).
+fn is_waxed_copper_chest(state: u16) -> bool {
+    state::name(state).starts_with("minecraft:waxed_")
+}
+
+/// The weather stage of a copper chest block (`WeatherState` ordinal, wax aside):
+/// unaffected 0, exposed 1, weathered 2, oxidized 3.
+fn copper_weather_ordinal(state: u16) -> u8 {
+    let name = state::name(state);
+    if name.contains("oxidized") {
+        3
+    } else if name.contains("weathered") {
+        2
+    } else {
+        u8::from(name.contains("exposed"))
+    }
+}
+
+/// `CopperChestBlock`'s unwaxing of one half (`HoneycombItem.WAX_OFF_BY_BLOCK`): the
+/// unwaxed block with the state's properties, or the state itself when it is not waxed
+/// (or has no unwaxed counterpart).
+fn unwaxed_chest_state(state: u16) -> u16 {
+    let Some(unwaxed) = state::name(state).strip_prefix("minecraft:waxed_") else {
+        return state;
+    };
+    match state::default_of(&format!("minecraft:{unwaxed}")) {
+        Some(default) => with_properties_of(default, state),
+        None => state,
+    }
+}
+
+/// `CopperChestBlock.getLeastOxidizedChestOfConnectedBlocks` for a chest of state
+/// `state` about to be placed (or grown from a copper block) at `pos`: when it pairs
+/// (`type` is not single) with a copper chest half, the placed half takes the block of
+/// the least-oxidized stage of the pair, unwaxing both halves first when only one is
+/// waxed. The partner half follows through [`copper_chest_update`] on the neighbour
+/// update the placement sends it.
+pub fn least_oxidized_placement(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    if !is_copper_chest(state) || state::get(state, "type") == Some("single") {
+        return state;
+    }
+    let Some(direction) = super::facing::chest_connected_direction(state) else {
+        return state;
+    };
+    let connected = world.state(relative(pos, direction));
+    if !is_copper_chest(connected) {
+        return state;
+    }
+    let (updated, connected_state) =
+        if is_waxed_copper_chest(state) == is_waxed_copper_chest(connected) {
+            (state, connected)
+        } else {
+            (unwaxed_chest_state(state), unwaxed_chest_state(connected))
+        };
+    let least = if copper_weather_ordinal(updated) <= copper_weather_ordinal(connected_state) {
+        state::name(updated)
+    } else {
+        state::name(connected_state)
+    };
+    state::default_of(least).map_or(updated, |default| with_properties_of(default, updated))
+}
+
 /// `CopperChestBlock.updateShape`: chest pairing in which any copper chest connects to any
 /// other (whatever their weathering or wax), then a paired half takes the block of its
 /// partner when the partner changes (scraping or waxing one half of a double chest changes

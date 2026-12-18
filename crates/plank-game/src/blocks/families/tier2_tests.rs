@@ -322,6 +322,104 @@ fn axe_scrapes_both_halves_of_copper_doors_and_double_chests() {
     );
 }
 
+/// Copper chests pair when placed whatever their weathering (`CopperChestBlock`):
+/// any copper chest counts as a partner, and both halves take the least-oxidized
+/// stage of the pair (unwaxed first when only one half is waxed). A plain chest
+/// never pairs with a copper one.
+#[test]
+fn copper_chests_pair_across_weathering_when_placed() {
+    // (existing single chest facing south, placed item, expected blocks after)
+    let cases: &[(&str, &str, &str, &str)] = &[
+        // existing, placed, new half, existing half (both paired, facing south)
+        (
+            "weathered_copper_chest",
+            "copper_chest",
+            "copper_chest",
+            "copper_chest",
+        ),
+        (
+            "copper_chest",
+            "weathered_copper_chest",
+            "copper_chest",
+            "copper_chest",
+        ),
+        (
+            "oxidized_copper_chest",
+            "exposed_copper_chest",
+            "exposed_copper_chest",
+            "exposed_copper_chest",
+        ),
+        (
+            "waxed_weathered_copper_chest",
+            "exposed_copper_chest",
+            "exposed_copper_chest",
+            "exposed_copper_chest",
+        ),
+        (
+            "waxed_copper_chest",
+            "oxidized_copper_chest",
+            "copper_chest",
+            "copper_chest",
+        ),
+        (
+            "weathered_copper_chest",
+            "weathered_copper_chest",
+            "weathered_copper_chest",
+            "weathered_copper_chest",
+        ),
+    ];
+    for (existing, placed, new_block, existing_block) in cases {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(p(1, -1, 0), s("stone"));
+        world.put(
+            p(0, 0, 0),
+            sw(existing, &[("type", "single"), ("facing", "south")]),
+        );
+        let placed_result = place(&mut world, &north(), placed, top(p(1, -1, 0)));
+        assert!(
+            placed_result.result.consumes_action(),
+            "{existing} + {placed}: {placed_result:?}"
+        );
+        let new_state = world.state(p(1, 0, 0));
+        let old_state = world.state(p(0, 0, 0));
+        assert_eq!(
+            name(new_state),
+            &format!("minecraft:{new_block}"),
+            "{existing} + {placed}: the placed half"
+        );
+        assert_eq!(
+            get(new_state, "type"),
+            Some("left"),
+            "{existing} + {placed}"
+        );
+        assert_eq!(get(new_state, "facing"), Some("south"));
+        assert_eq!(
+            name(old_state),
+            &format!("minecraft:{existing_block}"),
+            "{existing} + {placed}: the existing half"
+        );
+        assert_eq!(get(old_state, "type"), Some("right"));
+        assert_eq!(get(old_state, "facing"), Some("south"));
+    }
+
+    // A plain chest is no partner for a copper chest.
+    let mut world = MemoryWorld::new();
+    world.put(p(0, -1, 0), s("stone"));
+    world.put(p(1, -1, 0), s("stone"));
+    world.put(
+        p(0, 0, 0),
+        sw("chest", &[("type", "single"), ("facing", "south")]),
+    );
+    let placed_result = place(&mut world, &north(), "copper_chest", top(p(1, -1, 0)));
+    assert!(placed_result.result.consumes_action());
+    let new_state = world.state(p(1, 0, 0));
+    assert_eq!(name(new_state), "minecraft:copper_chest");
+    assert_eq!(get(new_state, "type"), Some("single"));
+    assert_eq!(name(world.state(p(0, 0, 0))), "minecraft:chest");
+    assert_eq!(get(world.state(p(0, 0, 0)), "type"), Some("single"));
+}
+
 #[test]
 fn hoe_tills_under_air_only_and_never_from_below() {
     let mut world = MemoryWorld::new();
