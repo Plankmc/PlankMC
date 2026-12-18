@@ -271,6 +271,10 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             break;
         }
     }
+    let conversion_time = s
+        .rcon("execute at Alpha run data get entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime")
+        .await
+        .unwrap_or_default();
     anyhow::ensure!(
         !scenario_rows(
             s.session("Alpha")?.trace(),
@@ -278,7 +282,8 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             "minecraft:story/cure_zombie_villager",
         )
         .is_empty(),
-        "cure: never completed (effect: {effect_answer}; modify: {modify_answer})"
+        "cure: never completed (effect: {effect_answer}; modify: {modify_answer}; \
+         conversion_time: {conversion_time})"
     );
     put_scenario(s, "cure", from, "minecraft:story/cure_zombie_villager")?;
     s.quietly("time set day").await?;
@@ -392,6 +397,29 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         .click(&blind(w, 0, 0, ClickType::Pickup))
         .await?;
     s.wait(Duration::from_millis(600)).await?;
+    if scenario_rows(
+        s.session("Alpha")?.trace(),
+        from,
+        "minecraft:nether/brew_potion",
+    )
+    .is_empty()
+    {
+        let brew_time = s
+            .rcon("data get block 4 -60 2 BrewTime")
+            .await
+            .unwrap_or_default();
+        let fuel = s
+            .rcon("data get block 4 -60 2 Fuel")
+            .await
+            .unwrap_or_default();
+        let items = s
+            .rcon("data get block 4 -60 2 Items")
+            .await
+            .unwrap_or_default();
+        anyhow::bail!(
+            "brew: never completed (BrewTime: {brew_time}; Fuel: {fuel}; Items: {items})"
+        );
+    }
     put_scenario(s, "brew", from, "minecraft:nether/brew_potion")?;
     s.session("Alpha")?.close(w).await?;
 
