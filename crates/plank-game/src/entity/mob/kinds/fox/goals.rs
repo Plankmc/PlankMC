@@ -525,9 +525,8 @@ impl SleepGoal {
         if !has_shelter(cx.mob) || alertable(cx.mob) {
             return false;
         }
-        // `isInPowderSnow`: the block at its feet (the inside check is not exposed here).
-        crate::blocks::families::state::name(cx.mob.world.state(cx.mob.base().block_pos()))
-            != "minecraft:powder_snow"
+        // `isInPowderSnow`: the inside pass's flag on the entity, not the feet block.
+        !cx.mob.base().in_powder_snow
     }
 
     /// `isInterruptable`.
@@ -853,15 +852,14 @@ impl ClimbOnTopOfPowderSnowGoal {
         "ClimbOnTopOfPowderSnowGoal"
     }
 
-    /// `canUse`: in powder snow (at its feet, or the block above), the type in
-    /// `#minecraft:powder_snow_walkable_mobs`, and the block above powder snow or without a
-    /// collision.
+    /// `canUse`: in powder snow (the inside pass's flag, this tick or the last: the goal ticks
+    /// before the move that sets it), the type in `#minecraft:powder_snow_walkable_mobs`, and
+    /// the block above powder snow or without a collision.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         use crate::blocks::families::state;
         let feet = cx.mob.base().block_pos();
         let above = BlockPos::new(feet.x, feet.y + 1, feet.z);
-        let in_powder = state::name(cx.mob.world.state(feet)) == "minecraft:powder_snow"
-            || state::name(cx.mob.world.state(above)) == "minecraft:powder_snow";
+        let in_powder = cx.mob.base().in_powder_snow || cx.mob.base().was_in_powder_snow;
         if !in_powder
             || !crate::entity::mob::tick::type_tagged(
                 cx.mob.type_id(),

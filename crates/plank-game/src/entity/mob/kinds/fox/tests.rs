@@ -806,6 +806,72 @@ fn m11d_fo_move_control_is_skipped_while_it_cannot_move() {
     assert!(!move_control_skips(&ctx));
 }
 
+/// The climb goal reads the inside pass's powder snow flag (this tick or the last), not the
+/// feet block.
+#[test]
+fn m11d_fo_climb_reads_the_powder_snow_flag() {
+    let mut h = harness();
+    let mut goal = ClimbOnTopOfPowderSnowGoal {};
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+    h.world.put(BlockPos::new(0, 64, 0), snow);
+    assert!(
+        !h.run(|cx| goal.can_use(cx)),
+        "the feet block is not the flag"
+    );
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .was_in_powder_snow = true;
+    assert!(h.run(|cx| goal.can_use(cx)), "wasInPowderSnow counts");
+}
+
+/// The sleep goal reads the inside pass's powder snow flag, not the feet block: a fox in
+/// bright daylight under shelter sleeps only once the flag is clear.
+#[test]
+fn m11d_fo_sleep_reads_the_powder_snow_flag() {
+    let mut h = harness();
+    // Shelter: the head block does not see the sky, and its light cost is not negative.
+    let head_y = h
+        .world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .bounding_box()[4];
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+    let head = BlockPos::new(0, head_y.floor() as i32, 0);
+    h.world.set_sky_light(head, 12);
+    h.world.context().environment.sky_darken = 0;
+    let mut goal = SleepGoal {
+        countdown: 0,
+        initialized: true,
+    };
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .in_powder_snow = true;
+    assert!(
+        !h.run(|cx| goal.can_continue(cx)),
+        "in powder snow: no sleep"
+    );
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .in_powder_snow = false;
+    assert!(h.run(|cx| goal.can_continue(cx)), "out of it: sleeps");
+}
+
 /// Finalizes one fox at `pos` sharing `group`: its type and whether it is a baby.
 fn finalize_fox(
     world: &mut MemoryWorld,

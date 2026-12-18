@@ -469,6 +469,18 @@ pub fn handle_event(
     if data.current.is_some() {
         return false;
     }
+    // `VibrationSystem.isValidVibration`: a sneaking player's avoided vibration fires
+    // the avoid trigger for receivers that can trigger it (a sculk sensor).
+    if user.can_trigger_avoid_vibration()
+        && context.source_flags.stepping_carefully
+        && event.ignored_when_sneaking()
+        && let Some(crate::entity::EntityRef::Player(player)) = context.source
+    {
+        world
+            .context()
+            .award
+            .trigger(player, crate::award::trigger::AVOID_VIBRATION);
+    }
     if !user.is_valid_vibration(event, context) {
         return false;
     }
@@ -881,6 +893,7 @@ mod tests {
         source: PositionSource,
         tag: VibrationTag,
         can_receive: bool,
+        avoid: bool,
         received: Vec<Received>,
         changed: u32,
     }
@@ -892,6 +905,7 @@ mod tests {
                 source,
                 tag: VibrationTag::Vibrations,
                 can_receive: true,
+                avoid: false,
                 received: Vec::new(),
                 changed: 0,
             }
@@ -932,6 +946,10 @@ mod tests {
 
         fn listenable_events(&self) -> VibrationTag {
             self.tag
+        }
+
+        fn can_trigger_avoid_vibration(&self) -> bool {
+            self.avoid
         }
 
         fn on_data_changed(&mut self, _world: &mut dyn BlockWorld) {
@@ -1073,6 +1091,38 @@ mod tests {
         let mut warden = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0)));
         warden.tag = VibrationTag::WardenCanListen;
         assert!(warden.is_valid_vibration(GameEvent::SHRIEK, &GameEventContext::default()));
+    }
+
+    /// A sneaking player's avoided step vibration fires `avoid_vibration` for them when
+    /// the receiver can trigger it (a sculk sensor), and the vibration is invalid.
+    #[test]
+    fn a_sneaking_players_avoided_vibration_fires_its_trigger() {
+        let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        let mut user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        user.avoid = true;
+        let mut data = VibrationData::new();
+        let source = EntityRef::Player(9);
+        let flags = SourceFlags {
+            stepping_carefully: true,
+            ..SourceFlags::default()
+        };
+        let handled = handle_event(
+            &mut world,
+            &mut data,
+            &mut user,
+            GameEvent::STEP,
+            &GameEventContext::of(source).with_flags(flags),
+            Vec3::new(0.5, 0.5, 0.5),
+        );
+        assert!(!handled);
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "trigger:9:minecraft:avoid_vibration"),
+            "{log:?}"
+        );
     }
 
     #[test]

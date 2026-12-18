@@ -783,6 +783,8 @@ pub fn tame_with_name(cx: &mut MobCtx<'_>, player: i32) {
         horse.tame.set_owner(uuid);
         horse.tame.tame = true;
     }
+    let fact = super::super::tame::fact_of_cx(cx);
+    cx.world.context().award.tamed_animal(player, &fact);
     cx.entity_event(7);
     refresh(cx);
 }

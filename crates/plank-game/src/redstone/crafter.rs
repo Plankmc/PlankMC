@@ -323,10 +323,13 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         with_bool(state, "crafting", true),
         UpdateFlags::CLIENTS,
     );
-    dispense_item(world, pos, state, result);
+    let recipe_id = recipe.id.clone();
+    if dispense_item(world, pos, state, result) {
+        award_crafter_crafted(world, pos, &recipe_id, &grid);
+    }
     for item in remaining(recipe, &input) {
-        if !item.is_empty() {
-            dispense_item(world, pos, state, item);
+        if !item.is_empty() && dispense_item(world, pos, state, item) {
+            award_crafter_crafted(world, pos, &recipe_id, &grid);
         }
     }
     block_entity::with_live(world, pos, |_, live| {
@@ -344,9 +347,51 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     });
 }
 
+/// `CrafterBlock.dispenseItem` fired for the players near the crafter when an item
+/// spilled out of it (`level.getEntitiesOfClass(ServerPlayer, 17³ box)`): the recipe
+/// and the grid it was crafted from.
+fn award_crafter_crafted(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    recipe_id: &str,
+    ingredients: &[ItemStack],
+) {
+    let center = plank_types::Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    let players: Vec<i32> = world
+        .players()
+        .iter()
+        .filter(|facts| {
+            (facts.feet.x - center.x).abs() <= 8.5
+                && (facts.feet.y - center.y).abs() <= 8.5
+                && (facts.feet.z - center.z).abs() <= 8.5
+        })
+        .map(|facts| facts.entity_id)
+        .collect();
+    for player in players {
+        world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::CRAFTER_RECIPE_CRAFTED,
+            crate::award::TriggerFacts {
+                recipe: Some(recipe_id.to_owned()),
+                ingredients: ingredients.to_vec(),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+}
+
 /// `CrafterBlock.dispenseItem`: `item` into the container in front, the rest dropped with the
-/// craft sound and particles; see the module documentation.
-pub fn dispense_item(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: ItemStack) {
+/// craft sound and particles; whether anything spilled (see the module documentation).
+pub fn dispense_item(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    item: ItemStack,
+) -> bool {
     let front = front(state);
     let mut rest = item;
     if let Some(receiver) = receiver_at(world, relative(pos, front)) {
@@ -369,11 +414,13 @@ pub fn dispense_item(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item
             }
         }
     }
-    if !rest.is_empty() {
+    let spilled = !rest.is_empty();
+    if spilled {
         spawn_item(world, rest, ACCURACY, front, dispense_position(pos, front));
         level_event(world, CRAFT, pos, 0);
         level_event(world, CRAFT_PARTICLES, pos, front as i32);
     }
+    spilled
 }
 
 /// The crafter's block-entity ticker: the `crafting` animation (see the module
@@ -625,6 +672,38 @@ mod tests {
         assert_eq!(
             level_events(&world),
             vec![(CRAFT, P, 0), (CRAFT_PARTICLES, P, Direction::North as i32)]
+        );
+    }
+
+    /// A craft whose result spills out of the crafter fires `crafter_recipe_crafted` for
+    /// the players near it, with the recipe and the grid ingredients.
+    #[test]
+    fn spilling_craft_awards_crafter_recipe_crafted() {
+        let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        tick(&mut world, state, P);
+        let recorded = awards.facts.lock().unwrap().clone();
+        let crafted: Vec<_> = recorded
+            .into_iter()
+            .filter(|(_, trigger, _)| *trigger == "minecraft:crafter_recipe_crafted")
+            .collect();
+        assert_eq!(crafted.len(), 1, "{crafted:?}");
+        let (player, _, facts) = &crafted[0];
+        assert_eq!(*player, 7);
+        assert_eq!(facts.recipe.as_deref(), Some("minecraft:oak_planks"));
+        assert!(
+            facts
+                .ingredients
+                .iter()
+                .any(|stack| stack.item().name() == "minecraft:oak_log"),
+            "{facts:?}"
         );
     }
 

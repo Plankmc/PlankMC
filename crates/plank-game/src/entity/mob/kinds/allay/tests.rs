@@ -310,6 +310,51 @@ fn m11d_al_hears_a_note_block_and_schedules_it() {
     );
 }
 
+/// `AllayAi.throwItem`: throwing at the liked player's deposit position fires the
+/// allay-drop trigger for that player, with the thrown item and the block below the
+/// target (the note block).
+#[test]
+fn throwing_at_a_liked_noteblock_awards_the_allay_drop_trigger() {
+    let mut h = harness();
+    let awards = crate::award::RecordingAwards::default();
+    h.world.context().award = Box::new(awards.clone());
+    let note = BlockPos::new(2, 64, 0);
+    h.world.put(
+        note,
+        plank_data::blocks::default_state("minecraft:note_block").unwrap(),
+    );
+    let uuid: u128 = 0xa11a7;
+    let mut facts = crate::world::PlayerFacts::standing(7, Vec3::new(2.5, 64.0, 0.5));
+    facts.uuid = uuid;
+    h.world.add_player(facts);
+    if let Some(entity) = h.world.context().entities.get_mut(h.id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+        && let Species::Allay(data) = &mut mob.species
+    {
+        data.inventory = Some(stack("minecraft:cake", 1));
+    }
+    let mut memories = Memories::default();
+    memories.register(MemoryId::LikedPlayer);
+    memories.set(MemoryId::LikedPlayer, MemoryValue::Uuid(uuid));
+    let at = Vec3::new(2.5, 65.5, 0.5);
+    h.run(|cx| super::ai::throw_item(cx, &memories, at));
+    let recorded = awards.facts.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|(player, trigger, facts)| {
+            *player == 7
+                && *trigger == crate::award::trigger::ALLAY_DROP_ITEM_ON_BLOCK
+                && facts
+                    .item
+                    .as_ref()
+                    .is_some_and(|item| item.item().name() == "minecraft:cake")
+                && facts.block_state
+                    == Some(plank_data::blocks::default_state("minecraft:note_block").unwrap())
+                && facts.position == Some(Vec3::new(2.5, 64.5, 0.5))
+        }),
+        "the liked player got the allay-drop trigger at the note block: {recorded:?}"
+    );
+}
+
 #[test]
 fn m11d_al_hears_nothing_far_away_or_with_no_ai() {
     let mut world = MemoryWorld::new();

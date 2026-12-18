@@ -1495,7 +1495,18 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     {
         return InteractionResult::Pass;
     }
+    let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
+    let fact = super::super::tame::fact_of_cx(cx);
     eject_body_item(cx);
+    cx.world.context().award.trigger_facts(
+        player,
+        crate::award::trigger::PLAYER_SHEARED_EQUIPMENT,
+        crate::award::TriggerFacts {
+            item: Some(body),
+            entity: Some(fact),
+            ..crate::award::TriggerFacts::default()
+        },
+    );
     InteractionResult::Success(SwingSource::Client)
 }
 

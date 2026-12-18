@@ -18,6 +18,7 @@
 mod carryover_e2e;
 mod differential;
 mod differential_26_4;
+mod differential_advancements;
 mod differential_animals;
 mod differential_block_entities;
 mod differential_blocks;
@@ -27,6 +28,7 @@ mod differential_bosses;
 mod differential_combat;
 mod differential_commands;
 mod differential_dimensions;
+mod differential_dispensers;
 mod differential_entities;
 mod differential_exploration_maps;
 mod differential_fire;

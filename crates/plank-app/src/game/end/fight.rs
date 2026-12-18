@@ -608,7 +608,35 @@ impl ServerState {
         if stage == DragonRespawnStage::End {
             fight.state.respawn_stage = None;
             fight.state.dragon_killed = false;
-            self.create_new_dragon(fight);
+            if let Some(dragon) = self.create_new_dragon(fight) {
+                // `setRespawnStage(END)`: every player of the dragon event (the boss
+                // bar's players) gets the summoned trigger with the dragon.
+                let fact = self
+                    .block_changes
+                    .context
+                    .entities
+                    .get(dragon)
+                    .map(plank_game::entity::mob::tame::fact_of);
+                let boss_players = self.boss_players();
+                let connections: Vec<_> = self
+                    .players
+                    .iter()
+                    .filter(|(_, player)| boss_players.contains(&player.entity_id()))
+                    .map(|(connection, _)| *connection)
+                    .collect();
+                for connection in connections {
+                    self.trigger(
+                        connection,
+                        crate::game::advancements::TriggerEvent::Facts {
+                            trigger: plank_game::award::trigger::SUMMONED_ENTITY,
+                            facts: Box::new(plank_game::award::TriggerFacts {
+                                entity: fact.clone(),
+                                ..plank_game::award::TriggerFacts::default()
+                            }),
+                        },
+                    );
+                }
+            }
         } else {
             fight.state.respawn_stage = Some(stage);
         }

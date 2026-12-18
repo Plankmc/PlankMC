@@ -950,7 +950,10 @@ fn turtle_helmet(
         ..MobEffectInstance::new(effect, 200, 0)
     };
     if state.effects.add(instance) {
-        ctx.events().push(LivingEvent::EffectUpdated { effect });
+        ctx.events().push(LivingEvent::EffectUpdated {
+            effect,
+            source: None,
+        });
     }
 }
 

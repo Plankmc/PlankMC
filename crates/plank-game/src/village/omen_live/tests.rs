@@ -131,6 +131,32 @@ fn a_raid_omen_ending_starts_the_raid_at_the_remembered_position() {
     assert!(ctx.world.context_ref().raids.get(2).is_some());
 }
 
+/// `Raid.absorbRaidOmen`: absorbing into a raid whose first wave has not spawned
+/// awards the player the `raid_trigger` stat and fires the raid-omen trigger.
+#[test]
+fn absorbing_an_omen_awards_raid_trigger_and_the_omen_trigger() {
+    let mut ctx = village_level();
+    let awards = crate::award::RecordingAwards::default();
+    ctx.world.context().award = Box::new(awards.clone());
+    let mut state = LivingState::new_player();
+    state.raid_omen_position = Some(BlockPos::new(0, 64, 0));
+    state
+        .effects
+        .add(MobEffectInstance::new(effect_id(names_of::RAID_OMEN), 1, 2));
+    effects::tick_effects(&mut state, &mut ctx);
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("stat:{PLAYER}:minecraft:raid_trigger:1")),
+        "the raid_trigger stat: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("trigger:{PLAYER}:minecraft:raid_omen")),
+        "the raid_omen trigger: {log:?}"
+    );
+}
+
 #[test]
 fn a_second_raid_omen_extends_the_same_raid() {
     let mut ctx = village_level();

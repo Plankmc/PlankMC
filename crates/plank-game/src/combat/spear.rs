@@ -445,6 +445,11 @@ impl KineticMemory {
         }
     }
 
+    /// The remembered stab contacts (`stabbedEntities`' source list).
+    pub fn contacts(&self) -> &[(EntityRef, i64)] {
+        &self.contacts
+    }
+
     /// `wasRecentlyStabbed(target, cooldown)` at game time `now`.
     pub fn was_recently_stabbed(&self, target: EntityRef, now: i64, cooldown: i32) -> bool {
         self.contacts

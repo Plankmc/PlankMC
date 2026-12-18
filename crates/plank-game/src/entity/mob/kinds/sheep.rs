@@ -254,10 +254,22 @@ fn spawn_above(cx: &mut MobCtx<'_>, stack: ItemStack) -> Option<i32> {
 /// `spawnAtLocation(stack, offset)`: [`spawn_above`] with the vertical offset `dy` (CU: the
 /// sulfur cube's item).
 pub(super) fn spawn_with_offset(cx: &mut MobCtx<'_>, stack: ItemStack, dy: f64) -> Option<i32> {
+    spawn_with_offset_vec(cx, stack, Vec3::new(0.0, dy, 0.0))
+}
+
+/// `spawnAtLocation(stack, offset)` with a full offset vector (the equipment-shearing drop
+/// at the passenger-attachment average): the item entity's id, then the UUID, yaw and
+/// default motion from `E`, the default pickup delay; a cancelled drop adds nothing.
+pub(crate) fn spawn_with_offset_vec(
+    cx: &mut MobCtx<'_>,
+    stack: ItemStack,
+    offset: Vec3,
+) -> Option<i32> {
     if stack.is_empty() {
         return None;
     }
-    let pos = cx.base().pos;
+    let base = cx.base().pos;
+    let pos = Vec3::new(base.x + offset.x, base.y + offset.y, base.z + offset.z);
     let context = cx.world.context();
     let item_id = context.entity_ids.next();
     let random = &mut context.entity_random;
@@ -265,7 +277,7 @@ pub(super) fn spawn_with_offset(cx: &mut MobCtx<'_>, stack: ItemStack, dy: f64) 
     let yaw = crate::entity::item::constructor_yaw(random);
     let motion = item::default_motion(random);
     let spec = SpawnSpec {
-        pos: [pos.x, pos.y + dy, pos.z],
+        pos: [pos.x, pos.y, pos.z],
         motion,
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,

@@ -403,6 +403,7 @@ impl GameEventListener for CatalystListener {
                     crate::world::game_event::registry::floor_to_i32(source_position.z),
                 );
                 self.spreader.add_cursors(at, experience_would_drop);
+                award_sculk_kill(world, id);
             }
             if let Some(entity) = world.context().entities.get_mut(id)
                 && let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
@@ -417,6 +418,65 @@ impl GameEventListener for CatalystListener {
         }
         true
     }
+}
+
+/// `CatalystListener.tryAwardItSpreadsAdvancement`: the player that last hurt the mob
+/// gets the kill trigger, with the mob and its last damage source.
+fn award_sculk_kill(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let Some((EntityRef::Player(player), _)) = mob.mob.last_hurt_by_mob else {
+        return;
+    };
+    let source = mob.living.last_damage.as_ref().map_or_else(
+        || crate::living::damage::DamageSource {
+            kind: "minecraft:player_attack".to_owned(),
+            direct: Some(EntityRef::Player(player)),
+            causing: Some(EntityRef::Player(player)),
+            position: None,
+        },
+        |(source, _)| source.clone(),
+    );
+    let ref_fact = |reference: Option<EntityRef>| match reference {
+        Some(EntityRef::Player(owner)) => Some(crate::award::EntityFact {
+            entity_type: "minecraft:player".to_owned(),
+            position: world
+                .players()
+                .iter()
+                .find(|facts| facts.entity_id == owner)
+                .map(|facts| facts.feet),
+            ..crate::award::EntityFact::default()
+        }),
+        Some(EntityRef::Stored(other)) => world
+            .context_ref()
+            .entities
+            .get(other)
+            .map(crate::entity::mob::tame::fact_of),
+        None => None,
+    };
+    let mob_fact = crate::entity::mob::tame::fact_of(entity);
+    let damage_fact = crate::award::DamageFact {
+        damage_type: source.kind.clone(),
+        direct: ref_fact(source.direct),
+        source: ref_fact(source.causing),
+        is_direct: source.direct == source.causing,
+        dealt: 0.0,
+        taken: 0.0,
+        blocked: false,
+    };
+    world.context().award.trigger_facts(
+        player,
+        crate::award::trigger::KILL_MOB_NEAR_SCULK_CATALYST,
+        crate::award::TriggerFacts {
+            entity: Some(mob_fact),
+            damage: Some(damage_fact),
+            ..crate::award::TriggerFacts::default()
+        },
+    );
 }
 
 /// Routes one delivery to the live sculk block entity at `pos` (the entry of a key whose
@@ -677,5 +737,58 @@ mod tests {
             world.state(catalyst_pos),
             "bloom"
         ));
+    }
+
+    /// A mob killed by a player near the catalyst awards the kill trigger to the player
+    /// that last hurt it.
+    #[test]
+    fn a_player_kill_near_the_catalyst_awards_its_trigger() {
+        let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            Vec3::new(0.5, 0.5, 0.5),
+        ));
+        let catalyst_pos = BlockPos::new(0, 0, 0);
+        with_block_entity(&mut world, catalyst_pos, "sculk_catalyst", "sculk_catalyst");
+        assert!(crate::block_entity::ensure(&mut world, catalyst_pos).is_some());
+        let ty = crate::entity::types::type_id("minecraft:zombie").unwrap();
+        let mut entity =
+            crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(5.5, 0.5, 0.5));
+        crate::entity::mob::spawn::sync_data(&mut entity);
+        let id = crate::entity::add_fresh_entity(&mut world, entity);
+        {
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("a mob");
+            };
+            mob.mob.last_hurt_by_mob = Some((crate::entity::EntityRef::Player(7), 0));
+            mob.living.last_damage = Some((
+                crate::living::damage::DamageSource {
+                    kind: "minecraft:player_attack".to_owned(),
+                    direct: Some(crate::entity::EntityRef::Player(7)),
+                    causing: Some(crate::entity::EntityRef::Player(7)),
+                    position: None,
+                },
+                0,
+            ));
+        }
+        world.post_game_event(
+            GameEvent::ENTITY_DIE,
+            Vec3::new(5.5, 0.5, 0.5),
+            &GameEventContext::of(EntityRef::Stored(id)),
+        );
+        let recorded = awards.facts.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        let (player, trigger, facts) = &recorded[0];
+        assert_eq!(
+            (*player, *trigger),
+            (7, "minecraft:kill_mob_near_sculk_catalyst")
+        );
+        assert_eq!(
+            facts.entity.as_ref().unwrap().entity_type,
+            "minecraft:zombie"
+        );
     }
 }
