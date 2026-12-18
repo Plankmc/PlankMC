@@ -217,21 +217,14 @@ impl Section {
 
     /// Replaces the biome container with a 26.4 block-grid one holding `biomes`, one id per
     /// block in the container's index order (`(y << 8) | (z << 4) | x`). The palette ends up
-    /// in first-occurrence order, and an empty iterator leaves the section unchanged.
-    pub fn set_block_biomes(&mut self, biomes: impl IntoIterator<Item = u32>) {
-        let mut values = biomes.into_iter();
-        let Some(first) = values.next() else {
+    /// in first-occurrence order, packed directly (see
+    /// [`PalettedContainer::from_values`]); a section of one biome stays a single-valued
+    /// container with no storage at all. An empty slice leaves the section unchanged.
+    pub fn set_block_biomes(&mut self, biomes: &[u32]) {
+        if biomes.is_empty() {
             return;
-        };
-        // A section of one biome stays a single-valued container (no storage at all):
-        // only a value other than the first has to be written.
-        let mut container = PalettedContainer::filled(ContainerKind::BlockBiomes, first);
-        for (index, biome) in values.enumerate() {
-            if biome != first {
-                container.set(index + 1, biome);
-            }
         }
-        self.biomes = container;
+        self.biomes = PalettedContainer::from_values(ContainerKind::BlockBiomes, biomes);
     }
 
     /// Number of non-air blocks.
@@ -564,11 +557,7 @@ impl Chunk {
     /// Replaces the biome container of section `index` with 26.4 block biomes, one per block
     /// in the container's index order. Biomes touch neither the heightmaps nor the light; the
     /// chunk becomes unsaved. Returns whether the section exists.
-    pub fn set_section_block_biomes(
-        &mut self,
-        index: usize,
-        biomes: impl IntoIterator<Item = u32>,
-    ) -> bool {
+    pub fn set_section_block_biomes(&mut self, index: usize, biomes: &[u32]) -> bool {
         let Some(section) = self.sections.get_mut(index) else {
             return false;
         };
@@ -2887,7 +2876,7 @@ mod tests {
     fn block_biomes_are_stored_in_index_order() {
         let mut section = Section::filled_for(GameVersion::V26_4, 0, 0);
         let values: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 5).unwrap()).collect();
-        section.set_block_biomes(values.iter().copied());
+        section.set_block_biomes(&values);
         for (index, &value) in values.iter().enumerate() {
             assert_eq!(section.biomes().get(index), value, "index {index}");
         }

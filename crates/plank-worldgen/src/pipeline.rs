@@ -1002,12 +1002,19 @@ impl NoiseChunkGenerator {
             }
             self.stored_noise_biome(x, clamp_cell(y, &sections), z, dimension)
         };
-        let blocks = crate::biome_upscale::upscale_biomes(noise, self.seed, pos, sections.clone());
-        for (index, values) in blocks.into_iter().enumerate() {
-            if let Some(section) = chunk.section_mut(index) {
-                section.set_block_biomes(values);
-            }
-        }
+        // Each section's container is packed directly from the reused scratch, on this
+        // worker thread, instead of through a fresh set of values per chunk.
+        crate::biome_upscale::upscale_biomes_reusing(
+            noise,
+            self.seed,
+            pos,
+            sections.clone(),
+            &mut |index, values| {
+                if let Some(section) = chunk.section_mut(index) {
+                    section.set_block_biomes(values);
+                }
+            },
+        );
     }
 
     /// The Y a new world spawns at: the first free block above the generated terrain surface

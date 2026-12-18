@@ -9,7 +9,7 @@ use plank_data::dimension::DimensionType;
 use plank_data::{GameVersion, game_data};
 use plank_game::environment::biome_zoom::{hashed_seed, zoomed_cell};
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::{Chunk, ContainerKind};
+use plank_world::{Chunk, ContainerKind, PalettedContainer};
 use plank_worldgen::biome_upscale::{cell_block, clamp_cell, upscale_biomes};
 use plank_worldgen::feature::level::ProtoChunk;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
@@ -143,10 +143,7 @@ fn block_proto(
 ) -> ProtoChunk {
     let mut chunk = Chunk::empty_for(GameVersion::V26_4, pos, dimension, 0);
     for (index, values) in sections.iter().enumerate() {
-        chunk
-            .section_mut(index)
-            .unwrap()
-            .set_block_biomes(values.iter().copied());
+        chunk.section_mut(index).unwrap().set_block_biomes(values);
     }
     ProtoChunk::new(chunk)
 }
@@ -421,6 +418,66 @@ fn finished_neighbours_work_in_the_nether_and_the_end() {
                 .map(|section| (0..4096).map(|at| section.biomes().get(at)).collect())
                 .collect();
             assert_eq!(actual, expected, "{}", kind.name);
+        }
+    });
+}
+
+/// The section containers the pipeline writes now pack each section directly; they must be
+/// byte-identical (palette, packed storage and disk form) to the containers the old
+/// cell-by-cell writes produced from the same values, on generated chunks.
+#[test]
+fn generated_chunks_keep_the_section_bytes_of_the_cell_by_cell_writes() {
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().unwrap();
+        let cases = [
+            (
+                1_234_567_890,
+                GeneratorSpec::overworld(),
+                ChunkPos::new(10, -20),
+            ),
+            (-77, GeneratorSpec::overworld(), ChunkPos::new(-12, 3)),
+            (42, GeneratorSpec::nether(), ChunkPos::new(13, -15)),
+            (42, GeneratorSpec::end(), ChunkPos::new(52, 48)),
+            (7, GeneratorSpec::overworld(), ChunkPos::new(0, 0)),
+            (99, GeneratorSpec::nether(), ChunkPos::new(-4, -4)),
+        ];
+        for (seed, spec, pos) in cases {
+            let generator = NoiseChunkGenerator::new(seed, spec.unwrap()).unwrap();
+            let dimension = generator.dimension();
+            let chunks = generator.decorate_around(pos, dimension, None, "", None);
+            for (section_index, section) in chunks[&pos].chunk.sections().iter().enumerate() {
+                let values: Vec<u32> = (0..4096).map(|at| section.biomes().get(at)).collect();
+                // The old write path: a filled container, set cell by cell in index order.
+                let mut old = PalettedContainer::filled(ContainerKind::BlockBiomes, values[0]);
+                for (index, &value) in values.iter().enumerate() {
+                    old.set(index, value);
+                }
+                let written = section.biomes();
+                assert_eq!(
+                    written.palette(),
+                    old.palette(),
+                    "palette seed {seed} {pos:?} section {section_index}"
+                );
+                assert_eq!(
+                    written.storage().bits(),
+                    old.storage().bits(),
+                    "bits seed {seed} {pos:?} section {section_index}"
+                );
+                assert_eq!(
+                    written.storage().words(),
+                    old.storage().words(),
+                    "storage seed {seed} {pos:?} section {section_index}"
+                );
+                assert_eq!(
+                    written.to_disk(),
+                    old.to_disk(),
+                    "disk seed {seed} {pos:?} section {section_index}"
+                );
+                assert_eq!(
+                    written, &old,
+                    "container seed {seed} {pos:?} section {section_index}"
+                );
+            }
         }
     });
 }
