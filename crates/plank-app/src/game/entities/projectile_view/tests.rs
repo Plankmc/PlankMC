@@ -578,7 +578,7 @@ fn stored(name: &str, x: f64, uuid: i32) -> Compound {
     compound
 }
 
-/// The 13 projectile types and the cloud.
+/// The projectile types and the cloud.
 fn every_kind() -> Vec<&'static str> {
     let mut names = plank_game::entity::projectile::PROJECTILE_TYPES.to_vec();
     names.push("minecraft:area_effect_cloud");
@@ -596,10 +596,12 @@ fn projectiles_saved_and_reloaded_with_chunk() {
 fn projectiles_saved_and_reloaded_with_chunk_26_4() {
     let home = ChunkPos::new(0, 0);
     let names = every_kind();
+    // Half-block steps keep every kind inside the home chunk (16 types with the cloud
+    // would spill past x=16 at whole-block steps).
     let compounds: Vec<Compound> = names
         .iter()
         .zip(0_i32..)
-        .map(|(name, i)| stored(name, 0.5 + f64::from(i), i))
+        .map(|(name, i)| stored(name, 0.5 + f64::from(i) * 0.5, i))
         .collect();
     let root = Compound::new()
         .with("DataVersion", 4790_i32)
