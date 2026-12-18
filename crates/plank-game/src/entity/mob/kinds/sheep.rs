@@ -200,6 +200,49 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 except: None,
             });
     }
+    spawn_shearing_drops(cx, drops);
+    update(cx, |sheep| sheep.sheared = true);
+    // `this.gameEvent(GameEvent.SHEAR, player)`.
+    let position = cx.base().pos;
+    cx.world.post_game_event(
+        GameEvent::SHEAR,
+        position,
+        &GameEventContext::of(EntityRef::Player(player)),
+    );
+    InteractionResult::Success(SwingSource::Server)
+}
+
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player, no
+/// `player.shear_entity` hook): the shear sound in the blocks category, the wool drops
+/// with their jitter, the sheared flag. Whether the sheep was ready.
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if !ready_for_shearing(cx) {
+        return false;
+    }
+    let drops = shearing_drops(cx);
+    if let Some(sound) = sound_id("minecraft:entity.sheep.shear") {
+        let entity = cx.id;
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::SoundEntity {
+                sound,
+                source: SoundSource::Blocks,
+                entity,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
+    spawn_shearing_drops(cx, drops);
+    update(cx, |sheep| sheep.sheared = true);
+    true
+}
+
+/// The shearing drops of the sheep in `cx`, each spawned above it with the shear
+/// callback's motion jitter (`Sheep.shear`'s drop consumer).
+fn spawn_shearing_drops(cx: &mut MobCtx<'_>, drops: Vec<ItemStack>) {
     for stack in drops {
         if let Some(id) = spawn_above(cx, stack) {
             let e = cx.e();
@@ -216,15 +259,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             }
         }
     }
-    update(cx, |sheep| sheep.sheared = true);
-    // `this.gameEvent(GameEvent.SHEAR, player)`.
-    let position = cx.base().pos;
-    cx.world.post_game_event(
-        GameEvent::SHEAR,
-        position,
-        &GameEventContext::of(EntityRef::Player(player)),
-    );
-    InteractionResult::Success(SwingSource::Server)
 }
 
 /// The shearing drops of the sheep in `cx` (`generateDefaultDrops`): `uniform(1, 3)` single
