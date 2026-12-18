@@ -364,6 +364,101 @@ fn m11d_fr_frog_brain_spec_matches_the_oracle_shape() {
     );
 }
 
+/// One feeding case: a frog fed a slime ball falls in love (adult) or ages up (tadpole
+/// meals grow a baby frog), and the eat sound goes out as a sound-entity event on the frog
+/// at volume 2 and pitch 1 in the neutral category, with no entity-random draws. The
+/// level's sound call does not check the silent flag, so a silent frog is heard too.
+fn frog_feeding_case(baby: bool, silent: bool) {
+    use crate::entity::events::EntityEvent;
+    use crate::interaction::place_context::Hand;
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+    use crate::util::java_random::JavaRandom;
+    use crate::world::PlayerFacts;
+
+    const PLAYER: i32 = 5;
+    let mut h = Harness::new("minecraft:frog", AT);
+    if baby || silent {
+        let entity = h.world.context().entities.get_mut(h.id).unwrap();
+        entity.base.silent = silent;
+        if baby {
+            let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("not a mob")
+            };
+            mob.mob.ageable.as_mut().unwrap().age = -24000;
+        }
+    }
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(10.5, 64.0, 8.5));
+    facts.hands[0] = item("minecraft:slime_ball");
+    h.world.set_players(vec![facts]);
+    h.world.context().entity_random = JavaRandom::new(3);
+    let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, PLAYER, Hand::Main));
+    assert_eq!(
+        result,
+        if baby {
+            InteractionResult::Success(SwingSource::Client)
+        } else {
+            InteractionResult::Success(SwingSource::Server)
+        },
+        "baby={baby} silent={silent}"
+    );
+    let ageable = match &h.world.context_ref().entities.get(h.id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob.mob.ageable,
+        _ => unreachable!(),
+    }
+    .unwrap();
+    if baby {
+        assert!(ageable.age > -24000, "a baby frog ages up when fed");
+    } else {
+        assert!(ageable.in_love > 0, "an adult frog falls in love when fed");
+    }
+    let played: Vec<_> = h
+        .world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            EntityEvent::SoundEntity {
+                sound,
+                source,
+                entity,
+                volume,
+                pitch,
+                except,
+            } => Some((*sound, *source, *entity, *volume, *pitch, *except)),
+            _ => None,
+        })
+        .collect();
+    let eat = sound_id("minecraft:entity.frog.eat").unwrap();
+    assert_eq!(
+        played,
+        [(
+            eat,
+            crate::world::events::SoundSource::Neutral,
+            h.id,
+            2.0,
+            1.0,
+            None
+        )],
+        "baby={baby} silent={silent}"
+    );
+    let mut reference = JavaRandom::new(3);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        reference.next_long(),
+        "the eat sound draws no entity random"
+    );
+}
+
+/// A player feeding a frog plays the frog eat sound (also on a silent frog).
+#[test]
+fn feeding_a_frog_plays_the_eat_sound() {
+    frog_feeding_case(false, false);
+    frog_feeding_case(true, false);
+    frog_feeding_case(false, true);
+}
+
 #[test]
 fn m11d_fr_frog_tongue_eats_and_drops_the_variant_froglight() {
     use crate::entity::ai::brain::behaviors::frog::{ShootTongue, TongueState};

@@ -115,6 +115,43 @@ impl super::d1::Hooks for Hooks {
         llama::is_food(item)
     }
 
+    fn player_controls(&self, mob: &Mob, _hands: &[plank_items::ItemId]) -> bool {
+        llama::player_controls(mob)
+    }
+
+    fn can_jump(&self, mob: &Mob) -> bool {
+        llama::can_jump(mob)
+    }
+
+    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
+        llama::on_player_jump(cx, power);
+    }
+
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
+        llama::handle_start_jump(cx, scale);
+    }
+
+    fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
+        llama::handle_stop_jump(cx);
+    }
+
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: plank_types::Vec3) {
+        llama::tick_ridden(cx, rider, input);
+    }
+
+    fn ridden_input(
+        &self,
+        mob: &Mob,
+        input: crate::entity::riding::RideInput,
+        _game_time: i64,
+    ) -> plank_types::Vec3 {
+        llama::ridden_input(mob, input)
+    }
+
+    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
+        llama::ridden_speed(mob)
+    }
+
     fn before_remove(&self, world: &mut dyn crate::world::BlockWorld, id: i32) {
         super::llama::caravan::leave(world, id);
     }

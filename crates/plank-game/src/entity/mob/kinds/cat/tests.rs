@@ -245,6 +245,103 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     assert!(!cat_data(&mut h).tame.sitting);
 }
 
+/// One breeding-feeding case: an owned cat at full health fed cod in love (adult) or ages
+/// up (kitten), playing its sound variant's eat sound once at volume and pitch 1 with no
+/// entity-random draws; a silent cat plays nothing.
+fn breeding_eat_case(baby: bool, royal: bool, silent: bool, expected: Option<&str>) {
+    use crate::entity::events::EntityEvent;
+    use crate::util::java_random::JavaRandom as Seed;
+
+    let mut h = harness();
+    edit(&mut h, |data| {
+        data.tame.owner = Some(u128::from(PLAYER.cast_unsigned()));
+        data.tame.tame = true;
+        if royal {
+            data.sound_variant = "minecraft:royal";
+        }
+    });
+    {
+        let record = mob(&mut h);
+        record.living.health = record.living.max_health();
+        if baby {
+            record.mob.ageable.as_mut().unwrap().age = -24000;
+        }
+    }
+    if silent {
+        h.world
+            .context()
+            .entities
+            .get_mut(h.id)
+            .unwrap()
+            .base
+            .silent = true;
+    }
+    give(&mut h, "minecraft:cod");
+    h.world.context().entity_random = Seed::new(11);
+    let result = h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    assert_eq!(
+        result,
+        if baby {
+            InteractionResult::Success(SwingSource::Client)
+        } else {
+            InteractionResult::Success(SwingSource::Server)
+        },
+        "baby={baby} royal={royal} silent={silent}"
+    );
+    if !baby && !silent {
+        assert!(
+            mob(&mut h)
+                .mob
+                .ageable
+                .is_some_and(|ageable| ageable.in_love > 0),
+            "an adult fed for breeding falls in love"
+        );
+    }
+    let played: Vec<_> = h.world.context_ref().events.entities.events().to_vec();
+    let sounds: Vec<(u32, f32, f32)> = played
+        .iter()
+        .filter_map(|event| match event {
+            EntityEvent::Sound {
+                sound,
+                volume,
+                pitch,
+                ..
+            } => Some((*sound, *volume, *pitch)),
+            _ => None,
+        })
+        .collect();
+    let expected_sounds: Vec<(u32, f32, f32)> = expected
+        .iter()
+        .map(|name| {
+            (
+                crate::entity::mob::sounds::sound_id(name).unwrap(),
+                1.0,
+                1.0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        sounds, expected_sounds,
+        "baby={baby} royal={royal} silent={silent}: {played:?}"
+    );
+    let mut reference = Seed::new(11);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        reference.next_long(),
+        "the eat sound draws no entity random"
+    );
+}
+
+/// Feeding an owned cat for breeding plays the cat's eat sound (its sound variant's, a
+/// kitten's own) at volume and pitch 1.
+#[test]
+fn breeding_feeding_plays_the_eat_sound() {
+    breeding_eat_case(false, false, false, Some("minecraft:entity.cat.eat"));
+    breeding_eat_case(false, true, false, Some("minecraft:entity.cat_royal.eat"));
+    breeding_eat_case(true, false, false, Some("minecraft:entity.baby_cat.eat"));
+    breeding_eat_case(false, false, true, None);
+}
+
 #[test]
 fn m11d_ct_cat_sound_variants() {
     let mut h = harness();
