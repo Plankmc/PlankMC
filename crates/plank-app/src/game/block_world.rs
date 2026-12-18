@@ -850,6 +850,14 @@ fn player_snapshot(
                 let equipment = super::inventory::equipment::current_equipment_items(player);
                 let effects = &player.living().effects.active;
                 PlayerFacts {
+                    knockback_resistance: player
+                        .living()
+                        .attributes
+                        .value("minecraft:knockback_resistance"),
+                    explosion_knockback_resistance: player
+                        .living()
+                        .attributes
+                        .value("minecraft:explosion_knockback_resistance"),
                     team: teams.member_id(player.name()),
                     entity_id: player.entity_id(),
                     feet,
@@ -923,6 +931,14 @@ pub(crate) fn player_snapshot_full(
             let effects = &player.living().effects.active;
             let omen = |name: &str| effects.get(&plank_game::living::effects::effect_id(name));
             PlayerFacts {
+                knockback_resistance: player
+                    .living()
+                    .attributes
+                    .value("minecraft:knockback_resistance"),
+                explosion_knockback_resistance: player
+                    .living()
+                    .attributes
+                    .value("minecraft:explosion_knockback_resistance"),
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
                 feet,

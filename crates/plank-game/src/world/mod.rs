@@ -727,6 +727,12 @@ pub struct PlayerFacts {
     /// The spawn protection as it applies to this player (`isUnderSpawnProtection`), when the
     /// level has a spawn point; the application fills it from its settings and op list.
     pub spawn_protection: Option<crate::interaction::rules::SpawnProtection>,
+    /// `minecraft:knockback_resistance` (a projectile's Punch push scales by
+    /// `1 −` it; the entity rules read it for players through the port).
+    pub knockback_resistance: f64,
+    /// `minecraft:explosion_knockback_resistance` (Blast Protection; an explosion's
+    /// push scales by `1 −` it).
+    pub explosion_knockback_resistance: f64,
 }
 
 impl PlayerFacts {
@@ -764,6 +770,8 @@ impl PlayerFacts {
             bad_omen: None,
             trial_omen: None,
             spawn_protection: None,
+            knockback_resistance: 0.0,
+            explosion_knockback_resistance: 0.0,
         }
     }
 }
