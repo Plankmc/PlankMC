@@ -155,9 +155,10 @@ fn tracking_range(target: &SelectorTarget) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use plank_protocol::ids::play::clientbound as cb;
     use plank_protocol::packets::play::SetCamera;
 
-    use super::super::kill::tests::{clear, decoded, tick, two};
+    use super::super::kill::tests::{clear, decoded, ids, tick, two};
     use super::super::setblock::test_support::{args, key};
 
     /// Spectator flow in both versions: start at a mob, stop, and the player form.
@@ -257,6 +258,40 @@ mod tests {
             super::tracking_range(&crate::game::entities::SelectorTarget::Entity(marker)),
             0
         );
+    }
+
+    /// Leaving spectator while watching an entity resets the camera to self:
+    /// a position packet to the player's own place, then `set_camera` with its id.
+    #[test]
+    fn leaving_spectator_resets_the_camera() {
+        let (mut server, _bravo) = two();
+        server.run("summon minecraft:cow 0 -60 0");
+        for _ in 0..4 {
+            tick(&mut server);
+        }
+        server.run("gamemode spectator Alex");
+        server.run("spectate @e[type=minecraft:cow,limit=1]");
+        server.chats();
+        clear(&server.alex);
+        server.run("gamemode survival Alex");
+        let packets = ids(&server.alex);
+        let position = packets.iter().position(|id| *id == cb::PLAYER_POSITION);
+        let camera = packets.iter().position(|id| *id == cb::SET_CAMERA);
+        assert!(
+            position.is_some() && camera.is_some() && position < camera,
+            "position before set_camera: {packets:?}"
+        );
+        let cameras = decoded::<SetCamera>(&server.alex);
+        assert_eq!(cameras.len(), 1, "{cameras:?}");
+        assert_eq!(cameras[0].camera_id.0, server.state.players[&1].entity_id());
+        assert_eq!(server.state.players[&1].camera(), None);
+
+        // Already spectating itself: leaving again sends no camera reset.
+        server.run("gamemode spectator Alex");
+        server.chats();
+        clear(&server.alex);
+        server.run("gamemode survival Alex");
+        assert!(decoded::<SetCamera>(&server.alex).is_empty());
     }
 
     /// Without level 2 the command is not in the tree.

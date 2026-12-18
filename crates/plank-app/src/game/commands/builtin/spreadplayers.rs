@@ -529,6 +529,24 @@ mod tests {
         assert_eq!(server.only_key(), "commands.spreadplayers.failed.entities");
     }
 
+    /// A waterlogged slab is a safe spot: `liquid()` is only the water and lava blocks
+    /// themselves, not every state with a fluid.
+    #[test]
+    fn waterlogged_floor_is_safe() {
+        let mut server = server();
+        server.run("fill -8 -61 -8 8 -61 8 minecraft:oak_slab[waterlogged=true]");
+        server.run("summon minecraft:cow 0 -60 0");
+        server.chats();
+        server.run("spreadplayers 0 0 1 10 false @e[type=minecraft:cow]");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.spreadplayers.success.entities",
+            "{chats:?}"
+        );
+        assert_eq!(cows(&mut server)[0].1, -60.0);
+    }
+
     /// The height guard and the `under` form.
     #[test]
     fn heights() {
