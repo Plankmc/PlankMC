@@ -1510,6 +1510,17 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     InteractionResult::Success(SwingSource::Client)
 }
 
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
+/// no `player_sheared_equipment` trigger): the body item ejects. Whether the
+/// cube held one (`readyForShearing`).
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
+        return false;
+    }
+    eject_body_item(cx);
+    true
+}
+
 /// The shear's body: the item out of the slot and into the level, the eject sound, the timer.
 fn eject_body_item(cx: &mut MobCtx<'_>) {
     let stack = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
@@ -1522,6 +1533,24 @@ fn eject_body_item(cx: &mut MobCtx<'_>) {
     if let Some(sulfur) = data_mut(cx.mob_mut()) {
         sulfur.pickup_timer = PICKUP_TIMER_DURATION;
     }
+}
+
+/// [`equip_item`] for a dispenser (no player stands behind it): the cube `id` takes one
+/// of `held` into its body slot. `equipItem` itself uses no player.
+pub fn equip_item_at(world: &mut dyn BlockWorld, id: i32, held: &ItemStack) -> bool {
+    let is_cube =
+        world.context_ref().entities.get(id).is_some_and(
+            |entity| matches!(&entity.kind, EntityKind::Mob(mob) if data(mob).is_some()),
+        );
+    if !is_cube {
+        return false;
+    }
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut crate::entity::players::NoPlayers,
+        id,
+    };
+    equip_item(&mut cx, held.copy_with_count(1))
 }
 
 /// `equipItem(heldItem)`: refused for a baby and for the item it already holds; otherwise a
