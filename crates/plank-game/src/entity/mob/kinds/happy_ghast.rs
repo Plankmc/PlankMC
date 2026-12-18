@@ -1240,7 +1240,12 @@ pub fn passenger_attachment(vehicle: &crate::entity::Entity, index: usize) -> Op
     if !is_happy_ghast(&mob.species) {
         return None;
     }
-    Some(SEATS[index.min(MAX_PASSENGERS - 1)])
+    // A baby ghast's seats are its baby dimensions' scaled points (the type's box
+    // scaled `BABY_SCALE`), then scaled by `getScale` like every attachment.
+    let baby_factor = if mob.is_baby() { BABY_SCALE } else { 1.0 };
+    let scale = f64::from(super::super::scale_of(mob) * baby_factor);
+    let seat = SEATS[index.min(MAX_PASSENGERS - 1)];
+    Some(Vec3::new(seat.x * scale, seat.y * scale, seat.z * scale))
 }
 
 /// `getDismountLocationForPassenger`: on top of the ghast.

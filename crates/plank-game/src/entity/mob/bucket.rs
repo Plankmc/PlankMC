@@ -273,7 +273,8 @@ pub fn spawn_mob_from_bucket(
     );
     load_mob_from_bucket(&mut entity, stack);
     if let EntityKind::Mob(mob) = &entity.kind {
-        let (width, height, _) = super::dimensions(type_id, &mob.species, false);
+        let (width, height, _) =
+            super::scaled_dimensions(type_id, &mob.species, false, super::scale_of(mob));
         entity.base.width = width;
         entity.base.height = height;
     }

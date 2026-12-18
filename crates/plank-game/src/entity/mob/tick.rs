@@ -343,6 +343,16 @@ fn run(
     if let Some((_, mob)) = mob_mut(world, id) {
         super::equipment::apply_attribute_changes(mob);
     }
+    // `LivingEntity.onAttributeUpdated` for `SCALE` refreshes the dimensions: a stale
+    // box (a scale changed by an effect, an equipment modifier or a command since the
+    // box was set) is refreshed before the mob travels.
+    let stale = mob_of(world.as_dyn(), id).is_some_and(|(base, mob)| {
+        let (width, height) = super::box_dimensions(mob, base.type_id);
+        width.to_bits() != base.width.to_bits() || height.to_bits() != base.height.to_bits()
+    });
+    if stale {
+        super::refresh_dimensions_world(world, id);
+    }
     if mob_of(world.as_dyn(), id).is_none() {
         return;
     }
@@ -1120,7 +1130,12 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     if matches!(mob.species, super::species::Species::SulfurCube(_)) {
         return f64::from(base.height) * 0.2;
     }
-    let (_, _, eye) = super::dimensions(base.type_id, &mob.species, mob.is_baby());
+    let (_, _, eye) = super::scaled_dimensions(
+        base.type_id,
+        &mob.species,
+        mob.is_baby(),
+        super::scale_of(mob),
+    );
     if eye < 0.4 {
         0.0
     } else {

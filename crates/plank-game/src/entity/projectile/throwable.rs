@@ -165,8 +165,12 @@ fn egg_hatch(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) 
             {
                 data.variant = variant;
             }
-            let (width, height, _) =
-                crate::entity::mob::dimensions(type_id, &mob.species, mob.is_baby());
+            let (width, height, _) = crate::entity::mob::scaled_dimensions(
+                type_id,
+                &mob.species,
+                mob.is_baby(),
+                crate::entity::mob::scale_of(mob),
+            );
             chick.base.width = width;
             chick.base.height = height;
         }
