@@ -680,13 +680,18 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0).0, 6);
+    // The fall distance stat, and the damage-taken stat for the 6 damage the fall dealt.
     assert_eq!(
         awards
             .lock()
             .map_or_else(|_| Vec::new(), |stats| stats.clone()),
-        [(ID, crate::award::stat::FALL_ONE_CM, 900)]
+        [
+            (ID, crate::award::stat::FALL_ONE_CM, 900),
+            (ID, crate::award::stat::DAMAGE_TAKEN, 60),
+        ]
     );
-    // Below 2.0 there is no statistic.
+    // Below 2.0 there is no fall-distance statistic (and no damage to take): the
+    // count stays at the first fall's two entries.
     let mut ctx = Ctx {
         world: &mut world,
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
@@ -695,7 +700,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
     };
     let mut fall = FallDamage::plain(1.9);
     let _ = cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
-    assert_eq!(awards.lock().map_or(0, |stats| stats.len()), 1);
+    assert_eq!(awards.lock().map_or(0, |stats| stats.len()), 2);
 }
 
 /// A refused hurt (`fall_damage false` or the damage cooldown) plays no fall sound and no
