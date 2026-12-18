@@ -20,8 +20,7 @@ use crate::game::commands::{
 use crate::game::entities::SelectorTarget;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let message =
-        argument("message", MessageArgument).runs(registry, |context, exec| run(context, exec));
+    let message = argument("message", MessageArgument).runs(registry, run);
     let node = registry.register(literal("teammsg").then(message));
     registry.register(literal("tm").redirect(node));
 }

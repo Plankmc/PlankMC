@@ -54,7 +54,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .runs(registry, |context, exec| {
             let particle = client_particle(context)?;
             let source = exec.source().clone();
-            let position = position_of(context, exec, "pos", source.pos);
+            let position = position_of(context, exec, "pos")?;
             deliver(exec, particle, position, Vec3::ZERO, 0.0, 0, false, None)
         })
         .then(delta);
@@ -86,13 +86,14 @@ fn client_particle(
     Ok(context.argument::<ParticleOptions>("name")?.clone())
 }
 
-fn position_of(context: &Context, exec: &mut Exec<'_>, name: &str, fallback: Vec3) -> Vec3 {
-    let _ = fallback;
-    let coordinates = *context
-        .argument::<Coordinates>(name)
-        .expect("a parsed coordinate");
+fn position_of(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<Vec3, plank_brigadier::CommandSyntaxError> {
+    let coordinates = *context.argument::<Coordinates>(name)?;
     let source = exec.source().clone();
-    coordinates.position(&source, &StateWorld::new(exec.state()))
+    Ok(coordinates.position(&source, &StateWorld::new(exec.state())))
 }
 
 /// The count-and-after nodes: every field is named by now.
@@ -103,8 +104,8 @@ fn send_named(
     named_viewers: bool,
 ) -> CommandOutcome {
     let particle = client_particle(context)?;
-    let pos = position_of(context, exec, "pos", Vec3::ZERO);
-    let delta = position_of(context, exec, "delta", Vec3::ZERO);
+    let pos = position_of(context, exec, "pos")?;
+    let delta = position_of(context, exec, "delta")?;
     let speed = *context.argument::<f32>("speed")?;
     let count = *context.argument::<i32>("count")?;
     let viewers = if named_viewers {
@@ -118,6 +119,10 @@ fn send_named(
 /// `ParticleCommand.sendParticles`: one packet per viewer in range in the source's
 /// level; nobody seeing it is `commands.particle.failed`.
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla narrows the delta and speed to float"
+)]
 fn deliver(
     exec: &mut Exec<'_>,
     particle: ParticleOptions,
@@ -243,14 +248,14 @@ mod tests {
     #[test]
     fn fields_reach_the_packet() {
         let mut server = server();
-        server.run("particle minecraft:dust{color:16711680,scale:2} 1 -60 3 0.5 -1 0.25 7 3");
+        server.run("particle minecraft:dust{color:16_711_680,scale:2} 1 -60 3 0.5 -1 0.25 7 3");
         let packets = decoded::<LevelParticles>(&server.alex);
         assert_eq!(packets.len(), 1, "{packets:?}");
         let packet = &packets[0];
         assert_eq!(
             packet.particle,
             ParticleOptions::Dust {
-                color: 16711680,
+                color: 16_711_680,
                 scale: 2.0
             }
         );

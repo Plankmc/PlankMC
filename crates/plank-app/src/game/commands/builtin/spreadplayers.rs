@@ -78,6 +78,12 @@ fn team_key(state: &ServerState, target: &SelectorTarget) -> Option<String> {
         .map(|team| team.name.clone())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "vanilla narrows the centre to float; counts are small"
+)]
 /// `SpreadPlayersCommand.spreadPlayers`.
 fn spread(context: &Context, exec: &mut Exec<'_>, max_height_arg: Option<i32>) -> CommandOutcome {
     let targets = targets(context, exec)?;
@@ -128,8 +134,9 @@ fn spread(context: &Context, exec: &mut Exec<'_>, max_height_arg: Option<i32>) -
         center_x + max_range,
         center_z + max_range,
     );
-    let seed_base = ((crate::game::now_ms() as u64)
-        ^ exec.state().tick_count.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as i64;
+    let seed_base = (crate::game::now_ms().cast_unsigned()
+        ^ exec.state().tick_count.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    .cast_signed();
     let seed = Seed128::upgrade(seed_base);
     let mut random = Xoroshiro::from_seed128(seed);
     let mut positions: Vec<SpreadPosition> = (0..keys.len())
@@ -138,9 +145,9 @@ fn spread(context: &Context, exec: &mut Exec<'_>, max_height_arg: Option<i32>) -
 
     let average = with_level(exec, level, |exec| {
         let state = exec.state();
-        let mut world = state.level_blocks();
+        let world = state.level_blocks();
         spread_positions(
-            &mut world,
+            &world,
             &mut random,
             center_x,
             center_z,
@@ -253,6 +260,7 @@ impl SpreadPosition {
 
     /// `Position.getSpawnY`: the first solid top with two air blocks above, from above
     /// `maxHeight` down; `maxHeight + 1` when there is none.
+    #[allow(clippy::cast_possible_truncation, reason = "a block position")]
     fn spawn_y(&self, world: &dyn BlockWorld, max_height: i32, min_y: i32) -> i32 {
         let mut pos = BlockPos::new(self.x.floor() as i32, max_height + 1, self.z.floor() as i32);
         let mut air2 = is_air(world.state(pos));
@@ -271,6 +279,7 @@ impl SpreadPosition {
     }
 
     /// `Position.isSafe`: the spawn block can be teleported onto (and is not liquid).
+    #[allow(clippy::cast_possible_truncation, reason = "a block position")]
     fn is_safe(&self, world: &dyn BlockWorld, max_height: i32, min_y: i32) -> bool {
         let y = self.spawn_y(world, max_height, min_y) - 1;
         if y >= max_height {
@@ -286,7 +295,7 @@ fn is_air(state: u16) -> bool {
     plank_data::blocks::is_air(state)
 }
 
-/// `BlockTags.ENTITIES_CAN_TELEPORT_TO` membership of the state (the fluid check is has_fluid).
+/// `BlockTags.ENTITIES_CAN_TELEPORT_TO` membership of the state (the fluid check is `has_fluid`).
 fn can_teleport_to(state: u16) -> bool {
     let Some(block) = plank_data::blocks::block_index(state) else {
         return false;
@@ -302,6 +311,10 @@ fn next_double_between(random: &mut Xoroshiro, min: f64, max: f64) -> f64 {
 
 /// `SpreadPlayersCommand.spreadPositions` (the 10000-iteration search).
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::float_cmp,
+    reason = "the f64::MAX sentinel of vanilla's minDistance"
+)]
 fn spread_positions(
     world: &dyn BlockWorld,
     random: &mut Xoroshiro,

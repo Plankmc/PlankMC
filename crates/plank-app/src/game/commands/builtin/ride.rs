@@ -25,12 +25,9 @@ use crate::game::entities::SelectorTarget;
 const LEVEL: u8 = 2;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let mount = literal("mount").then(
-        argument("vehicle", EntityArgument::entity())
-            .runs(registry, |context, exec| mount_command(context, exec)),
-    );
-    let dismount =
-        literal("dismount").runs(registry, |context, exec| dismount_command(context, exec));
+    let mount = literal("mount")
+        .then(argument("vehicle", EntityArgument::entity()).runs(registry, mount_command));
+    let dismount = literal("dismount").runs(registry, dismount_command);
     let target = argument("target", EntityArgument::entity())
         .then(mount)
         .then(dismount);
@@ -192,7 +189,7 @@ fn entity_id(state: &ServerState, target: &SelectorTarget) -> i32 {
         SelectorTarget::Player(player) => state
             .players
             .get(&player.connection)
-            .map_or(-1, |p| p.entity_id()),
+            .map_or(-1, crate::game::player::Player::entity_id),
         SelectorTarget::Entity(entity) => entity.id,
     }
 }
@@ -203,7 +200,7 @@ fn current_vehicle(state: &ServerState, target: &SelectorTarget) -> Option<i32> 
         SelectorTarget::Player(player) => state
             .players
             .get(&player.connection)
-            .and_then(|p| p.vehicle()),
+            .and_then(crate::game::player::Player::vehicle),
         SelectorTarget::Entity(entity) => state
             .block_changes
             .context
@@ -222,8 +219,10 @@ fn display_of(state: &mut ServerState, id: i32) -> TextComponent {
         .command_entities()
         .into_iter()
         .find(|entity| entity.id == id)
-        .map(|entity| entity.display_name)
-        .unwrap_or_else(|| TextComponent::text(id.to_string()))
+        .map_or_else(
+            || TextComponent::text(id.to_string()),
+            |entity| entity.display_name,
+        )
 }
 
 /// Whether `vehicle` is `target` itself or one of its passengers (any depth).
@@ -291,8 +290,7 @@ mod tests {
             .context
             .entities
             .get(id)
-            .map(|record| record.base.passenger_ids.clone())
-            .unwrap_or_default()
+            .map_or_default(|record| record.base.passenger_ids.clone())
     }
 
     /// Mount, the refusals in order, and dismount — in both versions.
@@ -303,15 +301,14 @@ mod tests {
             plank_data::GameVersion::V26_4,
         ] {
             plank_data::game_data::with_version(version, || {
+                const RIDE: &str =
+                    "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1]";
                 let mut server = server();
                 server.run("summon minecraft:horse 0 -60 0");
                 server.run("summon minecraft:cow 1 -60 1");
                 server.chats();
                 let horse = entity_id(&mut server, "minecraft:horse");
                 let cow = entity_id(&mut server, "minecraft:cow");
-
-                const RIDE: &str =
-                    "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1]";
                 server.run(RIDE);
                 let chats = server.chats();
                 assert_eq!(key(&chats[0]), "commands.ride.mount.success", "{version}");

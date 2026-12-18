@@ -42,7 +42,7 @@ fn list(exec: &mut Exec<'_>, uuids: bool) -> CommandResult {
                     player.name(),
                 ) {
                     Some(team) => crate::game::scoreboard::apply_team_format(
-                        base,
+                        &base,
                         TextComponent::text(player.name()),
                         &team,
                     ),

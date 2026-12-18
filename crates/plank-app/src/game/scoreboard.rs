@@ -195,7 +195,7 @@ pub(crate) fn formatted_team_name(team: &Team) -> TextComponent {
 /// empty root carrying its style, with the team's prefix, the plain name and its suffix
 /// as extras, coloured by the team.
 pub(crate) fn apply_team_format(
-    base: TextComponent,
+    base: &TextComponent,
     inner_name: TextComponent,
     team: &Team,
 ) -> TextComponent {

@@ -56,7 +56,7 @@ impl CommandWorld for StateWorld<'_> {
                     player.name(),
                 ) {
                     view.display_name = crate::game::scoreboard::apply_team_format(
-                        view.display_name.clone(),
+                        &view.display_name,
                         plank_types::TextComponent::text(player.name()),
                         &team,
                     );

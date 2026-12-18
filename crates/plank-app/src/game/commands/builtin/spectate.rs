@@ -83,7 +83,7 @@ fn spectate(
         .state()
         .players
         .get(&player.connection)
-        .is_some_and(|p| p.is_spectator());
+        .is_some_and(crate::game::player::Player::is_spectator);
     if !is_spectator {
         return Err(command_error_key_with(
             "commands.spectate.not_spectator",
@@ -118,12 +118,12 @@ fn spectate(
             .state()
             .players
             .get(&player.connection)
-            .map(|p| p.entity_id()),
+            .map(crate::game::player::Player::entity_id),
         Some(SelectorTarget::Player(other)) => exec
             .state()
             .players
             .get(&other.connection)
-            .map(|p| p.entity_id()),
+            .map(crate::game::player::Player::entity_id),
         Some(SelectorTarget::Entity(entity)) => Some(entity.id),
     };
     if let (Some(player_state), Some(camera_id)) =

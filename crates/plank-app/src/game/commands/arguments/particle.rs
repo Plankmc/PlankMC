@@ -79,6 +79,7 @@ impl ArgumentType<CommandSource> for ParticleArgument {
 }
 
 /// Decodes the options compound for the type `name` (known to the running version).
+#[allow(clippy::too_many_lines, reason = "one arm per particle option kind")]
 fn decode(
     name: &str,
     options: &Compound,
@@ -111,7 +112,6 @@ fn decode(
             let radius = non_negative_float(&required("radius")?, options, reader)?;
             Ok(ParticleOptions::CurrentDown(radius))
         }
-        particle_type::CURRENT_DOWN => Ok(ParticleOptions::Simple(canonical)),
         particle_type::BUBBLE_COLUMN_UP
             if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) =>
         {
@@ -130,7 +130,6 @@ fn decode(
             };
             Ok(ParticleOptions::BubbleColumnUp(pop))
         }
-        particle_type::BUBBLE_COLUMN_UP => Ok(ParticleOptions::Simple(canonical)),
         particle_type::BLOCK => {
             let state = block_state(&required("block_state")?, options, reader)?;
             Ok(ParticleOptions::Block(state))
@@ -254,10 +253,10 @@ fn float_field(
 /// A required non-negative float (`ExtraCodecs.NON_NEGATIVE_FLOAT`).
 fn non_negative_float(
     tag: &Tag,
-    _options: &Compound,
+    options: &Compound,
     reader: &StringReader,
 ) -> Result<f32, CommandSyntaxError> {
-    let value = float_field(tag, _options, reader)?;
+    let value = float_field(tag, options, reader)?;
     if value < 0.0 {
         return Err(ParticleArgument::invalid(
             reader,
@@ -287,6 +286,11 @@ fn positive_i32(
     Ok(value)
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "DFU numeric coercion"
+)]
 fn as_float(tag: &Tag) -> Option<f32> {
     match tag {
         Tag::Byte(v) => Some(f32::from(*v)),
@@ -299,6 +303,11 @@ fn as_float(tag: &Tag) -> Option<f32> {
     }
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "DFU numeric coercion, range-checked"
+)]
 fn as_i32(tag: &Tag) -> Option<i32> {
     match tag {
         Tag::Byte(v) => Some(i32::from(*v)),
@@ -382,11 +391,14 @@ fn argb_color(
 
 /// `ARGB.colorFromFloat`: each channel truncated from `value * 255`, clamped.
 fn color_from_floats(alpha: f32, r: f32, g: f32, b: f32) -> i32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Java's (int) cast of a scaled channel"
+    )]
     let channel = |v: f32| (v * 255.0) as i32;
     // Java's ARGB.color clamps each channel into a byte.
-    let byte = |v: i32| (v.clamp(0, 255) & 0xFF) << 0;
-    (byte(channel(alpha)) << 24 | byte(channel(r)) << 16 | byte(channel(g)) << 8 | byte(channel(b)))
-        as i32
+    let byte = |v: i32| v.clamp(0, 255) & 0xFF;
+    byte(channel(alpha)) << 24 | byte(channel(r)) << 16 | byte(channel(g)) << 8 | byte(channel(b))
 }
 
 /// `Vec3.CODEC`: a list of three numbers.
@@ -408,6 +420,7 @@ fn vec3_field(
             Tag::Byte(v) => f64::from(*v),
             Tag::Short(v) => f64::from(*v),
             Tag::Int(v) => f64::from(*v),
+            #[allow(clippy::cast_precision_loss, reason = "a block position fits")]
             Tag::Long(v) => *v as f64,
             Tag::Float(v) => f64::from(*v),
             Tag::Double(v) => *v,
@@ -474,6 +487,10 @@ fn block_state(
 }
 
 /// `VibrationParticleOption`'s destination (entity sources are refused by its codec).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a block position from integral tags"
+)]
 fn position_source(
     tag: &Tag,
     _options: &Compound,
@@ -539,7 +556,7 @@ fn render_tag(tag: &Tag) -> String {
             "[B;{}]",
             items
                 .iter()
-                .map(|v| v.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",")
         ),
@@ -547,7 +564,7 @@ fn render_tag(tag: &Tag) -> String {
             "[I;{}]",
             items
                 .iter()
-                .map(|v| v.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",")
         ),
@@ -555,7 +572,7 @@ fn render_tag(tag: &Tag) -> String {
             "[L;{}]",
             items
                 .iter()
-                .map(|v| v.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",")
         ),
@@ -607,10 +624,10 @@ mod tests {
             }
         );
         assert_eq!(
-            parse("minecraft:dust_color_transition{from_color:0,to_color:16711680,scale:0.5}"),
+            parse("minecraft:dust_color_transition{from_color:0,to_color:16_711_680,scale:0.5}"),
             ParticleOptions::DustColorTransition {
                 from: 0,
-                to: 16711680,
+                to: 16_711_680,
                 scale: 0.5
             }
         );
@@ -750,7 +767,7 @@ mod tests {
         }
     }
 
-    /// 26.4's current_down radius and bubble pop chance; 26.3 reads them as simple.
+    /// 26.4's `current_down` radius and bubble pop chance; 26.3 reads them as simple.
     #[test]
     fn current_down_per_version() {
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {

@@ -26,7 +26,7 @@ impl ServerState {
             crate::game::scoreboard::team_for_holder(&self.scoreboard.board, player.name())
         {
             display_name = crate::game::scoreboard::apply_team_format(
-                display_name,
+                &display_name,
                 plank_types::TextComponent::text(player.name()),
                 &team,
             );

@@ -67,7 +67,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 change(context, exec, &name, false)
             }),
     );
-    let list = literal("list").runs(registry, |context, exec| list_tags(context, exec));
+    let list = literal("list").runs(registry, list_tags);
     let targets = argument("targets", EntityArgument::entities())
         .then(add)
         .then(remove)

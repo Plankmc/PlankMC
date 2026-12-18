@@ -41,11 +41,11 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 let coordinates = *context.argument::<Coordinates>("facingLocation")?;
                 let source = exec.source().clone();
                 let pos = coordinates.position(&source, &StateWorld::new(exec.state()));
-                perform(exec, &target, LookAt::Position(pos))
+                perform(exec, &target, LookAt::Position(pos));
+                Ok(1.into())
             }),
         );
-    let rotation = argument("rotation", RotationArgument)
-        .runs(registry, |context, exec| rotate(context, exec));
+    let rotation = argument("rotation", RotationArgument).runs(registry, rotate);
     let target = argument("target", EntityArgument::entity())
         .then(rotation)
         .then(facing);
@@ -93,12 +93,12 @@ fn rotate(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     } else {
         y_arg
     };
-    let absolute_pitch = ((if relative_x {
+    let absolute_pitch = (if relative_x {
         current_pitch + x_arg
     } else {
         x_arg
     })
-    .clamp(-90.0, 90.0));
+    .clamp(-90.0, 90.0);
     with_level(exec, target_level(&target), |exec| {
         force_rotation(
             exec.state(),
@@ -161,11 +161,12 @@ fn facing(context: &Context, exec: &mut Exec<'_>, anchor: Anchor) -> CommandOutc
         SelectorTarget::Player(player) => Facing::Player(player.connection),
         SelectorTarget::Entity(entity) => Facing::Entity(entity.id),
     };
-    perform(exec, &target, LookAt::Entity { facing, anchor })
+    perform(exec, &target, LookAt::Entity { facing, anchor });
+    Ok(1.into())
 }
 
 /// `LookAt.perform(source, entity)` and the success feedback.
-fn perform(exec: &mut Exec<'_>, target: &SelectorTarget, look_at: LookAt) -> CommandOutcome {
+fn perform(exec: &mut Exec<'_>, target: &SelectorTarget, look_at: LookAt) {
     let from = exec.source().anchor;
     with_level(exec, target_level(target), |exec| match target {
         SelectorTarget::Player(player) => {
@@ -176,7 +177,6 @@ fn perform(exec: &mut Exec<'_>, target: &SelectorTarget, look_at: LookAt) -> Com
         }
     });
     exec.success(success_message(target), true);
-    Ok(1.into())
 }
 
 fn success_message(target: &SelectorTarget) -> TextComponent {

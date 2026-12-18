@@ -43,7 +43,7 @@ fn draw_tree(registry: &mut CommandRegistry, name: &'static str, announce: bool)
             s.permissions.has_level(LEVEL)
         }))
         .runs(registry, move |context, exec| {
-            let id = context.argument::<Identifier>("sequence")?.clone();
+            let id = context.argument::<Identifier>("sequence")?;
             sample(context, exec, announce, Some(id))
         });
     let range = argument("range", IntRangeArgument)
@@ -66,23 +66,25 @@ fn reset_all(registry: &mut CommandRegistry) -> Builder {
         let seed = *context.argument::<i32>("seed")?;
         let include_seed = *context.argument::<bool>("includeWorldSeed")?;
         let include_id = *context.argument::<bool>("includeSequenceId")?;
-        reset_all_sequences(exec, Some((seed, include_seed, include_id)))
+        Ok(reset_all_sequences(exec, Some((seed, include_seed, include_id))).into())
     });
     let include_seed = argument("includeWorldSeed", bool_arg())
         .runs(registry, |context, exec| {
             let seed = *context.argument::<i32>("seed")?;
             let include_seed = *context.argument::<bool>("includeWorldSeed")?;
-            reset_all_sequences(exec, Some((seed, include_seed, true)))
+            Ok(reset_all_sequences(exec, Some((seed, include_seed, true))).into())
         })
         .then(include_id);
     let seed = argument("seed", integer())
         .runs(registry, |context, exec| {
             let seed = *context.argument::<i32>("seed")?;
-            reset_all_sequences(exec, Some((seed, true, true)))
+            Ok(reset_all_sequences(exec, Some((seed, true, true))).into())
         })
         .then(include_seed);
     literal("*")
-        .runs(registry, |_, exec| reset_all_sequences(exec, None))
+        .runs(registry, |_, exec| {
+            Ok(reset_all_sequences(exec, None).into())
+        })
         .then(seed)
 }
 
@@ -119,7 +121,7 @@ fn sample(
     context: &Context,
     exec: &mut Exec<'_>,
     announce: bool,
-    sequence: Option<Identifier>,
+    sequence: Option<&Identifier>,
 ) -> CommandOutcome {
     let range = *context.argument::<IntBounds>("range")?;
     let min = range.min.unwrap_or(i32::MIN);
@@ -127,17 +129,14 @@ fn sample(
     let span = i64::from(max) - i64::from(min);
     let state = exec.state();
     let context_world = &mut state.block_changes.context;
-    let value = match &sequence {
-        Some(id) => {
-            // Vanilla creates the sequence before the range checks.
-            let random = context_world.loot_sequences.get(&id.to_string());
-            check_span(span)?;
-            random.next_int_between(min, max)
-        }
-        None => {
-            check_span(span)?;
-            context_world.random.next_int_between(min, max)
-        }
+    let value = if let Some(id) = sequence {
+        // Vanilla creates the sequence before the range checks.
+        let random = context_world.loot_sequences.get(&id.to_string());
+        check_span(span)?;
+        random.next_int_between(min, max)
+    } else {
+        check_span(span)?;
+        context_world.random.next_int_between(min, max)
     };
     if announce {
         let message = TextComponent::translatable_with(
@@ -202,8 +201,8 @@ fn reset_sequence(
     Ok(1.into())
 }
 
-/// `RandomCommand.resetAllSequences` (and the defaults form).
-fn reset_all_sequences(exec: &mut Exec<'_>, params: Option<(i32, bool, bool)>) -> CommandOutcome {
+/// `RandomCommand.resetAllSequences` (and the defaults form): returns the count.
+fn reset_all_sequences(exec: &mut Exec<'_>, params: Option<(i32, bool, bool)>) -> i32 {
     let sequences = &mut exec.state().block_changes.context.loot_sequences;
     if let Some((salt, include_seed, include_id)) = params {
         sequences.set_defaults(salt, include_seed, include_id);
@@ -217,7 +216,7 @@ fn reset_all_sequences(exec: &mut Exec<'_>, params: Option<(i32, bool, bool)>) -
         ),
         false,
     );
-    Ok(count.into())
+    count
 }
 
 #[cfg(test)]

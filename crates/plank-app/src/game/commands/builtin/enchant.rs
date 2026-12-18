@@ -184,10 +184,10 @@ fn enchant_one(
 /// The target's main-hand stack (empty when it has none).
 fn main_hand(state: &ServerState, target: &SelectorTarget) -> ItemStack {
     match target {
-        SelectorTarget::Player(player) => state
-            .players
-            .get(&player.connection)
-            .map_or_else(ItemStack::default, |p| p.main_hand_stack()),
+        SelectorTarget::Player(player) => state.players.get(&player.connection).map_or_else(
+            ItemStack::default,
+            crate::game::player::Player::main_hand_stack,
+        ),
         SelectorTarget::Entity(entity) => {
             let Some(record) = state.block_changes.context.entities.get(entity.id) else {
                 return ItemStack::default();

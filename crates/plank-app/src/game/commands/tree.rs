@@ -238,7 +238,6 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
         }
     }
 
-    let level_zero = level_source(0);
     let nodes = order
         .iter()
         .map(|&id| {

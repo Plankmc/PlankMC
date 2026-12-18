@@ -1616,7 +1616,7 @@ impl ServerState {
                     &self.scoreboard.board,
                     &Uuid::from_u128(entity.base.uuid).to_string(),
                 ) {
-                    Some(team) => crate::game::scoreboard::apply_team_format(shown, inner, &team),
+                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, &team),
                     None => shown,
                 };
                 Some(EntityTargetView {
