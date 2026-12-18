@@ -339,9 +339,15 @@ fn run(
     super::living::with_living(world, id, |state, ctx| {
         crate::inventory::use_state::updating_using_item(state, ctx);
     });
-    // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS).
-    if let Some((_, mob)) = mob_mut(world, id) {
-        super::equipment::apply_attribute_changes(mob);
+    // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
+    // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
+    let refreshed = world
+        .context()
+        .entities
+        .get_mut(id)
+        .is_some_and(super::equipment::apply_attribute_changes);
+    if refreshed {
+        world.context().entities.moved(id);
     }
     // `LivingEntity.onAttributeUpdated` for `SCALE` refreshes the dimensions: a stale
     // box (a scale changed by an effect, an equipment modifier or a command since the

@@ -635,19 +635,22 @@ fn on_effect_removed(
 }
 
 /// `refreshDirtyAttributes` (`onAttributeUpdated`): health above a lowered maximum health is
-/// set to it (a health change), absorption above a lowered maximum absorption too.
+/// set to it (a health change), absorption above a lowered maximum absorption too, and a
+/// scale change refreshes the dimensions at once.
 pub fn refresh_dirty_attributes(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     for name in state.attributes.take_changed() {
         #[allow(
             clippy::cast_possible_truncation,
             reason = "vanilla's (float) getValue"
         )]
-        let max = state.attributes.value(&name) as f32;
-        if name == names::MAX_HEALTH && state.health > max {
-            state.health = max;
+        let value = state.attributes.value(&name) as f32;
+        if name == names::MAX_HEALTH && state.health > value {
+            state.health = value;
             ctx.events().push(LivingEvent::HealthChanged);
-        } else if name == names::MAX_ABSORPTION && state.absorption > max {
-            state.absorption = max.max(0.0);
+        } else if name == names::MAX_ABSORPTION && state.absorption > value {
+            state.absorption = value.max(0.0);
+        } else if name == names::SCALE {
+            ctx.on_scale_changed(value);
         }
     }
 }

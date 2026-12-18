@@ -295,7 +295,7 @@ fn set_base(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let target = target(context, exec)?;
     let value = get_double(context, "value")?;
     with_map(exec, &target, true, |map| {
-        map.set_base(&target.attribute, value)
+        map.set_base(&target.attribute, value);
     })?;
     exec.success(
         TextComponent::translatable_with(
