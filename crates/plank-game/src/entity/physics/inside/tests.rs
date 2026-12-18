@@ -887,6 +887,57 @@ fn touched_water_stays_until_the_fluid_update() {
     assert!(!base(&world, id).physics.touched_water);
 }
 
+/// A stored ender pearl at `pos` owned by the player whose UUID is `owner`.
+fn spawn_pearl(world: &mut MemoryWorld, pos: Vec3, owner: i32) -> i32 {
+    use crate::entity::projectile::Projectile;
+    let id = world.context().entity_ids.next();
+    let type_id = type_id("minecraft:ender_pearl");
+    let info = crate::entity::types::info(type_id).unwrap();
+    let mut base = EntityBase::new(id, 0, type_id, pos, info.width, info.height);
+    base.tick_count = 1;
+    let mut projectile = Projectile::for_type("minecraft:ender_pearl").unwrap();
+    projectile.common.owner = Some(u128::from(owner.cast_unsigned()));
+    world.context().entities.add(Entity {
+        base,
+        kind: EntityKind::Projectile(Box::new(projectile)),
+    });
+    id
+}
+
+/// `ThrownEnderpearl.onInsideBlock`: a thrown pearl inside an end gateway forwards the block
+/// to its player owner: the `enter_block` trigger in both versions, and in 26.4 the owner's
+/// fall distance reset (an end gateway is a fall-damage-resetting portal).
+#[test]
+fn a_pearl_forwards_an_end_gateway_to_its_owner() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), st("minecraft:end_gateway"));
+        world.add_player(PlayerFacts::standing(5, Vec3::new(10.0, 0.0, 10.0)));
+        let id = spawn_pearl(&mut world, Vec3::new(0.5, 0.5, 0.5), 5);
+        let mut body = ContactBody::of_stored(&world, id).unwrap();
+        let movements = still(&body);
+        let mut host = Host::new(world);
+        apply_effects_to_body(&mut host, &mut body, &movements, true);
+        host.world.context().events.entities.take()
+    };
+    let forwarded = |events: &[EntityEvent], reset: bool| {
+        events.iter().any(|event| {
+            matches!(event, EntityEvent::PlayerInsideBlock { player: 5, state, reset_fall }
+                if *state == st("minecraft:end_gateway") && *reset_fall == reset)
+        })
+    };
+    // 26.3: the trigger only.
+    let events = run();
+    assert!(forwarded(&events, false), "{events:?}");
+    // 26.4: the trigger and the fall reset.
+    game_data::with_version(GameVersion::V26_4, || {
+        let events = run();
+        assert!(forwarded(&events, true), "{events:?}");
+    });
+}
+
 /// The inside pass runs before the fall step: a `#fall_damage_resetting` block passed through
 /// resets the fall before the move's y is added, so the landing counts only the move.
 #[test]
