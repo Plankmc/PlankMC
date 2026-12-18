@@ -1113,13 +1113,26 @@ impl Criterion {
                     && match_location(self.conditions.get("location"), context)
             }
             "minecraft:killed_by_arrow" => {
-                match_entity(self.conditions.get("victims"), context)
-                    && match_item_field(self.conditions.get("fired_from_weapon"), context.tool)
+                match_victims_distinct(self.conditions.get("victims"), context)
+                    && match_bounds(
+                        self.conditions.get("unique_entity_types"),
+                        context.unique_entity_types.map(f64::from),
+                    )
+                    && match_item_field(
+                        self.conditions.get("fired_from_weapon"),
+                        context.tool.or(context.item),
+                    )
             }
-            "minecraft:channeled_lightning" | "minecraft:lightning_strike" => {
-                match_entity(self.conditions.get("victims"), context)
-                    && match_entity(self.conditions.get("bystander"), context)
-                    && match_entity(self.conditions.get("lightning"), context)
+            "minecraft:channeled_lightning" => {
+                match_victims_any(self.conditions.get("victims"), context)
+            }
+            "minecraft:lightning_strike" => {
+                match_entity_fact_of(
+                    self.conditions.get("lightning"),
+                    context,
+                    context.lightning,
+                    None,
+                ) && match_bystander(self.conditions.get("bystander"), context)
             }
             "minecraft:bee_nest_destroyed" => {
                 match_block_field(self.conditions.get("blocks"), context.block_state)
@@ -1136,13 +1149,22 @@ impl Criterion {
                         context.durability.map(f64::from),
                     )
             }
-            "minecraft:player_hurt_entity" | "minecraft:entity_hurt_player" => {
-                match_damage(self.conditions.get("damage"), context)
+            "minecraft:player_hurt_entity" => {
+                match_entity(self.conditions.get("entity"), context)
+                    && match_damage(self.conditions.get("damage"), context)
             }
-            "minecraft:target_hit" => match_bounds(
-                self.conditions.get("signal_strength"),
-                context.signal_strength.map(f64::from),
-            ),
+            "minecraft:entity_hurt_player" => match_damage(self.conditions.get("damage"), context),
+            "minecraft:target_hit" => {
+                match_bounds(
+                    self.conditions.get("signal_strength"),
+                    context.signal_strength.map(f64::from),
+                ) && match_entity_fact_of(
+                    self.conditions.get("projectile"),
+                    context,
+                    context.projectile,
+                    None,
+                )
+            }
             "minecraft:spear_mobs" => {
                 match_bounds(self.conditions.get("count"), context.count.map(f64::from))
             }
@@ -1498,6 +1520,56 @@ fn match_entity_object(
         }
     }
     true
+}
+
+/// `KilledByArrowTrigger`'s victims: each predicate takes a distinct victim.
+fn match_victims_distinct(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(value) = predicate else {
+        return true;
+    };
+    let Some(list) = value.as_array() else {
+        return false;
+    };
+    let mut remaining: Vec<&crate::award::EntityFact> = context.victims.iter().collect();
+    for victim_predicate in list {
+        let Some(position) = remaining.iter().position(|fact| {
+            match_entity_fact_of(Some(victim_predicate), context, Some(fact), None)
+        }) else {
+            return false;
+        };
+        remaining.remove(position);
+    }
+    true
+}
+
+/// `ChanneledLightningTrigger`'s victims: each predicate needs some matching victim.
+fn match_victims_any(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(value) = predicate else {
+        return true;
+    };
+    let Some(list) = value.as_array() else {
+        return false;
+    };
+    list.iter().all(|victim_predicate| {
+        context
+            .victims
+            .iter()
+            .any(|fact| match_entity_fact_of(Some(victim_predicate), context, Some(fact), None))
+    })
+}
+
+/// `LightningStrikeTrigger`'s bystander: some entity around the bolt matches.
+fn match_bystander(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(value) = predicate else {
+        return true;
+    };
+    context
+        .victims
+        .iter()
+        .any(|fact| match_entity_fact_of(Some(value), context, Some(fact), None))
+        || context
+            .bystander
+            .is_some_and(|fact| match_entity_fact_of(Some(value), context, Some(fact), None))
 }
 
 fn match_holder_set_entity(value: &Value, entity: &str) -> bool {
@@ -2024,14 +2096,30 @@ fn match_damage(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    // `{"type": {...}, "dealt": {...}, "taken": {...}}`
+    // `{"type": {...}, "dealt": {...}, "taken": {...}, "blocked": ..., "source_entity": ...}`
     if let Some(kind) = object.get("type")
         && !match_damage_source(kind, context)
     {
         return false;
     }
-    if object.get("dealt").is_some() {
-        // The dealt/taken damage amounts are not part of a call site's facts yet.
+    if !match_bounds(object.get("dealt"), context.damage_dealt)
+        || !match_bounds(object.get("taken"), context.damage_taken)
+    {
+        return false;
+    }
+    if let Some(blocked) = object.get("blocked")
+        && blocked.as_bool() != context.damage_blocked
+    {
+        return false;
+    }
+    if let Some(source) = object.get("source_entity")
+        && !match_entity_fact_of(
+            Some(source),
+            context,
+            context.damage_source_fact,
+            context.source_entity_type,
+        )
+    {
         return false;
     }
     true

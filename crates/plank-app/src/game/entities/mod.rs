@@ -1265,6 +1265,7 @@ impl ServerState {
                 EntityEvent::PlayerKilledEntity {
                     player,
                     entity_type,
+                    victim_pos,
                     source,
                     direct_entity_type,
                     source_entity_type,
@@ -1272,6 +1273,7 @@ impl ServerState {
                 } => self.player_killed_mob(
                     player,
                     &entity_type,
+                    victim_pos,
                     &source,
                     direct_entity_type.as_deref(),
                     source_entity_type.as_deref(),

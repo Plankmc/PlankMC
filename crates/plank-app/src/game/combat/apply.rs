@@ -189,10 +189,12 @@ impl ServerState {
                 self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
             }
             AttackEffect::DamageIndicators { pos, .. } => match hit {
-                Hurt::Through(hit) => self.damage_indicators(hit, pos),
+                Hurt::Through(hit) => self.damage_indicators(connection, hit, pos),
                 Hurt::ThroughMob(hit) => {
                     let health = self.mob_health(hit.id).unwrap_or(hit.health_before);
-                    self.indicators_for(hit.health_before - health, pos);
+                    let dealt = hit.health_before - health;
+                    self.damage_dealt_stat(connection, dealt);
+                    self.indicators_for(dealt, pos);
                 }
                 Hurt::Before | Hurt::Refused => {}
             },
@@ -1012,12 +1014,32 @@ impl ServerState {
         }
     }
 
+    /// `Player.damageStatsAndHearts`: the attacker's `damage_dealt` statistic for the
+    /// health the victim lost, in tenths of a heart.
+    pub(super) fn damage_dealt_stat(&mut self, connection: ConnectionId, dealt: f32) {
+        if dealt == 0.0 {
+            return;
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla narrows the rounded damage to int"
+        )]
+        let amount = (dealt * 10.0).round() as i32;
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.stats_mut().award(
+                plank_game::stat::StatKey::custom(plank_game::stat::custom::DAMAGE_DEALT),
+                amount,
+            );
+        }
+    }
+
     /// `damage_indicator` particles for the health the victim lost: `⌊dealt × 0.5⌋` above 2.
-    pub(super) fn damage_indicators(&mut self, hit: Hit, pos: Vec3) {
+    pub(super) fn damage_indicators(&mut self, connection: ConnectionId, hit: Hit, pos: Vec3) {
         let Some(victim) = self.players.get(&hit.victim) else {
             return;
         };
         let dealt = hit.health_before - victim.living().health;
+        self.damage_dealt_stat(connection, dealt);
         self.indicators_for(dealt, pos);
     }
 

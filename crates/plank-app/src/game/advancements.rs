@@ -1138,10 +1138,15 @@ impl ServerState {
 
     /// A player killed a mob: its `killed` statistic and its `player_killed_entity`
     /// advancement trigger (`ServerPlayer.awardKillScore`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per fact of the kill"
+    )]
     pub(in crate::game) fn player_killed_mob(
         &mut self,
         player: i32,
         entity_type: &str,
+        victim_pos: Vec3,
         source: &plank_game::living::damage::DamageSource,
         direct_entity_type: Option<&str>,
         source_entity_type: Option<&str>,
@@ -1150,6 +1155,19 @@ impl ServerState {
         let Some(connection) = self.connection_of(player) else {
             return;
         };
+        let entity_fact = self.players.get(&connection).map(|p| {
+            let from = p.pos();
+            plank_game::award::EntityFact {
+                entity_type: entity_type.to_owned(),
+                position: Some(victim_pos),
+                distance_delta: Some(Vec3::new(
+                    victim_pos.x - from.x,
+                    victim_pos.y - from.y,
+                    victim_pos.z - from.z,
+                )),
+                ..plank_game::award::EntityFact::default()
+            }
+        });
         if let Some(p) = self.players.get_mut(&connection) {
             p.stats_mut().award(
                 StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
@@ -1160,6 +1178,7 @@ impl ServerState {
             connection,
             TriggerEvent::KilledEntity {
                 entity_type: entity_type.to_owned(),
+                entity_fact,
                 killing_blow: Some(source.kind.clone()),
                 direct_entity_type: direct_entity_type.map(str::to_owned),
                 source_entity_type: source_entity_type.map(str::to_owned),
@@ -1213,6 +1232,8 @@ pub enum TriggerEvent {
     KilledEntity {
         /// The victim's entity type.
         entity_type: String,
+        /// The victim's fact (its distance from the killer), when known.
+        entity_fact: Option<plank_game::award::EntityFact>,
         /// The killing blow's damage type.
         killing_blow: Option<String>,
         /// The direct entity's type (the projectile or the attacker).
@@ -1519,6 +1540,10 @@ fn player_fact_of(
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one arm per trigger event, like Criterion::matches"
+)]
 fn context_for<'a>(
     inventory: &'a [ItemStack],
     dimension: &'a str,
@@ -1567,6 +1592,7 @@ fn context_for<'a>(
         }
         TriggerEvent::KilledEntity {
             entity_type,
+            entity_fact,
             killing_blow,
             direct_entity_type,
             source_entity_type,
@@ -1574,6 +1600,7 @@ fn context_for<'a>(
             weapon,
         } => {
             context.entity_type = Some(entity_type);
+            context.entity_fact = entity_fact.as_ref();
             context.damage_type = killing_blow.as_deref();
             context.direct_entity_type = direct_entity_type.as_deref();
             context.source_entity_type = source_entity_type.as_deref();
@@ -2493,6 +2520,7 @@ mod tests {
             conn,
             TriggerEvent::KilledEntity {
                 entity_type: "minecraft:ghast".to_owned(),
+                entity_fact: None,
                 killing_blow: Some("minecraft:fireball".to_owned()),
                 direct_entity_type: Some("minecraft:fireball".to_owned()),
                 source_entity_type: Some("minecraft:player".to_owned()),
@@ -2680,6 +2708,183 @@ mod tests {
         ));
     }
 
+    fn fire_sink_facts(
+        fx: &mut AdvFixture,
+        conn: ConnectionId,
+        trigger: &'static str,
+        facts: plank_game::award::TriggerFacts,
+    ) {
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_facts(player, trigger, facts);
+        fx.state.tick_advancements();
+    }
+
+    fn fact_of_type(entity_type: &str) -> plank_game::award::EntityFact {
+        plank_game::award::EntityFact::of(entity_type)
+    }
+
+    #[test]
+    fn fires_player_hurt_entity() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::PLAYER_HURT_ENTITY,
+            plank_game::award::TriggerFacts {
+                entity: Some(fact_of_type("minecraft:cow")),
+                damage: Some(plank_game::award::DamageFact {
+                    damage_type: "minecraft:arrow".to_owned(),
+                    direct: Some(fact_of_type("minecraft:arrow")),
+                    source: Some(fact_of_type("minecraft:player")),
+                    is_direct: false,
+                    dealt: 10.0,
+                    taken: 10.0,
+                    blocked: false,
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/shoot_arrow"));
+    }
+
+    #[test]
+    fn fires_entity_hurt_player() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::ENTITY_HURT_PLAYER,
+            plank_game::award::TriggerFacts {
+                damage: Some(plank_game::award::DamageFact {
+                    damage_type: "minecraft:arrow".to_owned(),
+                    direct: Some(fact_of_type("minecraft:arrow")),
+                    source: Some(fact_of_type("minecraft:skeleton")),
+                    is_direct: false,
+                    dealt: 5.0,
+                    taken: 0.0,
+                    blocked: true,
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:story/deflect_arrow"));
+    }
+
+    #[test]
+    fn fires_killed_by_arrow() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::KILLED_BY_ARROW,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:crossbow")),
+                victims: vec![
+                    fact_of_type("minecraft:phantom"),
+                    fact_of_type("minecraft:phantom"),
+                ],
+                unique_entity_types: Some(1),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/two_birds_one_arrow"
+        ));
+    }
+
+    #[test]
+    fn fires_shot_crossbow() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_item(
+            player,
+            plank_game::award::trigger::SHOT_CROSSBOW,
+            &stack("minecraft:crossbow"),
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/ol_betsy"));
+    }
+
+    #[test]
+    fn fires_spear_mobs() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::SPEAR_MOBS,
+            plank_game::award::TriggerFacts {
+                count: Some(5),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/spear_many_mobs"
+        ));
+    }
+
+    #[test]
+    fn fires_channeled_lightning() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::CHANNELED_LIGHTNING,
+            plank_game::award::TriggerFacts {
+                victims: vec![fact_of_type("minecraft:villager")],
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/very_very_frightening"
+        ));
+    }
+
+    #[test]
+    fn fires_used_totem() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_item(
+            player,
+            plank_game::award::trigger::USED_TOTEM,
+            &stack("minecraft:totem_of_undying"),
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/totem_of_undying"
+        ));
+    }
+
+    #[test]
+    fn fires_target_hit() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::TARGET_HIT,
+            plank_game::award::TriggerFacts {
+                signal_strength: Some(15),
+                projectile: Some(plank_game::award::EntityFact {
+                    entity_type: "minecraft:arrow".to_owned(),
+                    distance_delta: Some(Vec3::new(31.0, 0.0, 0.0)),
+                    ..plank_game::award::EntityFact::default()
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/bullseye"));
+    }
+
     #[test]
     fn fires_bred_animals() {
         let (mut fx, conn) = adv_fixture();
@@ -2803,6 +3008,34 @@ mod tests {
             "fires_started_riding",
             fires_started_riding,
         ),
+        (
+            "minecraft:player_hurt_entity",
+            "fires_player_hurt_entity",
+            fires_player_hurt_entity,
+        ),
+        (
+            "minecraft:entity_hurt_player",
+            "fires_entity_hurt_player",
+            fires_entity_hurt_player,
+        ),
+        (
+            "minecraft:killed_by_arrow",
+            "fires_killed_by_arrow",
+            fires_killed_by_arrow,
+        ),
+        (
+            "minecraft:shot_crossbow",
+            "fires_shot_crossbow",
+            fires_shot_crossbow,
+        ),
+        ("minecraft:spear_mobs", "fires_spear_mobs", fires_spear_mobs),
+        (
+            "minecraft:channeled_lightning",
+            "fires_channeled_lightning",
+            fires_channeled_lightning,
+        ),
+        ("minecraft:used_totem", "fires_used_totem", fires_used_totem),
+        ("minecraft:target_hit", "fires_target_hit", fires_target_hit),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
@@ -2818,7 +3051,6 @@ mod tests {
             "no nest destruction call site",
         ),
         ("minecraft:brewed_potion", "no brewing stand take call site"),
-        ("minecraft:channeled_lightning", "no channeling call site"),
         ("minecraft:crafter_recipe_crafted", "no crafter call site"),
         (
             "minecraft:cured_zombie_villager",
@@ -2826,7 +3058,6 @@ mod tests {
         ),
         ("minecraft:effects_changed", "no effects change call site"),
         ("minecraft:enchanted_item", "no enchanting take call site"),
-        ("minecraft:entity_hurt_player", "no hurt call site"),
         (
             "minecraft:fall_after_explosion",
             "no fall tracking call site",
@@ -2842,7 +3073,6 @@ mod tests {
             "minecraft:kill_mob_near_sculk_catalyst",
             "no sculk catalyst kill call site",
         ),
-        ("minecraft:killed_by_arrow", "no arrow kill call site"),
         ("minecraft:levitation", "no levitation tracking call site"),
         (
             "minecraft:lightning_strike",
@@ -2856,16 +3086,12 @@ mod tests {
             "minecraft:player_generates_container_loot",
             "the loot_tables predicate field is not read",
         ),
-        ("minecraft:player_hurt_entity", "no hurt call site"),
         (
             "minecraft:ride_entity_in_lava",
             "no lava ride tracking call site",
         ),
-        ("minecraft:shot_crossbow", "no crossbow shot call site"),
         ("minecraft:slide_down_block", "no honey slide call site"),
-        ("minecraft:spear_mobs", "no spear stab call site"),
         ("minecraft:summoned_entity", "no summon call site"),
-        ("minecraft:target_hit", "no target block call site"),
         (
             "minecraft:thrown_item_picked_up_by_entity",
             "no pickup call site",
@@ -2874,7 +3100,6 @@ mod tests {
             "minecraft:thrown_item_picked_up_by_player",
             "no pickup call site",
         ),
-        ("minecraft:used_totem", "no totem call site"),
         ("minecraft:using_item", "no item use start call site"),
     ];
 
@@ -2961,14 +3186,9 @@ mod tests {
     /// (see [`ADVANCEMENT_OPEN_AT_START`]).
     const ADVANCEMENT_OPEN: &[(&str, &str)] = &[
         (
-            "minecraft:adventure/arbalistic",
-            "killed_by_arrow is not fired",
-        ),
-        (
             "minecraft:adventure/avoid_vibration",
             "avoid_vibration is not fired",
         ),
-        ("minecraft:adventure/bullseye", "target_hit is not fired"),
         (
             "minecraft:adventure/craft_decorated_pot_using_only_sherds",
             "a crafted recipe's ingredients are not passed to recipe_crafted",
@@ -3001,11 +3221,6 @@ mod tests {
             "minecraft:adventure/minecraft_trials_edition",
             "the structures location predicate is not evaluated",
         ),
-        ("minecraft:adventure/ol_betsy", "shot_crossbow is not fired"),
-        (
-            "minecraft:adventure/overoverkill",
-            "player_hurt_entity is not fired",
-        ),
         (
             "minecraft:adventure/play_jukebox_in_meadows",
             "the jukebox_playable item predicate is not evaluated",
@@ -3013,14 +3228,6 @@ mod tests {
         (
             "minecraft:adventure/salvage_sherd",
             "the loot_tables predicate field is not read",
-        ),
-        (
-            "minecraft:adventure/shoot_arrow",
-            "player_hurt_entity is not fired",
-        ),
-        (
-            "minecraft:adventure/sniper_duel",
-            "the entity distance predicate is not evaluated",
         ),
         (
             "minecraft:adventure/spyglass_at_dragon",
@@ -3035,28 +3242,8 @@ mod tests {
             "using_item is not fired",
         ),
         (
-            "minecraft:adventure/spear_many_mobs",
-            "spear_mobs is not fired",
-        ),
-        (
             "minecraft:adventure/summon_iron_golem",
             "summoned_entity is not fired",
-        ),
-        (
-            "minecraft:adventure/throw_trident",
-            "player_hurt_entity is not fired",
-        ),
-        (
-            "minecraft:adventure/totem_of_undying",
-            "used_totem is not fired",
-        ),
-        (
-            "minecraft:adventure/two_birds_one_arrow",
-            "killed_by_arrow is not fired",
-        ),
-        (
-            "minecraft:adventure/very_very_frightening",
-            "channeled_lightning is not fired",
         ),
         (
             "minecraft:adventure/voluntary_exile",
@@ -3069,10 +3256,6 @@ mod tests {
         (
             "minecraft:adventure/who_needs_rockets",
             "fall_after_explosion is not fired",
-        ),
-        (
-            "minecraft:adventure/whos_the_pillager_now",
-            "killed_by_arrow is not fired",
         ),
         (
             "minecraft:end/find_end_city",
@@ -3166,10 +3349,6 @@ mod tests {
             "cured_zombie_villager is not fired",
         ),
         (
-            "minecraft:story/deflect_arrow",
-            "entity_hurt_player is not fired",
-        ),
-        (
             "minecraft:story/enchant_item",
             "enchanted_item is not fired",
         ),
@@ -3255,11 +3434,9 @@ mod tests {
     /// A completed advancement may not contain one; as each family lands, its keys leave
     /// this list (Part 3) and the advancements above leave the open list with them.
     const UNSUPPORTED_KEYS: &[&str] = &[
-        "blocked",
         "can_see_sky",
         "components",
         "cause",
-        "dealt",
         "distance",
         "duration",
         "effects",
@@ -3271,22 +3448,30 @@ mod tests {
         "nbt",
         "potion",
         "predicates",
-        "projectile",
         "smokey",
         "source",
         "start_position",
         "structures",
         "type_specific/lightning",
         "type_specific/player",
-        "unique_entity_types",
-        "victims",
     ];
 
-    fn unsupported_key(value: &Value) -> Option<String> {
+    fn unsupported_key(value: &Value, trigger: &str) -> Option<String> {
         match value {
             Value::Object(object) => {
                 for (key, inner) in object {
                     let key = key.strip_prefix("minecraft:").unwrap_or(key);
+                    // The killed entity's and the target projectile's distances from
+                    // the player are carried by their events; other entity distances
+                    // are not evaluated yet.
+                    if key == "distance"
+                        && matches!(
+                            trigger,
+                            "minecraft:player_killed_entity" | "minecraft:target_hit"
+                        )
+                    {
+                        continue;
+                    }
                     // Component matchers are implemented per component: the variant
                     // components of cat, wolf and frog entities and the item damage.
                     if key == "components"
@@ -3311,13 +3496,13 @@ mod tests {
                     {
                         return Some(key.to_owned());
                     }
-                    if let Some(found) = unsupported_key(inner) {
+                    if let Some(found) = unsupported_key(inner, trigger) {
                         return Some(found);
                     }
                 }
                 None
             }
-            Value::Array(list) => list.iter().find_map(unsupported_key),
+            Value::Array(list) => list.iter().find_map(|item| unsupported_key(item, trigger)),
             _ => None,
         }
     }
@@ -3376,7 +3561,7 @@ mod tests {
                             criterion.trigger
                         );
                         assert!(
-                            unsupported_key(&criterion.conditions).is_none(),
+                            unsupported_key(&criterion.conditions, &criterion.trigger).is_none(),
                             "{} criterion {} needs an unsupported predicate (see the open list)",
                             advancement.id,
                             criterion.name

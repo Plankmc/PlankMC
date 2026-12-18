@@ -297,6 +297,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     for target in &targets {
         thunder_hit(world, players, *target, id);
     }
+    fire_channeled(world, players, id, &targets);
     if let Some(record) = bolt_mut(world, id) {
         for target in targets {
             if !record.hit.contains(&target.id()) {
@@ -304,6 +305,40 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             }
         }
     }
+}
+
+/// `CriteriaTriggers.CHANNELED_LIGHTNING`: the cause player's bolt struck `targets`.
+fn fire_channeled(
+    world: &mut dyn BlockWorld,
+    players: &dyn PlayerPort,
+    id: i32,
+    targets: &[EntityRef],
+) {
+    let Some(cause) = bolt(world.as_dyn(), id).and_then(|(_, record)| record.cause) else {
+        return;
+    };
+    let victims: Vec<crate::award::EntityFact> = targets
+        .iter()
+        .map(|target| match target {
+            EntityRef::Player(player) => crate::award::EntityFact {
+                entity_type: "minecraft:player".to_owned(),
+                position: players.living(*player).map(|living| living.feet),
+                ..crate::award::EntityFact::default()
+            },
+            EntityRef::Stored(other) => world.context_ref().entities.get(*other).map_or_else(
+                || crate::award::EntityFact::of("minecraft:unknown"),
+                crate::entity::mob::tame::fact_of,
+            ),
+        })
+        .collect();
+    world.context().award.trigger_facts(
+        cause,
+        crate::award::trigger::CHANNELED_LIGHTNING,
+        crate::award::TriggerFacts {
+            victims,
+            ..crate::award::TriggerFacts::default()
+        },
+    );
 }
 
 /// `Entity.isAlive` of a stored entity: in the level and, for a mob, with health left.

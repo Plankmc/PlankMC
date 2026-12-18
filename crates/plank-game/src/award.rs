@@ -296,6 +296,8 @@ pub mod stat {
     pub const ANIMALS_BRED: &str = "minecraft:animals_bred";
     /// `Stats.TRADED_WITH_VILLAGER`.
     pub const TRADED_WITH_VILLAGER: &str = "minecraft:traded_with_villager";
+    /// `Stats.TARGET_HIT`.
+    pub const TARGET_HIT: &str = "minecraft:target_hit";
 }
 
 /// Advancement criteria trigger ids (`CriteriaTriggers.*`) the rules fire.
@@ -385,4 +387,109 @@ pub mod trigger {
     pub const RIDE_ENTITY_IN_LAVA: &str = "minecraft:ride_entity_in_lava";
     /// `CriteriaTriggers.ALLAY_DROP_ITEM_ON_BLOCK`.
     pub const ALLAY_DROP_ITEM_ON_BLOCK: &str = "minecraft:allay_drop_item_on_block";
+}
+
+#[cfg(test)]
+type FactRows = std::sync::Arc<std::sync::Mutex<Vec<(i32, &'static str, TriggerFacts)>>>;
+
+#[cfg(test)]
+type ItemRows = std::sync::Arc<std::sync::Mutex<Vec<(i32, &'static str, String)>>>;
+
+/// A test sink recording every award: one log line per call, plus the structured facts
+/// and item triggers. Nothing here is ignored silently.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RecordingAwards {
+    /// One line per call, in call order.
+    pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// `(player, trigger, facts)` of every `trigger_facts` call.
+    pub facts: FactRows,
+    /// `(player, trigger, item name)` of every `trigger_item` call.
+    pub items: ItemRows,
+}
+
+#[cfg(test)]
+impl RecordingAwards {
+    fn line(&self, text: String) {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(text);
+        }
+    }
+}
+
+#[cfg(test)]
+impl AwardSink for RecordingAwards {
+    fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
+        self.line(format!("stat:{player}:{stat}:{amount}"));
+    }
+
+    fn award(&mut self, player: i32, kind: crate::stat::StatKind, value: &str, amount: i32) {
+        self.line(format!("award:{player}:{kind:?}:{value}:{amount}"));
+    }
+
+    fn trigger(&mut self, player: i32, trigger: &'static str) {
+        self.line(format!("trigger:{player}:{trigger}"));
+    }
+
+    fn placed_block(&mut self, player: i32, pos: plank_types::BlockPos, state: u16) {
+        self.line(format!("placed_block:{player}:{pos:?}:{state}"));
+    }
+
+    fn item_used_on_block(
+        &mut self,
+        player: i32,
+        pos: plank_types::BlockPos,
+        state: u16,
+        item: &plank_items::ItemStack,
+    ) {
+        self.line(format!(
+            "item_used_on_block:{player}:{pos:?}:{state}:{}",
+            item.item().name()
+        ));
+    }
+
+    fn consume_item(&mut self, player: i32, item: &plank_items::ItemStack) {
+        self.line(format!("consume_item:{player}:{}", item.item().name()));
+    }
+
+    fn trigger_item(&mut self, player: i32, trigger: &'static str, item: &plank_items::ItemStack) {
+        if let Ok(mut items) = self.items.lock() {
+            items.push((player, trigger, item.item().name().to_owned()));
+        }
+        self.line(format!("trigger_item:{player}:{trigger}"));
+    }
+
+    fn trigger_entity(&mut self, player: i32, trigger: &'static str, entity_type: &str) {
+        self.line(format!("trigger_entity:{player}:{trigger}:{entity_type}"));
+    }
+
+    fn trigger_loot(&mut self, player: i32, loot_table: &str) {
+        self.line(format!("trigger_loot:{player}:{loot_table}"));
+    }
+
+    fn trigger_beacon(&mut self, player: i32, level: i32) {
+        self.line(format!("trigger_beacon:{player}:{level}"));
+    }
+
+    fn bred_animals(&mut self, player: i32, child: Option<&str>, parent: &str, partner: &str) {
+        self.line(format!(
+            "bred_animals:{player}:{}:{parent}:{partner}",
+            child.unwrap_or("<none>")
+        ));
+    }
+
+    fn tamed_animal(&mut self, player: i32, animal: &EntityFact) {
+        self.line(format!("tamed_animal:{player}:{}", animal.entity_type));
+    }
+
+    fn villager_trade(&mut self, player: i32) {
+        self.line(format!("villager_trade:{player}"));
+    }
+
+    fn trigger_facts(&mut self, player: i32, trigger: &'static str, facts: TriggerFacts) {
+        if let Ok(mut recorded) = self.facts.lock() {
+            recorded.push((player, trigger, facts));
+        }
+        self.line(format!("trigger_facts:{player}:{trigger}"));
+    }
 }

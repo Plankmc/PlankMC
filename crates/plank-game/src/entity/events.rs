@@ -267,6 +267,8 @@ pub enum EntityEvent {
         player: i32,
         /// The victim's entity type name.
         entity_type: String,
+        /// The victim's position (for the killing blow's distance facts).
+        victim_pos: Vec3,
         /// The killing damage source.
         source: DamageSource,
         /// The direct entity's type (the projectile, or the attacker).
