@@ -508,6 +508,7 @@ impl Which {
                 // nautilus and mooshroom are Animals.
                 // M11d CT: the cat is an Animal (its breeding feeding falls in love like any
                 // other animal's).
+                // M11d FR: the frog is an Animal.
                 | Self::D1(
                     D1::Wolf
                         | D1::Fox
@@ -517,6 +518,7 @@ impl Which {
                         | D1::Panda
                         | D1::Nautilus
                         | D1::Cat
+                        | D1::Frog
                         | D1::Mooshroom,
                 )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
@@ -596,6 +598,9 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
     } else if matches!(cx.mob().species, Species::Cat(_)) {
         // M11d CT: `Cat.playEatingSound` (the sound variant's eat sound at 1.0/1.0).
         cat::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Frog(_)) {
+        // M11d FR: `Frog.playEatingSound` (the level's sound-entity call at volume 2).
+        frog::play_eating_sound(cx);
     }
 }
 
