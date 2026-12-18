@@ -102,6 +102,13 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         ]),
         KNOCKBACK_STEP,
     ),
+    pin(
+        "damage_and_armor",
+        "(ticks) protection_4_player_attack @Bravo sound",
+        OneOf(&["0 1", "0 5", "0 6"]),
+        OneOf(&["0 5", "0 6"]),
+        KNOCKBACK_STEP,
+    ),
     // ---- falls
     // ---- death_and_respawn
     pin(
