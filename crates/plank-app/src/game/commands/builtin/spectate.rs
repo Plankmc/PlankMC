@@ -129,10 +129,7 @@ fn spectate(
     if let (Some(player_state), Some(camera_id)) =
         (exec.state().players.get_mut(&player.connection), camera_id)
     {
-        player_state.set_camera_entity(match target {
-            None => None,
-            Some(_) => Some(camera_id),
-        });
+        player_state.set_camera_entity(target.map(|_| camera_id));
         player_state.send(&SetCamera {
             camera_id: VarInt(camera_id),
         });
