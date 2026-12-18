@@ -810,6 +810,57 @@ fn a_villager_hit_by_a_player_gossips_about_it() {
     assert_eq!(gossips.value(0xabc, GossipType::MinorNegative), Some(25));
 }
 
+/// Only the entity responsible for the damage is gossiped about (`resolveMobResponsibleForDamage`):
+/// a `#no_anger` ram (a goat's `mob_attack_no_aggro`) and a causing entity that is not living
+/// leave the reputation alone.
+#[test]
+fn a_villager_gossips_only_about_the_responsible_mob() {
+    use crate::entity::EntityRef;
+    use crate::village::gossip::GossipType;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let goat = world.add_mob("minecraft:goat", Vec3::new(1.5, 64.0, 0.5));
+    let goat_uuid = world.context_ref().entities.get(goat).unwrap().base.uuid;
+    // A goat's ram: a living source, but #no_anger.
+    let ram = crate::living::damage::DamageSource {
+        causing: Some(EntityRef::Stored(goat)),
+        direct: Some(EntityRef::Stored(goat)),
+        ..crate::living::damage::DamageSource::of("minecraft:mob_attack_no_aggro")
+    };
+    assert!(crate::entity::mob::living::hurt_stored(&mut world, id, &ram, 1.0).hurt);
+    assert_eq!(
+        state_of(&world, id)
+            .gossips
+            .value(goat_uuid, GossipType::MinorNegative),
+        None
+    );
+    // A causing entity that is not living: an armor stand.
+    {
+        let mob = store_mob_mut(&mut world, id);
+        mob.living.invulnerable_time = 0;
+        mob.living.damage_cooldown = 0;
+    }
+    let stand = crate::entity::static_entity::place::spawn(
+        &mut world,
+        crate::entity::static_entity::armor_stand::new_raw(Vec3::new(1.5, 64.0, 1.5), 0.0, None),
+    )
+    .unwrap();
+    let stand_uuid = world.context_ref().entities.get(stand).unwrap().base.uuid;
+    let stood = crate::living::damage::DamageSource {
+        causing: Some(EntityRef::Stored(stand)),
+        direct: Some(EntityRef::Stored(stand)),
+        ..crate::living::damage::DamageSource::of("minecraft:mob_attack")
+    };
+    assert!(crate::entity::mob::living::hurt_stored(&mut world, id, &stood, 1.0).hurt);
+    assert_eq!(
+        state_of(&world, id)
+            .gossips
+            .value(stand_uuid, GossipType::MinorNegative),
+        None
+    );
+}
+
 /// A villager dies by `causing` next to another one in plain sight and one behind a wall;
 /// what each of them then says about `murderer`.
 fn gossip_after_a_murder(
