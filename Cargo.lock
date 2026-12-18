@@ -994,6 +994,7 @@ dependencies = [
  "plank-world",
  "proptest",
  "rustix",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracing",

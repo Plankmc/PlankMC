@@ -10,6 +10,8 @@
 use plank_nbt::{Compound, Tag};
 use plank_ports::{FlatLayerSpec, FlatSettings, LevelId, StoredBiomeSource, StoredGenerator};
 use plank_types::Identifier;
+use serde_json::Value;
+use tracing::{error, warn};
 
 /// The overworld's level stem key.
 const OVERWORLD: &str = "minecraft:overworld";
@@ -348,6 +350,161 @@ fn parse_layer(layer: &Compound) -> Option<FlatLayerSpec> {
         return None;
     }
     Some(FlatLayerSpec::new(block, u32::try_from(height).ok()?))
+}
+
+/// Decodes the `generator-settings` JSON of the official server (26.3 and 26.4 read it the
+/// same way, and Paper keeps the official reader): the flat settings codec over a JSON
+/// object. An empty text is the empty object, as the properties reader substitutes it.
+///
+/// The codec's strict fields reject the whole value (`Err`, and the caller keeps the flat
+/// preset): `layers` must be a list of `{block, height}` objects with a known block and an
+/// integer height in `0..=4064` (a number written `2.0` counts), the heights must not sum
+/// past 4064, and `lakes`/`features`, when present, must be booleans. Ids without a
+/// namespace mean `minecraft:`, everywhere.
+///
+/// The lenient fields fall back inside the settings instead: a biome that is absent, not a
+/// string or not a known biome reads as plains (logged, as vanilla logs it), and a
+/// `structure_overrides` that is not one id or a list of known structure-set ids (a `#tag`
+/// entry is kept as written) drops the whole field, which means every structure set.
+///
+/// `generate_structures` is false: the JSON has no such field, and the stored world's
+/// top-level flag decides.
+pub fn parse_flat_settings_json(text: &str) -> Result<FlatSettings, String> {
+    let text = if text.is_empty() { "{}" } else { text };
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| format!("generator-settings is not JSON: {error}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "generator-settings must be a JSON object".to_owned())?;
+    Ok(FlatSettings {
+        layers: parse_json_layers(object.get("layers"))?,
+        biome: parse_json_biome(object.get("biome")),
+        features: parse_json_bool(object, "features")?,
+        lakes: parse_json_bool(object, "lakes")?,
+        structure_overrides: parse_json_structure_overrides(object.get("structure_overrides")),
+        generate_structures: false,
+    })
+}
+
+/// The `layers` of `generator-settings` JSON: known blocks, integer heights, the sum
+/// capped at the dimension height, as the flat codec reads them.
+fn parse_json_layers(value: Option<&Value>) -> Result<Vec<FlatLayerSpec>, String> {
+    let Some(Value::Array(items)) = value else {
+        return Err("generator-settings needs a `layers` array".to_owned());
+    };
+    let mut specs = Vec::with_capacity(items.len());
+    let mut total = 0i64;
+    for (index, layer) in items.iter().enumerate() {
+        let Some(layer) = layer.as_object() else {
+            return Err(format!("layers[{index}] must be an object"));
+        };
+        let Some(block) = layer.get("block").and_then(Value::as_str) else {
+            return Err(format!("layers[{index}] needs a `block` string"));
+        };
+        let Some(block) = normalized(block) else {
+            return Err(format!(
+                "layers[{index}]: `{block}` is not a valid block id"
+            ));
+        };
+        if plank_data::blocks::block(&block).is_none() {
+            return Err(format!("layers[{index}]: unknown block `{block}`"));
+        }
+        let Some(height) = json_int(layer.get("height")) else {
+            return Err(format!("layers[{index}] needs an integer `height`"));
+        };
+        if !(0..=MAX_FLAT_HEIGHT).contains(&height) {
+            return Err(format!(
+                "layers[{index}]: height {height} is outside 0..={MAX_FLAT_HEIGHT}"
+            ));
+        }
+        total += height;
+        specs.push(FlatLayerSpec::new(
+            block,
+            u32::try_from(height).unwrap_or_default(),
+        ));
+    }
+    if total > MAX_FLAT_HEIGHT {
+        return Err(format!(
+            "the layers are {total} blocks tall, more than {MAX_FLAT_HEIGHT}"
+        ));
+    }
+    Ok(specs)
+}
+
+/// A JSON number as an integer: plain integers, and floats with no fractional part.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the fraction check above leaves only integral floats, and the range check on them keeps the cast exact"
+)]
+fn json_int(value: Option<&Value>) -> Option<i64> {
+    let number = value?.as_number()?;
+    number
+        .as_i64()
+        .or_else(|| number.as_u64().and_then(|n| i64::try_from(n).ok()))
+        .or_else(|| {
+            let float = number.as_f64()?;
+            (float.fract() == 0.0 && float >= i64::MIN as f64 && float <= i64::MAX as f64)
+                .then(|| float as i64)
+        })
+}
+
+/// The `biome` of `generator-settings` JSON: the known biome it names, else plains.
+fn parse_json_biome(value: Option<&Value>) -> String {
+    let known = value
+        .and_then(Value::as_str)
+        .and_then(normalized)
+        .filter(|id| plank_data::registry::own_name_in_version("minecraft:worldgen/biome", id));
+    match known {
+        Some(id) => id,
+        None => {
+            error!("Unknown biome, defaulting to plains");
+            "minecraft:plains".to_owned()
+        }
+    }
+}
+
+/// A `lakes`/`features` flag of `generator-settings` JSON: absent is false, a present
+/// non-boolean rejects the whole value.
+fn parse_json_bool(object: &serde_json::Map<String, Value>, key: &str) -> Result<bool, String> {
+    match object.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(format!("`{key}` must be a boolean")),
+    }
+}
+
+/// The `structure_overrides` of `generator-settings` JSON: one id or `#tag`, or a list of
+/// them, kept as a list; anything unreadable drops the field (`None`, every set).
+fn parse_json_structure_overrides(value: Option<&Value>) -> Option<Vec<String>> {
+    let parsed = (|| {
+        let entries: Vec<&str> = match value? {
+            Value::String(set) => vec![set.as_str()],
+            Value::Array(items) => items
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        entries
+            .iter()
+            .map(|entry| normalize_structure_set(entry))
+            .collect::<Option<Vec<String>>>()
+    })();
+    if parsed.is_none() && value.is_some() {
+        warn!("generator-settings: unreadable structure_overrides, using every structure set");
+    }
+    parsed
+}
+
+/// One structure-set entry of `generator-settings` JSON, normalized: `#tag` entries keep
+/// their `#`, direct entries must name a known structure set.
+fn normalize_structure_set(entry: &str) -> Option<String> {
+    if let Some(tag) = entry.strip_prefix('#') {
+        return normalized(tag).map(|id| format!("#{id}"));
+    }
+    let id = normalized(entry)?;
+    plank_data::worldgen::structure_set(&id)?;
+    Some(id)
 }
 
 /// Decodes `minecraft:noise` (vanilla `NoiseBasedChunkGenerator.CODEC`): a biome source and
@@ -972,6 +1129,137 @@ mod tests {
         ] {
             assert_eq!(WorldPreset::from_id(unknown), None, "{unknown}");
         }
+    }
+
+    #[test]
+    fn generator_settings_json_gives_the_custom_flat_settings() {
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3},{"block":"grass_block","height":1}],"biome":"desert","lakes":true,"features":true,"structure_overrides":["minecraft:strongholds","villages"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.layers,
+            [
+                FlatLayerSpec::new("minecraft:bedrock", 1),
+                FlatLayerSpec::new("minecraft:stone", 3),
+                FlatLayerSpec::new("minecraft:grass_block", 1),
+            ]
+        );
+        assert_eq!(parsed.biome, "minecraft:desert");
+        assert!(parsed.lakes);
+        assert!(parsed.features);
+        assert_eq!(
+            parsed.structure_overrides,
+            Some(vec![
+                "minecraft:strongholds".to_owned(),
+                "minecraft:villages".to_owned()
+            ])
+        );
+        // The JSON codec has no `generate_structures` field: the stored world's top-level
+        // flag decides, as for the presets.
+        assert!(!parsed.generate_structures);
+    }
+
+    #[test]
+    fn generator_settings_json_defaults_and_a_single_override() {
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"stone","height":2}],"structure_overrides":"minecraft:villages"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.layers, [FlatLayerSpec::new("minecraft:stone", 2)]);
+        assert_eq!(parsed.biome, "minecraft:plains");
+        assert!(!parsed.lakes);
+        assert!(!parsed.features);
+        assert_eq!(
+            parsed.structure_overrides,
+            Some(vec!["minecraft:villages".to_owned()])
+        );
+        // An integral JSON number written with a fraction is still a height.
+        let parsed =
+            parse_flat_settings_json(r#"{"layers":[{"block":"stone","height":2.0}]}"#).unwrap();
+        assert_eq!(parsed.layers, [FlatLayerSpec::new("minecraft:stone", 2)]);
+        assert_eq!(parsed.structure_overrides, None);
+    }
+
+    #[test]
+    fn generator_settings_json_lenient_fields_fall_back_inside_the_settings() {
+        let layer = r#"{"block":"minecraft:stone","height":1}"#;
+        // An unknown biome, a missing biome and a non-string biome all read as plains
+        // (vanilla's lenient biome field), and the layers still apply.
+        for text in [
+            format!(r#"{{"biome":"minecraft:no_such_biome","layers":[{layer}]}}"#),
+            format!(r#"{{"biome":5,"layers":[{layer}]}}"#),
+            format!(r#"{{"layers":[{layer}]}}"#),
+        ] {
+            let parsed = parse_flat_settings_json(&text).unwrap();
+            assert_eq!(parsed.biome, "minecraft:plains", "{text}");
+            assert_eq!(
+                parsed.layers,
+                [FlatLayerSpec::new("minecraft:stone", 1)],
+                "{text}"
+            );
+        }
+        // An unreadable `structure_overrides` drops the whole field (every structure set),
+        // as vanilla's lenient holder-set field does.
+        for overrides in [
+            r#""minecraft:no_such_set""#,
+            r#""Bad Set""#,
+            r#"["minecraft:villages",3]"#,
+            r#"["minecraft:villages","minecraft:no_such_set"]"#,
+        ] {
+            let text = format!(
+                r#"{{"layers":[{{"block":"minecraft:stone","height":1}}],"structure_overrides":{overrides}}}"#
+            );
+            let parsed = parse_flat_settings_json(&text).unwrap();
+            assert_eq!(parsed.structure_overrides, None, "{text}");
+        }
+        let text =
+            r#"{"layers":[{"block":"minecraft:stone","height":1}],"structure_overrides":[]}"#;
+        let parsed = parse_flat_settings_json(text).unwrap();
+        assert_eq!(parsed.structure_overrides, Some(Vec::new()));
+    }
+
+    #[test]
+    fn generator_settings_json_invalid_values_are_errors() {
+        for text in [
+            "",
+            "not json",
+            "[]",
+            "{}",
+            r#"{"layers":{}}"#,
+            r#"{"layers":["stone"]}"#,
+            r#"{"layers":[{"height":1}]}"#,
+            r#"{"layers":[{"block":"minecraft:stone"}]}"#,
+            r#"{"layers":[{"block":"minecraft:stone","height":-1}]}"#,
+            r#"{"layers":[{"block":"minecraft:stone","height":1.5}]}"#,
+            r#"{"layers":[{"block":"minecraft:stone","height":4065}]}"#,
+            r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}]}"#,
+            r#"{"layers":[{"block":"minecraft:no_such_block","height":1}]}"#,
+            r#"{"layers":[{"block":"BAD BLOCK","height":1}]}"#,
+            r#"{"layers":[{"block":"minecraft:stone","height":1}],"lakes":"true"}"#,
+            r#"{"layers":[{"block":"minecraft:stone","height":1}],"features":1}"#,
+        ] {
+            assert!(parse_flat_settings_json(text).is_err(), "accepted: {text}");
+        }
+    }
+
+    #[test]
+    fn generator_settings_json_round_trips_through_the_stored_settings() {
+        let parsed = parse_flat_settings_json(
+            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:sand","height":4}],"biome":"minecraft:desert","features":true,"structure_overrides":["minecraft:villages"]}"#,
+        )
+        .unwrap();
+        let data = world_gen_settings_for_preset(7, &WorldPreset::Flat(parsed.clone()), true);
+        let StoredGenerator::Flat(read) = generator_of(&data) else {
+            panic!("expected flat");
+        };
+        assert_eq!(
+            read,
+            FlatSettings {
+                generate_structures: true,
+                ..parsed
+            }
+        );
     }
 
     #[test]
