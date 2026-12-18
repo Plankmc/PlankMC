@@ -28,10 +28,10 @@
 //!   (`canEquipWithDispenser`: a mob gets a guaranteed drop and persistence, a player the
 //!   stack queued in its slot, an armor stand the stand's slot), else they are dropped;
 //!   a chest equips a tamed mount in front (26.4 with its equip sound), else it drops,
-//!   sulfur-cube food still drops, and shears without a full beehive,
-//!   brushes, carved pumpkins and wither skeleton skulls still fail (1001) — a pumpkin or
-//!   skull is placed only when it completes a golem or a wither, which needs entities
-//!   (M10/M11);
+//!   a carved pumpkin is placed when it completes a golem, else equipped, else it fails;
+//!   sulfur-cube food still drops, and shears without a full beehive, brushes and wither
+//!   skeleton skulls still fail (1001) — a skull is placed only when it completes a wither,
+//!   which needs entities (M10/M11);
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
@@ -481,6 +481,9 @@ enum Behaviour {
     /// A chest (26.3's optional behaviour, 26.4's `EquipChestBehavior` then drop): a
     /// tamed, unchested chested horse in front takes it, else it is dropped.
     Chest,
+    /// A carved pumpkin (26.3's optional behaviour; 26.4's golem-then-equip chain): placed
+    /// when it completes a golem, else equipped, else the behaviour fails.
+    CarvedPumpkin,
     /// Any other dispensable equippable item (26.3's default method, 26.4's equipment
     /// chain): the first entity in front that can take it wears it, else it is dropped.
     Equip,
@@ -536,7 +539,8 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "flint_and_steel" => Behaviour::FlintAndSteel,
         "bone_meal" => Behaviour::BoneMeal,
         "tnt" => Behaviour::Tnt,
-        "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
+        "brush" | "wither_skeleton_skull" => Behaviour::Fail,
+        "carved_pumpkin" => Behaviour::CarvedPumpkin,
         // M11d RD: the saddle row.
         "saddle" => Behaviour::Saddle,
         "armor_stand" => Behaviour::ArmorStand,
@@ -867,6 +871,32 @@ fn execute(
                 (stack, true)
             } else {
                 (default_execute(world, source, stack), true)
+            }
+        }
+        Behaviour::CarvedPumpkin => {
+            let target = source.target();
+            // 26.3's optional behaviour (26.4's chain head): place when the cell is air
+            // and a golem pattern completes (`canSpawnGolem`); placing runs the pumpkin's
+            // onPlace, which spawns the golem. 26.4 tries the sulfur cube next (its
+            // feeding behaviours are not wired); both then equip, and failing that the
+            // optional behaviour fails and keeps the pumpkin.
+            if state::is_air(world.state(target))
+                && crate::blocks::golem_pattern::can_spawn_golem(world.as_dyn(), target)
+            {
+                let pumpkin =
+                    plank_data::blocks::default_state("minecraft:carved_pumpkin").unwrap_or(0);
+                world.set_block_default(target, pumpkin, UpdateFlags::ALL);
+                world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(target),
+                    &GameEventContext::of_state(world.state(target)),
+                );
+                stack.shrink(1);
+                (stack, true)
+            } else if equip_in_front(world, target, &mut stack) {
+                (stack, true)
+            } else {
+                (stack, false)
             }
         }
         Behaviour::Fail => (stack, false),
@@ -2940,6 +2970,149 @@ mod tests {
             );
             assert_eq!(world.state(front), 0);
             assert!(summary(&mut world, P).is_empty());
+        });
+    }
+
+    /// B103 item 5: a carved pumpkin that completes a golem pattern is placed (the golem
+    /// spawns and the pattern clears); otherwise it is equipped like any equippable, and
+    /// with neither it fails and stays.
+    #[test]
+    fn dispenser_places_a_carved_pumpkin_that_completes_a_golem() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn golem(world: &MemoryWorld, name: &str) -> bool {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .any(|entity| crate::entity::types::type_name(entity.base.type_id) == Some(name))
+        }
+        let front = BlockPos::new(0, 64, -1);
+        let click_smoke = |world: &MemoryWorld| {
+            level_events(world)
+                .into_iter()
+                .filter(|(event, pos, _)| *pos == P && (*event == CLICK || *event == SMOKE))
+                .collect::<Vec<_>>()
+        };
+
+        // Snow: two snow blocks under the target.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+        world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert!(golem(&world, "minecraft:snow_golem"));
+        assert!(state::is_air(world.state(front)), "the pattern cleared");
+        assert!(state::is_air(world.state(BlockPos::new(0, 63, -1))));
+        assert_eq!(click_smoke(&world), vec![(CLICK, P, 0), (SMOKE, P, NORTH)]);
+        assert!(summary(&mut world, P).is_empty());
+
+        // Iron: the T of four iron blocks.
+        let mut world = MemoryWorld::new();
+        for x in [-1, 0, 1] {
+            world.put(BlockPos::new(x, 63, -1), sw("iron_block", &[]));
+        }
+        world.put(BlockPos::new(0, 62, -1), sw("iron_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert!(golem(&world, "minecraft:iron_golem"));
+        assert!(state::is_air(world.state(front)));
+        assert!(summary(&mut world, P).is_empty());
+
+        // Copper: one copper block under the target; it becomes the copper chest.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("copper_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert!(golem(&world, "minecraft:copper_golem"));
+        assert_eq!(
+            state::name(world.state(BlockPos::new(0, 63, -1))),
+            "minecraft:copper_chest"
+        );
+        assert_eq!(
+            state::get(world.state(BlockPos::new(0, 63, -1)), "facing"),
+            Some("north"),
+            "the placed pumpkin's default facing"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // No pattern: a loot-picking zombie wears it on its head.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(zombie)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob.can_pick_up_loot = true;
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(state::is_air(world.state(front)));
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+            "minecraft:carved_pumpkin"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // A blocked target places nothing and (with no entity) fails, keeping the pumpkin.
+        let mut world = MemoryWorld::new();
+        world.put(front, sw("stone", &[]));
+        world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+        world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+        fire(&mut world);
+        assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+        assert_eq!(world.state(front), sw("stone", &[]));
+        assert!(!golem(&world, "minecraft:snow_golem"));
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "carved_pumpkin".into(), 1)]
+        );
+    }
+
+    /// B103 item 5 (26.4): the golem chain places with the smoke before the click, and the
+    /// equipment fallback equips the same way.
+    #[test]
+    fn dispenser_carved_pumpkin_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+            world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+            dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world).last(), Some(&(CLICK, P, 0)));
+            assert!(world.context_ref().entities.iter().any(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:snow_golem")
+            }));
+            assert!(state::is_air(world.state(front)));
+
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("carved_pumpkin", 1))]);
+            let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(zombie)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                mob.mob.can_pick_up_loot = true;
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind
+            else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+                "minecraft:carved_pumpkin"
+            );
         });
     }
 
