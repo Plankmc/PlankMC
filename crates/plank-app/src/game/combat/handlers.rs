@@ -980,6 +980,20 @@ impl ServerState {
                         EntityKind::Mob(mob) => plank_game::entity::mob::saddle::is_saddled(mob),
                         _ => false,
                     });
+            // The first shearable worn slot before the interaction: after it, an empty slot
+            // there with shears in hand means the generic path sheared the item off (the
+            // shears take one damage, `hurtAndBreak`).
+            let shearable_before = self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => {
+                        plank_game::entity::mob::equipment_shear::first_shearable_slot(mob)
+                    }
+                    _ => None,
+                });
             // M11b FI: the bucket a water bucket would catch this fish in, taken before the
             // fish leaves the level.
             // M11c1 CU: an empty bucket catches a sulfur cube the same way.
@@ -1031,6 +1045,17 @@ impl ServerState {
                 let saddle_equipped = before.item().name() == "minecraft:saddle"
                     && !saddled_before
                     && result.consumes_action();
+                let sheared_equipment = before.item().name() == "minecraft:shears"
+                    && shearable_before.is_some_and(|slot| {
+                        self.block_changes
+                            .context
+                            .entities
+                            .get(id)
+                            .is_some_and(|entity| match &entity.kind {
+                                EntityKind::Mob(mob) => mob.mob.equipment.get(slot).is_empty(),
+                                _ => false,
+                            })
+                    });
                 self.use_hand_on_mob(
                     connection,
                     place_hand,
@@ -1040,6 +1065,7 @@ impl ServerState {
                         age_lock_toggled: toggled,
                         caught,
                         saddle_equipped,
+                        sheared_equipment,
                         result,
                     },
                 );
