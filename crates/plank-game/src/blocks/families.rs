@@ -1330,6 +1330,27 @@ impl BlockBehaviour for FamiliesBehaviour {
                 fire::place::player_will_destroy(world, state, pos, player);
             }
             Reactor::Tnt => crate::blocks::tnt::player_will_destroy(world, state, pos, player),
+            // `TripWireBlock.playerWillDestroy`: shears in the main hand disarm the
+            // string (flags 260) and post the `shear` game event before the break.
+            Reactor::Tripwire => {
+                let shears = world
+                    .players()
+                    .iter()
+                    .find(|p| p.entity_id == player)
+                    .is_some_and(|p| p.hands[0].name() == "minecraft:shears");
+                if shears {
+                    world.set_block_default(
+                        pos,
+                        with_bool(state, "disarmed", true),
+                        UpdateFlags::NONE,
+                    );
+                    world.post_game_event(
+                        crate::world::game_event::GameEvent::SHEAR,
+                        crate::world::game_event::block_center(pos),
+                        &crate::world::game_event::GameEventContext::of(EntityRef::Player(player)),
+                    );
+                }
+            }
             _ => {}
         }
     }
