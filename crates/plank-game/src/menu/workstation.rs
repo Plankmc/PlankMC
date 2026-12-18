@@ -193,7 +193,10 @@ pub fn hover_name(stack: &ItemStack) -> String {
             if let plank_types::text::Content::Translatable { key, args, .. } = &component.content
                 && let Some(template) = plank_data::lang::get(key)
             {
-                let rendered: Vec<String> = args.iter().map(|arg| arg.to_plain_string()).collect();
+                let rendered: Vec<String> = args
+                    .iter()
+                    .map(plank_types::text::TranslationArg::to_plain_string)
+                    .collect();
                 return plank_data::lang::format(
                     template,
                     &rendered.iter().map(String::as_str).collect::<Vec<_>>(),

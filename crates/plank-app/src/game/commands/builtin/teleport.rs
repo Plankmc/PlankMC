@@ -63,7 +63,7 @@ const LEVEL: u8 = 2;
 
 /// Who a `facing entity` refers to, read again when each target turns.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Facing {
+pub(crate) enum Facing {
     /// An online player.
     Player(ConnectionId),
     /// An entity of the store.
@@ -72,7 +72,7 @@ pub(super) enum Facing {
 
 /// What `facing` turns the targets towards (vanilla's `LookAt`).
 #[derive(Debug, Clone, Copy)]
-pub(super) enum LookAt {
+pub(crate) enum LookAt {
     /// An entity's feet or eyes, kept in view by the client.
     Entity { facing: Facing, anchor: Anchor },
     /// A position.

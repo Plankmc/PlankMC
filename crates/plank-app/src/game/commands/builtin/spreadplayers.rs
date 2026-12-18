@@ -129,7 +129,7 @@ fn spread(context: &Context, exec: &mut Exec<'_>, max_height_arg: Option<i32>) -
         center_z + max_range,
     );
     let seed_base = ((crate::game::now_ms() as u64)
-        ^ exec.state().tick_count.wrapping_mul(0x9E37_79B97F4A7C15)) as i64;
+        ^ exec.state().tick_count.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as i64;
     let seed = Seed128::upgrade(seed_base);
     let mut random = Xoroshiro::from_seed128(seed);
     let mut positions: Vec<SpreadPosition> = (0..keys.len())

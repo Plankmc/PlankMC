@@ -602,6 +602,7 @@ impl ServerState {
     }
 
     /// The player idle timeout in minutes (`MinecraftServer.playerIdleTimeout`).
+    #[cfg(test)]
     pub(crate) fn player_idle_timeout(&self) -> i32 {
         self.player_idle_timeout
     }

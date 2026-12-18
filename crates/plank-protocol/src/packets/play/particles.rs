@@ -381,6 +381,7 @@ fn encode_particle_type(id: i32, out: &mut Vec<u8>) -> Result<(), EncodeError> {
 }
 
 impl Encode for ParticleOptions {
+    #[allow(clippy::too_many_lines, reason = "one arm per particle option kind")]
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
             Self::Trail(trail) => {
@@ -867,12 +868,12 @@ mod tests {
                 argb: 0xFF33_55AA,
             },
             ParticleOptions::Dust {
-                color: 0x00FF_00,
+                color: 0x0000_FF00,
                 scale: 1.5,
             },
             ParticleOptions::DustColorTransition {
-                from: 0x112233,
-                to: 0x445566,
+                from: 0x0011_2233,
+                to: 0x0044_5566,
                 scale: 2.0,
             },
             ParticleOptions::Spell {
