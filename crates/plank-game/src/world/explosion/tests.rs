@@ -11,6 +11,7 @@ use crate::entity::item::SpawnSpec;
 use crate::entity::{EntityRef, tnt};
 use crate::loot::random::LegacyRandom;
 use crate::world::PlayerFacts;
+use crate::world::events::WorldEvent;
 use crate::world::memory::MemoryWorld;
 
 fn s(name: &str) -> u16 {
@@ -1443,6 +1444,121 @@ fn mob_on_mob_pushes_are_split_in_26_4() {
             assert_ne!(stored_motion(&world, chicken), Vec3::ZERO);
             assert_ne!(stored_motion(&world, zombie), Vec3::ZERO);
         }
+    });
+}
+
+/// `spawnAfterBreak` of an explosion: a player-caused blast pops ore experience
+/// (diamond ore: 3 to 7 each), a sourceless one does not.
+#[test]
+fn explosion_pops_ore_experience_only_when_a_player_caused_it() {
+    for caused in [true, false] {
+        let mut world = seeded(11);
+        fill(
+            &mut world,
+            BlockPos::new(7, 63, 7),
+            BlockPos::new(9, 65, 9),
+            s("diamond_ore"),
+        );
+        world.add_player(PlayerFacts::standing(900, Vec3::new(8.5, 70.0, 8.5)));
+        let mut blast = params(C, 4.0, BlockInteraction::Destroy);
+        if caused {
+            blast.source = Some(crate::entity::EntityRef::Player(900));
+        }
+        explode(&mut world, blast);
+        let total: i32 = world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .map(|event| match event {
+                WorldEvent::AwardExperience { amount, .. } => *amount,
+                _ => 0,
+            })
+            .sum();
+        if caused {
+            assert!(total > 0, "a player-caused blast pops ore experience");
+        } else {
+            assert_eq!(total, 0, "a sourceless blast pops none");
+        }
+    }
+}
+
+/// `spawnAfterBreak` of an explosion: an infested block blown up wakes its silverfish.
+#[test]
+fn explosion_wakes_the_silverfish_in_an_infested_block() {
+    let mut world = seeded(11);
+    world.put(BlockPos::new(8, 64, 8), s("infested_stone"));
+    explode(&mut world, params(C, 2.0, BlockInteraction::Destroy));
+    let silverfish = world.context_ref().entities.iter().filter(|entity| {
+        matches!(&entity.kind, crate::entity::EntityKind::Mob(mob)
+            if matches!(mob.species, crate::entity::mob::species::Species::Silverfish(_)))
+    });
+    assert_eq!(
+        silverfish.count(),
+        1,
+        "the infested stone wakes one silverfish"
+    );
+}
+
+/// `ServerExplosion.hurtEntities`: a victim's `explosion_knockback_resistance`
+/// scales the push by `(1 − resistance)`.
+#[test]
+fn explosion_push_scales_by_knockback_resistance() {
+    let run = |resistance: f64| {
+        let mut world = seeded(11);
+        world.add_player(PlayerFacts::standing(900, Vec3::new(8.5, 70.0, 8.5)));
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(10.5, 64.5, 8.5));
+        if resistance > 0.0 {
+            let entity = world.context().entities.get_mut(zombie).unwrap();
+            let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("a zombie");
+            };
+            mob.living.attributes.add_modifier(
+                "minecraft:explosion_knockback_resistance",
+                crate::attribute::AttributeModifier::new(
+                    "minecraft:test",
+                    resistance,
+                    crate::attribute::Operation::AddValue,
+                ),
+                true,
+            );
+        }
+        explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        let m = motion(&world, zombie);
+        (m.x * m.x + m.y * m.y + m.z * m.z).sqrt()
+    };
+    let plain = run(0.0);
+    let resisted = run(0.6);
+    assert!(plain > 0.0);
+    assert!(
+        (resisted - plain * 0.4).abs() < 1e-9,
+        "plain {plain}, resisted {resisted}"
+    );
+}
+
+/// Blast Protection: a player's `explosion_knockback_resistance` scales the recorded
+/// push (and the `PlayerPush`) by `(1 − resistance)`, in both versions' shapes.
+#[test]
+fn player_blast_protection_scales_the_push() {
+    both_versions(|_version| {
+        let run = |resistance: f64| {
+            let mut world = seeded(11);
+            let mut facts = PlayerFacts::standing(900, Vec3::new(10.5, 64.0, 8.5));
+            facts.explosion_knockback_resistance = resistance;
+            world.add_player(facts);
+            explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+            let events = world.context().events.entities.take();
+            let (push, _) = player_events(&events, 900);
+            let m = push.unwrap();
+            (m.x * m.x + m.y * m.y + m.z * m.z).sqrt()
+        };
+        let plain = run(0.0);
+        let resisted = run(0.6);
+        assert!(plain > 0.0);
+        assert!(
+            (resisted - plain * 0.4).abs() < 1e-9,
+            "plain {plain}, resisted {resisted}"
+        );
     });
 }
 

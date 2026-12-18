@@ -45,6 +45,7 @@ use plank_game::living::damage::{DamageSource, HurtOutcome};
 use plank_game::living::{LivingCtx, LivingEvent, LivingState, tick};
 use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
+use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
@@ -148,7 +149,17 @@ impl PlayerPort for GamePlayers<'_> {
             }),
             // The last mob the player attacked is not tracked by the application yet.
             last_hurt: None,
+            knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
         })
+    }
+
+    fn equipment(&self, player: i32) -> Vec<ItemStack> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(Vec::new, |p| {
+                super::super::inventory::equipment::current_equipment(p).to_vec()
+            })
     }
 
     fn vehicle(&self, player: i32) -> Option<i32> {
@@ -406,6 +417,40 @@ impl PlayerPort for GamePlayers<'_> {
                     self.tracking.sync_arrow_count(connection, count);
                 }
             }
+            PlayerChange::DamageEquipment { slot, amount } => {
+                // `change_item_damage` (Thorns): `hurtAndBreak` on the slot through
+                // the level random, the break event to the player and its viewers.
+                if amount != 0
+                    && let Some(p) = self.players.get_mut(&connection)
+                {
+                    let infinite = p.game_mode() == GameMode::Creative;
+                    let Some(mut stack) = p.inventory().items.equipment_slot(slot).stack().cloned()
+                    else {
+                        return;
+                    };
+                    let result = plank_game::inventory::durability::hurt_and_break(
+                        &mut stack,
+                        amount,
+                        infinite,
+                        &mut world.context().random,
+                    );
+                    if result != plank_game::inventory::durability::Durability::Unchanged {
+                        super::super::player::living::write_equipment(p, slot, stack);
+                        if result == plank_game::inventory::durability::Durability::Broke
+                            && let Some(bytes) = encode(&EntityEventPacket {
+                                entity_id: p.entity_id(),
+                                event: super::super::player::living::break_event(slot),
+                            })
+                        {
+                            self.tracking.send_to_player_viewers_and_self(
+                                connection,
+                                &bytes,
+                                self.players,
+                            );
+                        }
+                    }
+                }
+            }
             change => {
                 if let Some(p) = self.players.get_mut(&connection) {
                     apply_simple(p, &change);
@@ -453,6 +498,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         | PlayerChange::AddEffect { .. }
         | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
+        | PlayerChange::DamageEquipment { .. }
         | PlayerChange::Teleport { .. } => {}
     }
 }
@@ -1052,6 +1098,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
+            | EntityEvent::PlayerInsideBlock { .. }
             | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
@@ -1095,6 +1142,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
+        // The main drain runs the advancement trigger (it needs the game state).
+        | EntityEvent::PlayerInsideBlock { .. }
         | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }

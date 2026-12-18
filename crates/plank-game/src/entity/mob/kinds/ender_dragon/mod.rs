@@ -130,8 +130,10 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The dragon's `hurt` rules before the living pipeline: a sitting dragon refuses arrows and
-/// wind charges, igniting them for a second. `Some` answers the hurt without the pipeline.
+/// The dragon's `hurt` rules before the living pipeline: a sitting dragon refuses the
+/// `#cannot_hurt_perching_ender_dragon` damage types (26.4) or arrow and wind charge hits
+/// (26.3), igniting the hit's direct entity for a second. `Some` answers the hurt without the
+/// pipeline.
 pub fn before_hurt(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -144,30 +146,40 @@ pub fn before_hurt(
     if phase == Some(phases::DragonPhase::Dying) {
         return Some(HurtOutcome::default());
     }
-    let sitting = record::of(world, id).is_some_and(|data| data.phases.is_sitting());
-    if sitting && let Some(EntityRef::Stored(projectile)) = source.direct {
-        let is_arrow_or_wind = world
-            .context_ref()
-            .entities
-            .get(projectile)
-            .is_some_and(|entity| {
-                matches!(
-                    &entity.kind,
-                    crate::entity::EntityKind::Projectile(projectile)
-                        if matches!(
-                            projectile.kind,
-                            crate::entity::projectile::ProjectileKind::Arrow(_)
-                                | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
-                                | crate::entity::projectile::ProjectileKind::WindCharge(_)
-                        )
-                )
-            });
-        if is_arrow_or_wind {
-            // `igniteForSeconds(1.0F)`: twenty ticks of fire.
-            if let Some(entity) = world.context().entities.get_mut(projectile) {
-                entity.base.remaining_fire_ticks = 20;
+    if record::of(world, id).is_some_and(|data| data.phases.is_sitting()) {
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            // `AbstractDragonSittingPhase.onHurt` (26.4): a type of
+            // `#cannot_hurt_perching_ender_dragon` does not hurt, and its direct entity is
+            // ignited. The tag's types are all projectile kinds (arrow, thrown, trident, wind
+            // charge), so the direct entity is a stored one, never a player.
+            if source.is_tagged("minecraft:cannot_hurt_perching_ender_dragon") {
+                if let Some(EntityRef::Stored(direct)) = source.direct {
+                    ignite(world, direct);
+                }
+                return Some(HurtOutcome::default());
             }
-            return Some(HurtOutcome::default());
+        } else if let Some(EntityRef::Stored(projectile)) = source.direct {
+            // `AbstractDragonSittingPhase.onHurt` (26.3): arrows and wind charges only
+            // (the thrown trident is an `AbstractArrow` too).
+            let is_arrow_or_wind = world.context_ref().entities.get(projectile).is_some_and(
+                |entity| {
+                    matches!(
+                        &entity.kind,
+                        crate::entity::EntityKind::Projectile(projectile)
+                            if matches!(
+                                projectile.kind,
+                                crate::entity::projectile::ProjectileKind::Arrow(_)
+                                    | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
+                                    | crate::entity::projectile::ProjectileKind::Trident(_)
+                                    | crate::entity::projectile::ProjectileKind::WindCharge(_)
+                            )
+                    )
+                },
+            );
+            if is_arrow_or_wind {
+                ignite(world, projectile);
+                return Some(HurtOutcome::default());
+            }
         }
     }
     // Only a player cause (or a damage type that always hurts ender dragons) really hurts it.
@@ -177,6 +189,39 @@ pub fn before_hurt(
     }
     remember_health_before(world, id);
     None
+}
+
+/// `igniteForSeconds(1.0F)` of a stored entity, through Paper's combust event: the fire
+/// ticks rise to `⌊seconds × 20⌋` at least (never fall) and freezing clears; a cancelled
+/// event changes nothing.
+fn ignite(world: &mut dyn BlockWorld, id: i32) {
+    use crate::hooks::{Decision, EntityCombust};
+
+    let event = EntityCombust {
+        entity: EntityRef::Stored(id),
+        combuster: None,
+        seconds: 1.0,
+    };
+    let seconds = {
+        let context = world.context_ref();
+        let scope = context.hook_scope();
+        match context
+            .hooks
+            .ask(|hooks| hooks.entity_combust(scope, &event))
+        {
+            Decision::Cancel => return,
+            Decision::Modify(seconds) => seconds,
+            Decision::Allow => 1.0,
+        }
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a float")]
+    let ticks = (seconds * 20.0).floor() as i32;
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        if entity.base.remaining_fire_ticks < ticks {
+            entity.base.remaining_fire_ticks = ticks;
+        }
+        entity.base.ticks_frozen = 0;
+    }
 }
 
 /// Keeps the health a hurt started from, for the sitting damage rule.

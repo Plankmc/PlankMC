@@ -893,8 +893,8 @@ pub(super) fn hurt_target(
 
 /// `AbstractArrow.doKnockback` (Punch, B16): the knockback value of the weapon the projectile
 /// was fired from against `victim`; a positive one pushes the victim `knockback × 0.6 ×
-/// (1 − resistance)` along the projectile's lateral motion and 0.1 up. The port does not
-/// report a player's knockback resistance yet: it is taken as 0.
+/// (1 − resistance)` along the projectile's lateral motion and 0.1 up. A player's
+/// resistance comes from the port's living facts, a record's own from its attributes.
 pub(super) fn do_knockback(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -926,8 +926,7 @@ pub(super) fn do_knockback(
     if knockback <= 0.0 {
         return;
     }
-    // `max(0, 1 − knockback_resistance)`: a record's own; the port does not report a
-    // player's.
+    // `max(0, 1 − knockback_resistance)`: a record's own, a player's from the port.
     let resistance = match victim {
         EntityRef::Stored(record) => {
             world
@@ -944,7 +943,9 @@ pub(super) fn do_knockback(
                     _ => 1.0,
                 })
         }
-        EntityRef::Player(_) => 1.0,
+        EntityRef::Player(player) => players
+            .living(player)
+            .map_or(1.0, |living| (1.0 - living.knockback_resistance).max(0.0)),
     };
     let lateral = super::motion::normalize(Vec3::new(motion.x, 0.0, motion.z));
     let push = scale(lateral, knockback * 0.6 * resistance);
@@ -990,9 +991,10 @@ fn add_arrow(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` of a projectile hit on a player: the
-/// weapon's `post_attack` effects on the victim (an `ignite`); the victim's own equipment
-/// (Thorns) is not visible through the port and is not run.
+/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` of a projectile hit: the
+/// victim's equipment first (Thorns: damage to the attacker, the armor's durability),
+/// then the weapon's effects (Fire Aspect). A player's equipment comes through the
+/// port, a mob's from its record; with no weapon only the victim's side runs.
 pub(super) fn post_attack_effects(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -1000,20 +1002,134 @@ pub(super) fn post_attack_effects(
     victim: EntityRef,
     source: &DamageSource,
 ) {
-    let Some(weapon) = weapon.filter(|w| !w.is_empty()) else {
-        return;
+    let victim_equipment = match victim {
+        EntityRef::Player(player) => players.equipment(player),
+        EntityRef::Stored(record) => world
+            .context_ref()
+            .entities
+            .get(record)
+            .and_then(|entity| match &entity.kind {
+                EntityKind::Mob(mob) => Some(mob.mob.equipment.0.to_vec()),
+                _ => None,
+            })
+            .unwrap_or_default(),
     };
+    if victim_equipment.iter().all(ItemStack::is_empty) && weapon.is_none_or(ItemStack::is_empty) {
+        return;
+    }
     let facts = facts_of(world.as_dyn(), victim);
     let mut random = world.context_ref().entity_random.clone();
-    let effects = crate::enchant::post_attack_for(weapon, &[], Some(&facts), source, &mut random);
+    let effects = crate::enchant::post_attack_for(
+        weapon.unwrap_or(&ItemStack::EMPTY),
+        &victim_equipment,
+        Some(&facts),
+        source,
+        &mut random,
+    );
     world.context().entity_random = random;
+    let resolve = |who: PostAttackTarget| match who {
+        PostAttackTarget::Victim => Some(victim),
+        PostAttackTarget::Attacker => source.causing,
+        PostAttackTarget::DamagingEntity => source.direct,
+    };
     for effect in effects {
-        if let PostAttackEffect::Ignite {
-            target: PostAttackTarget::Victim,
-            seconds,
-        } = effect
-        {
-            ignite(world, players, victim, seconds);
+        match effect {
+            PostAttackEffect::Ignite { target, seconds } => {
+                if let Some(entity) = resolve(target) {
+                    ignite(world, players, entity, seconds);
+                }
+            }
+            PostAttackEffect::DamageEntity {
+                target,
+                kind,
+                amount,
+                owner,
+            } => {
+                if let (Some(hurt), Some(owner_entity)) = (resolve(target), resolve(owner)) {
+                    let mut thorns = DamageSource::of(&kind);
+                    thorns.direct = Some(owner_entity);
+                    thorns.causing = Some(owner_entity);
+                    match hurt {
+                        EntityRef::Player(player) => {
+                            players.hurt(
+                                world,
+                                player,
+                                &PlayerHit {
+                                    source: thorns,
+                                    amount,
+                                    knockback: HitKnockback::FromSource,
+                                },
+                            );
+                        }
+                        EntityRef::Stored(record) => {
+                            hurt_stored(world, record, &thorns, amount);
+                        }
+                    }
+                }
+            }
+            PostAttackEffect::ChangeItemDamage {
+                amount,
+                owner,
+                slot,
+            } => {
+                if let Some(entity) = resolve(owner) {
+                    damage_equipment(world, players, entity, slot, amount);
+                }
+            }
+            // Wind Burst's burst belongs to the melee smash, never to a projectile.
+            PostAttackEffect::Explode { .. } => {}
+        }
+    }
+}
+
+/// `change_item_damage` of a projectile hit's post-attack effects on `entity`'s
+/// `slot`: a player's through the port, a mob's own equipment through Unbreaking
+/// (a broken piece leaves the slot).
+fn damage_equipment(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    entity: EntityRef,
+    slot: plank_items::components::equippable::EquipmentSlot,
+    amount: i32,
+) {
+    match entity {
+        EntityRef::Player(player) => {
+            players.apply(
+                world,
+                player,
+                PlayerChange::DamageEquipment { slot, amount },
+            );
+        }
+        EntityRef::Stored(record) => {
+            let Some(mut stack) =
+                world
+                    .context_ref()
+                    .entities
+                    .get(record)
+                    .and_then(|entity| match &entity.kind {
+                        EntityKind::Mob(mob) => Some(mob.mob.equipment.get(slot).clone()),
+                        _ => None,
+                    })
+            else {
+                return;
+            };
+            let mut random = world.context().random.clone();
+            let outcome = crate::inventory::durability::hurt_and_break(
+                &mut stack,
+                amount,
+                false,
+                &mut random,
+            );
+            world.context().random = random;
+            if outcome != crate::inventory::durability::Durability::Unchanged
+                && let Some(EntityKind::Mob(mob)) = world
+                    .context()
+                    .entities
+                    .get_mut(record)
+                    .map(|entity| &mut entity.kind)
+            {
+                mob.mob.equipment.set(slot, stack);
+            }
         }
     }
 }

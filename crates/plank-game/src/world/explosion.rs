@@ -28,9 +28,10 @@
 //!    vehicle ridden by a player is simulated by the rider's client).
 //! 3. **Blocks** (an interaction other than KEEP): the list is shuffled with the level random,
 //!    then Paper walks it backwards keeping the non-air positions; each position's block runs
-//!    its `on_explosion_hit` ([`default_on_explosion_hit`]: the loot into the 16-stack
-//!    collectors, air with flags 3, `was_exploded`, where TNT chains); the collected stacks pop
-//!    at their positions afterwards (`block_drops`).
+//!    its `on_explosion_hit` ([`default_on_explosion_hit`]: `spawnAfterBreak` (ore experience
+//!    for a player-caused blast, a silverfish from an infested block), the loot into the
+//!    16-stack collectors, air with flags 3, `was_exploded`, where TNT chains); the collected
+//!    stacks pop at their positions afterwards (`block_drops`).
 //! 4. **Fire** (fire explosions): each listed position, with `nextInt(3) == 0`, air above a
 //!    solid-render block, becomes fire (flags 3).
 //! 5. **The packet work** ([`EntityEvent::Explode`]): pushed last, so the application sends
@@ -58,11 +59,8 @@
 //!
 //! * Loot tables roll with the level random even when they name a random sequence (the
 //!   sequences live with the application's interaction state).
-//! * `spawnAfterBreak` (ore experience for player-caused explosions, silverfish) is not run.
 //! * Frames, paintings and visible armour stands are hurt (not pushed) when the explosion
-//!   affects block-like entities (v1.0); a
-//!   player's `explosion_knockback_resistance` (Blast Protection) is not known to the domain
-//!   and counts as 0.
+//!   affects block-like entities (v1.0).
 //!
 //! # M10b (design B28, B29)
 //!
@@ -924,6 +922,30 @@ fn push_victim(
     }
 }
 
+/// `LivingEntity.getAttributeValue(Attributes.EXPLOSION_KNOCKBACK_RESISTANCE)` of a
+/// victim: a player's snapshot value (Blast Protection included), a stored mob's own
+/// (its parent's for a multipart part), 0 for anything else.
+fn explosion_knockback_resistance(world: &dyn BlockWorld, entity: EntityRef) -> f64 {
+    match entity {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .map_or(0.0, |facts| facts.explosion_knockback_resistance),
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            let record = store.resolve(id).unwrap_or(id);
+            match store.get(record).map(|entity| &entity.kind) {
+                Some(EntityKind::Mob(mob)) => mob
+                    .living
+                    .attributes
+                    .value("minecraft:explosion_knockback_resistance"),
+                _ => 0.0,
+            }
+        }
+    }
+}
+
 /// `ServerExplosion.hurtEntities` (step 2 of the module documentation).
 pub fn hurt_entities(
     world: &mut dyn BlockWorld,
@@ -993,8 +1015,10 @@ pub fn hurt_entities(
                 EntityRef::Stored(id) => hurt_stored(world, id, &source, amount),
             }
         }
-        // No explosion knockback resistance (module documentation): the factor is 1.
-        let strength = (1.0 - d) * f64::from(seen) * f64::from(multiplier);
+        // `Attributes.EXPLOSION_KNOCKBACK_RESISTANCE` (Blast Protection on players,
+        // the victim record's own value on stored victims): unclamped, as vanilla.
+        let resistance = explosion_knockback_resistance(world.as_dyn(), victim.entity);
+        let strength = (1.0 - d) * f64::from(seen) * f64::from(multiplier) * (1.0 - resistance);
         let push = Vec3::new(
             direction.x * strength,
             direction.y * strength,
@@ -1375,6 +1399,25 @@ pub fn default_on_explosion_hit(
     }
     let behaviour = world.behaviour();
     if behaviour.drop_from_explosion(state, explosion) {
+        // `BlockBehaviour.onExplosionHit`: `spawnAfterBreak` runs before the loot
+        // (ore experience only when the indirect source is a player, a silverfish
+        // from an infested block), with the empty tool.
+        let drop_experience = matches!(
+            indirect_source(world.as_dyn(), explosion),
+            Some(EntityRef::Player(_))
+        );
+        let block_drops = world.context_ref().rules.block_drops;
+        let mut random = world.context().random.clone();
+        crate::loot::drops::spawn_after_break(
+            world,
+            &mut random,
+            pos,
+            state,
+            &ItemStack::EMPTY,
+            drop_experience,
+            block_drops,
+        );
+        world.context().random = random;
         let radius = (explosion.interaction == BlockInteraction::DestroyWithDecay)
             .then_some(explosion.radius);
         for stack in explosion_loot(world, state, pos, explosion, radius) {

@@ -116,11 +116,9 @@ pub fn shoot_from_rotation(
         Vec3::ZERO
     };
     let lift = if shooter.on_ground { 0.0 } else { movement.y };
-    base.motion = Vec3::new(
-        base.motion.x + movement.x,
-        base.motion.y + lift,
-        base.motion.z + movement.z,
-    );
+    // 26.4 adds it through `addDeltaMovement` (Paper already zeroed a non-finite movement).
+    base.motion =
+        super::motion::add_delta_movement(base.motion, Vec3::new(movement.x, lift, movement.z));
 }
 
 /// The spawn of a shot projectile (B11): `addFreshEntity`, then the `projectile_spawned`

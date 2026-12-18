@@ -135,6 +135,7 @@ pub(in crate::entity::projectile) fn accelerate(world: &mut MemoryWorld, id: i32
         }
         ProjectileKind::WindCharge(charge) => charge.acceleration_power = power,
         ProjectileKind::DragonFireball(fireball) => fireball.acceleration_power = power,
+        ProjectileKind::WitherSkull(skull) => skull.acceleration_power = power,
         _ => panic!("not a hurting projectile"),
     }
 }
@@ -180,6 +181,51 @@ fn fireball_acceleration_inertia_s1() {
     assert_eq!(base(&world, id).motion.x, first);
     world.step(1);
     assert_eq!(base(&world, id).motion.x, first * f64::from(0.8_f32));
+}
+
+/// `AbstractHurtingProjectile.getLiquidInertia` in water is 0.8 for every hurting projectile:
+/// a wither skull overrides only `getInertia`, so its 0.95 (0.73 dangerous) is the air value
+/// and water takes both to 0.8. The same in both versions.
+#[test]
+fn wither_skull_uses_the_liquid_inertia_in_water() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let water = block("minecraft:water");
+        let mut world = super::tests::world();
+        for x in 0..4 {
+            world.put(BlockPos::new(x, 64, 0), water);
+        }
+        let mut motions = Vec::new();
+        for dangerous in [false, true] {
+            let id = spawn(
+                &mut world,
+                "minecraft:wither_skull",
+                Vec3::new(0.5, 64.2, 0.5),
+                Vec3::new(0.0, 0.0, 0.2),
+            );
+            accelerate(&mut world, id, 0.0);
+            crate::entity::projectile::wither_skull::set_dangerous(&mut world, id, dangerous);
+            world.step(1);
+            let first = base(&world, id).motion.z;
+            world.step(1);
+            motions.push((dangerous, first, base(&world, id).motion.z));
+        }
+        motions
+    };
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for (dangerous, first, second) in run() {
+                let air = if dangerous { 0.73_f32 } else { 0.95_f32 };
+                assert_eq!(first, 0.2 * f64::from(air), "{version} {dangerous}");
+                assert_eq!(
+                    second,
+                    0.2 * f64::from(air) * f64::from(0.8_f32),
+                    "{version} {dangerous} in water"
+                );
+            }
+        });
+    }
 }
 
 /// B26: a fireball whose block position's chunk is not loaded is discarded; an owner that
@@ -339,6 +385,41 @@ fn dragon_fireball_cloud_moves_to_the_hit_entity() {
     assert_eq!(cloud.radius, 3.0);
 }
 
+/// MV-C: 26.4 removed the owner check from `DragonFireball.onHit`, so a fireball that hits
+/// its owner still leaves the breath cloud (and is discarded); 26.3 skips the cloud and the
+/// shot goes on. The fireball starts clear of the owner so that `leftOwner` latches first
+/// (an un-left projectile never hits its owner).
+#[test]
+fn dragon_fireball_owner_hit_leaves_a_cloud_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+    let run = || {
+        let mut world = world();
+        add_player(&mut world, 5, Vec3::new(0.5, 64.0, 0.5));
+        let id = spawn(
+            &mut world,
+            "minecraft:dragon_fireball",
+            Vec3::new(10.5, 65.0, 0.5),
+            Vec3::new(-1.0, 0.0, 0.0),
+        );
+        accelerate(&mut world, id, 0.0);
+        get_mut(&mut world, id).unwrap().common.owner = Some(5);
+        world.step(15);
+        let clouds = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| matches!(&entity.kind, EntityKind::AreaEffectCloud(_)))
+            .count();
+        (clouds, present(&world, id))
+    };
+    // 26.3: the hit is the owner, so no cloud and the fireball lives.
+    assert_eq!(run(), (0, true));
+    game_data::with_version(GameVersion::V26_4, || {
+        // 26.4: the cloud is left and the fireball is discarded.
+        assert_eq!(run(), (1, false));
+    });
+}
+
 /// B26: a large fireball explodes where it hit with radius `ExplosionPower`: blocks break
 /// with `mob_griefing` (the mob interaction) and stay without it; a player owner makes the
 /// victims' source `player_explosion` (direct the fireball, causing the player).
@@ -414,4 +495,66 @@ fn a_returned_fireball_kills_the_ghast() {
         }
     };
     assert!(dead, "the returned fireball kills the ghast");
+}
+
+/// 26.4 `AbstractHurtingProjectile.killIfTooHigh`: a hurting projectile whose block Y is
+/// more than 30 above the level maximum is killed before it moves (a small or dragon
+/// fireball is discarded, a large fireball and a wither skull explode where they are);
+/// 26.3 has no such rule for these kinds (wind charges keep their own). At exactly
+/// `maxY + 30` it flies on.
+#[test]
+fn hurting_projectiles_above_the_limit_die_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+    let run = |name: &str| {
+        let mut world = world();
+        let max_y = world.min_y() + world.height() - 1;
+        let limit = f64::from(max_y + 30);
+        let id = spawn(
+            &mut world,
+            name,
+            Vec3::new(0.5, limit + 1.5, 0.5),
+            Vec3::new(0.1, 0.0, 0.0),
+        );
+        accelerate(&mut world, id, 0.0);
+        world.step(1);
+        let events = take_events(&mut world);
+        let exploded = events
+            .iter()
+            .any(|event| matches!(event, EntityEvent::Explode(_)));
+        (present(&world, id), exploded)
+    };
+    // 26.3: all four fly on.
+    for name in [
+        "minecraft:small_fireball",
+        "minecraft:fireball",
+        "minecraft:dragon_fireball",
+        "minecraft:wither_skull",
+    ] {
+        assert_eq!(run(name), (true, false), "{name} in 26.3");
+    }
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run("minecraft:small_fireball"), (false, false));
+        assert_eq!(run("minecraft:dragon_fireball"), (false, false));
+        assert_eq!(
+            run("minecraft:fireball"),
+            (false, true),
+            "a large fireball explodes"
+        );
+        assert_eq!(
+            run("minecraft:wither_skull"),
+            (false, true),
+            "a skull explodes"
+        );
+        // At exactly maxY + 30 the check does not fire.
+        let mut world = world();
+        let max_y = world.min_y() + world.height() - 1;
+        let id = spawn(
+            &mut world,
+            "minecraft:small_fireball",
+            Vec3::new(0.5, f64::from(max_y + 30) + 0.5, 0.5),
+            Vec3::new(0.1, 0.0, 0.0),
+        );
+        world.step(1);
+        assert!(present(&world, id), "at maxY + 30 it flies on");
+    });
 }

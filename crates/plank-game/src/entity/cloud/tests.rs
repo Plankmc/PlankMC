@@ -9,7 +9,7 @@ use plank_items::components::potion::PotionContents;
 use plank_items::registry::Ref;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::*;
 use crate::entity::nbt::{self, Decoded};
@@ -305,4 +305,46 @@ fn cloud_nbt_round_trip() {
         assert!(encoded.get(key).is_none(), "{key}");
     }
     assert_eq!(encoded.get("Duration"), Some(&Tag::Int(-1)));
+}
+
+/// MV-C: 26.4's `AreaEffectCloud` overrides `doWaterSplashEffect` to do nothing, so a cloud
+/// entering water plays no splash sound; 26.3 inherits `Entity`'s.
+#[test]
+fn mv_c_cloud_entering_water_splashes_only_in_26_3() {
+    use plank_data::{GameVersion, game_data};
+    let run = || {
+        let mut world = new_world();
+        world.put(
+            BlockPos::new(0, 0, 0),
+            plank_data::blocks::default_state("minecraft:water").unwrap(),
+        );
+        let id = spawn_from_potion(
+            &mut world,
+            Vec3::new(0.5, 0.5, 0.5),
+            None,
+            &lingering("minecraft:swiftness"),
+        )
+        .unwrap();
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count = 5;
+        let mut port = world.memory_players().clone();
+        tick(&mut world, &mut port, id);
+        world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .filter(|event| matches!(event, crate::entity::events::EntityEvent::Sound { .. }))
+            .count()
+    };
+    assert_eq!(run(), 1);
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run(), 0);
+    });
 }

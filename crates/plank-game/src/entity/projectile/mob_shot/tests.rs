@@ -121,6 +121,54 @@ fn arrow_draws_damage_and_aim() {
     }
 }
 
+/// The aim's rise: 26.3 hardcodes `distance × 0.2F`; 26.4 uses the arrow's
+/// `getTrajectoryCorrectionFactor` (`gravity × 4` = 0.05 × 4 in double), which differs
+/// from the widened float in the last bits.
+#[test]
+fn arrow_aim_uses_the_trajectory_factor_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let (mut world, skeleton, target) = arena(1);
+            world.seed_randoms(42, 43, 44);
+            let arrow = shoot_at(&mut world, skeleton, target, 1.0).expect("an arrow");
+            let mut expected = JavaRandom::new(42).with_float_double();
+            let _uuid = insecure_uuid(&mut expected);
+            let _damage = 2.0 + expected.triangle(0.11, 0.57425);
+            let eye = SKELETON_AT.y
+                + crate::entity::mob::eye_offset(
+                    crate::entity::types::info(
+                        crate::entity::types::type_id("minecraft:skeleton").unwrap(),
+                    )
+                    .unwrap()
+                    .eye_height,
+                );
+            let start_y = eye - f64::from(0.1_f32);
+            let cow_height = f64::from(
+                crate::entity::types::info(crate::entity::types::type_id("minecraft:cow").unwrap())
+                    .unwrap()
+                    .height,
+            );
+            let (dx, dz) = (TARGET_AT.x - SKELETON_AT.x, TARGET_AT.z - SKELETON_AT.z);
+            let dy = TARGET_AT.y + cow_height * 0.333_333_333_333_333_3 - start_y;
+            let distance = (dx * dx + dz * dz).sqrt();
+            let factor = match version {
+                GameVersion::V26_3 => f64::from(0.2_f32),
+                GameVersion::V26_4 => 0.05 * 4.0,
+            };
+            let motion = movement_to_shoot(
+                &mut expected,
+                Vec3::new(dx, dy + distance * factor, dz),
+                1.6,
+                uncertainty(1),
+            );
+            let entity = world.context_ref().entities.get(arrow).unwrap();
+            assert_eq!(entity.base.motion, motion, "{version:?}");
+        });
+    }
+}
+
 /// Spectral arrows in the off hand are shot as spectral arrows.
 #[test]
 fn held_spectral_arrows() {
