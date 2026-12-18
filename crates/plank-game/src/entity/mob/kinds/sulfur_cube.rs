@@ -1510,6 +1510,17 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     InteractionResult::Success(SwingSource::Client)
 }
 
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
+/// no `player_sheared_equipment` trigger): the body item ejects. Whether the
+/// cube held one (`readyForShearing`).
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
+        return false;
+    }
+    eject_body_item(cx);
+    true
+}
+
 /// The shear's body: the item out of the slot and into the level, the eject sound, the timer.
 fn eject_body_item(cx: &mut MobCtx<'_>) {
     let stack = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();

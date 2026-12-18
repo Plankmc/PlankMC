@@ -36,7 +36,8 @@
 //!   in 26.3 after the `tnt_explodes` check) goes to a sulfur cube in front, else it
 //!   drops, in 26.4 after the glowstone's and the pumpkin's first behaviour too; a
 //!   brush brushes an adult armadillo in front (a scute, 16 durability), else it
-//!   fails; shears without a full beehive still fail (1001);
+//!   fails; shears harvest a full beehive or shear an entity in front (leash
+//!   connections first, then a shearable mob), else they fail (1001);
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
@@ -1064,16 +1065,20 @@ fn execute(
             (stack, Outcome::Success)
         }
         Behaviour::Shears => {
-            let harvested = shear_beehive(world, source.target());
-            if harvested {
+            // `ShearsDispenseItemBehavior` (26.3) / `ShearDispenseBehavior` (26.4):
+            // a full beehive first, then the entities in front; one damage on any
+            // success. A refusal in 26.4 is the exhausted chain.
+            let pos = source.target();
+            let worked = shear_beehive(world, pos) || shear_entity_in_front(world, pos);
+            if worked {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
             (
                 stack,
-                if harvested {
+                if worked {
                     Outcome::Success
                 } else {
-                    Outcome::Failure
+                    Outcome::Exhausted
                 },
             )
         }
@@ -1680,7 +1685,73 @@ fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
         world.context().events.push(event);
     }
     reset_honey_level(world, pos, hive);
+    world.post_game_event(
+        GameEvent::SHEAR,
+        block_center(pos),
+        &GameEventContext::default(),
+    );
     true
+}
+
+/// `ShearsDispenseItemBehavior.tryShearEntity`: the entities whose box intersects
+/// the block in front, in index order, spectators skipped: leash connections
+/// shear off first (`shearOffAllLeashConnections(null)`), then a living
+/// shearable entity is sheared in the blocks category and the `SHEAR` game
+/// event posts at the block in front. The generic equipment shearing of the
+/// player interaction does not run here (officially); the sulfur cube's and
+/// the copper golem's own shears take their worn items off.
+fn shear_entity_in_front(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+    let aabb = [
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    ];
+    let entries = world.context_ref().entities.query(&aabb, |_| true);
+    let mut seen: Vec<i32> = Vec::new();
+    for entry in entries {
+        let worked = match entry {
+            IndexEntry::Player(id) => {
+                let Some(facts) = world.players().iter().find(|f| f.entity_id == id) else {
+                    continue;
+                };
+                if facts.spectator || facts.game_mode == GameMode::Spectator {
+                    continue;
+                }
+                let (uuid, player_pos) = (facts.uuid, facts.feet);
+                crate::entity::mob::leash::shear_off_player_leash_connections(
+                    world, id, uuid, player_pos,
+                )
+            }
+            IndexEntry::Entity(id) => {
+                let Some(id) = world.context_ref().entities.resolve(id) else {
+                    continue;
+                };
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                if crate::entity::mob::leash::shear_off_all_leash_connections(world, id) {
+                    true
+                } else if crate::entity::mob::kinds::shear_for_dispenser(world, id) {
+                    world.post_game_event(
+                        GameEvent::SHEAR,
+                        block_center(pos),
+                        &GameEventContext::default(),
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if worked {
+            return true;
+        }
+    }
+    false
 }
 
 /// The glass bottle's optional behaviour: a full beehive gives a honey bottle, water a water
@@ -2385,6 +2456,225 @@ mod tests {
 
             let mut world = MemoryWorld::new();
             dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
+        });
+    }
+
+    /// B103 item 7 (26.3): shears shear a shearable entity in front
+    /// (`ShearsDispenseItemBehavior.tryShearEntity`): a sheep drops wool and is
+    /// marked sheared (a sheared sheep refuses), a snow golem loses its pumpkin,
+    /// a bogged drops its mushrooms, a mooshroom becomes a cow dropping five
+    /// mushrooms, a copper golem loses its antenna (the equipment the official
+    /// shear takes off it) and a sulfur cube ejects its body item. One damage on
+    /// the shears for every success, none for a refusal.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per species")]
+    fn dispenser_shears_entities() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn mob(world: &MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            mob
+        }
+        fn item_count(world: &MemoryWorld, name: &str) -> usize {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| match &entity.kind {
+                    EntityKind::Item(item) => {
+                        item.stack().item().name() == format!("minecraft:{name}")
+                    }
+                    _ => false,
+                })
+                .count()
+        }
+        fn damage(world: &mut MemoryWorld) -> i32 {
+            slots(world, P)[0].stack().map_or(-1, ItemStack::damage)
+        }
+        fn shears(world: &mut MemoryWorld) {
+            dispenser(world, "north", &[(0, stack("shears", 1))]);
+            clear_events(world);
+        }
+
+        // A sheep: wool drops, sheared flag set, one damage; a second pass refuses.
+        let mut world = MemoryWorld::new();
+        shears(&mut world);
+        let sheep = world.add_mob("minecraft:sheep", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(damage(&mut world), 1);
+        let crate::entity::mob::species::Species::Sheep(data) = &mob(&world, sheep).species else {
+            panic!("a sheep");
+        };
+        assert!(data.sheared);
+        assert!((1..=3).contains(&item_count(&world, "white_wool")));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(damage(&mut world), 1);
+
+        // A snow golem loses its pumpkin.
+        let mut world = MemoryWorld::new();
+        shears(&mut world);
+        let golem = world.add_mob("minecraft:snow_golem", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(!crate::entity::mob::kinds::snow_golem::has_pumpkin(mob(
+            &world, golem
+        )));
+        assert_eq!(item_count(&world, "carved_pumpkin"), 1);
+
+        // A bogged drops two mushrooms and is marked sheared.
+        let mut world = MemoryWorld::new();
+        shears(&mut world);
+        let bogged = world.add_mob("minecraft:bogged", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        let crate::entity::mob::species::Species::Bogged(data) = &mob(&world, bogged).species
+        else {
+            panic!("a bogged");
+        };
+        assert!(data.sheared);
+        assert_eq!(
+            item_count(&world, "red_mushroom") + item_count(&world, "brown_mushroom"),
+            2
+        );
+
+        // A mooshroom becomes a cow with five mushrooms.
+        let mut world = MemoryWorld::new();
+        shears(&mut world);
+        let mooshroom = world.add_mob("minecraft:mooshroom", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        // The conversion replaced the mooshroom with a cow (a new entity).
+        assert!(world.context_ref().entities.get(mooshroom).is_none());
+        let cows = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.base.type_id == crate::entity::types::type_id("minecraft:cow").unwrap_or(-1)
+            })
+            .count();
+        assert_eq!(cows, 1);
+        assert_eq!(item_count(&world, "red_mushroom"), 5);
+
+        // A copper golem loses the poppy antenna in its saddle slot.
+        let mut world = MemoryWorld::new();
+        shears(&mut world);
+        let golem = world.add_mob("minecraft:copper_golem", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(golem)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Saddle, stack("poppy", 1));
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(
+            mob(&world, golem)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Saddle)
+                .is_empty()
+        );
+        assert_eq!(item_count(&world, "poppy"), 1);
+
+        // A sulfur cube ejects its body item (and does not swallow it back here:
+        // no tick runs).
+        let mut world = MemoryWorld::new();
+        shears(&mut world);
+        let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(cube)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Body, stack("stone", 1));
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(
+            mob(&world, cube)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Body)
+                .is_empty()
+        );
+        assert_eq!(item_count(&world, "stone"), 1);
+        assert_eq!(damage(&mut world), 1);
+    }
+
+    /// B103 item 7 (leashes): shears in front of a leashed mob cut its leash
+    /// first (`shearOffAllLeashConnections`): the lead drops, the mob is not
+    /// sheared, and the shears take one damage.
+    #[test]
+    fn dispenser_shears_off_leashes() {
+        use crate::entity::EntityKind;
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("shears", 1))]);
+        world.listen(BlockPos::new(0, 64, -1), 16);
+        let holder = world.add_mob("minecraft:cow", Vec3::new(9.5, 64.0, 9.5));
+        let sheep = world.add_mob("minecraft:sheep", Vec3::new(0.5, 64.0, -0.5));
+        assert!(crate::entity::mob::leash::set_leashed_to(
+            &mut world,
+            sheep,
+            crate::entity::EntityRef::Stored(holder),
+        ));
+        clear_events(&mut world);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(sheep).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert!(mob.mob.leash.is_none());
+        let crate::entity::mob::species::Species::Sheep(data) = &mob.species else {
+            panic!("a sheep");
+        };
+        assert!(!data.sheared, "the leash cut returns before shearing");
+        assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 1);
+        let leads = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| match &entity.kind {
+                EntityKind::Item(item) => item.stack().item().name() == "minecraft:lead",
+                _ => false,
+            })
+            .count();
+        assert_eq!(leads, 1);
+        let posts = world.take_game_events();
+        assert!(
+            posts.iter().any(|post| post.event == GameEvent::SHEAR),
+            "{posts:?}"
+        );
+    }
+
+    /// B103 item 7 (26.4): a shear succeeds smoke-first; with nothing to shear
+    /// the one-behaviour chain runs out click-first.
+    #[test]
+    fn dispenser_shears_entities_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("shears", 1))]);
+            world.add_mob("minecraft:sheep", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 1);
+
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("shears", 1))]);
             fire(&mut world);
             assert_eq!(events(&world), vec![FAIL, SMOKE]);
             assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);

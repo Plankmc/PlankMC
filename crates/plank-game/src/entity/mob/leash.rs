@@ -57,6 +57,7 @@ use crate::entity::static_entity::{StaticEntity, StaticKind};
 use crate::entity::{self, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use crate::hooks::{Decision, Leash, PlayerRef, Unleash};
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 use crate::world::{BlockWorld, PlayerFacts};
 
 /// Why a leash was cut, for Paper's leash events.
@@ -1448,6 +1449,99 @@ fn cut_all(world: &mut dyn BlockWorld, id: i32) -> bool {
         cut = true;
     }
     cut
+}
+
+/// `Entity.shearOffAllLeashConnections(null)` for the stored entity `id` (a
+/// dispenser's shears): every leash it holds and its own leash drop their leads;
+/// on a cut, the `item.shears.snip` sound plays at its block position in its own
+/// sound source and the `SHEAR` game event posts at it. Whether one was cut.
+pub fn shear_off_all_leash_connections(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let (pos, block_pos, source) = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return false;
+        };
+        let source = match &entity.kind {
+            EntityKind::Mob(mob) => mob.sound_source(),
+            _ => SoundSource::Neutral,
+        };
+        (entity.base.pos, entity.base.block_pos(), source)
+    };
+    let mut cut = cut_all(world, id);
+    // A leash knot holds by its block, not by its uuid.
+    let knot_pos = world.context_ref().entities.get(id).and_then(|entity| {
+        let EntityKind::Static(stored) = &entity.kind else {
+            return None;
+        };
+        (stored.kind() == Some(StaticKind::LeashKnot))
+            .then(|| stored.block_pos())
+            .flatten()
+    });
+    if let Some(knot_pos) = knot_pos {
+        let held = leashables_held_by(world.as_dyn(), Holder::Knot(knot_pos));
+        cut |= !held.is_empty();
+        for mob in held {
+            drop_leash(world, mob, true, UnleashReason::Unknown);
+        }
+    }
+    if !cut {
+        return false;
+    }
+    play_snip(world, block_pos, source);
+    world.post_game_event(
+        GameEvent::SHEAR,
+        pos,
+        &GameEventContext::of(EntityRef::Stored(id)),
+    );
+    true
+}
+
+/// [`shear_off_all_leash_connections`] for a player holder (a dispenser's shears
+/// in front of a player): every mob leashed to the player drops its lead. The
+/// snip plays at the player's feet in the neutral source.
+pub fn shear_off_player_leash_connections(
+    world: &mut dyn BlockWorld,
+    player: i32,
+    uuid: u128,
+    pos: Vec3,
+) -> bool {
+    let held = leashables_held_by(world.as_dyn(), Holder::Entity(uuid));
+    if held.is_empty() {
+        return false;
+    }
+    for mob in held {
+        drop_leash(world, mob, true, UnleashReason::Unknown);
+    }
+    let block_pos = crate::entity::ai::goal::target::block_of(pos);
+    play_snip(world, block_pos, SoundSource::Neutral);
+    world.post_game_event(
+        GameEvent::SHEAR,
+        pos,
+        &GameEventContext::of(EntityRef::Player(player)),
+    );
+    true
+}
+
+/// `level.playSound(null, blockPosition, SHEARS_SNIP, source)` at the centre of
+/// `block_pos`.
+fn play_snip(world: &mut dyn BlockWorld, block_pos: BlockPos, source: SoundSource) {
+    let Some(sound) = entity::mob::sounds::sound_id("minecraft:item.shears.snip") else {
+        return;
+    };
+    world
+        .context()
+        .events
+        .push(crate::world::events::WorldEvent::Sound {
+            sound,
+            source,
+            pos: [
+                f64::from(block_pos.x) + 0.5,
+                f64::from(block_pos.y) + 0.5,
+                f64::from(block_pos.z) + 0.5,
+            ],
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
 }
 
 #[cfg(test)]
