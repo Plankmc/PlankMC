@@ -138,7 +138,10 @@ fn m11d_hg_harness_equips_then_mounts() {
             id: ghast,
         };
         let result = interact(&mut cx, PLAYER, Hand::Main);
-        assert_eq!(result, InteractionResult::Pass);
+        // The ride answers without the `Animal` super (`HappyGhast.mobInteract`
+        // returns success after mounting); the dispatcher turns the no-super pass
+        // into a plain `Pass` for the caller, so the hand keeps its item.
+        assert_eq!(result, InteractionResult::PassNoSuper);
         assert_eq!(cx.players.vehicle(PLAYER), Some(ghast));
     }
 }

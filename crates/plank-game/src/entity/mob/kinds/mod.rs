@@ -127,6 +127,9 @@ pub mod sniffer;
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
+// The animal-class fix: each missing Animal kind's feeding and love behaviour.
+#[cfg(test)]
+mod animal_love_tests;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
@@ -509,6 +512,9 @@ impl Which {
                 // M11d CT: the cat is an Animal (its breeding feeding falls in love like any
                 // other animal's).
                 // M11d FR: the frog is an Animal.
+                // The rest of the official `Animal` subclasses: the horse family and the
+                // camels through `AbstractHorse`, the llamas through `AbstractChestedHorse`,
+                // the parrot through `TamableAnimal`, and the plain animal kinds.
                 | Self::D1(
                     D1::Wolf
                         | D1::Fox
@@ -519,7 +525,22 @@ impl Which {
                         | D1::Nautilus
                         | D1::Cat
                         | D1::Frog
-                        | D1::Mooshroom,
+                        | D1::Mooshroom
+                        | D1::Horse
+                        | D1::Donkey
+                        | D1::Mule
+                        | D1::SkeletonHorse
+                        | D1::ZombieHorse
+                        | D1::Llama
+                        | D1::TraderLlama
+                        | D1::Ocelot
+                        | D1::Camel
+                        | D1::Rabbit
+                        | D1::Turtle
+                        | D1::Parrot
+                        | D1::Axolotl
+                        | D1::Bee
+                        | D1::HappyGhast,
                 )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
@@ -710,7 +731,9 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
     }
 }
 
-/// `mobInteract`: milking and brushing, else the breeding core for animals.
+/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
+/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let which = Which::of(&cx.mob().species);
     let result = match which {
@@ -740,6 +763,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::E1(kind) => e1!(kind, interact(cx, player, hand)),
         Which::C2(kind) => c2!(kind, interact(cx, player, hand)),
     };
+    // A kind that answered `Pass` without calling its super (an uneaten `fedFood`, an
+    // untamed skeleton horse): the caller sees a plain `Pass` and the item's own use
+    // goes on, but the shared `Animal` path below never runs for it.
+    if result == InteractionResult::PassNoSuper {
+        return InteractionResult::Pass;
+    }
     if result == InteractionResult::Pass && which.is_animal() {
         let bred = breeding::interact(cx, player, hand);
         // `interactOn` then tries the item on the mob: a dye on a sheep.
@@ -855,6 +884,10 @@ pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
         Species::Horse(_) | Species::Donkey(_) => {
             matches!(other, Species::Horse(_) | Species::Donkey(_))
         }
+        // `Llama.canMate` accepts any `Llama`: a trader llama is one.
+        Species::Llama(_) | Species::TraderLlama(_) => {
+            matches!(other, Species::Llama(_) | Species::TraderLlama(_))
+        }
         Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
         own => std::mem::discriminant(own) == std::mem::discriminant(other),
     }
@@ -877,6 +910,11 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
         && hoglin::allows_love(mob)
         // M11c1 MR: the camel husk never falls in love.
         && !matches!(mob.species, Species::CamelHusk(_))
+        // `ZombieHorse.canFallInLove` and `HappyGhast.canFallInLove` are false.
+        && !matches!(
+            mob.species,
+            Species::ZombieHorse(_) | Species::HappyGhast(_)
+        )
         // M11d TT: a turtle carrying an egg cannot fall in love.
         && turtle::allows_love(mob)
 }

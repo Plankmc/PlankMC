@@ -169,6 +169,17 @@ pub fn is_food(item: ItemId) -> bool {
     super::cow::item_tagged(item, "minecraft:horse_food")
 }
 
+/// `AbstractHorse.canParent`: tamed, adult, of full health, not a vehicle and carrying
+/// nobody, and in love. `vehicle` and `has_passengers` are the stored entity's own.
+pub fn can_parent(mob: &Mob, vehicle: bool, has_passengers: bool) -> bool {
+    with_horse(mob, HorseData::is_tamed).unwrap_or(false)
+        && !mob.is_baby()
+        && !vehicle
+        && !has_passengers
+        && mob.living.health >= mob.living.max_health()
+        && mob.mob.ageable.is_some_and(|ageable| ageable.in_love > 0)
+}
+
 /// `AbstractHorse`'s fields, shared by every horse-family kind.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(

@@ -183,6 +183,10 @@ impl super::d1::Hooks for Hooks {
     fn handle_stop_jump(&self, cx: &mut crate::entity::mob::MobCtx<'_>) {
         super::camel::handle_stop_jump(cx);
     }
+
+    fn can_mate(&self, cx: &crate::entity::mob::MobCtx<'_>, partner: i32) -> bool {
+        super::camel::can_mate(cx, partner)
+    }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
