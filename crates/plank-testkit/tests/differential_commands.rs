@@ -2256,28 +2256,35 @@ async fn commands_1_script(server: &Server) -> Report {
     s.join("Alpha").await;
     s.join("Bravo").await;
     s.rcon("op Alpha").await;
-    // Fixed spots and the animals the script rides and tags.
+    // Fixed spots and the animals the script rides and tags. The cows are selected by a
+    // tag the summon sets, never by type alone: a Paper world can hold other cows, and an
+    // unsorted type selector then picks whichever one it iterates first.
     s.quietly("tp Alpha 0 -60 0");
     s.quietly("tp Bravo 2 -60 0");
-    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44]}");
+    s.quietly(
+        "summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\",\"spread_cow\"]}",
+    );
     s.quietly("summon minecraft:oak_boat 4 -60 4 {UUID:[I;143,154,165,176]}");
     s.settle().await;
 
     // `/ride` on the boat, before the cow can wander into it on its own (mobs board
     // boats), and the cow is moved away before the second dismount for the same reason.
     for command in [
-        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
-        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
-        "ride @e[type=minecraft:oak_boat,limit=1] mount @e[type=minecraft:cow,limit=1]",
-        "ride @e[type=minecraft:cow,limit=1] mount @s",
-        "ride @e[type=minecraft:cow,limit=1] dismount",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:oak_boat,limit=1] mount @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @s",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
     ] {
         s.run("Alpha", command).await;
     }
     s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
     s.settle().await;
-    s.run("Alpha", "ride @e[type=minecraft:cow,limit=1] dismount")
-        .await;
+    s.run(
+        "Alpha",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
+    )
+    .await;
     for command in [
         "ride @s mount @e[type=minecraft:oak_boat,limit=1]",
         "ride @s dismount",
@@ -2297,8 +2304,8 @@ async fn commands_1_script(server: &Server) -> Report {
         "tag @a list",
         "tag @a remove hero",
         "tag @s remove hero",
-        "tag @e[type=minecraft:cow,limit=1] add farmer",
-        "tag @e[type=minecraft:cow,limit=1] list",
+        "tag @e[type=minecraft:cow,tag=scene_cow,limit=1] add farmer",
+        "tag @e[type=minecraft:cow,tag=scene_cow,limit=1] list",
         "tag Nobody add x",
         "tag @s add",
     ] {
@@ -2328,7 +2335,7 @@ async fn commands_1_script(server: &Server) -> Report {
     for command in [
         "swing",
         "swing Bravo offhand stab 10",
-        "swing @e[type=minecraft:cow,limit=1] mainhand whack 3",
+        "swing @e[type=minecraft:cow,tag=scene_cow,limit=1] mainhand whack 3",
         "swing @e[type=minecraft:oak_boat,limit=1]",
         "swing @s mainhand bogus",
     ] {
@@ -2347,7 +2354,7 @@ async fn commands_1_script(server: &Server) -> Report {
         "rotate Bravo facing entity Alpha",
         "rotate Bravo facing entity Alpha eyes",
         "rotate Bravo facing 0 -60 0",
-        "rotate @e[type=minecraft:cow,limit=1] 30 10",
+        "rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10",
     ] {
         s.run("Alpha", command).await;
     }
@@ -2355,10 +2362,10 @@ async fn commands_1_script(server: &Server) -> Report {
     // `/spectate`.
     for command in [
         "gamemode spectator Alpha",
-        "spectate @e[type=minecraft:cow,limit=1]",
+        "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1]",
         "spectate",
         "gamemode spectator Bravo",
-        "spectate @e[type=minecraft:cow,limit=1] Bravo",
+        "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo",
         "gamemode survival Alpha",
         "gamemode survival Bravo",
         "spectate",
@@ -2424,17 +2431,21 @@ async fn commands_1_script(server: &Server) -> Report {
     s.rcon("setidletimeout 0").await;
     s.run("Bravo", "setidletimeout 1").await;
 
-    // `/spreadplayers` (the draws are masked; the refusals are exact).
+    // `/spreadplayers` (the draws are masked; the refusals are exact). The tag selects the
+    // cows this script summoned, not any other cow of the world.
     s.quietly("fill -10 -61 -10 10 -61 10 minecraft:stone");
-    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;55,66,77,88]}");
-    s.quietly("summon minecraft:cow 1 -60 1 {UUID:[I;77,88,99,111]}");
-    s.rcon_masked("spreadplayers 0 0 1 10 false @e[type=minecraft:cow]", true)
-        .await;
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;55,66,77,88],Tags:[\"spread_cow\"]}");
+    s.quietly("summon minecraft:cow 1 -60 1 {UUID:[I;77,88,99,111],Tags:[\"spread_cow\"]}");
+    s.rcon_masked(
+        "spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow]",
+        true,
+    )
+    .await;
     s.run("Alpha", "spreadplayers 0 0 1 10 under -100 false @s")
         .await;
     s.run_masked(
         "Alpha",
-        "spreadplayers 0 0 1000 5 false @e[type=minecraft:cow]",
+        "spreadplayers 0 0 1000 5 false @e[type=minecraft:cow,tag=spread_cow]",
         true,
     )
     .await;
@@ -2463,7 +2474,7 @@ const KNOWN_1: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] @Alpha",
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Alpha",
         paper: Expect::Has("commands.spectate.success.started"),
         plank: Expect::Has("commands.spectate.success.started"),
         why: "starting to spectate also teleports the spectator to the (wandering) cow; \
@@ -2476,7 +2487,7 @@ const KNOWN_1: &[Known] = &[
         why: "stopping also teleports the spectator to its own (the cow's) spot first",
     },
     Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] Bravo @Bravo",
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Bravo",
         paper: Expect::Has("set_camera other"),
         plank: Expect::Has("set_camera other"),
         why: "as the start row: the teleport to the wandering cow's spot differs per run",
@@ -2527,14 +2538,14 @@ const KNOWN_1: &[Known] = &[
         why: "the late pairing packet above, on Bravo",
     },
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other [other]"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
               tick, landing in a following row (pinned there)",
     },
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Bravo",
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Bravo",
         paper: Expect::Has("set_passengers other []"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "as above",
@@ -2558,13 +2569,13 @@ const KNOWN_1: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "Alpha: /rotate @e[type=minecraft:cow,limit=1] 30 10 @Alpha",
+        label: "Alpha: /rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10 @Alpha",
         paper: Expect::Has("commands.rotate.success"),
         plank: Expect::Has("commands.rotate.success"),
         why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world lands in this row on Plank",
     },
     Known {
-        label: "Alpha: /rotate @e[type=minecraft:cow,limit=1] 30 10 @Bravo",
+        label: "Alpha: /rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10 @Bravo",
         paper: Expect::IsOrLate("-"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "as above, on Bravo",
@@ -2576,7 +2587,7 @@ const KNOWN_1: &[Known] = &[
         why: "the eyes anchor differs in the last bits (vanilla's float eye height vs               Plank's double constant)",
     },
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
         paper: Expect::Has("commands.ride.mount.success"),
         plank: Expect::Has("commands.ride.mount.success"),
         why: "Paper sends set_passengers with the mount; Plank's tracker sends it a tick               later (pinned in the following rows)",
@@ -2609,13 +2620,13 @@ const KNOWN_1: &[Known] = &[
               (pre-existing item feedback difference)",
     },
     Known {
-        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow] @Alpha",
+        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow] @Alpha",
         paper: Expect::Has("commands.spreadplayers.success.entities"),
         plank: Expect::Has("commands.spreadplayers.success.entities"),
         why: "a set_passengers packet from the ride section lands in this row on one               side or the other; the masked spread feedback agrees",
     },
     Known {
-        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow] @Bravo",
+        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow] @Bravo",
         paper: Expect::HasOrLate("set_passengers"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "Plank's late set_passengers pairing packet lands here",
