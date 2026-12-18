@@ -79,8 +79,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
   made and an explicitly given default stays in its saved data;
-  dispensers do not equip mobs or
-  players; projectiles do not handle sleeping owners. Sleeping and the night skip
+  projectiles do not handle sleeping owners. Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
   `/data merge` and equipment changes, item frame maps (the marker goes with the
