@@ -86,7 +86,13 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `/data merge` and equipment changes, item frame maps (the marker goes with the
   frame on every removal and chunk unload), `entity_data` on frames and paintings,
   the `sleep_in_bed` statistic, the effect factor on dig speed and the saved world
-  border work; each item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
+  border work; archaeology brushing, chiseled bookshelves and decorated pots by hand
+  and by hopper, scaffolding items building at the end of the column, shears
+  disarming tripwires, explosion ore experience and silverfish with Blast Protection
+  knockback, Thorns and Punch against knockback resistance for projectile hits, and
+  `force-gamemode` work since the v1 blocks-and-items package (brushing and the
+  bookshelf/pot flows compared with Paper by `differential_blocks_items`); each
+  item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
 - Server administration: statistics and advancements exist (per-player persistence, the packets,
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
   trigger call sites and `/advancement`); predicates that need NBT, structures, light or

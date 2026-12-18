@@ -21,6 +21,7 @@ mod differential_26_4;
 mod differential_animals;
 mod differential_block_entities;
 mod differential_blocks;
+mod differential_blocks_items;
 mod differential_books;
 mod differential_bosses;
 mod differential_combat;
