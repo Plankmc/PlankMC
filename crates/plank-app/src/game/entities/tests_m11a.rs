@@ -456,6 +456,96 @@ fn mob_use_changes_the_hand_item() {
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
 }
 
+/// A survival player's flower is used up when a bee takes its effect
+/// (`Bee.mobInteract`'s `usePlayerItem` before the effect); in creative the
+/// flower is kept.
+#[test]
+fn bee_flower_use_changes_the_hand_item() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let bee = summon(
+        &mut state,
+        "minecraft:bee",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let has_effect = |state: &ServerState, bee: i32, effect: &str| {
+        let effect = plank_game::living::effects::effect_id(effect);
+        match &state
+            .block_changes
+            .context
+            .entities
+            .get(bee)
+            .expect("the bee")
+            .kind
+        {
+            EntityKind::Mob(mob) => mob.living.effects.amplifier(effect).is_some(),
+            _ => panic!("not a mob"),
+        }
+    };
+    hold(&mut state, "minecraft:wither_rose", 3);
+    state.handle_interact(1, bee, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert!(
+        has_effect(&state, bee, "minecraft:wither"),
+        "the bee took the wither"
+    );
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        2,
+        "the wither rose was used up"
+    );
+
+    hold(&mut state, "minecraft:open_eyeblossom", 2);
+    state.handle_interact(1, bee, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert!(
+        has_effect(&state, bee, "minecraft:poison"),
+        "the bee took the poison"
+    );
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        1,
+        "the eyeblossom was used up"
+    );
+
+    // A closed eyeblossom is not `#minecraft:bee_food`, so it neither effects nor
+    // is used up: it falls through to the shared path like any other item.
+    let other = summon(
+        &mut state,
+        "minecraft:bee",
+        Vec3::new(at.x - 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:closed_eyeblossom", 2);
+    state.handle_interact(1, other, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert!(
+        !has_effect(&state, other, "minecraft:poison"),
+        "a closed eyeblossom does nothing to a bee"
+    );
+    assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+
+    // In creative `usePlayerItem` keeps the flower.
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Creative);
+    hold(&mut state, "minecraft:wither_rose", 1);
+    state.handle_interact(1, bee, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    assert_eq!(
+        state.players[&1].main_hand_stack().item().name(),
+        "minecraft:wither_rose"
+    );
+}
+
 /// M11b WPS: shearing a sheep damages a survival player's shears by one and shears it; a dye
 /// on another sheep is used up and colours it; a pig's carrot is used up.
 #[test]

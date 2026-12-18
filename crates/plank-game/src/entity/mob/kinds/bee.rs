@@ -491,9 +491,12 @@ pub fn is_food(item: ItemId) -> bool {
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }
 
-/// `Bee.mobInteract`: a flower whose block gives the bee an effect (the wither rose's
-/// wither, the eyeblossom's poison) applies it and answers success; every other flower
-/// passes to the `Animal` super the dispatcher runs.
+/// `Bee.mobInteract`: a bee-food flower whose block gives the bee an effect (the wither
+/// rose's wither, the open eyeblossom's poison) applies it and answers success; every
+/// other item (a closed eyeblossom is not bee food) passes to the `Animal` super the
+/// dispatcher runs. The caller uses up the flower when the result consumes the action
+/// (`usePlayerItem`: one item in survival, kept in creative), as with the other
+/// feedings.
 pub fn interact(
     cx: &mut MobCtx<'_>,
     player: i32,
@@ -503,15 +506,13 @@ pub fn interact(
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
-    let effect = match item.name() {
-        "minecraft:wither_rose" => Some(("minecraft:wither", 40)),
-        "minecraft:open_eyeblossom" | "minecraft:closed_eyeblossom" => {
-            Some(("minecraft:poison", 25))
-        }
-        _ => None,
-    };
-    let Some((effect_name, duration)) = effect.filter(|_| is_food(item)) else {
+    if !is_food(item) {
         return InteractionResult::Pass;
+    }
+    let (effect_name, duration) = match item.name() {
+        "minecraft:wither_rose" => ("minecraft:wither", 40),
+        "minecraft:open_eyeblossom" => ("minecraft:poison", 25),
+        _ => return InteractionResult::Pass,
     };
     if let Some(effect_id) = plank_data::effects::mob_effect_id(effect_name) {
         let instance =
