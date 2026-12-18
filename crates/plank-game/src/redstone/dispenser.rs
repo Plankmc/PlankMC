@@ -27,7 +27,8 @@
 //! * equippable stacks equip the first entity in front that can take them
 //!   (`canEquipWithDispenser`: a mob gets a guaranteed drop and persistence, a player the
 //!   stack queued in its slot, an armor stand the stand's slot), else they are dropped;
-//!   chests and sulfur-cube food are still dropped, and shears without a full beehive,
+//!   a chest equips a tamed mount in front (26.4 with its equip sound), else it drops,
+//!   sulfur-cube food still drops, and shears without a full beehive,
 //!   brushes, carved pumpkins and wither skeleton skulls still fail (1001) — a pumpkin or
 //!   skull is placed only when it completes a golem or a wither, which needs entities
 //!   (M10/M11);
@@ -477,6 +478,9 @@ enum Behaviour {
     Harness,
     /// An armor stand item: the stand spawns in front (v1.0).
     ArmorStand,
+    /// A chest (26.3's optional behaviour, 26.4's `EquipChestBehavior` then drop): a
+    /// tamed, unchested chested horse in front takes it, else it is dropped.
+    Chest,
     /// Any other dispensable equippable item (26.3's default method, 26.4's equipment
     /// chain): the first entity in front that can take it wears it, else it is dropped.
     Equip,
@@ -540,7 +544,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         _ if crate::entity::mob::kinds::happy_ghast::can_equip_harness(stack.item()) => {
             Behaviour::Harness
         }
-        "chest" => Behaviour::Default,
+        "chest" => Behaviour::Chest,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
         _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
         _ if name.ends_with("minecart") => minecart(world, source),
@@ -858,6 +862,13 @@ fn execute(
             }
             (stack, true)
         }
+        Behaviour::Chest => {
+            if equip_chest_in_front(world, source, &mut stack) {
+                (stack, true)
+            } else {
+                (default_execute(world, source, stack), true)
+            }
+        }
         Behaviour::Fail => (stack, false),
         Behaviour::FilledBucket => {
             let target = source.target();
@@ -994,6 +1005,118 @@ fn execute(
 fn item(name: &str) -> ItemStack {
     ItemId::from_name(&format!("minecraft:{name}"))
         .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
+}
+
+/// The chest behaviour (26.3's optional behaviour; 26.4's `EquipChestBehavior`): the first
+/// alive, tamed, unchested donkey, mule or llama whose box intersects the block in front
+/// takes the chest (slot 499: the chest flag and a fresh pack inventory); 26.4 also plays
+/// the mount's chest equip sound at that block, its pitch drawn from the level random.
+/// One chest is split off `stack` on success.
+fn equip_chest_in_front(
+    world: &mut dyn BlockWorld,
+    source: &Source,
+    stack: &mut ItemStack,
+) -> bool {
+    let pos = source.target();
+    let aabb = [
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    ];
+    let candidates = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(
+                        mob.species,
+                        Species::Donkey(_)
+                            | Species::Mule(_)
+                            | Species::Llama(_)
+                            | Species::TraderLlama(_)
+                    )
+            }
+            _ => false,
+        });
+    for id in candidates {
+        // The read side: unchested, tamed, and the species' equip sound.
+        let read = {
+            let Some(entity) = world.context_ref().entities.get(id) else {
+                continue;
+            };
+            let EntityKind::Mob(mob) = &entity.kind else {
+                continue;
+            };
+            let (chested, sound) = match &mob.species {
+                Species::Donkey(data) => (data.chest.chested, "minecraft:entity.donkey.chest"),
+                Species::Mule(data) => (data.chest.chested, "minecraft:entity.mule.chest"),
+                Species::Llama(data) => (data.chested, "minecraft:entity.llama.chest"),
+                Species::TraderLlama(data) => (data.llama.chested, "minecraft:entity.llama.chest"),
+                _ => continue,
+            };
+            if chested || !horse_tamed(mob) {
+                continue;
+            }
+            (entity.base.type_id, sound)
+        };
+        let (type_id, sound) = read;
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return false;
+        };
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            return false;
+        };
+        match &mut mob.species {
+            Species::Donkey(data) => {
+                data.chest.chested = true;
+                crate::entity::mob::kinds::abstract_chested_horse::sync_data(
+                    type_id,
+                    &data.chest,
+                    &mut entity.base.data,
+                );
+            }
+            Species::Mule(data) => {
+                data.chest.chested = true;
+                crate::entity::mob::kinds::abstract_chested_horse::sync_data(
+                    type_id,
+                    &data.chest,
+                    &mut entity.base.data,
+                );
+            }
+            Species::Llama(data) => {
+                data.chested = true;
+                data.create_inventory();
+                crate::entity::mob::kinds::llama::sync_data(type_id, data, &mut entity.base.data);
+            }
+            Species::TraderLlama(data) => {
+                data.llama.chested = true;
+                data.llama.create_inventory();
+                crate::entity::mob::kinds::llama::sync_data(
+                    type_id,
+                    &data.llama,
+                    &mut entity.base.data,
+                );
+            }
+            _ => return false,
+        }
+        if in_26_4() {
+            // `EquipChestBehavior`: the equip sound at the block in front, its pitch
+            // `(nextFloat - nextFloat) * 0.2 + 1` from the level random.
+            let pitch = {
+                let random = &mut world.context().random;
+                (random.next_float() - random.next_float()) * 0.2 + 1.0
+            };
+            play_block_centre_sound(world, pos, sound, 1.0, pitch);
+        }
+        stack.shrink(1);
+        return true;
+    }
+    false
 }
 
 /// What an entity in front would take from `equip_in_front`'s scan.
@@ -2709,6 +2832,114 @@ mod tests {
             );
             assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Body), 2.0);
             assert!(mob.mob.persistence_required);
+        });
+    }
+
+    /// B103 item 2 (26.3): a chest equips the first tamed, unchested donkey, mule or llama
+    /// in front (silently here); an untamed mount, an already chested one and a horse get
+    /// the chest dropped.
+    #[test]
+    fn dispenser_puts_a_chest_on_a_tamed_mount() {
+        use crate::entity::EntityKind;
+        use crate::entity::mob::species::Species;
+
+        fn tame(world: &mut MemoryWorld, id: i32) {
+            if let Some(entity) = world.context().entities.get_mut(id)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                crate::entity::mob::kinds::abstract_horse::with_horse_mut(mob, |data| {
+                    data.set_tamed(true);
+                });
+            }
+        }
+        fn chested(world: &MemoryWorld, id: i32) -> bool {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            match &mob.species {
+                Species::Donkey(data) => data.chest.chested,
+                Species::Mule(data) => data.chest.chested,
+                Species::Llama(data) => data.chested,
+                Species::TraderLlama(data) => data.llama.chested,
+                _ => false,
+            }
+        }
+
+        for name in ["donkey", "mule", "llama"] {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("chest", 2))]);
+            let mount = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, -0.5));
+            tame(&mut world, mount);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "chest".into(), 1)],
+                "{name}"
+            );
+            assert!(spawned(&world).is_empty(), "{name}");
+            assert!(chested(&world, mount), "{name}");
+            assert!(world_sounds(&world).is_empty(), "{name}: no sound in 26.3");
+            // Already chested: the next chest is dropped.
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(spawned(&world).len(), 1, "{name}: chested");
+            assert_eq!(spawned(&world)[0].item, "chest", "{name}");
+        }
+
+        // Untamed, and a horse (no chest slot): dropped.
+        for name in ["donkey", "horse"] {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("chest", 1))]);
+            let mount = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, -0.5));
+            if name == "horse" {
+                tame(&mut world, mount);
+            }
+            fire(&mut world);
+            assert_eq!(spawned(&world).len(), 1, "{name}");
+            assert_eq!(spawned(&world)[0].item, "chest", "{name}");
+            assert!(!chested(&world, mount), "{name}");
+        }
+    }
+
+    /// B103 item 2 (26.4): `EquipChestBehavior` plays the mount's chest equip sound at the
+    /// block in front (a pitch drawn from the level random) before the smoke and click.
+    #[test]
+    fn dispenser_chest_sound_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.context().random = LegacyRandom::new(9);
+            dispenser(&mut world, "north", &[(0, stack("chest", 1))]);
+            let llama = world.add_mob("minecraft:llama", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(llama)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                crate::entity::mob::kinds::abstract_horse::with_horse_mut(mob, |data| {
+                    data.set_tamed(true);
+                });
+            }
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            // The slot draw, then the equip sound's two pitch draws.
+            let mut random = LegacyRandom::new(9);
+            let _ = random.next_int_bounded(1);
+            let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    "minecraft:entity.llama.chest".to_owned(),
+                    [0.5, 64.5, -0.5],
+                    1.0,
+                    pitch,
+                    SoundSource::Blocks,
+                )]
+            );
+            assert_eq!(world.state(front), 0);
+            assert!(summary(&mut world, P).is_empty());
         });
     }
 
