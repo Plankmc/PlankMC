@@ -107,7 +107,7 @@ impl ServerState {
         }
     }
 
-    fn apply_raid_output(&mut self, output: RaidOutput) {
+    pub(in crate::game) fn apply_raid_output(&mut self, output: RaidOutput) {
         match output {
             RaidOutput::BarAdd {
                 player,
@@ -145,11 +145,32 @@ impl ServerState {
                 let Some(connection) = self.connection_of_uuid(player.uuid) else {
                     return;
                 };
+                // Vanilla rewards only a non-spectator hero: the effect, the raid-win
+                // statistic and the hero-of-the-village trigger, in that order.
+                if self
+                    .players
+                    .get(&connection)
+                    .is_some_and(|player| player.game_mode() == plank_types::GameMode::Spectator)
+                {
+                    return;
+                }
                 if let Some(instance) = hero_effect(omen_level) {
                     let _ = self.with_living(connection, |state, ctx| {
                         effects::add_effect(state, ctx, instance)
                     });
                 }
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.stats_mut().award(
+                        plank_game::stat::StatKey::custom(plank_game::stat::custom::RAID_WIN),
+                        1,
+                    );
+                }
+                self.trigger(
+                    connection,
+                    crate::game::advancements::TriggerEvent::Simple(
+                        plank_game::award::trigger::HERO_OF_THE_VILLAGE,
+                    ),
+                );
             }
         }
     }

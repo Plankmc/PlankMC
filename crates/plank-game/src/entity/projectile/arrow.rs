@@ -1134,7 +1134,46 @@ fn damage_equipment(
     }
 }
 
+/// Whether `target` died of the hurt just applied (`!entity.isAlive()`).
+fn target_died(
+    world: &dyn BlockWorld,
+    players: &dyn crate::entity::players::PlayerPort,
+    target: EntityRef,
+) -> bool {
+    match target {
+        EntityRef::Stored(id) => {
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => mob.living.is_dead_or_dying(),
+                    _ => false,
+                })
+        }
+        EntityRef::Player(id) => players.living(id).is_some_and(|living| !living.alive),
+    }
+}
+
+/// The type name of `target` (`minecraft:player` for a player).
+fn victim_type_name(world: &dyn BlockWorld, target: EntityRef) -> String {
+    match target {
+        EntityRef::Player(_) => "minecraft:player".to_owned(),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .and_then(|entity| crate::entity::types::type_name(entity.base.type_id))
+            .unwrap_or("minecraft:unknown")
+            .to_owned(),
+    }
+}
+
 /// `AbstractArrow.onHitEntity` (B16): see the module documentation.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one hit resolution in vanilla order, with the kill trigger at its place"
+)]
 fn on_hit_entity(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -1214,6 +1253,56 @@ fn on_hit_entity(
                         event: ARROW_HIT_PLAYER_EVENT,
                         value: 0.0,
                     });
+            }
+        }
+        // `CriteriaTriggers.KILLED_BY_ARROW`: a player owner's arrow that killed a
+        // living victim, accumulated over a piercing arrow's hits.
+        if let Some(EntityRef::Player(owner)) = resolved {
+            let died = target_died(world.as_dyn(), &*players, target);
+            let mut victims: Vec<crate::award::EntityFact> = Vec::new();
+            let mut fire = false;
+            if pierce > 0 {
+                if died {
+                    let victim_type = victim_type_name(world.as_dyn(), target);
+                    if let Some((_, arrow_state)) = parts_mut(world, id) {
+                        arrow_state.killed_victims.push((target.id(), victim_type));
+                    }
+                }
+                if let Some((_, _, arrow_state)) = parts(world.as_dyn(), id) {
+                    victims = arrow_state
+                        .killed_victims
+                        .iter()
+                        .map(|(_, entity_type)| crate::award::EntityFact::of(entity_type))
+                        .collect();
+                }
+                fire = true;
+            } else if died {
+                victims.push(crate::award::EntityFact::of(&victim_type_name(
+                    world.as_dyn(),
+                    target,
+                )));
+                fire = true;
+            }
+            if fire {
+                let mut unique_types: Vec<&str> = victims
+                    .iter()
+                    .map(|victim| victim.entity_type.as_str())
+                    .collect();
+                unique_types.sort_unstable();
+                unique_types.dedup();
+                #[allow(clippy::cast_possible_truncation)]
+                let unique = i32::try_from(unique_types.len()).unwrap_or(i32::MAX);
+                world.context().award.trigger_facts(
+                    owner,
+                    crate::award::trigger::KILLED_BY_ARROW,
+                    crate::award::TriggerFacts {
+                        item: weapon.clone(),
+                        tool: weapon.clone(),
+                        victims,
+                        unique_entity_types: Some(unique),
+                        ..crate::award::TriggerFacts::default()
+                    },
+                );
             }
         }
         let sound = hit_sound(world.as_dyn(), id);

@@ -229,6 +229,10 @@ fn mount_player_impl(
     // its client is teleported there (rotation relative).
     position_player_rider(world, players, vehicle, player);
     players.teleport_rider(player);
+    world
+        .context()
+        .award
+        .trigger(player, crate::award::trigger::STARTED_RIDING);
     true
 }
 

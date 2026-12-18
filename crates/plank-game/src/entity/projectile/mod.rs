@@ -148,6 +148,9 @@ pub struct ArrowState {
     pub in_ground_time: i32,
     /// `piercingIgnoreEntityIds` (not saved).
     pub pierced: Vec<i32>,
+    /// `piercedAndKilledEntities`: `(entity id, entity type)` of the victims this
+    /// piercing arrow killed (not saved).
+    pub killed_victims: Vec<(i32, String)>,
 }
 
 impl ArrowState {
@@ -170,6 +173,7 @@ impl ArrowState {
             no_physics: false,
             in_ground_time: 0,
             pierced: Vec::new(),
+            killed_victims: Vec::new(),
         }
     }
 }

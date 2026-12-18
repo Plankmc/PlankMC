@@ -942,6 +942,15 @@ impl ServerState {
             self.swing_for_server(connection, hand);
             return;
         }
+        // `CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY`: the entity as it was and the
+        // hand stack it was used with, fired below when the interaction consumes.
+        let interact_fact = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(plank_game::entity::mob::tame::fact_of);
+        let mut interact_item = stack.clone();
         let egg = spawn_egg_type(stack);
         let result = if egg.is_some() && egg == self.store_type(id) {
             // `Mob.interact`'s spawn egg branch: a baby of its own type.
@@ -955,6 +964,7 @@ impl ServerState {
             }
         } else {
             let before = self.hand_stack_of(connection, place_hand);
+            interact_item = before.clone();
             let age_locked = self.age_locked(id);
             let mob_type = self.store_type(id);
             // M11e ME: vanilla's `mobInteract` generates the offers before deciding to open
@@ -1040,6 +1050,19 @@ impl ServerState {
             }
             result
         };
+        if result.consumes_action() {
+            self.trigger_now(
+                connection,
+                super::super::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(interact_item),
+                        entity: interact_fact,
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
+        }
         self.drain_entity_events();
         // M11e ME: the interaction started a trade (the villager or trader set its trading
         // player): open the merchant screen, as `openTradingScreen` does inside `mobInteract`.
@@ -1089,6 +1112,25 @@ impl ServerState {
         } else if outcome.shears {
             let before = self.hand_stack_of(connection, place_hand);
             self.damage_hand_item(connection, place_hand, &before, 1);
+        }
+        if outcome.result.consumes_action() {
+            let fact = self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .map(plank_game::entity::mob::tame::fact_of);
+            self.trigger_now(
+                connection,
+                super::super::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(stack.clone()),
+                        entity: fact,
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
         }
         self.drain_entity_events();
         if let InteractionResult::Success(SwingSource::Server) = outcome.result {

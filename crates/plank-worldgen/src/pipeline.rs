@@ -1543,6 +1543,38 @@ impl NoiseChunkGenerator {
         self.find_structure(targets, origin, radius, false)
     }
 
+    /// `StructureManager.getStructureWithPieceAt`: whether `pos` lies inside a piece
+    /// of a valid start of one of `wanted` that the chunk at `pos` references (the
+    /// starts the cache holds are the valid ones, as in 26.4; 26.3 filters the same
+    /// way, and an invalid start has no pieces to match either way).
+    pub fn structure_has_piece_at(&self, pos: BlockPos, wanted: &[Identifier]) -> bool {
+        if !self.structures {
+            return false;
+        }
+        let env = self.structure_env();
+        let references = self.starts.references(&env, pos.chunk());
+        for entry in &references.structures {
+            if !wanted.iter().any(|w| w.as_str() == entry.structure.id) {
+                continue;
+            }
+            for start_chunk in &entry.chunks {
+                let starts = self.starts.starts(&env, *start_chunk);
+                for (shared, index) in starts.starts.iter().zip(&starts.structures) {
+                    if *index != entry.structure.index {
+                        continue;
+                    }
+                    let Ok(start) = shared.lock() else {
+                        continue;
+                    };
+                    if start.pieces.iter().any(|piece| piece.bbox().is_inside(pos)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// `ChunkGenerator.findNearestMapStructure` for an exploration map (see
     /// [`ChunkGenerator::locate_map_structure`]): [`Self::locate_structure`]'s scan, but a
     /// found start is claimed when `create_reference` (each start is referenced once, so a
@@ -2077,6 +2109,10 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.locate_structure(structures, origin, radius)
     }
 
+    fn structure_has_piece_at(&self, pos: BlockPos, structures: &[Identifier]) -> bool {
+        self.structure_has_piece_at(pos, structures)
+    }
+
     fn locate_biome(
         &self,
         biomes: &[Identifier],
@@ -2261,6 +2297,10 @@ impl ChunkGenerator for OverworldGenerator {
         radius: i32,
     ) -> Option<(BlockPos, Identifier)> {
         self.0.locate_structure(structures, origin, radius)
+    }
+
+    fn structure_has_piece_at(&self, pos: BlockPos, structures: &[Identifier]) -> bool {
+        self.0.structure_has_piece_at(pos, structures)
     }
 
     fn locate_biome(
@@ -2671,6 +2711,86 @@ mod m11b_tests {
         let second = generator.locate_map_structure(&targets, origin, 100, true);
         assert!(second.is_some(), "another structure");
         assert_ne!(first, second, "the claimed start was searched again");
+    }
+
+    /// `StructureManager.structureHasPieceAt`: the answer follows piece bounding boxes,
+    /// not the start's whole bounding box \u2014 inside a piece counts, a point inside the
+    /// start box but outside every piece does not, and neither does a far position or
+    /// a different structure.
+    #[test]
+    fn structure_has_piece_at_uses_piece_boxes_not_start_boxes() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let stronghold = Identifier::parse("minecraft:stronghold").unwrap();
+        let (found, _) = generator
+            .locate_structure(
+                std::slice::from_ref(&stronghold),
+                BlockPos::new(0, 64, 0),
+                512,
+            )
+            .expect("a stronghold to locate");
+        // The start behind the located chunk: its pieces decide.
+        let env = generator.structure_env();
+        let mut start_box = None;
+        let mut piece_boxes = Vec::new();
+        'search: for dx in -16..=16 {
+            for dz in -16..=16 {
+                let chunk = ChunkPos::new(found.x.div_euclid(16) + dx, found.z.div_euclid(16) + dz);
+                let starts = generator.starts.starts(&env, chunk);
+                for shared in &starts.starts {
+                    let Ok(start) = shared.lock() else { continue };
+                    if start
+                        .structure
+                        .as_ref()
+                        .is_some_and(|structure| structure.id == "minecraft:stronghold")
+                    {
+                        start_box = start.bbox();
+                        piece_boxes = start.pieces.iter().map(|piece| piece.bbox()).collect();
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let start_box = start_box.expect("the stronghold start");
+        assert!(!piece_boxes.is_empty(), "the stronghold has pieces");
+        let inside_piece = BlockPos::new(
+            piece_boxes[0].min_x,
+            piece_boxes[0].min_y,
+            piece_boxes[0].min_z,
+        );
+        assert!(
+            generator.structure_has_piece_at(inside_piece, std::slice::from_ref(&stronghold)),
+            "{inside_piece:?} is inside the first piece"
+        );
+        // A point in the start box but in no piece (scanned for, so the test does not
+        // depend on one structure\'s exact piece layout).
+        let mut outside_pieces = None;
+        'scan: for x in start_box.min_x..=start_box.max_x {
+            for y in start_box.min_y..=start_box.max_y {
+                for z in start_box.min_z..=start_box.max_z {
+                    let pos = BlockPos::new(x, y, z);
+                    if !piece_boxes.iter().any(|bb| bb.is_inside(pos)) {
+                        outside_pieces = Some(pos);
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        let outside_pieces = outside_pieces.expect("a gap inside the start box");
+        assert!(
+            !generator.structure_has_piece_at(outside_pieces, std::slice::from_ref(&stronghold)),
+            "{outside_pieces:?} is inside the start box but outside every piece"
+        );
+        let far = BlockPos::new(inside_piece.x + 100_000, inside_piece.y, inside_piece.z);
+        assert!(
+            !generator.structure_has_piece_at(far, std::slice::from_ref(&stronghold)),
+            "far away is not in a stronghold piece"
+        );
+        let end_city = Identifier::parse("minecraft:end_city").unwrap();
+        assert!(
+            !generator.structure_has_piece_at(inside_piece, std::slice::from_ref(&end_city)),
+            "a stronghold piece is not an end city piece"
+        );
     }
 
     /// The biome at a position is the one the locate spiral samples there.

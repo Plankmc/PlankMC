@@ -18,6 +18,7 @@
 mod carryover_e2e;
 mod differential;
 mod differential_26_4;
+mod differential_advancements;
 mod differential_animals;
 mod differential_block_entities;
 mod differential_blocks;

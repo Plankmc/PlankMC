@@ -318,6 +318,7 @@ impl ServerState {
         let item = before.item();
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
+        let bucket_caught = caught.is_some();
         let filled = if type_name == "minecraft:cow" && name == "minecraft:bucket" {
             plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
         } else if name == "minecraft:water_bucket"
@@ -392,6 +393,20 @@ impl ServerState {
             // M11d WF: shears take the armour off and take one damage.
             self.damage_hand_item(connection, hand, before, 1);
         } else if let Some(filled) = filled {
+            // `Bucketable.bucketMobPickup`: a caught fish or sulfur cube in a bucket
+            // fires the filled-bucket trigger with the filled stack.
+            if bucket_caught {
+                self.trigger_now(
+                    connection,
+                    crate::game::advancements::TriggerEvent::Facts {
+                        trigger: plank_game::award::trigger::FILLED_BUCKET,
+                        facts: Box::new(plank_game::award::TriggerFacts {
+                            item: Some(filled.clone()),
+                            ..plank_game::award::TriggerFacts::default()
+                        }),
+                    },
+                );
+            }
             let infinite_materials = self
                 .players
                 .get(&connection)

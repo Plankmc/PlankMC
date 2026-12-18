@@ -310,6 +310,9 @@ pub enum LivingEvent {
     EffectUpdated {
         /// `minecraft:mob_effect` registry id.
         effect: u32,
+        /// The entity that applied the effect (`addEffect(effect, source)`), `None` for
+        /// the single-argument form.
+        source: Option<crate::entity::EntityRef>,
     },
     /// An effect was removed (`remove_mob_effect`).
     EffectRemoved {

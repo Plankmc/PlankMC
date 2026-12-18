@@ -17,7 +17,7 @@
 //! its old state, the golem is spawned at the pattern's spawn cell (the bottom snow block, or
 //! the bottom middle iron block) at `+0.5 / +0.05 / +0.5` with yaw 0, an iron golem player
 //! created, through the `entity.spawn` hook with `BUILD_SNOWMAN` or `BUILD_IRONGOLEM`; then
-//! every cell tells its neighbours. The advancement trigger is not ported.
+//! every cell tells its neighbours. Nearby players get the summoned-entity trigger.
 
 use plank_types::{BlockPos, Vec3};
 
@@ -418,6 +418,49 @@ fn update_pattern(world: &mut dyn BlockWorld, cleared: &[(BlockPos, u16)]) {
     }
 }
 
+/// `CriteriaTriggers.SUMMONED_ENTITY.trigger(player, summoned)` for every player whose
+/// box intersects the summoned entity's box inflated by `inflate` (`getEntitiesOfClass`
+/// of the inflated bounding box): the golem's 5, the wither's 50.
+pub(crate) fn award_summoned(world: &mut dyn BlockWorld, id: i32, inflate: f64) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let fact = crate::entity::mob::tame::fact_of(entity);
+    let area = entity.bounding_box();
+    let inflated = [
+        area[0] - inflate,
+        area[1] - inflate,
+        area[2] - inflate,
+        area[3] + inflate,
+        area[4] + inflate,
+        area[5] + inflate,
+    ];
+    let players: Vec<i32> = world
+        .players()
+        .iter()
+        .filter(|player| {
+            let theirs = player.bounding_box;
+            theirs[0] < inflated[3]
+                && theirs[3] > inflated[0]
+                && theirs[1] < inflated[4]
+                && theirs[4] > inflated[1]
+                && theirs[2] < inflated[5]
+                && theirs[5] > inflated[2]
+        })
+        .map(|player| player.entity_id)
+        .collect();
+    for player in players {
+        world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::SUMMONED_ENTITY,
+            crate::award::TriggerFacts {
+                entity: Some(fact.clone()),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+}
+
 /// `spawnGolemInWorld`'s golem: created, snapped to the cell, player created for an iron
 /// golem, added through the spawn hook with `reason`.
 fn spawn_golem(
@@ -444,5 +487,11 @@ fn spawn_golem(
         }
     }
     spawn::sync_data(&mut golem);
-    spawn::add_mob(world, golem, reason)
+    let added = spawn::add_mob(world, golem, reason);
+    if let Some(id) = added {
+        // `spawnGolemInWorld`: the nearby players get the summoned trigger, then the
+        // pattern blocks are updated by the caller.
+        award_summoned(world, id, 5.0);
+    }
+    added
 }

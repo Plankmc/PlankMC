@@ -211,6 +211,44 @@ fn target_hold_20_or_8() {
     }
 }
 
+/// A player's arrow hitting a target awards the `target_hit` statistic and fires
+/// `target_hit` with the signal and the projectile (its distance from the player).
+#[test]
+fn target_hit_awards_its_trigger_and_statistic() {
+    let mut world = world();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    world.add_player(PlayerFacts::standing(500, Vec3::new(40.5, 64.0, 0.5)));
+    let target = p(0, 64, 0);
+    set(&mut world, target, s("target"));
+    let arrow_id = projectile(
+        &mut world,
+        "minecraft:arrow",
+        Vec3::new(0.5, 64.5, 0.5),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    let mut facts = plain(true);
+    facts.id = arrow_id;
+    facts.owner = Some(crate::entity::EntityRef::Player(500));
+    facts.owner_is_player = true;
+    react(&mut world, &centre_hit(target, Direction::Up), &facts);
+    assert_eq!(power(&world, target), 15);
+    let recorded = awards.facts.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let (player, trigger, facts) = &recorded[0];
+    assert_eq!((*player, *trigger), (500, "minecraft:target_hit"));
+    assert_eq!(facts.signal_strength, Some(15));
+    let projectile = facts.projectile.as_ref().expect("the projectile fact");
+    assert_eq!(projectile.entity_type, "minecraft:arrow");
+    let delta = projectile.distance_delta.expect("the distance delta");
+    assert!(delta.x.abs() >= 30.0, "horizontal distance {delta:?}");
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.contains(&format!("stat:500:{}:1", crate::award::stat::TARGET_HIT)),
+        "{log:?}"
+    );
+}
+
 /// B38a (X1 S8): a second hit while the reset is scheduled changes nothing (power and reset
 /// time stay); a target placed powered resets at once.
 #[test]

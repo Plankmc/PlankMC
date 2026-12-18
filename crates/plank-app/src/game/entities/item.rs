@@ -160,6 +160,11 @@ impl ServerState {
     pub(crate) fn touch_items(&mut self, connection: ConnectionId) {
         let crouching = self.tracking.is_crouching(connection);
         let scope = self.hook_scope();
+        let online_players: Vec<(u128, plank_types::Vec3)> = self
+            .players
+            .values()
+            .map(|player| (player.uuid().as_u128(), player.pos()))
+            .collect();
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -196,7 +201,32 @@ impl ServerState {
             uuid: collector,
         };
         let mut takes = Vec::new();
+        let mut thrown_pickups: Vec<(plank_game::award::EntityFact, ItemStack)> = Vec::new();
         for id in touching {
+            // The thrower fact for `THROWN_ITEM_PICKED_UP_BY_PLAYER`, resolved now
+            // while the record is only read.
+            let thrower_fact = store
+                .get(id)
+                .and_then(|record| match &record.kind {
+                    EntityKind::Item(item) => item.thrower,
+                    _ => None,
+                })
+                .and_then(|uuid| {
+                    store
+                        .id_of_uuid(uuid)
+                        .and_then(|thrower_id| store.get(thrower_id))
+                        .map(plank_game::entity::mob::tame::fact_of)
+                        .or_else(|| {
+                            online_players
+                                .iter()
+                                .find(|(online_uuid, _)| *online_uuid == uuid)
+                                .map(|(_, pos)| plank_game::award::EntityFact {
+                                    entity_type: "minecraft:player".to_owned(),
+                                    position: Some(*pos),
+                                    ..plank_game::award::EntityFact::default()
+                                })
+                        })
+                });
             let Some(record) = store.get_mut(id) else {
                 continue;
             };
@@ -237,6 +267,9 @@ impl ServerState {
                         amount,
                     );
                 }
+                if let Some(fact) = &thrower_fact {
+                    thrown_pickups.push((fact.clone(), stack));
+                }
             }
             if let Some(item) = ready {
                 hooks.tell(scope, || Observed::ItemPickedUp {
@@ -269,6 +302,21 @@ impl ServerState {
         for (id, packet) in takes {
             self.tracking
                 .send_to_entity_viewers(id, &packet, &mut self.players);
+        }
+        // `ServerPlayer.onItemPickup` after the take packet: the thrown-item trigger
+        // for the thrower entity of each picked-up stack.
+        for (entity, item) in thrown_pickups {
+            self.trigger_now(
+                connection,
+                super::super::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::THROWN_ITEM_PICKED_UP_BY_PLAYER,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(item),
+                        entity: Some(entity),
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
         }
         if had_takes && let Some(player) = self.players.get_mut(&connection) {
             // The inventory listener runs after the take packet, like vanilla.

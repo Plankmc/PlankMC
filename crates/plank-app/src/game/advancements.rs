@@ -660,6 +660,24 @@ enum AwardRecord {
         player: i32,
         level: i32,
     },
+    BredAnimals {
+        player: i32,
+        child: Option<String>,
+        parent: String,
+        partner: String,
+    },
+    TameAnimal {
+        player: i32,
+        animal: plank_game::award::EntityFact,
+    },
+    VillagerTrade {
+        player: i32,
+    },
+    TriggerFacts {
+        player: i32,
+        trigger: &'static str,
+        facts: Box<plank_game::award::TriggerFacts>,
+    },
 }
 
 /// The [`AwardSink`] installed in the world: rules push records, the game loop drains them.
@@ -764,6 +782,47 @@ impl AwardSink for SharedAwards {
             records.push(AwardRecord::TriggerBeacon { player, level });
         }
     }
+
+    fn bred_animals(&mut self, player: i32, child: Option<&str>, parent: &str, partner: &str) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::BredAnimals {
+                player,
+                child: child.map(str::to_owned),
+                parent: parent.to_owned(),
+                partner: partner.to_owned(),
+            });
+        }
+    }
+
+    fn tamed_animal(&mut self, player: i32, animal: &plank_game::award::EntityFact) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::TameAnimal {
+                player,
+                animal: animal.clone(),
+            });
+        }
+    }
+
+    fn villager_trade(&mut self, player: i32) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::VillagerTrade { player });
+        }
+    }
+
+    fn trigger_facts(
+        &mut self,
+        player: i32,
+        trigger: &'static str,
+        facts: plank_game::award::TriggerFacts,
+    ) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::TriggerFacts {
+                player,
+                trigger,
+                facts: Box::new(facts),
+            });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -823,6 +882,127 @@ impl ServerState {
             self.trigger(connection, TriggerEvent::EnterBlock(state));
             if location {
                 self.trigger(connection, TriggerEvent::Location);
+            }
+            // `trackEnteredOrExitedLavaOnVehicle` reads the vehicle first: whether it
+            // is in lava (the block at its position) this tick.
+            let vehicle_in_lava = self
+                .players
+                .get(&connection)
+                .and_then(Player::vehicle)
+                .and_then(|vehicle| {
+                    self.block_changes
+                        .context
+                        .entities
+                        .get(vehicle)
+                        .map(|entity| entity.base.pos)
+                })
+                .is_some_and(|vehicle_pos| {
+                    let vehicle_block = BlockPos::new(
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            vehicle_pos.x.floor() as i32
+                        },
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            vehicle_pos.y.floor() as i32
+                        },
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            vehicle_pos.z.floor() as i32
+                        },
+                    );
+                    let state = self
+                        .world
+                        .chunks
+                        .get(vehicle_block.chunk())
+                        .map_or(0, |chunk| {
+                            let x = usize::try_from(vehicle_block.x.rem_euclid(16)).unwrap_or(0);
+                            let z = usize::try_from(vehicle_block.z.rem_euclid(16)).unwrap_or(0);
+                            chunk.block(x, vehicle_block.y, z)
+                        });
+                    plank_game::fluids::state::fluid_state(state).is_lava()
+                });
+            // `trackStartFallingPosition` and the levitation trigger of `doTick`.
+            let mut fires: Vec<TriggerEvent> = Vec::new();
+            {
+                let now = self.tick_count;
+                if let Some(player) = self.players.get_mut(&connection) {
+                    let living = player.living_mut();
+                    if living.fall_distance > 0.0 && living.starting_to_fall_position.is_none() {
+                        living.starting_to_fall_position = Some(pos);
+                        if let Some(impact) = living.current_explosion_impact_pos.take() {
+                            let cause = living.current_explosion_cause.take();
+                            if impact.y <= pos.y {
+                                fires.push(TriggerEvent::Facts {
+                                    trigger: plank_game::award::trigger::FALL_AFTER_EXPLOSION,
+                                    facts: Box::new(plank_game::award::TriggerFacts {
+                                        start_position: Some(impact),
+                                        position: Some(pos),
+                                        cause,
+                                        ..plank_game::award::TriggerFacts::default()
+                                    }),
+                                });
+                            }
+                        } else {
+                            living.current_explosion_cause = None;
+                        }
+                    }
+                    if living.fall_distance == 0.0
+                        && let Some(start) = living.starting_to_fall_position.take()
+                        && living.health > 0.0
+                    {
+                        fires.push(TriggerEvent::Facts {
+                            trigger: plank_game::award::trigger::FALL_FROM_HEIGHT,
+                            facts: Box::new(plank_game::award::TriggerFacts {
+                                start_position: Some(start),
+                                position: Some(pos),
+                                ..plank_game::award::TriggerFacts::default()
+                            }),
+                        });
+                    }
+                    // `trackEnteredOrExitedLavaOnVehicle`: entering lava on the vehicle
+                    // only records the position; every later tick in it fires.
+                    if vehicle_in_lava {
+                        match living.entered_lava_on_vehicle_position {
+                            None => living.entered_lava_on_vehicle_position = Some(pos),
+                            Some(start) => {
+                                fires.push(TriggerEvent::Facts {
+                                    trigger: plank_game::award::trigger::RIDE_ENTITY_IN_LAVA,
+                                    facts: Box::new(plank_game::award::TriggerFacts {
+                                        start_position: Some(start),
+                                        position: Some(pos),
+                                        ..plank_game::award::TriggerFacts::default()
+                                    }),
+                                });
+                            }
+                        }
+                    } else {
+                        living.entered_lava_on_vehicle_position = None;
+                    }
+                    if let Some((start_pos, start_time)) = living.levitation_start
+                        && plank_items::registry::id_of(
+                            "minecraft:mob_effect",
+                            "minecraft:levitation",
+                        )
+                        .is_some_and(|id| living.effects.has(id))
+                    {
+                        let duration =
+                            i32::try_from(i64::try_from(now).unwrap_or(i64::MAX) - start_time)
+                                .unwrap_or(i32::MAX);
+                        fires.push(TriggerEvent::Facts {
+                            trigger: plank_game::award::trigger::LEVITATION,
+                            facts: Box::new(plank_game::award::TriggerFacts {
+                                start_position: Some(start_pos),
+                                position: Some(pos),
+                                duration: Some(duration),
+                                ..plank_game::award::TriggerFacts::default()
+                            }),
+                        });
+                    }
+                }
+            }
+            for event in fires {
+                self.trigger(connection, event);
             }
         }
         for record in self.awards.take() {
@@ -944,6 +1124,42 @@ impl ServerState {
                         self.trigger(connection, TriggerEvent::BeaconLevel(level));
                     }
                 }
+                AwardRecord::BredAnimals {
+                    player,
+                    child,
+                    parent,
+                    partner,
+                } => {
+                    if let Some(connection) = self.connection_of(player) {
+                        self.trigger(
+                            connection,
+                            TriggerEvent::BredAnimals {
+                                child,
+                                parent,
+                                partner,
+                            },
+                        );
+                    }
+                }
+                AwardRecord::TameAnimal { player, animal } => {
+                    if let Some(connection) = self.connection_of(player) {
+                        self.trigger(connection, TriggerEvent::TameAnimal(animal));
+                    }
+                }
+                AwardRecord::VillagerTrade { player } => {
+                    if let Some(connection) = self.connection_of(player) {
+                        self.trigger(connection, TriggerEvent::VillagerTrade);
+                    }
+                }
+                AwardRecord::TriggerFacts {
+                    player,
+                    trigger,
+                    facts,
+                } => {
+                    if let Some(connection) = self.connection_of(player) {
+                        self.trigger(connection, TriggerEvent::Facts { trigger, facts });
+                    }
+                }
             }
         }
         let mut messages = Vec::new();
@@ -964,13 +1180,154 @@ impl ServerState {
     /// game rule.
     pub(in crate::game) fn trigger(&mut self, connection: ConnectionId, event: TriggerEvent) {
         let announce = self.game_rules().get_bool("show_advancement_messages");
+        let watching = matches!(&event, TriggerEvent::Facts { trigger, .. } if *trigger == plank_game::award::trigger::USING_ITEM);
+        let enriched = self.enriched_player_fact(connection, watching);
         let world = TriggerWorld {
             chunks: &self.world.chunks,
             zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
+            generator: self.world.generator(),
         };
         if let Some(player) = self.players.get_mut(&connection) {
-            trigger(player, Some(&world), announce, event);
+            trigger_with_fact(player, Some(&world), announce, event, enriched.as_ref());
         }
+    }
+
+    /// The player's fact enriched with the world facts the player predicates read: the
+    /// block stepped on and the vehicle with its other passenger.
+    fn enriched_player_fact(
+        &mut self,
+        connection: ConnectionId,
+        watching: bool,
+    ) -> Option<plank_game::award::EntityFact> {
+        let (pos, yaw, pitch, entity_id) = {
+            let player = self.players.get(&connection)?;
+            (
+                player.pos(),
+                player.yaw(),
+                player.pitch(),
+                player.entity_id(),
+            )
+        };
+        let mut fact = {
+            let player = self.players.get(&connection)?;
+            let inventory = player.advancement_inventory();
+            let mut fact = player_fact_of(player, &inventory, pos);
+            let below = BlockPos::new(
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.x.floor() as i32
+                },
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.y.floor() as i32 - 1
+                },
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.z.floor() as i32
+                },
+            );
+            fact.stepping_on = self.world.chunks.get(below.chunk()).map(|chunk| {
+                chunk.block(
+                    usize::try_from(below.x.rem_euclid(16)).unwrap_or(0),
+                    below.y,
+                    usize::try_from(below.z.rem_euclid(16)).unwrap_or(0),
+                )
+            });
+            if let Some(vehicle_id) = player.vehicle() {
+                fact.vehicle_type =
+                    Some(self.entity_type_name(plank_game::entity::EntityRef::Stored(vehicle_id)));
+                if let Some(vehicle) = self.block_changes.context.entities.get(vehicle_id) {
+                    fact.passenger_type = vehicle
+                        .base
+                        .passenger_ids
+                        .iter()
+                        .copied()
+                        .find(|&id| id != player.entity_id())
+                        .map(|id| self.entity_type_name(plank_game::entity::EntityRef::Stored(id)));
+                }
+            }
+            fact
+        };
+        if watching {
+            fact.looking_at_type = self.looking_at_type(connection, pos, yaw, pitch, entity_id);
+        }
+        Some(fact)
+    }
+
+    /// `PlayerPredicate.lookingAt`: the type of the nearest non-spectator entity on the
+    /// player's eye ray (100 blocks), when the line of sight to it is clear.
+    fn looking_at_type(
+        &mut self,
+        connection: ConnectionId,
+        feet: Vec3,
+        yaw: f32,
+        pitch: f32,
+        entity_id: i32,
+    ) -> Option<String> {
+        let eye_height = if self.tracking.is_crouching(connection) {
+            1.269_999_980_926_513_7
+        } else {
+            1.620_000_004_768_371_6
+        };
+        let eye = Vec3::new(feet.x, feet.y + eye_height, feet.z);
+        let view = plank_game::interaction::clip::view_vector(pitch, yaw);
+        let to = Vec3::new(
+            eye.x + view.x * 100.0,
+            eye.y + view.y * 100.0,
+            eye.z + view.z * 100.0,
+        );
+        let aabb = [
+            eye.x.min(to.x) - 1.0,
+            eye.y.min(to.y) - 1.0,
+            eye.z.min(to.z) - 1.0,
+            eye.x.max(to.x) + 1.0,
+            eye.y.max(to.y) + 1.0,
+            eye.z.max(to.z) + 1.0,
+        ];
+        let mut best: Option<(f64, String)> = None;
+        let mut consider = |t: f64, entity_type: String| {
+            if best.as_ref().is_none_or(|(at, _)| t < *at) {
+                best = Some((t, entity_type));
+            }
+        };
+        let store = &self.block_changes.context.entities;
+        for id in store.entities_in(&aabb, |entity| entity.base.is_alive()) {
+            let Some(entity) = store.get(id) else {
+                continue;
+            };
+            if let Some(t) = ray_box(eye, view, entity.base.bounding_box()) {
+                consider(
+                    t,
+                    plank_game::entity::types::type_name(entity.base.type_id)
+                        .unwrap_or("minecraft:unknown")
+                        .to_owned(),
+                );
+            }
+        }
+        for other in self.players.values() {
+            if other.entity_id() == entity_id || other.is_spectator() {
+                continue;
+            }
+            let p = other.pos();
+            let b = [p.x - 0.3, p.y, p.z - 0.3, p.x + 0.3, p.y + 1.8, p.z + 0.3];
+            if let Some(t) = ray_box(eye, view, b) {
+                consider(t, "minecraft:player".to_owned());
+            }
+        }
+        let (t, entity_type) = best?;
+        let end = Vec3::new(eye.x + view.x * t, eye.y + view.y * t, eye.z + view.z * t);
+        let world_blocks = self.level_blocks();
+        if let Some(hit) =
+            plank_game::interaction::clip::clip_collider(&world_blocks, eye, end, false)
+        {
+            let dist = (hit.location.x - eye.x).powi(2)
+                + (hit.location.y - eye.y).powi(2)
+                + (hit.location.z - eye.z).powi(2);
+            if dist.sqrt() < t - 1e-4 {
+                return None;
+            }
+        }
+        Some(entity_type)
     }
 
     /// Runs `event` at the rule's call site (`awardKillScore`): rewards, the level-up sound
@@ -995,10 +1352,15 @@ impl ServerState {
 
     /// A player killed a mob: its `killed` statistic and its `player_killed_entity`
     /// advancement trigger (`ServerPlayer.awardKillScore`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per fact of the kill"
+    )]
     pub(in crate::game) fn player_killed_mob(
         &mut self,
         player: i32,
         entity_type: &str,
+        victim_pos: Vec3,
         source: &plank_game::living::damage::DamageSource,
         direct_entity_type: Option<&str>,
         source_entity_type: Option<&str>,
@@ -1007,16 +1369,33 @@ impl ServerState {
         let Some(connection) = self.connection_of(player) else {
             return;
         };
+        let entity_fact = self.players.get(&connection).map(|p| {
+            let from = p.pos();
+            plank_game::award::EntityFact {
+                entity_type: entity_type.to_owned(),
+                position: Some(victim_pos),
+                distance_delta: Some(Vec3::new(
+                    victim_pos.x - from.x,
+                    victim_pos.y - from.y,
+                    victim_pos.z - from.z,
+                )),
+                ..plank_game::award::EntityFact::default()
+            }
+        });
         if let Some(p) = self.players.get_mut(&connection) {
             p.stats_mut().award(
                 StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
                 1,
             );
+            // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
+            p.stats_mut()
+                .award(StatKey::custom(plank_game::stat::custom::MOB_KILLS), 1);
         }
         self.trigger_now(
             connection,
             TriggerEvent::KilledEntity {
                 entity_type: entity_type.to_owned(),
+                entity_fact,
                 killing_blow: Some(source.kind.clone()),
                 direct_entity_type: direct_entity_type.map(str::to_owned),
                 source_entity_type: source_entity_type.map(str::to_owned),
@@ -1070,6 +1449,8 @@ pub enum TriggerEvent {
     KilledEntity {
         /// The victim's entity type.
         entity_type: String,
+        /// The victim's fact (its distance from the killer), when known.
+        entity_fact: Option<plank_game::award::EntityFact>,
         /// The killing blow's damage type.
         killing_blow: Option<String>,
         /// The direct entity's type (the projectile or the attacker).
@@ -1097,7 +1478,7 @@ pub enum TriggerEvent {
         partner: String,
     },
     /// An animal was tamed.
-    TameAnimal(String),
+    TameAnimal(plank_game::award::EntityFact),
     /// A villager traded.
     VillagerTrade,
     /// A block was placed.
@@ -1166,6 +1547,13 @@ pub enum TriggerEvent {
     },
     /// Another trigger with no conditions of its own (`hero_of_the_village`, ...).
     Simple(&'static str),
+    /// A trigger whose conditions read entity, damage, distance or effect facts.
+    Facts {
+        /// The trigger id.
+        trigger: &'static str,
+        /// What the call site saw.
+        facts: Box<plank_game::award::TriggerFacts>,
+    },
 }
 
 /// The world facts the block predicates read.
@@ -1174,6 +1562,8 @@ pub struct TriggerWorld<'a> {
     pub chunks: &'a super::chunks::ChunkManager,
     /// The level's hashed biome seed (`BiomeManager.biomeZoomSeed`).
     pub zoom_seed: i64,
+    /// The level's generator, for the structures piece lookup.
+    pub generator: &'a dyn plank_ports::ChunkGenerator,
 }
 
 impl TriggerWorld<'_> {
@@ -1197,6 +1587,12 @@ impl BlockSource for TriggerWorld<'_> {
 
     fn biome_at(&self, pos: BlockPos) -> Option<u32> {
         self.with_source(|source| source.biome_at(pos))
+    }
+
+    fn in_structure(&self, pos: BlockPos, structures: &[plank_types::Identifier]) -> Option<bool> {
+        // `LocationPredicate.matches` reads structures only for a loaded chunk.
+        self.chunks.get(pos.chunk())?;
+        Some(self.generator.structure_has_piece_at(pos, structures))
     }
 }
 
@@ -1233,6 +1629,7 @@ fn trigger_ids(event: &TriggerEvent) -> Vec<&'static str> {
         | TriggerEvent::Count { trigger, .. }
         | TriggerEvent::Item { trigger, .. }
         | TriggerEvent::Entity { trigger, .. }
+        | TriggerEvent::Facts { trigger, .. }
         | TriggerEvent::Simple(trigger) => vec![trigger],
     }
 }
@@ -1245,7 +1642,20 @@ pub(crate) fn trigger(
     world: Option<&TriggerWorld<'_>>,
     announce: bool,
     event: TriggerEvent,
-) {
+) -> usize {
+    trigger_with_fact(player, world, announce, event, None)
+}
+
+/// [`trigger`] with the player's fact supplied by the caller (the world entry enriches
+/// it with the vehicle and the stepped-on block).
+pub(crate) fn trigger_with_fact(
+    player: &mut Player,
+    world: Option<&TriggerWorld<'_>>,
+    announce: bool,
+    event: TriggerEvent,
+    player_fact_override: Option<&plank_game::award::EntityFact>,
+) -> usize {
+    let mut granted_total = 0;
     let mut queue = VecDeque::from([event]);
     while let Some(event) = queue.pop_front() {
         let now = now_ms();
@@ -1288,6 +1698,9 @@ pub(crate) fn trigger(
             let dimension = player.level().name().unwrap_or("minecraft:overworld");
             let position = player.pos();
             let game_mode = player.game_mode();
+            let player_fact = player_fact_override
+                .cloned()
+                .unwrap_or_else(|| player_fact_of(player, &inventory, position));
             for (a, c) in candidates {
                 // Only a key of the map listens: not an obtained criterion, not a done
                 // advancement.
@@ -1297,8 +1710,15 @@ pub(crate) fn trigger(
                 let Some(criterion) = manager.criterion(a, c) else {
                     continue;
                 };
-                let context =
-                    context_for(&inventory, dimension, position, game_mode, world, &event);
+                let context = context_for(
+                    &inventory,
+                    dimension,
+                    position,
+                    game_mode,
+                    world,
+                    &event,
+                    Some(&player_fact),
+                );
                 if criterion.matches(&context) {
                     matched.push((a, c));
                 }
@@ -1309,6 +1729,7 @@ pub(crate) fn trigger(
             // ... then they are awarded one by one: each award grants its criterion and, when
             // that completes the advancement, its rewards and announcement (and whatever
             // those trigger) before the next award.
+            granted_total += matched.len();
             for (a, c) in matched {
                 let (changed, became_done) = player.advancements_mut().grant(a, c, now);
                 if changed && became_done {
@@ -1317,8 +1738,90 @@ pub(crate) fn trigger(
             }
         }
     }
+    granted_total
 }
 
+/// The entry distance of the ray `eye + t·dir` into the box `[min, max]`, when it hits.
+fn ray_box(eye: Vec3, dir: Vec3, b: [f64; 6]) -> Option<f64> {
+    let mut tmin = 0.0f64;
+    let mut tmax = f64::INFINITY;
+    for (origin, direction, min, max) in [
+        (eye.x, dir.x, b[0], b[3]),
+        (eye.y, dir.y, b[1], b[4]),
+        (eye.z, dir.z, b[2], b[5]),
+    ] {
+        if direction.abs() < 1e-12 {
+            if origin < min || origin > max {
+                return None;
+            }
+        } else {
+            let mut t1 = (min - origin) / direction;
+            let mut t2 = (max - origin) / direction;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmax < tmin {
+                return None;
+            }
+        }
+    }
+    (tmax >= 0.0).then_some(tmin.max(0.0))
+}
+
+/// The player's active effects as trigger facts (`EffectsChangedTrigger`).
+pub(in crate::game) fn effect_facts_of(player: &Player) -> Vec<plank_game::award::EffectFact> {
+    let registry = plank_data::registry::synced_registry("minecraft:mob_effect");
+    player
+        .living()
+        .effects
+        .active
+        .values()
+        .filter_map(|instance| {
+            let name = registry
+                .and_then(|registry| registry.entries.get(instance.effect as usize))
+                .copied()?;
+            Some(plank_game::award::EffectFact {
+                effect: name.to_owned(),
+                amplifier: instance.amplifier,
+                duration: instance.duration,
+                ambient: instance.ambient,
+                visible: instance.visible,
+            })
+        })
+        .collect()
+}
+
+/// The player's own facts for the player predicates (`equipment`, `stepping_on` is added
+/// by the world's trigger entry, `vehicle` and `looking_at` likewise): the type, the
+/// position and the equipment slots of the 41 inventory slots.
+fn player_fact_of(
+    player: &Player,
+    inventory: &[ItemStack],
+    position: Vec3,
+) -> plank_game::award::EntityFact {
+    let slot = |index: usize| inventory.get(index).cloned().unwrap_or_default();
+    plank_game::award::EntityFact {
+        entity_type: "minecraft:player".to_owned(),
+        equipment: vec![
+            ("mainhand".to_owned(), player.main_hand_stack()),
+            ("offhand".to_owned(), slot(40)),
+            ("feet".to_owned(), slot(36)),
+            ("legs".to_owned(), slot(37)),
+            ("chest".to_owned(), slot(38)),
+            ("head".to_owned(), slot(39)),
+        ],
+        position: Some(position),
+        on_ground: Some(player.on_ground()),
+        ..plank_game::award::EntityFact::default()
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one arm per trigger event, like Criterion::matches"
+)]
 fn context_for<'a>(
     inventory: &'a [ItemStack],
     dimension: &'a str,
@@ -1326,6 +1829,7 @@ fn context_for<'a>(
     game_mode: plank_types::GameMode,
     world: Option<&'a TriggerWorld<'a>>,
     event: &'a TriggerEvent,
+    player_fact: Option<&'a plank_game::award::EntityFact>,
 ) -> TriggerContext<'a> {
     let mut context = TriggerContext::new(dimension);
     context.inventory = inventory;
@@ -1341,6 +1845,7 @@ fn context_for<'a>(
     )
     .unwrap_or(i32::MAX);
     context.position = position;
+    context.player_fact = player_fact;
     context.game_mode = Some(game_mode);
     if let Some(world) = world {
         context.blocks = Some(world);
@@ -1365,6 +1870,7 @@ fn context_for<'a>(
         }
         TriggerEvent::KilledEntity {
             entity_type,
+            entity_fact,
             killing_blow,
             direct_entity_type,
             source_entity_type,
@@ -1372,6 +1878,7 @@ fn context_for<'a>(
             weapon,
         } => {
             context.entity_type = Some(entity_type);
+            context.entity_fact = entity_fact.as_ref();
             context.damage_type = killing_blow.as_deref();
             context.direct_entity_type = direct_entity_type.as_deref();
             context.source_entity_type = source_entity_type.as_deref();
@@ -1379,9 +1886,12 @@ fn context_for<'a>(
             context.tool = weapon.as_ref();
         }
         TriggerEvent::KilledByEntity(entity_type)
-        | TriggerEvent::TameAnimal(entity_type)
         | TriggerEvent::Entity { entity_type, .. }
         | TriggerEvent::SummonedEntity(entity_type) => context.entity_type = Some(entity_type),
+        TriggerEvent::TameAnimal(fact) => {
+            context.entity_fact = Some(fact);
+            context.entity_type = Some(&fact.entity_type);
+        }
         TriggerEvent::HurtEntity(damage_type) | TriggerEvent::HurtByEntity(damage_type) => {
             context.damage_type = damage_type.as_deref();
         }
@@ -1414,6 +1924,7 @@ fn context_for<'a>(
         TriggerEvent::Distance { distance, .. } => context.distance = Some(*distance),
         TriggerEvent::Count { count, .. } => context.count = Some(*count),
         TriggerEvent::Item { item, .. } => context.item = Some(item),
+        TriggerEvent::Facts { facts, .. } => fill_trigger_facts(&mut context, facts),
         TriggerEvent::Tick
         | TriggerEvent::VillagerTrade
         | TriggerEvent::Location
@@ -1421,6 +1932,54 @@ fn context_for<'a>(
         | TriggerEvent::Simple(_) => {}
     }
     context
+}
+
+/// Copies one facts-carrying event into its context.
+fn fill_trigger_facts<'a>(
+    context: &mut TriggerContext<'a>,
+    facts: &'a plank_game::award::TriggerFacts,
+) {
+    context.item = facts.item.as_ref();
+    context.tool = facts.tool.as_ref().or(facts.item.as_ref());
+    context.entity_fact = facts.entity.as_ref();
+    if let Some(entity) = facts.entity.as_ref() {
+        context.entity_type = Some(&entity.entity_type);
+    }
+    context.victims = &facts.victims;
+    context.unique_entity_types = facts.unique_entity_types;
+    context.bystander = facts.bystander.as_ref();
+    context.lightning = facts.lightning.as_ref();
+    context.projectile = facts.projectile.as_ref();
+    context.source_fact = facts.source_entity.as_ref();
+    context.cause_fact = facts.cause.as_ref();
+    context.zombie_fact = facts.zombie.as_ref();
+    context.villager_fact = facts.villager.as_ref();
+    if let Some(damage) = facts.damage.as_ref() {
+        context.damage_type = Some(&damage.damage_type);
+        context.direct_fact = damage.direct.as_ref();
+        context.direct_entity_type = damage.direct.as_ref().map(|d| d.entity_type.as_str());
+        context.damage_source_fact = damage.source.as_ref();
+        context.source_entity_type = damage.source.as_ref().map(|s| s.entity_type.as_str());
+        context.damage_is_direct = Some(damage.is_direct);
+        context.damage_dealt = Some(f64::from(damage.dealt));
+        context.damage_taken = Some(f64::from(damage.taken));
+        context.damage_blocked = Some(damage.blocked);
+    }
+    context.effects = &facts.effects;
+    context.start_position = facts.start_position;
+    if let Some(pos) = facts.position {
+        context.position = pos;
+    }
+    context.block_state = facts.block_state;
+    context.duration = facts.duration;
+    context.count = facts.count;
+    context.signal_strength = facts.signal_strength;
+    context.num_bees = facts.num_bees;
+    context.level = facts.level;
+    context.recipe = facts.recipe.as_deref();
+    context.ingredients = &facts.ingredients;
+    context.potion = facts.potion.as_deref();
+    context.enchant_levels = facts.levels;
 }
 
 /// Grants an advancement's rewards and announces it (`AdvancementRewards.grant` and the
@@ -1660,6 +2219,14 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::tests::{Channel, Recorder, pump, state_with};
+    use crate::game::{Inbound, ServerState};
+    use plank_items::ItemId;
+    use plank_ports::testing::MemoryStorage;
+    use plank_ports::{JoinRequest, SpawnPoint, WorldInfo};
+    use plank_types::{ChunkPos, Difficulty, GameProfile};
+    use std::sync::Arc;
+    use std::time::Instant;
 
     #[test]
     fn instants_round_trip() {
@@ -1957,5 +2524,2057 @@ mod tests {
         state.grant(other.0, other.1, 0);
         assert!(state.listening(a, c), "the advancement is not done");
         assert!(!state.listening(other.0, other.1));
+    }
+
+    // ----- The trigger and advancement coverage guards (Part 1) -----
+    //
+    // Every trigger in the vanilla data of either version is either fired by a named test
+    // below or listed open with the reason it is not fired yet. The open lists may only
+    // shrink: each is a subset of the frozen list the package started with, so a new open
+    // entry fails until the baseline itself is read again.
+
+    struct AdvFixture {
+        state: ServerState,
+        storage: Arc<MemoryStorage>,
+        channel: Channel,
+    }
+
+    /// A joined player on the test generator, ticked until the spawn chunk is loaded.
+    fn adv_fixture() -> (AdvFixture, ConnectionId) {
+        let info = WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                ..Default::default()
+            },
+            Difficulty::Easy,
+            false,
+        );
+        let (mut state, storage, channel) = state_with(2, |_| {}, info);
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: 1,
+                profile: GameProfile::offline("Alex"),
+                client_info: None,
+                address: None,
+                sink: Box::new(Recorder::default()),
+            }),
+            Instant::now(),
+        );
+        pump(&mut state, &storage, &channel);
+        for _ in 0..200 {
+            if state.world.chunks.get(ChunkPos::new(0, 0)).is_some() {
+                break;
+            }
+            state.tick(Instant::now());
+            pump(&mut state, &storage, &channel);
+        }
+        assert!(state.players.contains_key(&1), "the player joined");
+        state.handle_packet(
+            1,
+            plank_protocol::packets::play::Serverbound::PlayerLoaded(
+                plank_protocol::packets::play::PlayerLoaded,
+            ),
+        );
+        (
+            AdvFixture {
+                state,
+                storage,
+                channel,
+            },
+            1,
+        )
+    }
+
+    fn stack(name: &str) -> ItemStack {
+        ItemStack::of(ItemId::from_name(name).unwrap(), 1)
+    }
+
+    fn block_state(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    fn adv_done(state: &ServerState, conn: ConnectionId, id: &str) -> bool {
+        let manager = AdvancementManager::vanilla();
+        let a = manager.by_id(id).unwrap();
+        state.players[&conn].advancements().is_done(a)
+    }
+
+    fn criterion_done(state: &ServerState, conn: ConnectionId, id: &str, name: &str) -> bool {
+        let manager = AdvancementManager::vanilla();
+        let a = manager.by_id(id).unwrap();
+        let c = manager.get(a).unwrap().criterion(name).unwrap();
+        state.players[&conn]
+            .advancements()
+            .progress
+            .get(a)
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.criteria.get(c).is_some_and(Option::is_some))
+    }
+
+    #[test]
+    fn fires_inventory_changed() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::InventoryChanged(Some(stack("minecraft:crafting_table"))),
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:story/root"));
+    }
+
+    #[test]
+    fn fires_tick() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(conn, TriggerEvent::Tick);
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:recipes/decorations/crafting_table",
+            "unlock_right_away"
+        ));
+    }
+
+    #[test]
+    fn fires_enter_block() {
+        let (mut fx, conn) = adv_fixture();
+        let water = block_state("minecraft:water");
+        fx.state
+            .world
+            .chunks
+            .get_mut(ChunkPos::new(0, 0))
+            .unwrap()
+            .set_block(0, -60, 0, water);
+        fx.state.tick_advancements();
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:recipes/transportation/oak_boat",
+            "in_water"
+        ));
+    }
+
+    #[test]
+    fn fires_recipe_unlocked() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::RecipeUnlocked("minecraft:stick".to_owned()),
+        );
+        let manager = AdvancementManager::vanilla();
+        let (a, c) = manager
+            .recipe_criteria("minecraft:stick")
+            .iter()
+            .copied()
+            .find(|&(a, c)| {
+                manager
+                    .criterion(a, c)
+                    .is_some_and(|crit| crit.trigger == "minecraft:recipe_unlocked")
+            })
+            .unwrap();
+        let advancement = manager.get(a).unwrap();
+        let id = advancement.id.clone();
+        let name = advancement.criteria[c].name.clone();
+        assert!(criterion_done(&fx.state, conn, &id, &name));
+    }
+
+    #[test]
+    fn fires_recipe_crafted() {
+        let (mut fx, conn) = adv_fixture();
+        let sherd = stack("minecraft:heart_pottery_sherd");
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::RecipeCrafted {
+                recipe: "minecraft:decorated_pot".to_owned(),
+                ingredients: vec![sherd.clone(), sherd.clone(), sherd.clone(), sherd],
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/craft_decorated_pot_using_only_sherds"
+        ));
+    }
+
+    #[test]
+    fn fires_consume_item() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state
+            .trigger_now(conn, TriggerEvent::ConsumeItem(stack("minecraft:apple")));
+        assert!(adv_done(&fx.state, conn, "minecraft:husbandry/root"));
+    }
+
+    #[test]
+    fn fires_placed_block() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::PlacedBlock {
+                pos: BlockPos::new(0, -59, 0),
+                state: block_state("minecraft:beetroots"),
+            },
+        );
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/plant_seed",
+            "beetroots"
+        ));
+    }
+
+    #[test]
+    fn fires_item_used_on_block() {
+        let (mut fx, conn) = adv_fixture();
+        let copper = block_state("minecraft:copper_block");
+        fx.state
+            .world
+            .chunks
+            .get_mut(ChunkPos::new(0, 0))
+            .unwrap()
+            .set_block(1, -59, 1, copper);
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ItemUsedOnBlock {
+                pos: BlockPos::new(1, -59, 1),
+                state: copper,
+                item: stack("minecraft:honeycomb"),
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:husbandry/wax_on"));
+    }
+
+    #[test]
+    fn fires_location() {
+        let (mut fx, conn) = adv_fixture();
+        for _ in 0..25 {
+            fx.state.tick(Instant::now());
+            pump(&mut fx.state, &fx.storage, &fx.channel);
+        }
+        let manager = AdvancementManager::vanilla();
+        let a = manager
+            .by_id("minecraft:adventure/adventuring_time")
+            .unwrap();
+        let progress = fx.state.players[&conn].advancements().progress[a].clone();
+        assert!(
+            progress.is_some_and(|p| p.criteria.iter().any(Option::is_some)),
+            "a biome criterion of adventuring_time was granted"
+        );
+    }
+
+    #[test]
+    fn fires_changed_dimension() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ChangedDimension {
+                from: "minecraft:overworld".to_owned(),
+                to: "minecraft:the_nether".to_owned(),
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:story/enter_the_nether"
+        ));
+    }
+
+    #[test]
+    fn fires_slept_in_bed() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(conn, TriggerEvent::SleptInBed);
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/sleep_in_bed"
+        ));
+    }
+
+    #[test]
+    fn fires_player_killed_entity() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::KilledEntity {
+                entity_type: "minecraft:ghast".to_owned(),
+                entity_fact: None,
+                killing_blow: Some("minecraft:fireball".to_owned()),
+                direct_entity_type: Some("minecraft:fireball".to_owned()),
+                source_entity_type: Some("minecraft:player".to_owned()),
+                is_direct: false,
+                weapon: None,
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:nether/return_to_sender"
+        ));
+    }
+
+    #[test]
+    fn fires_entity_killed_player() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::KilledByEntity("minecraft:zombie".to_owned()),
+        );
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/root",
+            "killed_by_something"
+        ));
+    }
+
+    #[test]
+    fn fires_villager_trade() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(conn, TriggerEvent::VillagerTrade);
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/trade"));
+    }
+
+    #[test]
+    fn fires_fishing_rod_hooked() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::Item {
+                trigger: "minecraft:fishing_rod_hooked",
+                item: stack("minecraft:cod"),
+            },
+        );
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/fishy_business",
+            "cod"
+        ));
+    }
+
+    #[test]
+    fn fires_construct_beacon() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(conn, TriggerEvent::BeaconLevel(4));
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:nether/create_full_beacon"
+        ));
+    }
+
+    #[test]
+    fn fires_item_durability_changed() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ItemDurabilityChanged {
+                item: stack("minecraft:warped_fungus_on_a_stick"),
+                durability: 10,
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
+    }
+
+    fn hold_item(state: &mut ServerState, conn: ConnectionId, name: &str, count: i32) {
+        let stack = ItemStack::of(
+            ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
+            count,
+        );
+        assert!(
+            state
+                .players
+                .get_mut(&conn)
+                .unwrap()
+                .inventory_mut()
+                .items
+                .set_main_hand(stack)
+        );
+    }
+
+    fn summon_near(state: &mut ServerState, conn: ConnectionId, name: &str) -> i32 {
+        let at = state.players[&conn].pos();
+        state
+            .summon_entity(name, Vec3::new(at.x + 1.5, at.y, at.z), None)
+            .unwrap()
+    }
+
+    #[test]
+    fn fires_tame_animal() {
+        let (mut fx, conn) = adv_fixture();
+        let wolf = summon_near(&mut fx.state, conn, "minecraft:wolf");
+        for _ in 0..64 {
+            hold_item(&mut fx.state, conn, "bone", 64);
+            fx.state
+                .handle_interact(conn, wolf, 0, Vec3::new(0.0, 0.5, 0.0), false);
+            fx.state.tick_advancements();
+            if adv_done(&fx.state, conn, "minecraft:husbandry/tame_an_animal") {
+                return;
+            }
+        }
+        panic!("the wolf never tamed in 64 bone attempts");
+    }
+
+    #[test]
+    fn fires_player_interacted_with_entity() {
+        let (mut fx, conn) = adv_fixture();
+        let armadillo = summon_near(&mut fx.state, conn, "minecraft:armadillo");
+        hold_item(&mut fx.state, conn, "brush", 1);
+        fx.state
+            .handle_interact(conn, armadillo, 0, Vec3::new(0.0, 0.5, 0.0), false);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/brush_armadillo"
+        ));
+    }
+
+    #[test]
+    fn fires_player_sheared_equipment() {
+        let (mut fx, conn) = adv_fixture();
+        let wolf = summon_near(&mut fx.state, conn, "minecraft:wolf");
+        let uuid = fx.state.players[&conn].uuid().as_u128();
+        {
+            let entity = fx
+                .state
+                .block_changes
+                .context
+                .entities
+                .get_mut(wolf)
+                .unwrap();
+            let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("the wolf is a mob");
+            };
+            if let plank_game::entity::mob::species::Species::Wolf(data) = &mut mob.species {
+                data.tame.set_owner(Some(uuid));
+                data.tame.tame = true;
+            }
+            mob.mob.equipment.set(
+                plank_items::components::equippable::EquipmentSlot::Body,
+                stack("minecraft:wolf_armor"),
+            );
+        }
+        hold_item(&mut fx.state, conn, "shears", 1);
+        fx.state
+            .handle_interact(conn, wolf, 0, Vec3::new(0.0, 0.5, 0.0), false);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/remove_wolf_armor"
+        ));
+    }
+
+    #[test]
+    fn fires_started_riding() {
+        let (mut fx, conn) = adv_fixture();
+        let boat = summon_near(&mut fx.state, conn, "minecraft:oak_boat");
+        let goat = summon_near(&mut fx.state, conn, "minecraft:goat");
+        {
+            let (mut world, _players) = fx.state.entity_phase_parts();
+            assert!(plank_game::entity::mount::mount(&mut world, goat, boat));
+        }
+        fx.state
+            .handle_interact(conn, boat, 0, Vec3::new(0.0, 0.0, 0.0), false);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/ride_a_boat_with_a_goat"
+        ));
+    }
+
+    fn fire_sink_facts(
+        fx: &mut AdvFixture,
+        conn: ConnectionId,
+        trigger: &'static str,
+        facts: plank_game::award::TriggerFacts,
+    ) {
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_facts(player, trigger, facts);
+        fx.state.tick_advancements();
+    }
+
+    fn fact_of_type(entity_type: &str) -> plank_game::award::EntityFact {
+        plank_game::award::EntityFact::of(entity_type)
+    }
+
+    #[test]
+    fn fires_player_hurt_entity() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::PLAYER_HURT_ENTITY,
+            plank_game::award::TriggerFacts {
+                entity: Some(fact_of_type("minecraft:cow")),
+                damage: Some(plank_game::award::DamageFact {
+                    damage_type: "minecraft:arrow".to_owned(),
+                    direct: Some(fact_of_type("minecraft:arrow")),
+                    source: Some(fact_of_type("minecraft:player")),
+                    is_direct: false,
+                    dealt: 10.0,
+                    taken: 10.0,
+                    blocked: false,
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/shoot_arrow"));
+    }
+
+    #[test]
+    fn fires_entity_hurt_player() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::ENTITY_HURT_PLAYER,
+            plank_game::award::TriggerFacts {
+                damage: Some(plank_game::award::DamageFact {
+                    damage_type: "minecraft:arrow".to_owned(),
+                    direct: Some(fact_of_type("minecraft:arrow")),
+                    source: Some(fact_of_type("minecraft:skeleton")),
+                    is_direct: false,
+                    dealt: 5.0,
+                    taken: 0.0,
+                    blocked: true,
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:story/deflect_arrow"));
+    }
+
+    #[test]
+    fn fires_killed_by_arrow() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::KILLED_BY_ARROW,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:crossbow")),
+                victims: vec![
+                    fact_of_type("minecraft:phantom"),
+                    fact_of_type("minecraft:phantom"),
+                ],
+                unique_entity_types: Some(1),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/two_birds_one_arrow"
+        ));
+    }
+
+    #[test]
+    fn fires_shot_crossbow() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_item(
+            player,
+            plank_game::award::trigger::SHOT_CROSSBOW,
+            &stack("minecraft:crossbow"),
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/ol_betsy"));
+    }
+
+    #[test]
+    fn fires_spear_mobs() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::SPEAR_MOBS,
+            plank_game::award::TriggerFacts {
+                count: Some(5),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/spear_many_mobs"
+        ));
+    }
+
+    #[test]
+    fn fires_channeled_lightning() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::CHANNELED_LIGHTNING,
+            plank_game::award::TriggerFacts {
+                victims: vec![fact_of_type("minecraft:villager")],
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/very_very_frightening"
+        ));
+    }
+
+    #[test]
+    fn fires_used_totem() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_item(
+            player,
+            plank_game::award::trigger::USED_TOTEM,
+            &stack("minecraft:totem_of_undying"),
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/totem_of_undying"
+        ));
+    }
+
+    #[test]
+    fn fires_target_hit() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::TARGET_HIT,
+            plank_game::award::TriggerFacts {
+                signal_strength: Some(15),
+                projectile: Some(plank_game::award::EntityFact {
+                    entity_type: "minecraft:arrow".to_owned(),
+                    distance_delta: Some(Vec3::new(31.0, 0.0, 0.0)),
+                    ..plank_game::award::EntityFact::default()
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:adventure/bullseye"));
+    }
+
+    #[test]
+    fn fires_filled_bucket() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger_item(
+            player,
+            plank_game::award::trigger::FILLED_BUCKET,
+            &stack("minecraft:axolotl_bucket"),
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/axolotl_in_a_bucket"
+        ));
+    }
+
+    #[test]
+    fn fires_using_item() {
+        let (mut fx, conn) = adv_fixture();
+        let (pos, yaw, pitch) = {
+            let player = &fx.state.players[&conn];
+            (player.pos(), player.yaw(), player.pitch())
+        };
+        let view = plank_game::interaction::clip::view_vector(pitch, yaw);
+        let at = Vec3::new(pos.x + view.x * 3.0, pos.y + 1.0, pos.z + view.z * 3.0);
+        fx.state
+            .summon_entity("minecraft:parrot", at, None)
+            .unwrap();
+        hold_item(&mut fx.state, conn, "spyglass", 1);
+        assert!(fx.state.start_using(
+            conn,
+            plank_game::interaction::place_context::Hand::Main,
+            &stack("minecraft:spyglass"),
+        ));
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/spyglass_at_parrot"
+        ));
+    }
+
+    #[test]
+    fn fires_brewed_potion() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::BREWED_POTION,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:potion")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/brew_potion"));
+    }
+
+    #[test]
+    fn fires_enchanted_item() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::ENCHANTED_ITEM,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:diamond_sword")),
+                levels: Some(3),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:story/enchant_item"));
+    }
+
+    #[test]
+    fn fires_crafter_recipe_crafted() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::CRAFTER_RECIPE_CRAFTED,
+            plank_game::award::TriggerFacts {
+                recipe: Some("minecraft:crafter".to_owned()),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/crafters_crafting_crafters"
+        ));
+    }
+
+    #[test]
+    fn fires_thrown_item_picked_up_by_entity() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::THROWN_ITEM_PICKED_UP_BY_ENTITY,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:gold_ingot")),
+                entity: Some(plank_game::award::EntityFact {
+                    entity_type: "minecraft:piglin".to_owned(),
+                    is_baby: Some(false),
+                    ..plank_game::award::EntityFact::default()
+                }),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:nether/distract_piglin"
+        ));
+    }
+
+    #[test]
+    fn fires_thrown_item_picked_up_by_player() {
+        let (mut fx, conn) = adv_fixture();
+        let allay = summon_near(&mut fx.state, conn, "minecraft:allay");
+        let allay_uuid = fx
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(allay)
+            .unwrap()
+            .base
+            .uuid;
+        let item_pos = fx.state.players[&conn].pos();
+        let spec = plank_game::entity::item::SpawnSpec {
+            pos: [item_pos.x + 1.0, item_pos.y, item_pos.z],
+            motion: [0.0; 3],
+            pickup_delay: 0,
+            thrower: Some(allay_uuid),
+        };
+        let next_id = fx.state.block_changes.context.entity_ids.next();
+        let item_entity = plank_game::entity::item::new_entity(
+            next_id,
+            0x1234,
+            stack("minecraft:cake"),
+            &spec,
+            0.0,
+        );
+        let (mut world, _players) = fx.state.entity_phase_parts();
+        plank_game::entity::add_fresh_entity(&mut world, item_entity);
+        for _ in 0..10 {
+            fx.state.tick(Instant::now());
+            pump(&mut fx.state, &fx.storage, &fx.channel);
+            if adv_done(
+                &fx.state,
+                conn,
+                "minecraft:husbandry/allay_deliver_item_to_player",
+            ) {
+                return;
+            }
+        }
+        panic!("the player never picked up the allay's cake");
+    }
+
+    #[test]
+    fn fires_nether_travel() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::NETHER_TRAVEL,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.0, 64.0, 0.0)),
+                position: Some(Vec3::new(7000.0, -60.0, 0.0)),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/fast_travel"));
+    }
+
+    #[test]
+    fn fires_fall_from_height() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::FALL_FROM_HEIGHT,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.5, 320.0, 0.5)),
+                position: Some(Vec3::new(0.5, -60.0, 0.5)),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/fall_from_world_height"
+        ));
+    }
+
+    #[test]
+    fn fires_fall_after_explosion() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::FALL_AFTER_EXPLOSION,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.5, 64.0, 0.5)),
+                position: Some(Vec3::new(0.5, 72.0, 0.5)),
+                cause: Some(fact_of_type("minecraft:wind_charge")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/who_needs_rockets"
+        ));
+    }
+
+    #[test]
+    fn fires_levitation() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::LEVITATION,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.5, 0.0, 0.5)),
+                position: Some(Vec3::new(0.5, 60.0, 0.5)),
+                duration: Some(100),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:end/levitate"));
+    }
+
+    #[test]
+    fn fires_slide_down_block() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::SLIDE_DOWN_BLOCK,
+            plank_game::award::TriggerFacts {
+                block_state: Some(block_state("minecraft:honey_block")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/honey_block_slide"
+        ));
+    }
+
+    #[test]
+    fn fires_lightning_strike() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::LIGHTNING_STRIKE,
+            plank_game::award::TriggerFacts {
+                lightning: Some(plank_game::award::EntityFact {
+                    entity_type: "minecraft:lightning_bolt".to_owned(),
+                    distance_delta: Some(Vec3::new(10.0, 0.0, 0.0)),
+                    blocks_set_on_fire: Some(0),
+                    ..plank_game::award::EntityFact::default()
+                }),
+                victims: vec![fact_of_type("minecraft:villager")],
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/lightning_rod_with_villager_no_fire"
+        ));
+    }
+
+    #[test]
+    fn fires_kill_mob_near_sculk_catalyst() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::KILL_MOB_NEAR_SCULK_CATALYST,
+            plank_game::award::TriggerFacts {
+                entity: Some(fact_of_type("minecraft:zombie")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/kill_mob_near_sculk_catalyst"
+        ));
+    }
+
+    #[test]
+    fn fires_bee_nest_destroyed() {
+        let (mut fx, conn) = adv_fixture();
+        let mut pickaxe = stack("minecraft:diamond_pickaxe");
+        {
+            use std::collections::BTreeMap;
+            use std::sync::Arc;
+            let levels = BTreeMap::from([(
+                plank_items::registry::Ref::from_name("minecraft:silk_touch").unwrap(),
+                1,
+            )]);
+            pickaxe.set(
+                plank_items::ComponentType::ENCHANTMENTS,
+                plank_items::ComponentValue::Enchantments(Arc::new(
+                    plank_items::components::records::Enchantments { levels },
+                )),
+            );
+        }
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::BEE_NEST_DESTROYED,
+            plank_game::award::TriggerFacts {
+                block_state: Some(block_state("minecraft:bee_nest")),
+                item: Some(pickaxe),
+                num_bees: Some(3),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/silk_touch_nest"
+        ));
+    }
+
+    #[test]
+    fn fires_avoid_vibration() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger(player, plank_game::award::trigger::AVOID_VIBRATION);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/avoid_vibration"
+        ));
+    }
+
+    #[test]
+    fn fires_effects_changed() {
+        let (mut fx, conn) = adv_fixture();
+        let names = [
+            "absorption",
+            "bad_omen",
+            "blindness",
+            "breath_of_the_nautilus",
+            "conduit_power",
+            "darkness",
+            "dolphins_grace",
+            "fire_resistance",
+            "glowing",
+            "haste",
+            "hero_of_the_village",
+            "hunger",
+            "infested",
+            "invisibility",
+            "jump_boost",
+            "levitation",
+            "mining_fatigue",
+            "nausea",
+            "night_vision",
+            "oozing",
+            "poison",
+            "raid_omen",
+            "regeneration",
+            "resistance",
+            "slow_falling",
+            "slowness",
+            "speed",
+            "strength",
+            "trial_omen",
+            "water_breathing",
+            "weakness",
+            "weaving",
+            "wind_charged",
+            "wither",
+        ];
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::EFFECTS_CHANGED,
+            plank_game::award::TriggerFacts {
+                effects: names
+                    .iter()
+                    .map(|name| plank_game::award::EffectFact {
+                        effect: format!("minecraft:{name}"),
+                        amplifier: 0,
+                        duration: 100,
+                        ambient: false,
+                        visible: true,
+                    })
+                    .collect(),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/all_effects"));
+    }
+
+    #[test]
+    fn fires_bred_animals() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.bred_animals(
+            player,
+            Some("minecraft:cow"),
+            "minecraft:cow",
+            "minecraft:cow",
+        );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/breed_an_animal"
+        ));
+    }
+
+    /// `bred_all_animals`: every species' criterion fires — the child species with a
+    /// child, and turtle, frog and sniffer with no child (their criteria read parent
+    /// and partner, fired by the egg/spawn laying paths with a null offspring).
+    #[test]
+    fn fires_bred_all_animals() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        for species in [
+            "minecraft:armadillo",
+            "minecraft:axolotl",
+            "minecraft:bee",
+            "minecraft:camel",
+            "minecraft:cat",
+            "minecraft:chicken",
+            "minecraft:cow",
+            "minecraft:donkey",
+            "minecraft:fox",
+            "minecraft:frog",
+            "minecraft:goat",
+            "minecraft:hoglin",
+            "minecraft:horse",
+            "minecraft:llama",
+            "minecraft:mooshroom",
+            "minecraft:mule",
+            "minecraft:nautilus",
+            "minecraft:ocelot",
+            "minecraft:panda",
+            "minecraft:pig",
+            "minecraft:rabbit",
+            "minecraft:sheep",
+            "minecraft:sniffer",
+            "minecraft:strider",
+            "minecraft:turtle",
+            "minecraft:wolf",
+        ] {
+            // The egg/spawn layers (turtle, frog, sniffer) breed with no child.
+            let child = if matches!(
+                species,
+                "minecraft:turtle" | "minecraft:frog" | "minecraft:sniffer"
+            ) {
+                None
+            } else {
+                Some(species)
+            };
+            let mut shared = fx.state.awards.clone();
+            shared.bred_animals(player, child, species, species);
+            fx.state.tick_advancements();
+        }
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/bred_all_animals"
+        ));
+    }
+
+    #[test]
+    fn fires_summoned_entity() {
+        let (mut fx, conn) = adv_fixture();
+        for (entity_type, advancement) in [
+            (
+                "minecraft:iron_golem",
+                "minecraft:adventure/summon_iron_golem",
+            ),
+            ("minecraft:wither", "minecraft:nether/summon_wither"),
+            ("minecraft:ender_dragon", "minecraft:end/respawn_dragon"),
+        ] {
+            fire_sink_facts(
+                &mut fx,
+                conn,
+                plank_game::award::trigger::SUMMONED_ENTITY,
+                plank_game::award::TriggerFacts {
+                    entity: Some(fact_of_type(entity_type)),
+                    ..plank_game::award::TriggerFacts::default()
+                },
+            );
+            assert!(
+                adv_done(&fx.state, conn, advancement),
+                "{advancement} completed by summoning {entity_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn fires_cured_zombie_villager() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::CURED_ZOMBIE_VILLAGER,
+            plank_game::award::TriggerFacts {
+                zombie: Some(fact_of_type("minecraft:zombie_villager")),
+                villager: Some(fact_of_type("minecraft:villager")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:story/cure_zombie_villager"
+        ));
+    }
+
+    #[test]
+    fn fires_hero_of_the_village() {
+        let (mut fx, conn) = adv_fixture();
+        let player = plank_game::hooks::PlayerRef {
+            entity_id: fx.state.players[&conn].entity_id(),
+            uuid: fx.state.players[&conn].uuid().as_u128(),
+        };
+        fx.state
+            .apply_raid_output(plank_game::village::raid_live::RaidOutput::Hero {
+                player,
+                omen_level: 2,
+            });
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/hero_of_the_village"
+        ));
+        let key = plank_game::stat::StatKey::custom(plank_game::stat::custom::RAID_WIN);
+        assert_eq!(
+            fx.state.players[&conn].stats().get(&key),
+            1,
+            "the raid win stat"
+        );
+    }
+
+    #[test]
+    fn fires_ride_entity_in_lava() {
+        let (mut fx, conn) = adv_fixture();
+        let start = fx.state.players[&conn].pos();
+        let strider = summon_near(&mut fx.state, conn, "minecraft:strider");
+        let strider_pos = fx
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(strider)
+            .map(|entity| entity.base.pos)
+            .unwrap();
+        let block = BlockPos::new(
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                strider_pos.x.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                strider_pos.y.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                strider_pos.z.floor() as i32
+            },
+        );
+        fx.state
+            .world
+            .chunks
+            .get_mut(block.chunk())
+            .unwrap()
+            .set_block(
+                usize::try_from(block.x.rem_euclid(16)).unwrap(),
+                block.y,
+                usize::try_from(block.z.rem_euclid(16)).unwrap(),
+                block_state("minecraft:lava"),
+            );
+        fx.state
+            .players
+            .get_mut(&conn)
+            .unwrap()
+            .set_vehicle(Some(strider));
+        // The first tick in lava only records the entry position.
+        fx.state.tick_advancements();
+        assert!(
+            !adv_done(
+                &fx.state,
+                conn,
+                "minecraft:nether/ride_strider_in_overworld_lava"
+            ),
+            "entering the lava does not complete it yet"
+        );
+        fx.state
+            .players
+            .get_mut(&conn)
+            .unwrap()
+            .teleport_to_destination(
+                Vec3::new(start.x + 60.0, start.y, start.z),
+                Vec3::ZERO,
+                0.0,
+                0.0,
+                0,
+            );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:nether/ride_strider_in_overworld_lava"
+        ));
+    }
+
+    #[test]
+    fn fires_player_generates_container_loot() {
+        let (mut fx, conn) = adv_fixture();
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::LootGenerated("minecraft:archaeology/desert_pyramid".to_owned()),
+        );
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::InventoryChanged(Some(stack("minecraft:heart_pottery_sherd"))),
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/salvage_sherd"
+        ));
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::LootGenerated("minecraft:chests/bastion_treasure".to_owned()),
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/loot_bastion"));
+    }
+
+    #[test]
+    fn fires_voluntary_exile() {
+        let (mut fx, conn) = adv_fixture();
+        let mut fact = fact_of_type("minecraft:pillager");
+        fact.equipment.push((
+            "head".to_owned(),
+            plank_game::entity::mob::kinds::illager::ominous_banner(),
+        ));
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::KilledEntity {
+                entity_type: "minecraft:pillager".to_owned(),
+                entity_fact: Some(fact),
+                killing_blow: None,
+                direct_entity_type: None,
+                source_entity_type: None,
+                is_direct: true,
+                weapon: None,
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/voluntary_exile"
+        ));
+    }
+
+    #[test]
+    fn fires_safely_harvest_honey() {
+        let (mut fx, conn) = adv_fixture();
+        let pos = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let (hx, hy, hz) = (
+            pos.x.floor() as i32 + 2,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        );
+        let hive = BlockPos::new(hx, hy, hz);
+        let chunk = fx.state.world.chunks.get_mut(hive.chunk()).unwrap();
+        let local = (
+            usize::try_from(hive.x.rem_euclid(16)).unwrap(),
+            usize::try_from(hive.z.rem_euclid(16)).unwrap(),
+        );
+        chunk.set_block(
+            local.0,
+            hive.y - 1,
+            local.1,
+            block_state("minecraft:campfire"),
+        );
+        chunk.set_block(local.0, hive.y, local.1, block_state("minecraft:beehive"));
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ItemUsedOnBlock {
+                pos: hive,
+                state: block_state("minecraft:beehive"),
+                item: stack("minecraft:glass_bottle"),
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/safely_harvest_honey"
+        ));
+    }
+
+    #[test]
+    fn player_fact_carries_stepping_and_ground_for_powder_snow() {
+        let (mut fx, conn) = adv_fixture();
+        let pos = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let (bx, by, bz) = (
+            pos.x.floor() as i32,
+            pos.y.floor() as i32 - 1,
+            pos.z.floor() as i32,
+        );
+        let below = BlockPos::new(bx, by, bz);
+        fx.state
+            .world
+            .chunks
+            .get_mut(below.chunk())
+            .unwrap()
+            .set_block(
+                usize::try_from(below.x.rem_euclid(16)).unwrap(),
+                below.y,
+                usize::try_from(below.z.rem_euclid(16)).unwrap(),
+                block_state("minecraft:powder_snow"),
+            );
+        fx.state
+            .players
+            .get_mut(&conn)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_stack(36, stack("minecraft:leather_boots"));
+        // The enriched player fact the location trigger matches against carries the
+        // stepped-on block, the ground state and the boots.
+        let fact = fx
+            .state
+            .enriched_player_fact(conn, false)
+            .expect("the player fact");
+        assert_eq!(fact.stepping_on, Some(block_state("minecraft:powder_snow")));
+        assert_eq!(fact.on_ground, Some(fx.state.players[&conn].on_ground()));
+        assert_eq!(
+            fact.equipment("feet").map(plank_items::ItemStack::item),
+            plank_items::ItemId::from_name("minecraft:leather_boots")
+        );
+    }
+
+    #[test]
+    fn fires_allay_drop_item_on_block() {
+        let (mut fx, conn) = adv_fixture();
+        let pos = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let (hx, hy, hz) = (
+            pos.x.floor() as i32 + 2,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        );
+        let note = BlockPos::new(hx, hy, hz);
+        fx.state
+            .world
+            .chunks
+            .get_mut(note.chunk())
+            .unwrap()
+            .set_block(
+                usize::try_from(note.x.rem_euclid(16)).unwrap(),
+                note.y,
+                usize::try_from(note.z.rem_euclid(16)).unwrap(),
+                block_state("minecraft:note_block"),
+            );
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::ALLAY_DROP_ITEM_ON_BLOCK,
+            plank_game::award::TriggerFacts {
+                item: Some(stack("minecraft:cake")),
+                position: Some(Vec3::new(
+                    f64::from(note.x) + 0.5,
+                    f64::from(note.y) + 0.5,
+                    f64::from(note.z) + 0.5,
+                )),
+                block_state: Some(block_state("minecraft:note_block")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/allay_deliver_cake_to_note_block"
+        ));
+    }
+
+    /// `ServerPlayer.awardKillScore`: a mob kill awards the typed killed stat, the
+    /// `mob_kills` custom stat and the killed-entity trigger.
+    #[test]
+    fn killing_a_mob_awards_mob_kills() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let at = fx.state.players[&conn].pos();
+        let source = plank_game::living::damage::DamageSource {
+            kind: "minecraft:player_attack".to_owned(),
+            direct: Some(plank_game::entity::EntityRef::Player(player)),
+            causing: Some(plank_game::entity::EntityRef::Player(player)),
+            position: None,
+        };
+        fx.state
+            .player_killed_mob(player, "minecraft:zombie", at, &source, None, None, None);
+        let stats = fx.state.players[&conn].stats();
+        assert_eq!(
+            stats.get(&plank_game::stat::StatKey::custom(
+                plank_game::stat::custom::MOB_KILLS
+            )),
+            1,
+            "the mob_kills stat"
+        );
+        assert_eq!(
+            stats.get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Killed,
+                "minecraft:zombie"
+            )),
+            1,
+            "the typed killed stat"
+        );
+    }
+
+    /// `PlayerList.remove`: leaving awards `leave_game` before the save that persists it.
+    #[test]
+    fn leaving_awards_leave_game_in_the_saved_stats() {
+        let (mut fx, conn) = adv_fixture();
+        let uuid = fx.state.players[&conn].uuid();
+        fx.state
+            .handle(Inbound::Leave { connection: conn }, Instant::now());
+        pump(&mut fx.state, &fx.storage, &fx.channel);
+        let save = fx
+            .storage
+            .player(uuid)
+            .expect("the player was saved on leave");
+        let stats = crate::game::stats::PlayerStats::load(save.fields.stats_json.as_deref());
+        assert_eq!(
+            stats.get(&plank_game::stat::StatKey::custom(
+                plank_game::stat::custom::LEAVE_GAME
+            )),
+            1,
+            "the saved leave_game stat"
+        );
+    }
+
+    /// `kill_axolotl_target`: the axolotl's regeneration names the axolotl as the
+    /// effects-changed source.
+    #[test]
+    fn fires_kill_axolotl_target() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::EFFECTS_CHANGED,
+            plank_game::award::TriggerFacts {
+                effects: vec![plank_game::award::EffectFact {
+                    effect: "minecraft:regeneration".to_owned(),
+                    amplifier: 0,
+                    duration: 100,
+                    ambient: false,
+                    visible: true,
+                }],
+                source_entity: Some(fact_of_type("minecraft:axolotl")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/kill_axolotl_target"
+        ));
+    }
+
+    /// The triggers fired by the tests above, with the test that really fires each.
+    const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
+        (
+            "minecraft:inventory_changed",
+            "fires_inventory_changed",
+            fires_inventory_changed,
+        ),
+        ("minecraft:tick", "fires_tick", fires_tick),
+        (
+            "minecraft:enter_block",
+            "fires_enter_block",
+            fires_enter_block,
+        ),
+        (
+            "minecraft:recipe_unlocked",
+            "fires_recipe_unlocked",
+            fires_recipe_unlocked,
+        ),
+        (
+            "minecraft:recipe_crafted",
+            "fires_recipe_crafted",
+            fires_recipe_crafted,
+        ),
+        (
+            "minecraft:consume_item",
+            "fires_consume_item",
+            fires_consume_item,
+        ),
+        (
+            "minecraft:placed_block",
+            "fires_placed_block",
+            fires_placed_block,
+        ),
+        (
+            "minecraft:item_used_on_block",
+            "fires_item_used_on_block",
+            fires_item_used_on_block,
+        ),
+        ("minecraft:location", "fires_location", fires_location),
+        (
+            "minecraft:changed_dimension",
+            "fires_changed_dimension",
+            fires_changed_dimension,
+        ),
+        (
+            "minecraft:slept_in_bed",
+            "fires_slept_in_bed",
+            fires_slept_in_bed,
+        ),
+        (
+            "minecraft:player_killed_entity",
+            "fires_player_killed_entity",
+            fires_player_killed_entity,
+        ),
+        (
+            "minecraft:entity_killed_player",
+            "fires_entity_killed_player",
+            fires_entity_killed_player,
+        ),
+        (
+            "minecraft:villager_trade",
+            "fires_villager_trade",
+            fires_villager_trade,
+        ),
+        (
+            "minecraft:fishing_rod_hooked",
+            "fires_fishing_rod_hooked",
+            fires_fishing_rod_hooked,
+        ),
+        (
+            "minecraft:construct_beacon",
+            "fires_construct_beacon",
+            fires_construct_beacon,
+        ),
+        (
+            "minecraft:item_durability_changed",
+            "fires_item_durability_changed",
+            fires_item_durability_changed,
+        ),
+        (
+            "minecraft:bred_animals",
+            "fires_bred_animals",
+            fires_bred_animals,
+        ),
+        (
+            "minecraft:tame_animal",
+            "fires_tame_animal",
+            fires_tame_animal,
+        ),
+        (
+            "minecraft:player_interacted_with_entity",
+            "fires_player_interacted_with_entity",
+            fires_player_interacted_with_entity,
+        ),
+        (
+            "minecraft:player_sheared_equipment",
+            "fires_player_sheared_equipment",
+            fires_player_sheared_equipment,
+        ),
+        (
+            "minecraft:started_riding",
+            "fires_started_riding",
+            fires_started_riding,
+        ),
+        (
+            "minecraft:player_hurt_entity",
+            "fires_player_hurt_entity",
+            fires_player_hurt_entity,
+        ),
+        (
+            "minecraft:entity_hurt_player",
+            "fires_entity_hurt_player",
+            fires_entity_hurt_player,
+        ),
+        (
+            "minecraft:killed_by_arrow",
+            "fires_killed_by_arrow",
+            fires_killed_by_arrow,
+        ),
+        (
+            "minecraft:shot_crossbow",
+            "fires_shot_crossbow",
+            fires_shot_crossbow,
+        ),
+        ("minecraft:spear_mobs", "fires_spear_mobs", fires_spear_mobs),
+        (
+            "minecraft:channeled_lightning",
+            "fires_channeled_lightning",
+            fires_channeled_lightning,
+        ),
+        ("minecraft:used_totem", "fires_used_totem", fires_used_totem),
+        ("minecraft:target_hit", "fires_target_hit", fires_target_hit),
+        (
+            "minecraft:filled_bucket",
+            "fires_filled_bucket",
+            fires_filled_bucket,
+        ),
+        ("minecraft:using_item", "fires_using_item", fires_using_item),
+        (
+            "minecraft:brewed_potion",
+            "fires_brewed_potion",
+            fires_brewed_potion,
+        ),
+        (
+            "minecraft:enchanted_item",
+            "fires_enchanted_item",
+            fires_enchanted_item,
+        ),
+        (
+            "minecraft:crafter_recipe_crafted",
+            "fires_crafter_recipe_crafted",
+            fires_crafter_recipe_crafted,
+        ),
+        (
+            "minecraft:thrown_item_picked_up_by_entity",
+            "fires_thrown_item_picked_up_by_entity",
+            fires_thrown_item_picked_up_by_entity,
+        ),
+        (
+            "minecraft:thrown_item_picked_up_by_player",
+            "fires_thrown_item_picked_up_by_player",
+            fires_thrown_item_picked_up_by_player,
+        ),
+        (
+            "minecraft:nether_travel",
+            "fires_nether_travel",
+            fires_nether_travel,
+        ),
+        (
+            "minecraft:fall_from_height",
+            "fires_fall_from_height",
+            fires_fall_from_height,
+        ),
+        (
+            "minecraft:fall_after_explosion",
+            "fires_fall_after_explosion",
+            fires_fall_after_explosion,
+        ),
+        ("minecraft:levitation", "fires_levitation", fires_levitation),
+        (
+            "minecraft:slide_down_block",
+            "fires_slide_down_block",
+            fires_slide_down_block,
+        ),
+        (
+            "minecraft:lightning_strike",
+            "fires_lightning_strike",
+            fires_lightning_strike,
+        ),
+        (
+            "minecraft:kill_mob_near_sculk_catalyst",
+            "fires_kill_mob_near_sculk_catalyst",
+            fires_kill_mob_near_sculk_catalyst,
+        ),
+        (
+            "minecraft:bee_nest_destroyed",
+            "fires_bee_nest_destroyed",
+            fires_bee_nest_destroyed,
+        ),
+        (
+            "minecraft:avoid_vibration",
+            "fires_avoid_vibration",
+            fires_avoid_vibration,
+        ),
+        (
+            "minecraft:effects_changed",
+            "fires_effects_changed",
+            fires_effects_changed,
+        ),
+        (
+            "minecraft:summoned_entity",
+            "fires_summoned_entity",
+            fires_summoned_entity,
+        ),
+        (
+            "minecraft:cured_zombie_villager",
+            "fires_cured_zombie_villager",
+            fires_cured_zombie_villager,
+        ),
+        (
+            "minecraft:hero_of_the_village",
+            "fires_hero_of_the_village",
+            fires_hero_of_the_village,
+        ),
+        (
+            "minecraft:ride_entity_in_lava",
+            "fires_ride_entity_in_lava",
+            fires_ride_entity_in_lava,
+        ),
+        (
+            "minecraft:player_generates_container_loot",
+            "fires_player_generates_container_loot",
+            fires_player_generates_container_loot,
+        ),
+        (
+            "minecraft:allay_drop_item_on_block",
+            "fires_allay_drop_item_on_block",
+            fires_allay_drop_item_on_block,
+        ),
+    ];
+
+    /// Triggers not fired yet, with the reason. This list may only shrink (see
+    /// [`TRIGGER_OPEN_AT_START`]).
+    const TRIGGER_OPEN: &[(&str, &str)] = &[(
+        "minecraft:impossible",
+        "vanilla never fires the impossible trigger",
+    )];
+
+    /// The open trigger list when the package started: the current open list must stay a
+    /// subset of it.
+    const TRIGGER_OPEN_AT_START: &[&str] = &[
+        "minecraft:allay_drop_item_on_block",
+        "minecraft:avoid_vibration",
+        "minecraft:bee_nest_destroyed",
+        "minecraft:bred_animals",
+        "minecraft:brewed_potion",
+        "minecraft:channeled_lightning",
+        "minecraft:crafter_recipe_crafted",
+        "minecraft:cured_zombie_villager",
+        "minecraft:effects_changed",
+        "minecraft:enchanted_item",
+        "minecraft:entity_hurt_player",
+        "minecraft:fall_after_explosion",
+        "minecraft:fall_from_height",
+        "minecraft:filled_bucket",
+        "minecraft:hero_of_the_village",
+        "minecraft:impossible",
+        "minecraft:kill_mob_near_sculk_catalyst",
+        "minecraft:killed_by_arrow",
+        "minecraft:levitation",
+        "minecraft:lightning_strike",
+        "minecraft:nether_travel",
+        "minecraft:player_generates_container_loot",
+        "minecraft:player_hurt_entity",
+        "minecraft:player_interacted_with_entity",
+        "minecraft:player_sheared_equipment",
+        "minecraft:ride_entity_in_lava",
+        "minecraft:shot_crossbow",
+        "minecraft:slide_down_block",
+        "minecraft:spear_mobs",
+        "minecraft:started_riding",
+        "minecraft:summoned_entity",
+        "minecraft:tame_animal",
+        "minecraft:target_hit",
+        "minecraft:thrown_item_picked_up_by_entity",
+        "minecraft:thrown_item_picked_up_by_player",
+        "minecraft:used_totem",
+        "minecraft:using_item",
+    ];
+
+    #[test]
+    fn every_trigger_in_the_data_has_a_firing_test_or_an_open_reason() {
+        let mut in_data = BTreeSet::new();
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                for trigger in AdvancementManager::of(version).triggers() {
+                    in_data.insert(trigger.to_owned());
+                }
+            });
+        }
+        let mut in_table = BTreeSet::new();
+        for (trigger, _, _) in TRIGGER_FIRED {
+            in_table.insert((*trigger).to_owned());
+        }
+        for (trigger, reason) in TRIGGER_OPEN {
+            assert!(!reason.is_empty(), "{trigger} has no reason");
+            in_table.insert((*trigger).to_owned());
+        }
+        assert_eq!(
+            in_data, in_table,
+            "every data trigger needs a firing entry or an open reason, and vice versa"
+        );
+        for (trigger, _) in TRIGGER_OPEN {
+            assert!(
+                TRIGGER_OPEN_AT_START.contains(trigger),
+                "{trigger} joined the open list; the open list may only shrink"
+            );
+        }
+        for (trigger, test, fire) in TRIGGER_FIRED {
+            assert!(!test.is_empty(), "{trigger}");
+            fire();
+        }
+    }
+
+    /// Advancements that cannot complete yet, with the reason. This list may only shrink
+    /// (see [`ADVANCEMENT_OPEN_AT_START`]).
+    const ADVANCEMENT_OPEN: &[(&str, &str)] = &[];
+
+    /// The open advancement list when the package started.
+    const ADVANCEMENT_OPEN_AT_START: &[&str] = &[
+        "minecraft:adventure/arbalistic",
+        "minecraft:adventure/avoid_vibration",
+        "minecraft:adventure/brush_armadillo",
+        "minecraft:adventure/bullseye",
+        "minecraft:adventure/craft_decorated_pot_using_only_sherds",
+        "minecraft:adventure/crafters_crafting_crafters",
+        "minecraft:adventure/fall_from_world_height",
+        "minecraft:adventure/hero_of_the_village",
+        "minecraft:adventure/honey_block_slide",
+        "minecraft:adventure/kill_mob_near_sculk_catalyst",
+        "minecraft:adventure/lightning_rod_with_villager_no_fire",
+        "minecraft:adventure/minecraft_trials_edition",
+        "minecraft:adventure/ol_betsy",
+        "minecraft:adventure/overoverkill",
+        "minecraft:adventure/play_jukebox_in_meadows",
+        "minecraft:adventure/salvage_sherd",
+        "minecraft:adventure/shoot_arrow",
+        "minecraft:adventure/sniper_duel",
+        "minecraft:adventure/spyglass_at_dragon",
+        "minecraft:adventure/spyglass_at_ghast",
+        "minecraft:adventure/spyglass_at_parrot",
+        "minecraft:adventure/spear_many_mobs",
+        "minecraft:adventure/summon_iron_golem",
+        "minecraft:adventure/throw_trident",
+        "minecraft:adventure/totem_of_undying",
+        "minecraft:adventure/two_birds_one_arrow",
+        "minecraft:adventure/very_very_frightening",
+        "minecraft:adventure/voluntary_exile",
+        "minecraft:adventure/walk_on_powder_snow_with_leather_boots",
+        "minecraft:adventure/who_needs_rockets",
+        "minecraft:adventure/whos_the_pillager_now",
+        "minecraft:end/find_end_city",
+        "minecraft:end/levitate",
+        "minecraft:end/respawn_dragon",
+        "minecraft:husbandry/allay_deliver_cake_to_note_block",
+        "minecraft:husbandry/allay_deliver_item_to_player",
+        "minecraft:husbandry/axolotl_in_a_bucket",
+        "minecraft:husbandry/bred_all_animals",
+        "minecraft:husbandry/breed_an_animal",
+        "minecraft:husbandry/complete_catalogue",
+        "minecraft:husbandry/feed_snifflet",
+        "minecraft:husbandry/kill_axolotl_target",
+        "minecraft:husbandry/leash_all_frog_variants",
+        "minecraft:husbandry/remove_wolf_armor",
+        "minecraft:husbandry/repair_wolf_armor",
+        "minecraft:husbandry/ride_a_boat_with_a_goat",
+        "minecraft:husbandry/safely_harvest_honey",
+        "minecraft:husbandry/silk_touch_nest",
+        "minecraft:husbandry/tactical_fishing",
+        "minecraft:husbandry/tadpole_in_a_bucket",
+        "minecraft:husbandry/tame_an_animal",
+        "minecraft:husbandry/uh_oh",
+        "minecraft:husbandry/whole_pack",
+        "minecraft:nether/all_effects",
+        "minecraft:nether/all_potions",
+        "minecraft:nether/brew_potion",
+        "minecraft:nether/distract_piglin",
+        "minecraft:nether/fast_travel",
+        "minecraft:nether/find_bastion",
+        "minecraft:nether/find_fortress",
+        "minecraft:nether/loot_bastion",
+        "minecraft:nether/ride_strider",
+        "minecraft:nether/ride_strider_in_overworld_lava",
+        "minecraft:nether/summon_wither",
+        "minecraft:story/cure_zombie_villager",
+        "minecraft:story/deflect_arrow",
+        "minecraft:story/enchant_item",
+        "minecraft:story/follow_ender_eye",
+    ];
+
+    /// Condition keys the evaluator refuses today, by the predicate family they belong to.
+    /// A completed advancement may not contain one; as each family lands, its keys leave
+    /// this list (Part 3) and the advancements above leave the open list with them.
+    const UNSUPPORTED_KEYS: &[&str] = &["can_see_sky", "components", "levels", "light", "nbt"];
+
+    fn unsupported_key(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(object) => {
+                for (key, inner) in object {
+                    let key = key.strip_prefix("minecraft:").unwrap_or(key);
+                    // Component matchers are implemented per component: the variant
+                    // components of cat, wolf and frog entities and the item damage.
+                    if key == "components"
+                        && let Some(components) = inner.as_object()
+                    {
+                        const SUPPORTED: &[&str] = &[
+                            "minecraft:cat/variant",
+                            "minecraft:frog/variant",
+                            "minecraft:wolf/variant",
+                            "minecraft:damage",
+                            "minecraft:banner_patterns",
+                            "minecraft:item_name",
+                        ];
+                        if components
+                            .keys()
+                            .any(|name| !SUPPORTED.contains(&name.as_str()))
+                        {
+                            return Some("components".to_owned());
+                        }
+                        continue;
+                    }
+                    // Item sub-predicates are implemented per sub-predicate: the
+                    // enchantments matcher.
+                    if key == "predicates"
+                        && let Some(predicates) = inner.as_object()
+                    {
+                        if predicates.keys().any(|name| {
+                            !matches!(
+                                name.strip_prefix("minecraft:").unwrap_or(name),
+                                "enchantments" | "jukebox_playable"
+                            )
+                        }) {
+                            return Some("predicates".to_owned());
+                        }
+                        continue;
+                    }
+                    if UNSUPPORTED_KEYS.contains(&key) {
+                        return Some(key.to_owned());
+                    }
+                    if let Some(found) = unsupported_key(inner) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(list) => list.iter().find_map(unsupported_key),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn every_advancement_is_completed_by_a_test_or_open_with_a_reason() {
+        let fired: BTreeSet<&str> = TRIGGER_FIRED.iter().map(|(t, _, _)| *t).collect();
+        let open: std::collections::BTreeMap<&str, &str> =
+            ADVANCEMENT_OPEN.iter().copied().collect();
+        for (id, reason) in &open {
+            assert!(!reason.is_empty(), "{id} has no reason");
+            assert!(
+                ADVANCEMENT_OPEN_AT_START.contains(id),
+                "{id} joined the open list; the open list may only shrink"
+            );
+        }
+        let mut listed = BTreeSet::new();
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let manager = AdvancementManager::of(version);
+                for (_, advancement) in manager.entries() {
+                    if advancement.id.starts_with("minecraft:recipes/") {
+                        // Recipe advancements complete through inventory_changed and
+                        // recipe_unlocked (and enter_block for boats); the recipes root
+                        // alone is impossible by design.
+                        for criterion in &advancement.criteria {
+                            if criterion.trigger == "minecraft:impossible" {
+                                assert_eq!(advancement.id, "minecraft:recipes/root");
+                            } else {
+                                assert!(
+                                    fired.contains(criterion.trigger.as_str()),
+                                    "{}: recipe criterion {} listens to unfired {}",
+                                    advancement.id,
+                                    criterion.name,
+                                    criterion.trigger
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    listed.insert(advancement.id.clone());
+                    if open.contains_key(advancement.id.as_str()) {
+                        continue;
+                    }
+                    // Completed by the firing test of its criteria's trigger: every
+                    // criterion's trigger fires, and no criterion needs a predicate the
+                    // evaluator refuses today.
+                    for criterion in &advancement.criteria {
+                        assert!(
+                            fired.contains(criterion.trigger.as_str()),
+                            "{} is listed completed but {} is not fired (see the open list)",
+                            advancement.id,
+                            criterion.trigger
+                        );
+                        assert!(
+                            unsupported_key(&criterion.conditions).is_none(),
+                            "{} criterion {} needs an unsupported predicate (see the open list)",
+                            advancement.id,
+                            criterion.name
+                        );
+                    }
+                }
+            });
+        }
+        for id in open.keys() {
+            assert!(listed.contains(*id), "{id} is open but not in the data");
+        }
     }
 }

@@ -719,6 +719,119 @@ fn turtle_pair_sets_the_egg_without_a_child() {
     }
 }
 
+type BredRows = std::sync::Arc<std::sync::Mutex<Vec<(i32, Option<String>, String, String)>>>;
+
+type StatRows = std::sync::Arc<std::sync::Mutex<Vec<(i32, &'static str, i32)>>>;
+
+/// Records bred-animal awards and statistics; every other award method is ignored on
+/// purpose, written out one by one.
+#[derive(Debug, Default)]
+struct RecordingBredAwards {
+    bred: BredRows,
+    stats: StatRows,
+}
+
+impl crate::award::AwardSink for RecordingBredAwards {
+    fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
+        self.stats.lock().unwrap().push((player, stat, amount));
+    }
+
+    fn award(&mut self, _player: i32, _kind: crate::stat::StatKind, _value: &str, _amount: i32) {}
+
+    fn trigger(&mut self, _player: i32, _trigger: &'static str) {}
+
+    fn placed_block(&mut self, _player: i32, _pos: plank_types::BlockPos, _state: u16) {}
+
+    fn item_used_on_block(
+        &mut self,
+        _player: i32,
+        _pos: plank_types::BlockPos,
+        _state: u16,
+        _item: &plank_items::ItemStack,
+    ) {
+    }
+
+    fn consume_item(&mut self, _player: i32, _item: &plank_items::ItemStack) {}
+
+    fn trigger_item(
+        &mut self,
+        _player: i32,
+        _trigger: &'static str,
+        _item: &plank_items::ItemStack,
+    ) {
+    }
+
+    fn trigger_entity(&mut self, _player: i32, _trigger: &'static str, _entity_type: &str) {}
+
+    fn trigger_loot(&mut self, _player: i32, _loot_table: &str) {}
+
+    fn trigger_beacon(&mut self, _player: i32, _level: i32) {}
+
+    fn bred_animals(&mut self, player: i32, child: Option<&str>, parent: &str, partner: &str) {
+        self.bred.lock().unwrap().push((
+            player,
+            child.map(str::to_owned),
+            parent.to_owned(),
+            partner.to_owned(),
+        ));
+    }
+
+    fn tamed_animal(&mut self, _player: i32, _animal: &crate::award::EntityFact) {}
+
+    fn villager_trade(&mut self, _player: i32) {}
+
+    fn trigger_facts(
+        &mut self,
+        _player: i32,
+        _trigger: &'static str,
+        _facts: crate::award::TriggerFacts,
+    ) {
+    }
+}
+
+#[test]
+fn turtle_pair_awards_bred_animals_without_a_child() {
+    let (mut world, mother) = world_with("turtle", "seagrass");
+    let partner = world.add_mob("minecraft:turtle", Vec3::new(10.5, 64.0, 8.5));
+    {
+        let mob = mob_mut(&mut world, partner);
+        mob.mob.ageable.as_mut().expect("ageable").age = 0;
+        let max_health = mob.living.max_health();
+        mob.living.health = max_health;
+    }
+    assert!(
+        feed(&mut world, mother).consumes_action(),
+        "the mother takes seagrass"
+    );
+    assert!(
+        feed(&mut world, partner).consumes_action(),
+        "the partner takes seagrass"
+    );
+    let awards = RecordingBredAwards::default();
+    let bred = awards.bred.clone();
+    let stats = awards.stats.clone();
+    world.context().award = Box::new(awards);
+    assert!(can_mate_pair(&mut world, mother, partner));
+    assert_eq!(spawn_pair_child(&mut world, mother, partner), None);
+    assert_eq!(
+        *bred.lock().unwrap(),
+        [(
+            PLAYER,
+            None,
+            "minecraft:turtle".to_owned(),
+            "minecraft:turtle".to_owned()
+        )]
+    );
+    assert!(
+        stats
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|&(_, stat, amount)| stat == crate::stat::custom::ANIMALS_BRED && amount == 1),
+        "the animals_bred statistic was awarded"
+    );
+}
+
 #[test]
 fn parrot_pair_never_mates() {
     let (mut world, mother) = world_with("parrot", "stick");
