@@ -61,7 +61,7 @@ use plank_protocol::packets::play::{BlockChangedAck, InteractionHand};
 use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::{
     border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
-    step_view,
+    step_view, without_silverfish_ambient,
 };
 use plank_testkit::client::{Captured, Session};
 use plank_testkit::compare::{ChunkView, OVERWORLD_SECTIONS, chunk_views, diff_light};
@@ -1750,6 +1750,9 @@ const KNOWN_BLOCKS: &[Known] = &[
 /// The rows whose experience orbs [`canonical_orbs`] rewrites.
 const ORE_EXPERIENCE: &str = "survival diamond ore with a diamond pickaxe (experience)";
 
+/// The rows whose silverfish ambient sound [`without_silverfish_ambient`] may drop.
+const INFESTED_SILVERFISH: &str = "survival infested stone with a diamond pickaxe (silverfish)";
+
 /// `ExperienceOrb.getExperienceValue`'s vanilla ladder (the amounts here are far below Paper's
 /// larger steps).
 const ORB_LADDER: [i32; 11] = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
@@ -1897,6 +1900,19 @@ fn blocks_differential() {
     );
     let mut all = rows(&paper_report, &plank_report);
     for row in &mut all {
+        if row.label.starts_with(INFESTED_SILVERFISH) {
+            let (paper, plank) = without_silverfish_ambient(&row.paper, &row.plank);
+            row.paper = if paper.is_empty() {
+                NOTHING.to_owned()
+            } else {
+                paper
+            };
+            row.plank = if plank.is_empty() {
+                NOTHING.to_owned()
+            } else {
+                plank
+            };
+        }
         if row.label.starts_with(ORE_EXPERIENCE) {
             row.paper = canonical_orbs(&row.paper);
             row.plank = canonical_orbs(&row.plank);
