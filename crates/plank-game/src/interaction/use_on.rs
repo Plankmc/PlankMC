@@ -211,7 +211,7 @@ pub type ContainerUse<'h> =
     dyn FnMut(&mut dyn BlockWorld, &Placer, BlockPos, u16) -> Option<InteractionResult> + 'h;
 
 /// The user's side of one use: their hands, the sign editors, the level random (sound
-/// pitches), the container hook, the loot random sequences and the hotbar.
+/// pitches), the container hook, the loot random sequences, the hotbar and their luck.
 pub struct UseContext<'a, 'h> {
     /// The player.
     pub placer: &'a Placer,
@@ -232,6 +232,8 @@ pub struct UseContext<'a, 'h> {
     /// Whether the player glides (`isFallFlying`): a firework rocket's `useOn` then passes, so
     /// the `use` that follows attaches the rocket.
     pub fall_flying: bool,
+    /// The player's `luck` attribute (`Player.getLuck`): a vault's key roll reads it.
+    pub luck: f32,
 }
 
 impl UseContext<'_, '_> {
@@ -503,17 +505,21 @@ fn block_use_item_on(
     {
         return outcome;
     }
-    // V1: a vault takes a key while active (its state machine ejects the reward).
+    // A vault takes a key while active (its state machine ejects the reward); without
+    // its block entity the click asks for the empty hand, as in vanilla.
     if state::name(state) == "minecraft:vault" {
         let vault_state = crate::block_entity::vault::VaultState::of(state);
         if !stack.is_empty() && vault_state == crate::block_entity::vault::VaultState::Active {
+            if world.block_entity(hit.pos).is_none() {
+                return UseOutcome::of(InteractionResult::TryWithEmptyHand);
+            }
             let placer = context.placer;
             crate::block_entity::vault::try_insert_key(
                 world,
                 hit.pos,
                 placer.entity_id,
                 placer.uuid,
-                0.0,
+                context.luck,
                 placer.infinite_materials(),
                 stack,
             );
@@ -1123,6 +1129,7 @@ mod tests {
         let mut random = LegacyRandom::new(1);
         let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: who,
             signs: &mut signs,

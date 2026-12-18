@@ -358,6 +358,7 @@ impl ServerState {
             .players
             .get(&connection)
             .is_some_and(super::super::player::Player::is_fall_flying);
+        let luck = self.luck_of(connection);
         let mut hotbar = self.hotbar(connection);
         let before = hotbar.clone();
         let mut menu = None;
@@ -386,6 +387,7 @@ impl ServerState {
                     Some(result)
                 };
             let mut context = UseContext {
+                luck,
                 fall_flying,
                 placer,
                 signs: &mut interaction.signs,

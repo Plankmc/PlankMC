@@ -98,6 +98,15 @@ const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[
             why: "the outbox sends level events, sounds and item spawns of one tick in another order (the set and the saved data agree)",
         },
     ),
+    (
+        "block_entities_vault_luck",
+        Known {
+            label: "t=1..120 @Alpha",
+            paper: Expect::Has("block.vault.close_shutter"),
+            plank: Expect::Has("block.vault.close_shutter"),
+            why: "the outbox sends level events, sounds and item spawns of one tick in another order (the set and the saved data agree)",
+        },
+    ),
 ];
 
 // =============================================================================================
@@ -1216,6 +1225,48 @@ fn mask_resume_time(text: &str) -> String {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn block_entities_vault() {
     differential("block_entities_vault", &TickSetup::default(), vault);
+}
+
+fn vault_luck(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(vault_luck_script(server))
+}
+
+/// The same unlock with the player's luck raised: the reward roll reads
+/// `Player.getLuck`, so the saved (and ejected) reward follows the attribute.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_vault_luck() {
+    differential(
+        "block_entities_vault_luck",
+        &TickSetup::default(),
+        vault_luck,
+    );
+}
+
+async fn vault_luck_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        items: true,
+        item_motion: false,
+        ..RenderExtras::default()
+    });
+    build(
+        &mut s,
+        &[
+            set(
+                VAULT,
+                "vault[facing=north,vault_state=active]{config:{loot_table:\"minecraft:chests/trial_chambers/reward_common\",key_item:{id:\"minecraft:trial_key\",count:1}}}",
+            ),
+            "tp Alpha 2.5 -60 2.5 0 0".to_owned(),
+            "attribute Alpha minecraft:luck base set 100".to_owned(),
+            give("Alpha", "trial_key", 1),
+        ],
+    )
+    .await?;
+    s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
+    run_to(&mut s, 120).await?;
+    save_vault(&mut s, "after the ejection").await?;
+    finish(s).await
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -81,6 +81,7 @@ fn with_context<T>(mode: GameMode, f: impl FnOnce(&mut UseContext<'_, '_>) -> T)
     let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let containers: &mut ContainerUse<'_> = &mut no_containers;
     let mut context = UseContext {
+        luck: 0.0,
         fall_flying: false,
         placer: &who,
         signs: &mut signs,
