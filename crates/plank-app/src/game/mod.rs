@@ -1193,6 +1193,10 @@ impl ServerState {
             spawn: self.world.level_state.spawn(),
             levels,
             default_mode: self.settings.game_mode,
+            forced_mode: self
+                .settings
+                .force_gamemode
+                .then_some(self.settings.game_mode),
             name: pending.joiner.profile.name.clone(),
         };
         match resolve_spawn(result, at_ms, &ctx) {
