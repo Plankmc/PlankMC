@@ -2513,8 +2513,8 @@ const KNOWN_1: &[Known] = &[
     },
     Known {
         label: "Alpha: /ride @s dismount @Bravo",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::IsOrLate("-"),
+        paper: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasOrLate("set_passengers"),
         why: "as the mount row: the passenger packet lands in different rows",
     },
     Known {
