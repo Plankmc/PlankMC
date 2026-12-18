@@ -127,6 +127,9 @@ pub mod sniffer;
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
+// The animal-class fix: each missing Animal kind's feeding and love behaviour.
+#[cfg(test)]
+mod animal_love_tests;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
@@ -521,6 +524,26 @@ impl Which {
                         | D1::Frog
                         | D1::Mooshroom,
                 )
+                // The rest of the official `Animal` subclasses: the horse family and the
+                // camels through `AbstractHorse`, the llamas through `AbstractChestedHorse`,
+                // the parrot through `TamableAnimal`, and the plain animal kinds.
+                | Self::D1(
+                    D1::Horse
+                        | D1::Donkey
+                        | D1::Mule
+                        | D1::SkeletonHorse
+                        | D1::ZombieHorse
+                        | D1::Llama
+                        | D1::TraderLlama
+                        | D1::Ocelot
+                        | D1::Camel
+                        | D1::Rabbit
+                        | D1::Turtle
+                        | D1::Parrot
+                        | D1::Axolotl
+                        | D1::Bee
+                        | D1::HappyGhast,
+                )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -855,6 +878,10 @@ pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
         Species::Horse(_) | Species::Donkey(_) => {
             matches!(other, Species::Horse(_) | Species::Donkey(_))
         }
+        // `Llama.canMate` accepts any `Llama`: a trader llama is one.
+        Species::Llama(_) | Species::TraderLlama(_) => {
+            matches!(other, Species::Llama(_) | Species::TraderLlama(_))
+        }
         Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
         own => std::mem::discriminant(own) == std::mem::discriminant(other),
     }
@@ -877,6 +904,11 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
         && hoglin::allows_love(mob)
         // M11c1 MR: the camel husk never falls in love.
         && !matches!(mob.species, Species::CamelHusk(_))
+        // `ZombieHorse.canFallInLove` and `HappyGhast.canFallInLove` are false.
+        && !matches!(
+            mob.species,
+            Species::ZombieHorse(_) | Species::HappyGhast(_)
+        )
         // M11d TT: a turtle carrying an egg cannot fall in love.
         && turtle::allows_love(mob)
 }

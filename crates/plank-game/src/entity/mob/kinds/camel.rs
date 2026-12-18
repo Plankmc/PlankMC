@@ -1094,7 +1094,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32) -> bool {
         let age = mob.mob.ageable.map_or(0, |ageable| ageable.age);
         (
             mob.living.health < max_health,
-            age == 0 && breeding::can_fall_in_love(mob),
+            age == 0 && super::can_fall_in_love(mob),
             breeding::can_age_up(mob),
         )
     };
@@ -1132,6 +1132,38 @@ fn play_eating_sound(cx: &mut MobCtx<'_>) {
 /// `isFood`: `#minecraft:camel_food`.
 pub fn is_food(item: plank_items::ItemId) -> bool {
     super::cow::item_tagged(item, "minecraft:camel_food")
+}
+
+/// `Camel.canMate`'s own part: both parents must be able to parent — a camel is always
+/// tamed, so adult, of full health, not a vehicle and carrying nobody, and in love; the
+/// species pair and the love are the shared checks.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    fn can_parent(mob: &Mob, vehicle: bool, has_passengers: bool) -> bool {
+        !mob.is_baby()
+            && !vehicle
+            && !has_passengers
+            && mob.living.health >= mob.living.max_health()
+            && mob.mob.ageable.is_some_and(|ageable| ageable.in_love > 0)
+    }
+    if partner == cx.id {
+        return false;
+    }
+    let own = can_parent(
+        cx.mob(),
+        cx.base().vehicle.is_some(),
+        !cx.base().passenger_ids.is_empty(),
+    );
+    let Some(entity) = cx.world.context_ref().entities.get(partner) else {
+        return false;
+    };
+    let crate::entity::EntityKind::Mob(other) = &entity.kind else {
+        return false;
+    };
+    own && can_parent(
+        other,
+        entity.base.vehicle.is_some(),
+        !entity.base.passenger_ids.is_empty(),
+    )
 }
 
 #[cfg(test)]

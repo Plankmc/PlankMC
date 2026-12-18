@@ -163,6 +163,11 @@ impl super::d1::Hooks for Hooks {
     ) -> super::super::breeding::BreedOffspring {
         llama::get_breed_offspring(cx, partner)
     }
+
+    fn can_mate(&self, cx: &MobCtx<'_>, partner: i32) -> bool {
+        // `TraderLlama` inherits `Llama.canMate`.
+        llama::can_mate(cx, partner)
+    }
 }
 
 /// The NBT keys the kind's codec owns.

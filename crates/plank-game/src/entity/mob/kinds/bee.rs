@@ -388,6 +388,15 @@ impl super::d1::Hooks for Hooks {
         is_food(item)
     }
 
+    fn interact(
+        &self,
+        cx: &mut MobCtx<'_>,
+        player: i32,
+        hand: crate::interaction::place_context::Hand,
+    ) -> crate::interaction::use_on::InteractionResult {
+        interact(cx, player, hand)
+    }
+
     fn experience_reward(&self, cx: &mut MobCtx<'_>) -> i32 {
         super::super::drops::base_experience_reward(cx)
     }
@@ -480,6 +489,39 @@ pub fn check_spawn_rules(
 pub fn is_food(item: ItemId) -> bool {
     plank_data::tags::static_tag("minecraft:item", "minecraft:bee_food")
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
+/// `Bee.mobInteract`: a flower whose block gives the bee an effect (the wither rose's
+/// wither, the eyeblossom's poison) applies it and answers success; every other flower
+/// passes to the `Animal` super the dispatcher runs.
+pub fn interact(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    hand: crate::interaction::place_context::Hand,
+) -> crate::interaction::use_on::InteractionResult {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+    let Some(item) = super::cow::hand_item(cx, player, hand) else {
+        return InteractionResult::Pass;
+    };
+    let effect = match item.name() {
+        "minecraft:wither_rose" => Some(("minecraft:wither", 40)),
+        "minecraft:open_eyeblossom" | "minecraft:closed_eyeblossom" => {
+            Some(("minecraft:poison", 25))
+        }
+        _ => None,
+    };
+    let Some((effect_name, duration)) = effect.filter(|_| is_food(item)) else {
+        return InteractionResult::Pass;
+    };
+    if let Some(effect_id) = plank_data::effects::mob_effect_id(effect_name) {
+        let instance =
+            crate::living::effects::MobEffectInstance::new(u32::from(effect_id), duration, 0);
+        let id = cx.id;
+        super::super::living::with_living(cx.world, id, |state, ctx| {
+            crate::living::effects::add_effect(state, ctx, instance);
+        });
+    }
+    InteractionResult::Success(SwingSource::Client)
 }
 
 /// The bee fields of the mob in `cx`.

@@ -171,6 +171,10 @@ impl super::d1::Hooks for Hooks {
     ) -> super::super::breeding::BreedOffspring {
         get_breed_offspring(cx, partner)
     }
+
+    fn can_mate(&self, cx: &MobCtx<'_>, partner: i32) -> bool {
+        can_mate(cx, partner)
+    }
 }
 
 /// The NBT keys the kind's codec owns (the `AbstractHorse` keys are in [`HorseData`]).
@@ -372,8 +376,62 @@ pub fn check_spawn_rules(
     (spawner || ground) && light
 }
 
-/// `mobInteract` of the horse and its abstract base.
+/// `Horse.mobInteract` (the donkey and mule reach it through `AbstractChestedHorse`'s copy,
+/// the zombie horse through its own): a ridden horse passes to the `Animal` super the
+/// dispatcher runs, a foal holding a golden dandelion passes there too, food goes to
+/// `fedFood`, anything else on an untamed horse makes it mad, and the rest is
+/// `AbstractHorse.mobInteract` ([`abstract_interact`]).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    if cx.base().vehicle.is_some() {
+        return InteractionResult::Pass;
+    }
+    let tamed = horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
+    let item = super::cow::hand_item(cx, player, hand);
+    if cx.mob().is_baby() {
+        // The zombie horse's copy has no golden-dandelion branch: its foal is fed or
+        // made mad like any other item use.
+        let golden = item == Some(ItemId::from_name("minecraft:golden_dandelion").unwrap());
+        if golden && !matches!(cx.mob().species, Species::ZombieHorse(_)) {
+            return InteractionResult::Pass;
+        }
+        if let Some(item) = item.filter(|item| *item != ItemId::AIR) {
+            if abstract_horse::is_food(item) {
+                return fed_food(cx, player, item);
+            }
+            if !tamed {
+                make_mad(cx);
+                return InteractionResult::Success(SwingSource::Server);
+            }
+        }
+        return InteractionResult::Pass;
+    }
+    let sneaking = cx
+        .world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player)
+        .is_some_and(|facts| facts.sneaking);
+    if tamed && sneaking {
+        // The horse screen opens through the menu (the app's packet); the server side
+        // answers success.
+        return InteractionResult::Success(SwingSource::Server);
+    }
+    if let Some(item) = item.filter(|item| *item != ItemId::AIR) {
+        if abstract_horse::is_food(item) {
+            return fed_food(cx, player, item);
+        }
+        if !tamed {
+            make_mad(cx);
+            return InteractionResult::Success(SwingSource::Server);
+        }
+    }
+    abstract_interact(cx, player, hand)
+}
+
+/// `AbstractHorse.mobInteract`: a vehicle or a baby passes to the `Animal` super the
+/// dispatcher runs; a tamed horse opened on a sneak-use answers success; a saddle or a
+/// body-slot item equips; anything else mounts the player.
+pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     if cx.base().vehicle.is_some() || cx.mob().is_baby() {
         return InteractionResult::Pass;
     }
@@ -383,43 +441,22 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         .iter()
         .find(|facts| facts.entity_id == player)
         .is_some_and(|facts| facts.sneaking);
-    let tamed =
-        cx.mob().mob.ageable.is_some() && horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
+    let tamed = horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
     if tamed && sneaking {
-        // The horse screen opens through the menu (the app's packet); the server side
-        // answers success.
         return InteractionResult::Success(SwingSource::Server);
     }
-    let Some(item) = super::cow::hand_item(cx, player, hand) else {
-        do_player_ride(cx, player);
-        return InteractionResult::Success(SwingSource::Client);
-    };
-    if item != ItemId::AIR {
-        if abstract_horse::is_food(item) {
-            return fed_food(cx, player, item);
-        }
-        if !tamed {
-            make_mad(cx);
-            return InteractionResult::Success(SwingSource::Server);
-        }
+    if let Some(item) = super::cow::hand_item(cx, player, hand).filter(|item| *item != ItemId::AIR)
+    {
         if item.name() == "minecraft:saddle" && super::super::saddle::equip_saddle(cx) {
             return InteractionResult::Success(SwingSource::Client);
         }
-        if equippable_in_body(item)
-            && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
-            && !cx.mob().is_baby()
-        {
+        if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
             cx.mob_mut()
                 .mob
                 .equipment
                 .set(EquipmentSlot::Body, ItemStack::of(item, 1));
             return InteractionResult::Success(SwingSource::Client);
         }
-    }
-    // `super.mobInteract`: breeding food first, else mount.
-    let bred = super::super::breeding::interact(cx, player, hand);
-    if bred.consumes_action() {
-        return bred;
     }
     do_player_ride(cx, player);
     InteractionResult::Success(SwingSource::Client)
@@ -452,20 +489,37 @@ fn make_mad(cx: &mut MobCtx<'_>) {
 }
 
 /// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// An uneaten item answers `Fail` here, not the `Pass` vanilla's server side returns: the
+/// official chain returns `fedFood`'s result directly, and a `Pass` would let the shared
+/// `Animal` path breed the horse on wheat.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
         InteractionResult::Success(SwingSource::Server)
     } else {
-        InteractionResult::Pass
+        InteractionResult::Fail
     }
 }
 
-/// `handleEating`: heal, age a foal up, raise the temper; `true` when the item was used.
+/// `handleEating`: a golden carrot or apple puts a tamed adult in love (that alone uses
+/// the item), then heal, age a foal up and raise the temper; `true` when the item was
+/// used, with the eat sound played last.
 fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     let Some((heal, age_up, temper)) = abstract_horse::food_values(item) else {
         return false;
     };
     let mut used = false;
+    let tamed = horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
+    if matches!(
+        item.name(),
+        "minecraft:golden_carrot" | "minecraft:golden_apple" | "minecraft:enchanted_golden_apple"
+    ) {
+        let age = super::super::breeding::age(cx.mob());
+        let in_love = super::super::breeding::is_in_love(cx.mob());
+        if tamed && age == 0 && !in_love {
+            super::super::breeding::set_in_love(cx, Some(player));
+            used = true;
+        }
+    }
     let health = cx.mob().living.health;
     let max = cx.mob().living.max_health();
     if health < max && heal > 0.0 {
@@ -480,7 +534,6 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         super::super::breeding::age_up(cx, age_up, false);
         used = true;
     }
-    let tamed = horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
     let current = horse_of(cx.mob()).map_or(0, |h| h.temper);
     if temper > 0
         && (used || !tamed)
@@ -492,17 +545,6 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     }
     if used {
         eating(cx);
-    }
-    // A golden carrot or golden apple puts a tamed adult in love.
-    if matches!(
-        item.name(),
-        "minecraft:golden_carrot" | "minecraft:golden_apple" | "minecraft:enchanted_golden_apple"
-    ) {
-        let age = super::super::breeding::age(cx.mob());
-        let in_love = super::super::breeding::is_in_love(cx.mob());
-        if tamed && age == 0 && !in_love {
-            super::super::breeding::set_in_love(cx, Some(player));
-        }
     }
     used
 }
@@ -538,6 +580,30 @@ pub fn stand_if_possible(cx: &mut MobCtx<'_>) {
         horse.stand_counter = 20;
     }
     refresh(cx);
+}
+
+/// `Horse.canMate` and `Donkey.canMate`'s own part: both parents must be able to parent
+/// ([`abstract_horse::can_parent`]); the species pair and the love are the shared checks.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    if partner == cx.id {
+        return false;
+    }
+    let own = abstract_horse::can_parent(
+        cx.mob(),
+        cx.base().vehicle.is_some(),
+        !cx.base().passenger_ids.is_empty(),
+    );
+    let Some(entity) = cx.world.context_ref().entities.get(partner) else {
+        return false;
+    };
+    let crate::entity::EntityKind::Mob(other) = &entity.kind else {
+        return false;
+    };
+    own && abstract_horse::can_parent(
+        other,
+        entity.base.vehicle.is_some(),
+        !entity.base.passenger_ids.is_empty(),
+    )
 }
 
 /// `Saddleable.isSaddleable`'s kind part: a tamed horse.
