@@ -77,28 +77,43 @@ fn advancement_id() -> Identifier {
     Identifier::minecraft("advancement").unwrap_or_else(|_| unreachable!("a valid registry id"))
 }
 
-/// The advancement argument's id, checked against the loaded advancements.
+/// The advancement getter: 26.3's `ResourceKeyArgument.getAdvancement` answers
+/// `advancement.advancementNotFound` for an unknown id; 26.4's checked resource refuses
+/// it while parsing, so its getter never sees one (the same key is kept as the fallback).
 fn advancement_argument(context: &Context) -> Result<AdvancementIdx, CommandSyntaxError> {
     let key = context.argument::<ResourceRef>("advancement")?;
     AdvancementManager::vanilla()
         .by_id(key.id.as_str())
         .ok_or_else(|| {
-            command_error_key(
-                "advancement.advancementNotFound",
-                vec![TextComponent::text(key.id.as_str())],
-            )
+            if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+                command_error_key(
+                    "argument.resource.not_found",
+                    vec![
+                        TextComponent::text(key.id.as_str()),
+                        TextComponent::text("minecraft:advancement"),
+                    ],
+                )
+            } else {
+                command_error_key(
+                    "advancement.advancementNotFound",
+                    vec![TextComponent::text(key.id.as_str())],
+                )
+            }
         })
 }
 
 fn branch(registry: &mut CommandRegistry, action: Action) -> Builder {
     let mut targets = argument("targets", EntityArgument::players());
     for mode in [Mode::Only, Mode::From, Mode::Until, Mode::Through] {
-        let mut selection = argument("advancement", ResourceKeyArgument::new(advancement_id()))
-            .runs(registry, move |context, exec| {
-                let targets = players(context, exec, "targets")?;
-                let advancement = advancement_argument(context)?;
-                run(exec, &targets, action, mode, &[advancement])
-            });
+        let mut selection = argument(
+            "advancement",
+            ResourceKeyArgument::new(advancement_id()).resource_in_26_4(),
+        )
+        .runs(registry, move |context, exec| {
+            let targets = players(context, exec, "targets")?;
+            let advancement = advancement_argument(context)?;
+            run(exec, &targets, action, mode, &[advancement])
+        });
         if mode == Mode::Only {
             let criterion = argument("criterion", greedy_string())
                 .suggests(|context, mut builder| {
@@ -350,7 +365,7 @@ fn report(
 
 #[cfg(test)]
 mod tests {
-    use super::super::setblock::test_support::{key, server};
+    use super::super::setblock::test_support::{args, key, server};
 
     #[test]
     fn grants_and_revokes_a_named_advancement() {
@@ -373,6 +388,49 @@ mod tests {
         );
         server.run("advancement grant Alex only minecraft:nope");
         assert_eq!(server.only_key(), "advancement.advancementNotFound");
+    }
+
+    /// 26.3's key argument is resolved by its getter (`advancement.advancementNotFound`);
+    /// 26.4's checked resource refuses an unknown id while parsing, in every mode.
+    #[test]
+    fn unknown_advancement_errors_follow_the_version() {
+        {
+            let mut server = server();
+            server.run("advancement grant Alex only minecraft:nope");
+            let chats = server.chats();
+            assert_eq!(key(&chats[0]), "advancement.advancementNotFound");
+            assert_eq!(args(&chats[0]), ["minecraft:nope"]);
+            server.run("advancement grant Alex only minecraft:story/root");
+            assert_eq!(
+                server.only_key(),
+                "commands.advancement.grant.one.to.one.success"
+            );
+        }
+        // The 26.4 server is built under 26.4: its advancement indexes are that
+        // version's, and a 26.3 player's progress vector is shorter.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let mut server = server();
+            for mode in ["only", "from", "until", "through"] {
+                server.run(&format!("advancement grant Alex {mode} minecraft:nope"));
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "argument.resource.not_found",
+                    "{mode} in 26.4"
+                );
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:nope", "minecraft:advancement"],
+                    "{mode} in 26.4"
+                );
+            }
+            server.run("advancement grant Alex only minecraft:story/root");
+            assert_eq!(
+                server.only_key(),
+                "commands.advancement.grant.one.to.one.success",
+                "a known advancement in 26.4"
+            );
+        });
     }
 
     #[test]

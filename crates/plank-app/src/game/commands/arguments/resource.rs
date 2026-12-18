@@ -166,6 +166,22 @@ pub fn registry_entries(registry: &str) -> Option<Vec<&'static str>> {
     )
 }
 
+/// Whether the running version's registry `registry` has an element `id`: the generated
+/// tables where there are any, and the managers and worldgen tables for the registries
+/// those tables do not carry (recipes, advancements, structures and template pools are
+/// loaded from data, not synchronized).
+pub fn resource_exists(registry: &str, id: &str) -> bool {
+    match registry {
+        "minecraft:recipe" => plank_game::recipe::manager().by_id(id).is_some(),
+        "minecraft:advancement" => plank_game::advancement::AdvancementManager::vanilla()
+            .by_id(id)
+            .is_some(),
+        "minecraft:worldgen/structure" => plank_data::worldgen::structure(id).is_some(),
+        "minecraft:worldgen/template_pool" => plank_data::worldgen::template_pool(id).is_some(),
+        _ => registry_entries(registry).is_some_and(|entries| entries.contains(&id)),
+    }
+}
+
 /// `resource(registry)` (`ResourceArgument`): an element that must exist in the registry
 /// (`argument.resource.not_found` otherwise, at the end of the identifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,9 +204,7 @@ impl ResourceArgument {
 impl ArgumentType<CommandSource> for ResourceArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
         let id = read_identifier(reader)?;
-        let exists = registry_entries(self.registry.as_str())
-            .is_some_and(|entries| entries.contains(&id.as_str()));
-        if !exists {
+        if !resource_exists(self.registry.as_str(), id.as_str()) {
             return Err(command_error(
                 "argument.resource.not_found",
                 vec![
@@ -237,6 +251,9 @@ pub struct ResourceKeyArgument {
     /// Suggest only learnable (non-special) recipes: 26.3's
     /// `ResourceKeyArgument.key(Registries.RECIPE, LEARNABLE_RECIPE)` filter.
     learnable_recipes: bool,
+    /// 26.4 declares this argument as a plain resource (`ResourceArgument.resource`):
+    /// an unknown id fails while parsing instead of in the command's getter.
+    resource_in_26_4: bool,
 }
 
 impl ResourceKeyArgument {
@@ -245,6 +262,7 @@ impl ResourceKeyArgument {
         Self {
             registry,
             learnable_recipes: false,
+            resource_in_26_4: false,
         }
     }
 
@@ -252,6 +270,13 @@ impl ResourceKeyArgument {
     #[must_use]
     pub fn learnable_recipes(mut self) -> Self {
         self.learnable_recipes = true;
+        self
+    }
+
+    /// Parses as a checked resource in 26.4 (26.3 keeps the unchecked key).
+    #[must_use]
+    pub fn resource_in_26_4(mut self) -> Self {
+        self.resource_in_26_4 = true;
         self
     }
 
@@ -263,12 +288,24 @@ impl ResourceKeyArgument {
 
 impl ArgumentType<CommandSource> for ResourceKeyArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        read_identifier(reader).map(|id| {
-            ArgumentValue::new(ResourceRef {
-                registry: self.registry.clone(),
-                id,
-            })
-        })
+        let id = read_identifier(reader)?;
+        if self.resource_in_26_4
+            && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+            && !resource_exists(self.registry.as_str(), id.as_str())
+        {
+            return Err(command_error(
+                "argument.resource.not_found",
+                vec![
+                    text_arg(id.to_string()),
+                    text_arg(self.registry.to_string()),
+                ],
+            )
+            .with_context(reader));
+        }
+        Ok(ArgumentValue::new(ResourceRef {
+            registry: self.registry.clone(),
+            id,
+        }))
     }
 
     fn list_suggestions(
@@ -745,6 +782,94 @@ mod tests {
                 "every learnable recipe, plus the literal *"
             );
         });
+    }
+
+    /// The recipe key is the unchecked key of 26.3 and the checked resource of 26.4: an
+    /// unknown id parses in 26.3 and fails in 26.4 with its error, arguments and cursor,
+    /// while a special recipe (which exists) parses in both and is refused by the getter.
+    #[test]
+    fn the_recipe_key_is_a_checked_resource_in_26_4() {
+        let recipe = ResourceKeyArgument::new(id("minecraft:recipe"))
+            .learnable_recipes()
+            .resource_in_26_4();
+        assert_eq!(
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                value::<ResourceRef, _>(&recipe, "minecraft:nope").id
+            }),
+            id("minecraft:nope")
+        );
+        assert_eq!(
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                failure(&recipe, "minecraft:nope")
+            }),
+            (
+                "argument.resource.not_found".into(),
+                vec!["minecraft:nope".into(), "minecraft:recipe".into()],
+                Some("minecraft:nope".len())
+            )
+        );
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                assert_eq!(
+                    value::<ResourceRef, _>(&recipe, "minecraft:repair_item").id,
+                    id("minecraft:repair_item"),
+                    "a special recipe exists, so it parses in {version}"
+                );
+                assert_eq!(
+                    value::<ResourceRef, _>(&recipe, "minecraft:stick").id,
+                    id("minecraft:stick"),
+                    "a learnable recipe parses in {version}"
+                );
+            });
+        }
+    }
+
+    /// The other migrated keys (advancement, structure, template pool) parse unchecked in
+    /// 26.3 and as checked resources in 26.4, against the managers and worldgen tables
+    /// that hold them.
+    #[test]
+    fn migrated_keys_are_checked_resources_in_26_4() {
+        let cases = [
+            (
+                ResourceKeyArgument::new(id("minecraft:advancement")).resource_in_26_4(),
+                "minecraft:story/root",
+            ),
+            (
+                ResourceKeyArgument::new(id("minecraft:worldgen/structure")).resource_in_26_4(),
+                "minecraft:village_plains",
+            ),
+            (
+                ResourceKeyArgument::new(id("minecraft:worldgen/template_pool")).resource_in_26_4(),
+                "minecraft:empty",
+            ),
+        ];
+        for (argument, known) in &cases {
+            let registry = argument.registry().to_string();
+            assert_eq!(
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                    value::<ResourceRef, _>(argument, "minecraft:nope").id
+                }),
+                id("minecraft:nope"),
+                "{registry} key of 26.3"
+            );
+            assert_eq!(
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                    failure(argument, "minecraft:nope")
+                }),
+                (
+                    "argument.resource.not_found".into(),
+                    vec!["minecraft:nope".into(), registry.clone()],
+                    Some("minecraft:nope".len())
+                ),
+                "{registry} resource of 26.4"
+            );
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                assert_eq!(value::<ResourceRef, _>(argument, known).id, id(known));
+            });
+        }
     }
 
     #[test]

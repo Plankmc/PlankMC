@@ -149,20 +149,24 @@ fn structure_tree(registry: &mut CommandRegistry, registry_id: Identifier) -> Bu
         let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
         place_structure(context, exec, pos)
     });
-    argument("structure", ResourceKeyArgument::new(registry_id))
-        .runs(registry, |context, exec| {
-            let pos = source_pos(exec);
-            place_structure(context, exec, pos)
-        })
-        .then(pos)
+    argument(
+        "structure",
+        ResourceKeyArgument::new(registry_id).resource_in_26_4(),
+    )
+    .runs(registry, |context, exec| {
+        let pos = source_pos(exec);
+        place_structure(context, exec, pos)
+    })
+    .then(pos)
 }
 
 fn place_structure(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
     let id = context.argument::<ResourceRef>("structure")?.id.clone();
     if plank_data::worldgen::structure(id.as_str()).is_none() {
-        return Err(no_such_element(
+        return Err(key_error(
             id.to_string(),
             "minecraft:worldgen/structure",
+            "commands.place.structure.invalid",
         ));
     }
     let generator = Arc::clone(&exec.state().world.generator);
@@ -208,7 +212,7 @@ fn jigsaw_tree(registry: &mut CommandRegistry, pool_id: Identifier) -> Builder {
         })
         .then(position);
     let target = argument("target", IdentifierArgument).then(max_depth);
-    argument("pool", ResourceKeyArgument::new(pool_id)).then(target)
+    argument("pool", ResourceKeyArgument::new(pool_id).resource_in_26_4()).then(target)
 }
 
 fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
@@ -216,9 +220,10 @@ fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comman
     let target = context.argument::<Identifier>("target")?.clone();
     let max_depth = get_integer(context, "max_depth")?;
     if plank_data::worldgen::template_pool(pool.as_str()).is_none() {
-        return Err(no_such_element(
+        return Err(key_error(
             pool.to_string(),
             "minecraft:worldgen/template_pool",
+            "commands.place.jigsaw.invalid",
         ));
     }
     let generator = Arc::clone(&exec.state().world.generator);
@@ -366,7 +371,21 @@ fn place_template(
     Ok(1.into())
 }
 
-/// `commands.place.<kind>.invalid`-style registry error (see `argument.resource_or_id`).
+/// The structure and pool getters of 26.3 (`commands.place.structure.invalid` and
+/// `commands.place.jigsaw.invalid`, the id alone); 26.4's checked resources refuse an
+/// unknown id while parsing, so the resource error here is only the fallback.
+fn key_error(id: String, registry: &str, invalid_key: &'static str) -> CommandSyntaxError {
+    if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+        command_error_key(
+            "argument.resource.not_found",
+            vec![TextComponent::text(id), TextComponent::text(registry)],
+        )
+    } else {
+        command_error_key(invalid_key, vec![TextComponent::text(id)])
+    }
+}
+
+/// The feature's registry error (see `argument.resource_or_id`).
 fn no_such_element(id: String, registry: &str) -> CommandSyntaxError {
     command_error(
         "argument.resource_or_id.no_such_element",
@@ -509,7 +528,7 @@ mod tests {
     use plank_game::world::BlockWorld;
     use plank_game::world::features::{FeaturePlacer, FeatureRandom};
 
-    use super::super::setblock::test_support::server;
+    use super::super::setblock::test_support::{args, key, server};
     use super::*;
 
     /// Records the configured features asked for.
@@ -581,11 +600,46 @@ mod tests {
     fn unknown_registry_ids_fail_before_placing() {
         let mut server = server();
         server.run("place structure minecraft:nope");
-        assert_eq!(server.only_key(), "argument.resource_or_id.no_such_element");
+        assert_eq!(server.only_key(), "commands.place.structure.invalid");
         server.run("place jigsaw minecraft:nope minecraft:empty 1");
-        assert_eq!(server.only_key(), "argument.resource_or_id.no_such_element");
+        assert_eq!(server.only_key(), "commands.place.jigsaw.invalid");
         server.run("place template minecraft:nope");
         assert_eq!(server.only_key(), "commands.place.template.invalid");
+    }
+
+    /// 26.3 resolves the structure and pool keys in its getters
+    /// (`commands.place.structure.invalid`, `commands.place.jigsaw.invalid`); 26.4's
+    /// checked resources refuse an unknown id while parsing.
+    #[test]
+    fn unknown_structure_and_pool_errors_follow_the_version() {
+        {
+            let mut server = server();
+            server.run("place structure minecraft:nope");
+            let chats = server.chats();
+            assert_eq!(key(&chats[0]), "commands.place.structure.invalid");
+            assert_eq!(args(&chats[0]), ["minecraft:nope"]);
+            server.run("place jigsaw minecraft:nope minecraft:empty 1");
+            let chats = server.chats();
+            assert_eq!(key(&chats[0]), "commands.place.jigsaw.invalid");
+            assert_eq!(args(&chats[0]), ["minecraft:nope"]);
+        }
+        let mut server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run("place structure minecraft:nope");
+            let chats = server.chats();
+            assert_eq!(key(&chats[0]), "argument.resource.not_found");
+            assert_eq!(
+                args(&chats[0]),
+                ["minecraft:nope", "minecraft:worldgen/structure"]
+            );
+            server.run("place jigsaw minecraft:nope minecraft:empty 1");
+            let chats = server.chats();
+            assert_eq!(key(&chats[0]), "argument.resource.not_found");
+            assert_eq!(
+                args(&chats[0]),
+                ["minecraft:nope", "minecraft:worldgen/template_pool"]
+            );
+        });
     }
 
     #[test]

@@ -92,7 +92,7 @@ pub use resource::{
     ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
     FeatureArgument, IdentifierArgument, ProviderRef, ResourceArgument, ResourceKeyArgument,
     ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef, ResourceRef,
-    StorageArgument,
+    StorageArgument, resource_exists,
 };
 pub use scoreboard::{
     ObjectiveArgument, ObjectiveCriteriaArgument, OperationArgument, ScoreHolderArgument,
