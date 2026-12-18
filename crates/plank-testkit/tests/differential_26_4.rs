@@ -5787,37 +5787,38 @@ fn stored_flat_generator(world: &Path) -> String {
     "missing world_gen_settings".to_owned()
 }
 
+const FLAT_PARTIAL_CASES_26_4: [(&str, &str); 6] = [
+    (
+        "unknown block",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:no_such_block","height":5},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "height 5000",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":5000}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "sum past 4064",
+        r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "lakes string",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":"true","structure_overrides":[]}"#,
+    ),
+    (
+        "features number",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":1,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "empty layers",
+        r#"{"layers":[],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+];
+
 /// `generator-settings` the flat codec only partly reads, on 26.4: the same stored
 /// generator, first position and spawn chunk on Paper 26.4 and on Plank (the 26.3 twin is
 /// `flat_generator_settings_partial_differential`).
 #[test]
 fn flat_generator_settings_partial_differential_26_4() {
-    const CASES: [(&str, &str); 6] = [
-        (
-            "unknown block",
-            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:no_such_block","height":5},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
-        ),
-        (
-            "height 5000",
-            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":5000}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
-        ),
-        (
-            "sum past 4064",
-            r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
-        ),
-        (
-            "lakes string",
-            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":"true","structure_overrides":[]}"#,
-        ),
-        (
-            "features number",
-            r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":1,"lakes":false,"structure_overrides":[]}"#,
-        ),
-        (
-            "empty layers",
-            r#"{"layers":[],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
-        ),
-    ];
     let join = |addr: SocketAddr| {
         runtime().block_on(async {
             let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
@@ -5838,7 +5839,7 @@ fn flat_generator_settings_partial_differential_26_4() {
         })
     };
     let mut failures = Vec::new();
-    for (name, json) in CASES {
+    for (name, json) in FLAT_PARTIAL_CASES_26_4 {
         println!("== {name}");
         let (paper, mut paper_rcon) = start_paper_26_4_flat(json);
         for rule in ["gamerule respawn_radius 0", "gamerule spawn_mobs false"] {
@@ -5881,7 +5882,7 @@ fn flat_generator_settings_partial_differential_26_4() {
                 .expect("chunk (0, 0)")
         };
         let mut problems = login_diff(&login(&paper_trace), &login(&plank_trace));
-        if paper_position != plank_position {
+        if paper_position.map(f64::to_bits) != plank_position.map(f64::to_bits) {
             problems.push(format!(
                 "spawn position: paper {paper_position:?}, plank {plank_position:?}"
             ));
