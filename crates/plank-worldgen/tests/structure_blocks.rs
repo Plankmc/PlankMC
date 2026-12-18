@@ -694,3 +694,97 @@ fn end_city_26_4_matches_the_official_server() {
         structures: 8_086_611_942_223_901_149,
     });
 }
+
+#[test]
+fn nether_fossil_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-4, 4),
+        dimension: "minecraft:the_nether",
+        structure: "minecraft:nether_fossil",
+        blocks: -1_669_041_740_506_316_935,
+        biomes: -8_312_576_084_884_174_043,
+        heights: [-8_171_342_390_212_446_427; 6],
+        marks: (0, -3_750_763_034_362_895_579),
+        ticks: (5, 0, 5_099_724_045_701_435_531),
+        block_entities: (0, -3_750_763_034_362_895_579),
+        starts: 1,
+        references: 1,
+        structures: -6_070_962_172_557_906_644,
+    });
+}
+
+#[test]
+fn nether_ruined_portal_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (20, 9),
+        dimension: "minecraft:the_nether",
+        structure: "minecraft:ruined_portal_nether",
+        blocks: -5_066_919_414_163_106_288,
+        biomes: 6_314_762_015_287_650_085,
+        heights: [-8_171_342_390_212_446_427; 6],
+        marks: (2, 4_394_903_570_367_602_720),
+        ticks: (3, 0, -6_592_864_159_212_440_224),
+        block_entities: (1, -4_464_408_663_573_610_213),
+        starts: 1,
+        references: 2,
+        structures: -24_810_129_256_287_363,
+    });
+}
+
+#[test]
+fn ruined_portal_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-22, 6),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:ruined_portal",
+        blocks: -8_765_702_020_001_762_895,
+        biomes: -8_464_614_202_568_256_731,
+        heights: [
+            -6_978_813_978_826_356_456,
+            7_398_931_337_220_399_618,
+            1_802_402_188_862_210_609,
+            5_143_540_405_799_008_298,
+            3_417_630_565_657_297_247,
+            -59_393_133_522_240_215,
+        ],
+        marks: (165, 4_784_952_997_787_623_369),
+        ticks: (0, 293, 6_946_669_373_306_253_718),
+        block_entities: (1, -6_089_494_290_736_769_662),
+        starts: 1,
+        references: 1,
+        structures: 217_686_933_486_995_296,
+    });
+}
+
+#[test]
+fn ocean_ruined_portal_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-17, -24),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:ruined_portal_ocean",
+        blocks: 2_248_853_452_492_744_299,
+        biomes: -7_634_217_318_554_927_691,
+        heights: [
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+            -1_413_767_975_346_131_934,
+            -3_243_535_275_636_376_500,
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+        ],
+        marks: (324, 8_587_524_246_854_838_589),
+        ticks: (115, 21, -5_742_223_711_097_718_616),
+        block_entities: (1, 9_040_067_530_816_056_181),
+        starts: 1,
+        references: 3,
+        structures: -7_085_410_292_152_798_202,
+    });
+}
