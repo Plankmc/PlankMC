@@ -124,6 +124,9 @@ pub struct BeeData {
     pub last_sound_played_tick: i32,
     /// `BeePollinateGoal`'s `hoverPos`.
     pub hover_pos: Option<Vec3>,
+    /// `BeePollinateGoal`'s `unreachableFlowerCache`: a flower position to the game time
+    /// until which its failed path is remembered (600 ticks from the failure).
+    pub unreachable_flower_cache: std::collections::HashMap<BlockPos, i64>,
     /// `ValidateHiveGoal`'s `lastValidateTick`.
     pub validate_hive_last_tick: i64,
     /// `ValidateHiveGoal`'s cooldown.
@@ -166,6 +169,7 @@ impl Default for BeeData {
             pollinating_ticks: 0,
             last_sound_played_tick: 0,
             hover_pos: None,
+            unreachable_flower_cache: std::collections::HashMap::new(),
             validate_hive_last_tick: -1,
             validate_hive_cooldown: 0,
             validate_flower_last_tick: -1,
