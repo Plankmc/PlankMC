@@ -168,9 +168,8 @@ fn is_transmitter(target: &SelectorTarget) -> bool {
 }
 
 /// Applies `f` to the target's icon, untracking and retracking the
-/// transmitter in its own level (Paper's `mutateIcon`): a player's links are
-/// remade at once with the new icon; a stored living entity's icon is kept
-/// with its record (Plank's locator bar tracks players between themselves).
+/// transmitter in its own level (Paper's `mutateIcon`): a player's or a
+/// mob transmitter's links are remade at once with the new icon.
 fn mutate(
     exec: &mut Exec<'_>,
     target: &SelectorTarget,
@@ -189,46 +188,70 @@ fn mutate(
         }
         SelectorTarget::Entity(entity) => {
             let id = entity.id;
-            crate::game::commands::level_change::with_level(exec, entity.level, |exec| {
-                let state = exec.state();
-                let Some(record) = state.block_changes.context.entities.get_mut(id) else {
-                    return Err(invalid());
-                };
-                match &mut record.kind {
-                    plank_game::entity::EntityKind::Mob(mob) => {
-                        f(&mut mob.living.waypoint_icon);
-                        Ok(())
-                    }
-                    plank_game::entity::EntityKind::Static(stored) => {
-                        let mut icon = plank_game::living::WaypointIcon::from_compound(
-                            stored.raw.compound("locator_bar_icon"),
-                        );
-                        f(&mut icon);
-                        if icon.has_data() {
-                            stored.raw.insert(
-                                "locator_bar_icon",
-                                plank_nbt::Tag::Compound(icon.to_compound()),
-                            );
-                        } else {
-                            stored.raw.remove("locator_bar_icon");
+            let result =
+                crate::game::commands::level_change::with_level(exec, entity.level, |exec| {
+                    let state = exec.state();
+                    let Some(record) = state.block_changes.context.entities.get_mut(id) else {
+                        return Err(invalid());
+                    };
+                    match &mut record.kind {
+                        plank_game::entity::EntityKind::Mob(mob) => {
+                            f(&mut mob.living.waypoint_icon);
+                            Ok(())
                         }
-                        Ok(())
+                        plank_game::entity::EntityKind::Static(stored) => {
+                            let mut icon = plank_game::living::WaypointIcon::from_compound(
+                                stored.raw.compound("locator_bar_icon"),
+                            );
+                            f(&mut icon);
+                            if icon.has_data() {
+                                stored.raw.insert(
+                                    "locator_bar_icon",
+                                    plank_nbt::Tag::Compound(icon.to_compound()),
+                                );
+                            } else {
+                                stored.raw.remove("locator_bar_icon");
+                            }
+                            Ok(())
+                        }
+                        _ => Err(invalid()),
                     }
-                    _ => Err(invalid()),
-                }
-            })
+                });
+            if result.is_ok() {
+                // A mob transmitter's links are remade with the new icon
+                // (a static record has none and the remake is a no-op).
+                exec.state().remake_mob_waypoint(id);
+            }
+            result
         }
     }
 }
 
-/// The stored icon color of the entity `id` in the level being worked on.
-fn record_icon_color(state: &crate::game::ServerState, id: i32) -> Option<u32> {
+/// Whether the entity `id` in the level being worked on transmits (its
+/// instance `waypoint_transmit_range` is positive), and its icon color.
+fn record_facts(state: &crate::game::ServerState, id: i32) -> Option<(bool, Option<u32>)> {
     let record = state.block_changes.context.entities.get(id)?;
     match &record.kind {
-        plank_game::entity::EntityKind::Mob(mob) => mob.living.waypoint_icon.color,
+        plank_game::entity::EntityKind::Mob(mob) => Some((
+            mob.living
+                .attributes
+                .value("minecraft:waypoint_transmit_range")
+                > 0.0,
+            mob.living.waypoint_icon.color,
+        )),
         plank_game::entity::EntityKind::Static(stored) => {
-            plank_game::living::WaypointIcon::from_compound(stored.raw.compound("locator_bar_icon"))
-                .color
+            let base = u16::try_from(record.base.type_id)
+                .ok()
+                .and_then(plank_data::entities::entity_type)
+                .and_then(|t| t.attribute_base_named("minecraft:waypoint_transmit_range"))
+                .unwrap_or(0.0);
+            Some((
+                base > 0.0,
+                plank_game::living::WaypointIcon::from_compound(
+                    stored.raw.compound("locator_bar_icon"),
+                )
+                .color,
+            ))
         }
         _ => None,
     }
@@ -294,29 +317,28 @@ fn list_waypoints(context: &Context, exec: &mut Exec<'_>) -> crate::game::comman
         .state()
         .command_entities()
         .into_iter()
-        .filter(|entity| {
-            entity.level == level
-                && plank_data::entities::entity_type_named(entity.type_id.as_str())
-                    .and_then(|t| t.attribute_base_named("minecraft:waypoint_transmit_range"))
-                    .is_some_and(|range| range > 0.0)
-        })
+        .filter(|entity| entity.level == level)
         .collect();
     if !entities.is_empty() {
-        let colors: std::collections::BTreeMap<i32, Option<u32>> =
+        let facts: std::collections::BTreeMap<i32, (bool, Option<u32>)> =
             crate::game::commands::level_change::with_level(exec, level, |exec| {
                 let state = exec.state();
                 entities
                     .iter()
-                    .map(|entity| (entity.id, record_icon_color(state, entity.id)))
+                    .filter_map(|entity| {
+                        record_facts(state, entity.id).map(|facts| (entity.id, facts))
+                    })
                     .collect()
             });
         for entity in &entities {
-            entries.push(list_entry(
-                entity.display_name.clone(),
-                entity.pos,
-                colors.get(&entity.id).copied().flatten(),
-                &dimension,
-            ));
+            if let Some((true, color)) = facts.get(&entity.id) {
+                entries.push(list_entry(
+                    entity.display_name.clone(),
+                    entity.pos,
+                    *color,
+                    &dimension,
+                ));
+            }
         }
     }
     if entries.is_empty() {
@@ -505,6 +527,84 @@ mod tests {
             sent.iter()
                 .any(|packet| packet.waypoint.icon.color == Some(0x00FF_5555)),
             "the track carries the new color: {sent:?}"
+        );
+    }
+
+    /// Sets the summoned cow's `waypoint_transmit_range` base directly.
+    fn set_cow_range(server: &mut super::super::setblock::test_support::Server, value: f64) {
+        let id = server
+            .state
+            .command_entities()
+            .iter()
+            .find(|e| e.type_id.as_str() == "minecraft:cow")
+            .map(|e| e.id)
+            .expect("the cow");
+        let record = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(id)
+            .expect("the cow record");
+        let plank_game::entity::EntityKind::Mob(mob) = &mut record.kind else {
+            panic!("the cow is a mob");
+        };
+        mob.living
+            .attributes
+            .set_base("minecraft:waypoint_transmit_range", value);
+    }
+
+    /// A mob whose transmit range is raised above zero (by `/attribute`)
+    /// is tracked like a player: its track reaches the players, and
+    /// dropping the range back to zero untracks it.
+    #[test]
+    fn a_transmitting_mob_is_tracked() {
+        use plank_protocol::packets::play::{Waypoint, WaypointData, WaypointOperation};
+
+        let (mut server, _bravo) = two();
+        server.run("summon minecraft:cow 0 -60 0");
+        server.chats();
+        for _ in 0..3 {
+            super::super::kill::tests::tick(&mut server);
+        }
+        super::super::kill::tests::clear(&server.alex);
+        // Range zero by default: no track yet (Bravo stands still, so no
+        // player waypoint packets either).
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.is_empty(),
+            "no waypoint packets at range zero: {sent:?}"
+        );
+
+        // Raise the cow's transmit range directly (`/attribute` resolves
+        // players only today; the mob form is foundation work in flight).
+        set_cow_range(&mut server, 100.0);
+        for _ in 0..3 {
+            super::super::kill::tests::tick(&mut server);
+        }
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.iter().any(|p| p.operation == WaypointOperation::Track
+                && matches!(p.waypoint.data, WaypointData::Vec3i { .. })),
+            "the cow is tracked at range 100: {sent:?}"
+        );
+
+        // And the list sees it now.
+        server.run("waypoint list");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.waypoint.list.success");
+        assert_eq!(args(&chats[0])[0], "3");
+
+        set_cow_range(&mut server, 0.0);
+        super::super::kill::tests::clear(&server.alex);
+        for _ in 0..3 {
+            super::super::kill::tests::tick(&mut server);
+        }
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.iter()
+                .any(|p| p.operation == WaypointOperation::Untrack),
+            "the cow is untracked at range zero: {sent:?}"
         );
     }
 

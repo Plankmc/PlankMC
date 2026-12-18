@@ -67,6 +67,7 @@ use rustc_hash::FxHashMap;
 use tracing::warn;
 use uuid::Uuid;
 
+use super::ServerState;
 use super::chunk_view::ViewArea;
 use super::player::Player;
 
@@ -267,6 +268,11 @@ impl Tracking {
                     .insert(member.clone(), (Some(team.name.clone()), rgb));
             }
         }
+    }
+
+    /// The stored team color override of `name`, when their team has one.
+    pub(in crate::game) fn team_rgb_of(&self, name: &str) -> Option<u32> {
+        self.team_rgb.get(name).copied()
     }
 
     /// The stored team state of `name`: their team and color override as
@@ -475,6 +481,7 @@ impl Tracking {
         &mut self,
         players: &mut FxHashMap<ConnectionId, Player>,
         chunks: &crate::game::chunks::ChunkManager,
+        mobs: &[MobWaypointView],
     ) {
         let mut order: Vec<(i32, ConnectionId)> = self
             .tracked
@@ -493,7 +500,97 @@ impl Tracking {
         for &(_, connection) in &order {
             self.entity_tick(connection, players, chunks);
         }
+        // The mob transmitters: links follow the stored mobs' movement and
+        // presence, like the players' (`updateWaypoint` on every move).
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.update_mobs(&views, mobs, &mut out);
+        send_waypoints(players, out);
     }
+
+    /// A mob transmitter's links remade after its icon changed
+    /// (`/waypoint modify`'s untrack and track), in its own level.
+    pub(in crate::game) fn remake_mob_waypoint(
+        &mut self,
+        mobs: &[MobWaypointView],
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.remake_mobs(&views, mobs, &mut out);
+        send_waypoints(players, out);
+    }
+}
+
+impl ServerState {
+    /// The mob transmitters to track this tick: every stored mob whose
+    /// `waypoint_transmit_range` is positive (its instance attribute value,
+    /// so `/attribute` changes count), with its transmitted icon.
+    pub(crate) fn mob_waypoint_views(&mut self) -> Vec<MobWaypointView> {
+        let mut views = Vec::new();
+        for level in self.level_ids() {
+            if let Some(mut found) = self.in_level(level, false, |state| {
+                let mut found = Vec::new();
+                for record in state.block_changes.context.entities.iter() {
+                    let plank_game::entity::EntityKind::Mob(mob) = &record.kind else {
+                        continue;
+                    };
+                    let range = mob
+                        .living
+                        .attributes
+                        .value("minecraft:waypoint_transmit_range");
+                    if range <= 0.0 {
+                        continue;
+                    }
+                    let uuid = Uuid::from_u128(record.base.uuid);
+                    let icon = &mob.living.waypoint_icon;
+                    found.push(MobWaypointView {
+                        entity_id: record.base.id,
+                        view: WaypointView {
+                            uuid,
+                            icon: WaypointIcon {
+                                style: icon.style.clone(),
+                                color: icon.transmitted_color(
+                                    state.tracking.team_rgb_of(&uuid.to_string()),
+                                ),
+                            },
+                            range: range.min(WAYPOINT_RANGE),
+                            level,
+                            pos: record.base.pos,
+                            spectator: false,
+                            first_tick: record.base.tick_count == 0,
+                            view: None,
+                        },
+                    });
+                }
+                found
+            }) {
+                views.append(&mut found);
+            }
+        }
+        views
+    }
+
+    /// `/waypoint modify` on a mob: remake its links with the new icon.
+    pub(crate) fn remake_mob_waypoint(&mut self, entity_id: i32) {
+        let mobs: Vec<MobWaypointView> = self
+            .mob_waypoint_views()
+            .into_iter()
+            .filter(|mob| mob.entity_id == entity_id)
+            .collect();
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        self.tracking.remake_mob_waypoint(&mobs, &mut self.players);
+    }
+}
+
+/// One mob waypoint transmitter as the tick sees it: a stored living entity
+/// whose `waypoint_transmit_range` is positive.
+#[derive(Debug, Clone)]
+pub(crate) struct MobWaypointView {
+    /// The entity id.
+    pub entity_id: i32,
+    /// The source view (position, level, transmitted icon, range).
+    view: WaypointView,
 }
 
 impl Tracking {
@@ -509,6 +606,7 @@ impl Tracking {
                 style: living_icon.style.clone(),
                 color: living_icon.transmitted_color(self.team_rgb.get(player.name()).copied()),
             },
+            range: WAYPOINT_RANGE,
             first_tick: self
                 .tracked
                 .get(&player.connection_id())
@@ -589,12 +687,18 @@ pub(in crate::game) fn team_color_rgb(color: plank_game::scoreboard::TeamColor) 
     }
 }
 
-/// What the waypoint logic reads about a player.
+/// What the waypoint logic reads about a transmitter (a player, or a mob
+/// with a positive transmit range: every living entity transmits like a
+/// player, `WaypointTransmitter`).
 #[derive(Debug, Clone)]
 struct WaypointView {
     uuid: Uuid,
     /// The transmitted icon (`cloneAndAssignStyle` applied).
     icon: WaypointIcon,
+    /// The broadcast range in blocks, already the minimum of the source's
+    /// `waypoint_transmit_range` and the receiver-side cap (`6.0E7` for
+    /// players; a mob's own attribute value otherwise).
+    range: f64,
     /// The player's level: waypoints link players of one level (vanilla keeps a waypoint
     /// manager per level).
     level: plank_ports::LevelId,
@@ -639,7 +743,7 @@ fn ignores(source: &WaypointView, receiver: &WaypointView) -> bool {
     if source.spectator {
         return true;
     }
-    source.distance_sqr(receiver) >= WAYPOINT_RANGE * WAYPOINT_RANGE
+    source.distance_sqr(receiver) >= source.range * source.range
 }
 
 /// `WaypointTransmitter.isReallyFar`.
@@ -748,11 +852,16 @@ fn send_waypoints(
 }
 
 /// `ServerWaypointManager` for players (every player transmits and receives: both ranges are
-/// 6.0E7; the `locator_bar` gamerule is on, D3).
+/// 6.0E7; the `locator_bar` gamerule is on, D3) and for mob transmitters
+/// (a stored living entity whose transmit range is positive, by entity id).
 #[derive(Debug, Default)]
 struct Waypoints {
     /// Connections by (receiver, source).
     links: BTreeMap<(ConnectionId, ConnectionId), Link>,
+    /// Mob connections by (receiver, entity id).
+    mob_links: BTreeMap<(ConnectionId, i32), Link>,
+    /// The UUID of each mob with links, for untracks after it leaves.
+    mob_uuids: BTreeMap<i32, Uuid>,
 }
 
 impl Waypoints {
@@ -971,6 +1080,147 @@ impl Waypoints {
         for receiver in views.keys() {
             if *receiver != source {
                 self.create(views, *receiver, source, out);
+            }
+        }
+    }
+
+    /// `createConnection` for a mob source.
+    fn create_mob(
+        &mut self,
+        receiver_view: &WaypointView,
+        source: &WaypointView,
+        entity_id: i32,
+        receiver: ConnectionId,
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
+        if let Some(link) = Self::make_link(source, receiver_view) {
+            self.mob_links.insert((receiver, entity_id), link);
+            out.push((
+                receiver,
+                waypoint(
+                    WaypointOperation::Track,
+                    source.uuid,
+                    source.icon.clone(),
+                    link.data(),
+                ),
+            ));
+        } else if self.mob_links.remove(&(receiver, entity_id)).is_some() {
+            out.push((receiver, Waypoint::untrack(source.uuid)));
+        }
+    }
+
+    /// `updateConnection` for a mob source.
+    fn update_mob_link(
+        &mut self,
+        receiver_view: &WaypointView,
+        source: &WaypointView,
+        entity_id: i32,
+        receiver: ConnectionId,
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
+        let Some(link) = self.mob_links.get(&(receiver, entity_id)).copied() else {
+            return;
+        };
+        if !link.is_broken(source, receiver_view) {
+            if let Some(updated) = link.update(source, receiver_view) {
+                self.mob_links.insert((receiver, entity_id), updated);
+                out.push((
+                    receiver,
+                    waypoint(
+                        WaypointOperation::Update,
+                        source.uuid,
+                        source.icon.clone(),
+                        updated.data(),
+                    ),
+                ));
+            }
+        } else if let Some(fresh) = Self::make_link(source, receiver_view) {
+            self.mob_links.insert((receiver, entity_id), fresh);
+            out.push((
+                receiver,
+                waypoint(
+                    WaypointOperation::Track,
+                    source.uuid,
+                    source.icon.clone(),
+                    fresh.data(),
+                ),
+            ));
+        } else {
+            self.mob_links.remove(&(receiver, entity_id));
+            out.push((receiver, Waypoint::untrack(source.uuid)));
+        }
+    }
+
+    /// One tick of the mob transmitters: untrack the gone ones, then update
+    /// or create each receiver's link (`updateWaypoint` and the potential
+    /// receivers vanilla's manager tries on every update).
+    fn update_mobs(
+        &mut self,
+        views: &BTreeMap<ConnectionId, WaypointView>,
+        mobs: &[MobWaypointView],
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
+        let current: BTreeMap<i32, Uuid> = mobs
+            .iter()
+            .map(|mob| (mob.entity_id, mob.view.uuid))
+            .collect();
+        let gone: Vec<(ConnectionId, i32)> = self
+            .mob_links
+            .keys()
+            .filter(|(_, entity_id)| !current.contains_key(entity_id))
+            .copied()
+            .collect();
+        for (receiver, entity_id) in gone {
+            self.mob_links.remove(&(receiver, entity_id));
+            if let Some(uuid) = self.mob_uuids.get(&entity_id) {
+                out.push((receiver, Waypoint::untrack(*uuid)));
+            }
+        }
+        self.mob_uuids
+            .retain(|entity_id, _| current.contains_key(entity_id));
+        self.mob_uuids
+            .extend(current.iter().map(|(id, uuid)| (*id, *uuid)));
+        for mob in mobs {
+            let connected: Vec<ConnectionId> = self
+                .mob_links
+                .keys()
+                .filter(|(_, id)| *id == mob.entity_id)
+                .map(|(receiver, _)| *receiver)
+                .collect();
+            for receiver in &connected {
+                if let Some(receiver_view) = views.get(receiver) {
+                    self.update_mob_link(receiver_view, &mob.view, mob.entity_id, *receiver, out);
+                }
+            }
+            for (receiver, receiver_view) in views {
+                if !connected.contains(receiver) {
+                    self.create_mob(receiver_view, &mob.view, mob.entity_id, *receiver, out);
+                }
+            }
+        }
+    }
+
+    /// `/waypoint modify` on a mob: untrack every receiver's link to it,
+    /// then recreate them with the new icon.
+    fn remake_mobs(
+        &mut self,
+        views: &BTreeMap<ConnectionId, WaypointView>,
+        mobs: &[MobWaypointView],
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
+        for mob in mobs {
+            let receivers: Vec<ConnectionId> = self
+                .mob_links
+                .keys()
+                .filter(|(_, id)| *id == mob.entity_id)
+                .map(|(receiver, _)| *receiver)
+                .collect();
+            for receiver in receivers {
+                self.mob_links.remove(&(receiver, mob.entity_id));
+                out.push((receiver, Waypoint::untrack(mob.view.uuid)));
+            }
+            for (receiver, receiver_view) in views {
+                self.create_mob(receiver_view, &mob.view, mob.entity_id, *receiver, out);
             }
         }
     }

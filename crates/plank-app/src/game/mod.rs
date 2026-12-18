@@ -1757,7 +1757,9 @@ impl ServerState {
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
         self.tracking.set_team_colors(&self.scoreboard.board);
-        self.tracking.tick(&mut self.players, &self.world.chunks);
+        let mob_waypoints = self.mob_waypoint_views();
+        self.tracking
+            .tick(&mut self.players, &self.world.chunks, &mob_waypoints);
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).

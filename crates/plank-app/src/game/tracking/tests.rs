@@ -1880,7 +1880,7 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         world,
         ..
     } = &mut game.state;
-    tracking.tick(players, &world.chunks);
+    tracking.tick(players, &world.chunks, &[]);
     let sent = packets(&alpha).into_iter().skip(mark).collect();
     (game, alpha, entity, sent)
 }

@@ -275,10 +275,19 @@ fn team_add_with(
 
 fn team_remove_command(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     let display = team_display(exec, name);
+    let members: Vec<String> = exec
+        .state()
+        .scoreboard
+        .board
+        .team(name)
+        .map_or_else(Vec::new, |team| team.players.iter().cloned().collect());
     if exec.state().scoreboard_change().remove_team(name).is_none() {
         return Err(team_not_found(name));
     }
     exec.state().broadcast_scoreboard(&team_remove(name));
+    for member in &members {
+        exec.state().refresh_waypoint_for_name(member);
+    }
     exec.success(
         TextComponent::translatable("commands.team.remove.success", vec![display]),
         true,
@@ -298,6 +307,9 @@ fn team_empty(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     }
     let removed = std::mem::take(&mut team.players);
     let count = i32::try_from(removed.len()).unwrap_or(i32::MAX);
+    for member in &removed {
+        exec.state().refresh_waypoint_for_name(member);
+    }
     exec.success(
         TextComponent::translatable_with(
             "commands.team.empty.success",
@@ -321,6 +333,9 @@ fn team_join_command(
         exec.state().scoreboard_change().join_team(member, name);
     }
     exec.state().broadcast_scoreboard(&team_join(name, &names));
+    for member in &names {
+        exec.state().refresh_waypoint_for_name(member);
+    }
     let count = i32::try_from(names.len()).unwrap_or(i32::MAX);
     let message = match members {
         [only] => TextComponent::translatable(
@@ -356,6 +371,9 @@ fn team_leave_command(exec: &mut Exec<'_>, members: &[ScoreHolderName]) -> Comma
             exec.state().scoreboard_change().leave_team(name, team);
         }
         exec.state().broadcast_scoreboard(&team_leave(team, names));
+        for member in names {
+            exec.state().refresh_waypoint_for_name(member);
+        }
     }
     let count = i32::try_from(members.len()).unwrap_or(i32::MAX);
     let message = match members {
@@ -461,6 +479,7 @@ fn team_set_color(exec: &mut Exec<'_>, name: &str, color: TeamColor) -> CommandO
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
             "commands.team.option.color.success",
@@ -486,6 +505,7 @@ fn team_set_color_reset(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
             "commands.team.option.color.success",
@@ -554,6 +574,7 @@ fn team_set_friendly_fire(exec: &mut Exec<'_>, name: &str, allowed: bool) -> Com
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     let key = if allowed {
         "commands.team.option.friendlyfire.enabled"
     } else {
@@ -587,6 +608,7 @@ fn team_set_see_friendly_invisibles(
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     let key = if allowed {
         "commands.team.option.seeFriendlyInvisibles.enabled"
     } else {
@@ -618,6 +640,7 @@ fn team_set_nametag_visibility(
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
             "commands.team.option.nametagVisibility.success",
@@ -650,6 +673,7 @@ fn team_set_death_message_visibility(
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
             "commands.team.option.deathMessageVisibility.success",
@@ -678,6 +702,7 @@ fn team_set_collision_rule(exec: &mut Exec<'_>, name: &str, rule: CollisionRule)
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
             "commands.team.option.collisionRule.success",
@@ -697,6 +722,7 @@ fn team_set_prefix(exec: &mut Exec<'_>, name: &str, prefix: TextComponent) -> Co
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable("commands.team.option.prefix.success", vec![prefix]),
         true,
@@ -713,6 +739,7 @@ fn team_set_suffix(exec: &mut Exec<'_>, name: &str, suffix: TextComponent) -> Co
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable("commands.team.option.suffix.success", vec![suffix]),
         true,
@@ -733,6 +760,7 @@ fn team_set_display_name(
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
+    exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
             "commands.team.option.name.success",

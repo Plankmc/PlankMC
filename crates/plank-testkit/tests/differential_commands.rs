@@ -2679,14 +2679,13 @@ const KNOWN_1: &[Known] = &[
         label: "Alpha: /gamemode spectator Bravo @Alpha",
         paper: Expect::Has("commands.gamemode.success.other"),
         plank: Expect::Has("commands.gamemode.success.other"),
-        why: "Paper's spectator link churn sends a burst of waypoint updates for the \
-              travelling Bravo; Plank settles the link without them",
+        why: "the burst is the test client's own fall/correct movement packets               (positions oscillating y -61/-60 at Bravo's teleport spot) still in               flight around the gamemode command: Paper relays each as a waypoint               update, Plank has already settled the spectator link",
     },
     Known {
         label: "Alpha: /gamemode spectator Bravo @Bravo",
         paper: Expect::Has("gameMode.changed"),
         plank: Expect::Has("gameMode.changed"),
-        why: "as above, on Bravo: Paper also tracks Alpha in this row",
+        why: "as above, on Bravo: the same in-flight movement packets, and Paper               also tracks Alpha in this row",
     },
     Known {
         label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] Bravo @Alpha",
@@ -2765,6 +2764,18 @@ async fn commands_2_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
+    // A mob transmitter once its range is raised by `/attribute` (Plank's
+    // `/attribute` resolves players only today, the mob form is in flight
+    // in the foundation; see the pins).
+    for command in [
+        "attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 100",
+        "waypoint list",
+        "waypoint modify @e[type=minecraft:cow,limit=1] color hex ff0000",
+        "attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 0",
+        "waypoint list",
+    ] {
+        s.run("Alpha", command).await;
+    }
 
     // `/dialog`.
     for command in [
@@ -2833,14 +2844,67 @@ async fn commands_2_script(server: &Server) -> Report {
     s.finish().await
 }
 
-const KNOWN_2: &[Known] = &[Known {
-    label: "rcon: op Alpha @Alpha",
-    paper: Expect::Has("entity_event 28 | system "),
-    plank: Expect::Has("entity_event 28 | commands | system "),
-    why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+const KNOWN_2: &[Known] = &[
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
               Plank sends the event and the tree together, before the broadcast (the same \
               pre-existing ordering as in the commands-1 group)",
-}];
+    },
+    // The mob transmitter rows: Paper raises the cow's transmit range with
+    // /attribute and tracks it; Plank's /attribute resolves players only
+    // today (the mob form is foundation work in flight), so the range stays
+    // zero here. Mob tracking itself is covered by a unit test that sets
+    // the attribute on the record directly.
+    Known {
+        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Alpha",
+        paper: Expect::Has("commands.attribute.base_value.set.success"),
+        plank: Expect::Has("argument.entity.notfound.entity"),
+        why: "Plank's /attribute target resolution is players-only today (mob \
+              attributes are foundation work in flight); Paper sets the cow's range",
+    },
+    Known {
+        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::IsOrLate("-"),
+        why: "Paper starts tracking the cow in the same command (its attribute \
+              change re-tracks); Plank's range never rose, so no track",
+    },
+    Known {
+        label: "Alpha: /waypoint list @Alpha #2",
+        paper: Expect::Has("commands.waypoint.list.success"),
+        plank: Expect::Has("commands.waypoint.list.success"),
+        why: "Paper lists the cow as a third transmitter once its range is up; \
+              Plank still lists the two players (see the attribute row)",
+    },
+    Known {
+        label: "Alpha: /waypoint modify @e[type=minecraft:cow,limit=1] color hex ff0000 @Alpha",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("commands.waypoint.modify.color"),
+        why: "Paper untracks and retracks the transmitting cow with the new color; \
+              Plank stores the icon but the cow does not transmit yet",
+    },
+    Known {
+        label: "Alpha: /waypoint modify @e[type=minecraft:cow,limit=1] color hex ff0000 @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::IsOrLate("-"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 0 @Alpha",
+        paper: Expect::Has("commands.attribute.base_value.set.success"),
+        plank: Expect::Has("argument.entity.notfound.entity"),
+        why: "as the set-100 row: Plank's /attribute cannot target the cow",
+    },
+    Known {
+        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 0 @Bravo",
+        paper: Expect::Has("waypoint Untrack"),
+        plank: Expect::IsOrLate("-"),
+        why: "Paper untracks the cow when its range falls to zero; Plank never tracked it",
+    },
+];
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]

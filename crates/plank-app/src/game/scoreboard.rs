@@ -539,6 +539,36 @@ impl ServerState {
         }
     }
 
+    /// `ServerScoreboard.updatePlayerWaypoint`: remake the waypoint
+    /// connections of the online player `name` (a team change recolors
+    /// their icon), during the change itself.
+    pub(in crate::game) fn refresh_waypoint_for_name(&mut self, name: &str) {
+        let Some(connection) = self
+            .players
+            .values()
+            .find(|player| player.name() == name)
+            .map(Player::connection_id)
+        else {
+            return;
+        };
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        self.tracking
+            .refresh_waypoint(connection, &mut self.players);
+    }
+
+    /// `ServerScoreboard.updateTeamWaypoints`: remake the waypoint
+    /// connections of every online member of `team`.
+    pub(in crate::game) fn refresh_team_waypoints(&mut self, team: &str) {
+        let members: Vec<String> = self
+            .scoreboard
+            .board
+            .team(team)
+            .map_or_else(Vec::new, |team| team.players.iter().cloned().collect());
+        for member in &members {
+            self.refresh_waypoint_for_name(member);
+        }
+    }
+
     /// Sends a scoreboard packet to every player.
     pub(in crate::game) fn broadcast_scoreboard<
         P: plank_protocol::Packet + plank_protocol::Encode,

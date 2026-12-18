@@ -210,7 +210,10 @@ impl AuthClient {
             .as_deref()
             .filter(|url| !url.is_empty())
             .unwrap_or(PROFILE_LOOKUP_URL);
-        let url = template.replace("{name}", &key);
+        // The name goes in as one path segment: a greedy command argument
+        // may carry `/`, `?`, `#` or `%`, none of which may reshape the
+        // request (the official repository lookup encodes the segment too).
+        let url = template.replace("{name}", &encode_path_segment(&key));
         let found = crate::http::get(&self.agent, &url)
             .ok()
             .and_then(|response| {
@@ -325,6 +328,23 @@ fn resolved_profile_from_body(body: &[u8]) -> Option<ResolvedProfile> {
         name: document.name.unwrap_or_default(),
         properties: accepted,
     })
+}
+
+/// Percent-encodes `value` as a single URL path segment (unreserved
+/// characters pass through, everything else becomes `%XX`).
+fn encode_path_segment(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0xF)]));
+        }
+    }
+    out
 }
 
 fn session_url(base: &str, query: &SessionQuery) -> String {
@@ -1169,6 +1189,19 @@ mod tests {
         assert_eq!(client.fetch_by_name("seventeen_chars_x"), None);
         assert_eq!(client.fetch_by_name("has space"), None);
         assert_eq!(target.requests().len(), 0);
+    }
+
+    #[test]
+    fn a_name_with_reserved_characters_is_encoded_as_one_path_segment() {
+        let target = resolver_server(None);
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(resolver_settings(&discovery, &target));
+        // A valid player name per the official check, but its `/?%` must not
+        // reshape the lookup path.
+        assert_eq!(client.fetch_by_name("a/b?x#%"), None);
+        let requests = target.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].path, "/lookup/name/a%2Fb%3Fx%23%25");
     }
 
     #[test]
