@@ -1,0 +1,307 @@
+//! Blocks and items against a throwaway Paper 26.3 and an in-process Plank, both
+//! frozen and driven with `/tick step`: archaeology brushing and the chiseled
+//! bookshelf / decorated pot (hand use, hoppers, comparators).
+//!
+//! * [`archaeology_brushing`]: a seeded suspicious sand is brushed from the
+//!   `use_item_on` on: the first attempt (elapsed tick 5) rolls the loot table and
+//!   shows the item, stages advance, the tenth attempt drops the item, fires level
+//!   event 3008 and turns the block to sand, and later attempts sound generic.
+//! * [`bookshelf_and_pot`]: a book goes into the hit slot by hand and comes back
+//!   out, a hopper below pulls it to a chest, a comparator reads the bookshelf's
+//!   last slot, stones go into the pot by hand (positive wobble, fill pitch) and by
+//!   the hopper above, and a wrong item wobbles it negative.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
+//!     -E 'test(/^differential_blocks_items::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, ensure};
+use plank_protocol::packets::play::{PlayerAction, PlayerActionKind};
+use plank_protocol::types::VarInt;
+use plank_testkit::inventory_cases::{Report, side_by_side};
+use plank_testkit::tick_cases::{
+    Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_text,
+    chunks_of, saved_block_entity,
+};
+use plank_types::BlockPos;
+
+const ALPHA: &str = "Alpha";
+const BRAVO: &str = "Bravo";
+/// How long a join's chunks may pause before their loading counts as done.
+const CHUNK_QUIET: Duration = Duration::from_millis(1500);
+
+/// Face ids on the wire.
+const SOUTH: u8 = 3;
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn setup() -> TickSetup {
+    TickSetup::default().with_operators(&[ALPHA])
+}
+
+/// A script: runs on a started server and returns its rows.
+type Script = for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 'a>>;
+
+/// Starts a server of `kind` with `setup`, runs `script` on it and stops it.
+fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>) -> Report {
+    let server =
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let report = runtime().block_on(script(&server));
+    let stopped = server.stop();
+    let report = report.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    report
+}
+
+/// Runs `script` on Paper and, at the same time, on Plank (once Paper is up) and fails with
+/// every differing row.
+fn differential(test: &str, setup: &TickSetup, script: Script) {
+    let t0 = Instant::now();
+    let (paper, plank) = side_by_side(
+        |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
+        || run(Kind::Plank, setup, script, None),
+    );
+    let paper_rows: BTreeMap<&str, &str> = paper
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let plank_rows: BTreeMap<&str, &str> = plank
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let mut problems: Vec<String> = Vec::new();
+    for label in paper_rows.keys().chain(plank_rows.keys()) {
+        let (a, b) = (paper_rows.get(label), plank_rows.get(label));
+        if a != b {
+            problems.push(format!(
+                "{label}:\n  Paper: {}\n  Plank: {}",
+                a.map_or("(none)", |v| *v),
+                b.map_or("(none)", |v| *v)
+            ));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    println!(
+        "{test}: Paper {} rows, Plank {} rows, {} differences, {:.1} s",
+        paper.rows.len(),
+        plank.rows.len(),
+        problems.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences\n\n{}",
+        problems.len(),
+        problems.join("\n\n")
+    );
+}
+
+/// Joins both players on the flat world, frozen, and aims them north.
+async fn start(server: &TickServer) -> Result<TickScript<'_>> {
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
+    s.set_options(RenderOptions {
+        pitch: false,
+        ..RenderOptions::default()
+    });
+    s.set_extras(RenderExtras {
+        menus: true,
+        items: true,
+        ..RenderExtras::default()
+    });
+    s.settle_chunks(CHUNK_QUIET).await?;
+    s.commands(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "tp Alpha 0.5 -60 2.5 180 0",
+        "tp Bravo 2.5 -60 2.5 180 0",
+        "time set 6000",
+        "difficulty peaceful",
+    ])
+    .await?;
+    s.session(ALPHA)?.look(180.0, 30.0).await?;
+    s.session(BRAVO)?.look(180.0, 30.0).await?;
+    s.settle_chunks(CHUNK_QUIET).await?;
+    Ok(s)
+}
+
+/// Puts one saved block entity row for `pos` on the report.
+async fn saved_row(s: &mut TickScript<'_>, report: &mut Report, label: &str, pos: BlockPos) {
+    let records = s.saved(&chunks_of(&[pos])).await.expect("saved chunks");
+    match saved_block_entity(&records, pos) {
+        Some(entity) => report.put(label.to_owned(), block_entity_text(entity)),
+        None => report.put(label.to_owned(), "-".to_owned()),
+    }
+}
+
+const SAND: BlockPos = BlockPos::new(0, -60, 0);
+
+/// Brushing a seeded suspicious sand to completion.
+async fn archaeology_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    let mut report = Report::default();
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:brush 1",
+        "setblock 0 -60 0 minecraft:suspicious_sand{LootTable:\"minecraft:archaeology/desert_pyramid\",LootTableSeed:42L}",
+    ])
+    .await?;
+    s.steps("settle", 5).await?;
+
+    // The use starts; the first attempt lands at elapsed tick 5.
+    s.use_on_step("brush start", ALPHA, SAND, SOUTH).await?;
+    s.steps("brush first", 5).await?;
+    // The saved block entity now holds the rolled item and no loot table.
+    {
+        let records = s.saved(&chunks_of(&[SAND])).await?;
+        let entity = saved_block_entity(&records, SAND).expect("a brushable block entity");
+        ensure!(
+            entity.compound("item").is_some(),
+            "the first brush rolled the item: {entity:?}"
+        );
+        ensure!(
+            entity.string("LootTable").is_none(),
+            "the loot table is forgotten: {entity:?}"
+        );
+        report.put(
+            "saved brushable after first brush".to_owned(),
+            block_entity_text(entity),
+        );
+    }
+    // Attempts at elapsed 15..95 complete the block at the tenth.
+    s.steps("brush complete", 95).await?;
+    // Later attempts brush plain sand (the generic sound).
+    s.steps("brush after", 10).await?;
+    // Release the use.
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: SAND,
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.end("release", &marks).await?;
+    let states = s.saved_states(&[SAND]).await?;
+    report.put(
+        "saved sand state".to_owned(),
+        states.get(&SAND).cloned().unwrap_or_default(),
+    );
+    s.finish().await
+}
+
+const SHELF: BlockPos = BlockPos::new(0, -60, 0);
+const COMPARATOR: BlockPos = BlockPos::new(1, -60, 0);
+const POT: BlockPos = BlockPos::new(2, -60, 0);
+const CHEST: BlockPos = BlockPos::new(0, -62, 0);
+const HOPPER_ABOVE: BlockPos = BlockPos::new(2, -59, 0);
+
+/// The bookshelf and the pot by hand and by hopper.
+async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    let mut report = Report::default();
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:book 2",
+        "give Alpha minecraft:stone 3",
+        "give Alpha minecraft:dirt 1",
+        "setblock 0 -60 0 minecraft:chiseled_bookshelf[facing=south]",
+        "setblock 1 -60 0 minecraft:comparator[facing=east]",
+        "setblock 2 -60 0 minecraft:decorated_pot[facing=south]",
+        "setblock 0 -61 0 minecraft:hopper[facing=down]",
+        "setblock 0 -62 0 minecraft:chest",
+        "setblock 2 -59 0 minecraft:hopper[facing=down]{Items:[{Slot:0b,id:\"minecraft:stone\",count:5}]}",
+    ])
+    .await?;
+    s.steps("settle", 5).await?;
+
+    // A book into the centre slot (slot 4) by hand; the comparator reads 5.
+    s.use_on_step("put book", ALPHA, SHELF, SOUTH).await?;
+    s.steps("after put", 2).await?;
+    saved_row(&mut s, &mut report, "saved shelf after put", SHELF).await;
+
+    // The hopper below pulls the book out and pushes it into the chest.
+    s.steps("hopper pull", 24).await?;
+    saved_row(&mut s, &mut report, "saved shelf after pull", SHELF).await;
+    saved_row(&mut s, &mut report, "saved chest after pull", CHEST).await;
+    let states = s.saved_states(&[SHELF, COMPARATOR]).await?;
+    report.put(
+        "saved shelf+comparator after pull".to_owned(),
+        format!("{} | {}", states[&SHELF], states[&COMPARATOR]),
+    );
+
+    // A book in by hand again and out by hand (the held book stays, the shelf's
+    // returns to the inventory).
+    s.use_on_step("put book again", ALPHA, SHELF, SOUTH).await?;
+    s.steps("after put again", 2).await?;
+    s.use_on_step("take book", ALPHA, SHELF, SOUTH).await?;
+    s.steps("after take", 2).await?;
+
+    // Stone into the pot by hand twice, then a dirt refusal.
+    s.session(ALPHA)?.set_carried_item(1).await?;
+    s.use_on_step("pot insert 1", ALPHA, POT, SOUTH).await?;
+    s.steps("after pot insert 1", 1).await?;
+    s.use_on_step("pot insert 2", ALPHA, POT, SOUTH).await?;
+    s.steps("after pot insert 2", 1).await?;
+    s.session(ALPHA)?.set_carried_item(2).await?;
+    s.use_on_step("pot dirt refusal", ALPHA, POT, SOUTH).await?;
+    s.steps("after refusal", 1).await?;
+
+    // The hopper above pushes its stones into the pot.
+    s.steps("hopper push", 24).await?;
+    saved_row(&mut s, &mut report, "saved pot at end", POT).await;
+    saved_row(
+        &mut s,
+        &mut report,
+        "saved hopper above at end",
+        HOPPER_ABOVE,
+    )
+    .await;
+    saved_row(&mut s, &mut report, "saved shelf at end", SHELF).await;
+    s.finish().await
+}
+
+fn archaeology_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(archaeology_script(server))
+}
+
+fn bookshelf_and_pot_run(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(bookshelf_and_pot_script(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn archaeology_brushing() {
+    differential("archaeology_brushing", &setup(), archaeology_run);
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn bookshelf_and_pot() {
+    differential("bookshelf_and_pot", &setup(), bookshelf_and_pot_run);
+}

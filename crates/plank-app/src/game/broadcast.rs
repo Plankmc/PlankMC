@@ -79,7 +79,16 @@ pub(crate) fn block_entity_packet(
     if !sends_update_packet(entity.kind) {
         return None;
     }
-    let tag = update_tag(entity.kind, state, &entity.nbt).unwrap_or_default();
+    let tag = update_tag(entity.kind, state, &entity.nbt);
+    // Paper's decorated pot hides its contents: with no sherds its update tag is
+    // empty and no block entity packet goes out for it at all.
+    let is_pot = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|registry| registry.entry(entity.kind))
+        == Some("minecraft:decorated_pot");
+    if tag.is_none() && is_pot {
+        return None;
+    }
+    let tag = tag.unwrap_or_default();
     Some(BlockEntityData {
         pos,
         kind: to_var(entity.kind),
@@ -93,11 +102,14 @@ pub(crate) fn broadcast_block_changes(
     chunks: &ChunkManager,
     players: &mut FxHashMap<ConnectionId, Player>,
 ) {
-    if changes.changed.is_empty() {
+    if changes.changed.is_empty() && changes.entity_only.is_empty() {
         return;
     }
     let mut connections: Vec<ConnectionId> = players.keys().copied().collect();
     connections.sort_unstable();
+    // Positions whose block entity packet the state-change loop below already sent
+    // (a position can be in both sets in one tick).
+    let mut entity_sent: rustc_hash::FxHashSet<BlockPos> = rustc_hash::FxHashSet::default();
     for (chunk_pos, mut changed) in changes.changed.drain(..) {
         let sections = changed.take();
         // A chunk unloaded since its change has no viewers left.
@@ -147,6 +159,39 @@ pub(crate) fn broadcast_block_changes(
                 if let Some(packet) = block_entity_packet(chunk, *pos, *state) {
                     packets.extend(encode(&packet));
                 }
+                entity_sent.insert(*pos);
+            }
+        }
+        for id in viewers {
+            if let Some(player) = players.get_mut(&id) {
+                for packet in &packets {
+                    player.send_bytes(packet);
+                }
+            }
+        }
+    }
+    // Block-entity-only changes (`BlockEntity.setChanged` without a state change):
+    // their data packets go out, no block update.
+    for (chunk_pos, positions) in changes.entity_only.drain(..) {
+        let Some(chunk) = chunks.get(chunk_pos) else {
+            continue;
+        };
+        let viewers: Vec<ConnectionId> = connections
+            .iter()
+            .copied()
+            .filter(|id| players.get(id).is_some_and(|p| p.is_chunk_sent(chunk_pos)))
+            .collect();
+        if viewers.is_empty() {
+            continue;
+        }
+        let mut packets: Vec<Bytes> = Vec::new();
+        for pos in &positions {
+            if entity_sent.contains(pos) {
+                continue;
+            }
+            let state = chunk.block(local(pos.x), pos.y, local(pos.z));
+            if let Some(packet) = block_entity_packet(chunk, *pos, state) {
+                packets.extend(encode(&packet));
             }
         }
         for id in viewers {

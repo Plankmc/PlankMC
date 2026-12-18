@@ -74,6 +74,9 @@ pub(crate) struct BlockChanges {
     /// Changed positions per chunk, in the order the chunks first changed (vanilla's
     /// `chunkHoldersToBroadcast`).
     pub changed: IndexMap<ChunkPos, ChangedBlocks>,
+    /// Positions whose block entity changed without a state change
+    /// (`BlockEntity.setChanged`): only their `block_entity_data` goes out.
+    pub entity_only: IndexMap<ChunkPos, Vec<BlockPos>>,
     /// Highest sequence number to acknowledge per player this tick (`ackBlockChangesUpTo`).
     acks: FxHashMap<ConnectionId, i32>,
     /// Source of sound seeds.
@@ -99,6 +102,7 @@ impl BlockChanges {
         Self {
             context: WorldContext::new(max_chained_neighbor_updates, seed),
             changed: IndexMap::new(),
+            entity_only: IndexMap::new(),
             acks: FxHashMap::default(),
             seed: 0x5DEE_CE66_D1CE_4E5B,
             debug_audience: super::debug::NeighborUpdateAudience::default(),
@@ -145,6 +149,14 @@ impl BlockChanges {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         (z ^ (z >> 31)).cast_signed()
+    }
+
+    /// Records a changed block entity for the next broadcast (its data packet only).
+    fn block_entity_changed(&mut self, pos: BlockPos) {
+        let positions = self.entity_only.entry(pos.chunk()).or_default();
+        if !positions.contains(&pos) {
+            positions.push(pos);
+        }
     }
 
     /// Records a changed block for the next broadcast (`ChunkHolder.blockChanged`).
@@ -547,6 +559,12 @@ impl BlockWorld for LevelBlocks<'_> {
     fn block_changed(&mut self, pos: BlockPos) {
         if self.chunk(pos).is_some() {
             self.changes.block_changed(self.chunks.dimension(), pos);
+        }
+    }
+
+    fn block_entity_changed(&mut self, pos: BlockPos) {
+        if self.chunk(pos).is_some() {
+            self.changes.block_entity_changed(pos);
         }
     }
 

@@ -69,13 +69,14 @@ fn write_item(world: &mut dyn BlockWorld, pos: BlockPos, slot: &ItemSlot) {
 }
 
 /// One counted `setChanged`: the comparators hear it and the block entity data goes
-/// to the clients.
+/// to the clients (no `block_update`: the state does not change, and Paper sends no
+/// block entity packet at all while the pot's update tag is empty).
 pub(crate) fn set_changed(world: &mut dyn BlockWorld, pos: BlockPos) {
     let state = world.state(pos);
     if !plank_data::blocks::is_air(state) {
         crate::redstone::signal::update_neighbour_for_output_signal(world, pos, block_id(state));
     }
-    world.block_changed(pos);
+    world.block_entity_changed(pos);
 }
 
 /// `DecoratedPotBlockEntity.wobble`: the block event (1, style) queued and run.

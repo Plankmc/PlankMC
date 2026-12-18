@@ -828,6 +828,12 @@ pub trait BlockWorld {
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity>;
     /// `sendBlockUpdated`: queue `pos` for the next chunk broadcast.
     fn block_changed(&mut self, pos: BlockPos);
+    /// `BlockEntity.setChanged`'s `sendBlockUpdated` without a state change: only the
+    /// block entity data goes out, no `block_update` (a decorated pot's item change).
+    /// The default queues a full block change.
+    fn block_entity_changed(&mut self, pos: BlockPos) {
+        self.block_changed(pos);
+    }
     /// Whether an entity that blocks building (a player, not a spectator) intersects `aabb`
     /// (absolute coordinates).
     fn obstructing(&self, aabb: &Aabb) -> bool;
