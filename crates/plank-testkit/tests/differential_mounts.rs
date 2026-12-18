@@ -330,25 +330,70 @@ fn rider_fall_hurt(l: &str) -> bool {
         || (l.starts_with("damage_event @Alpha ") && l.contains("minecraft:fall"))
 }
 
+/// The horse's flags byte at the start of the fall window: the summoned horse is tamed (2), and
+/// mounting clears eating (16) and standing (32) (`doPlayerRide`), so no other bit is set.
+const HORSE_FLAGS_AT_MOUNT: i32 = 2;
+
+/// The raw flags byte of an `entity_data` line (`[9=12.0f, 18=b34]`).
+fn horse_flags(l: &str) -> Option<i32> {
+    let at = l
+        .find("[18=b")
+        .map(|i| i + 5)
+        .or_else(|| l.find(", 18=b").map(|i| i + 6))?;
+    let digits: String = l[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
 /// [`mount_line`] for the horse fall: data value 18, the horse flags byte (tame 2, bred 8,
 /// eating 16, standing 32, open mouth 64), is compared with only the standing bit cleared.
-/// `AbstractHorse.hurtServer` rears a hurt horse one time in three, and that draw differs
-/// between the servers; every other bit of the byte still compares.
-fn horse_fall_line(l: &str) -> Option<String> {
-    let flags = (|| {
-        let at = l
-            .find("[18=b")
-            .map_or_else(|| l.find(", 18=b").map(|i| i + 6), |i| Some(i + 5))?;
-        let digits: String = l[at..]
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '-')
-            .collect();
-        digits.parse::<i32>().ok().map(|value| value & !32)
-    })();
-    mount_line(l).map(|l| match flags {
-        Some(value) => l.replace("18=<v>", &format!("18=b{value}")),
-        None => l,
+///
+/// Both official trees move the standing bit with a random draw: a hurt horse's `hurtServer`
+/// override rears it when the next of three draws is 0, `standIfPossible` sets the bit (and
+/// clears eating) with a 20-tick counter, and `tick` clears the bit when that counter ends.
+/// Paper keeps the logic (only its jump event calls `standIfPossible` besides) and 26.4
+/// changes nothing there. An 18 entry whose masked value is the last masked value this side
+/// sent therefore carries nothing but that bit and is dropped; every other bit and entry
+/// still compares.
+fn horse_fall_line(l: &str, last_flags: &std::cell::Cell<i32>) -> Option<String> {
+    mount_line(l).and_then(|line| {
+        let Some(value) = horse_flags(l).map(|value| value & !32) else {
+            return Some(line);
+        };
+        if value == last_flags.get() {
+            let line = crate::differential_mobs::without_data_entry(&line, "18");
+            return (!line.ends_with("[]")).then_some(line);
+        }
+        last_flags.set(value);
+        Some(line.replace("18=<v>", &format!("18=b{value}")))
     })
+}
+
+#[test]
+fn horse_fall_flags_only_the_rear_bit_is_ignored() {
+    let last = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
+    // From the failure: the rear bit going up arrives with the health update.
+    assert_eq!(
+        horse_fall_line("entity_data E1 [9=12.0f]", &last),
+        horse_fall_line("entity_data E1 [9=12.0f, 18=b34]", &last),
+        "the rear draw is the one thing the servers do not share"
+    );
+    // The rear bit going down again says nothing new either, so the line disappears.
+    assert_eq!(horse_fall_line("entity_data E1 [18=b2]", &last), None);
+    // Another bit of the flags byte is still compared.
+    assert_eq!(
+        horse_fall_line("entity_data E1 [18=b6]", &last),
+        Some("entity_data <e> [18=b6]".to_owned())
+    );
+    // And so is a rear bit around that value.
+    assert_eq!(horse_fall_line("entity_data E1 [18=b38]", &last), None);
+    // Another data entry is not tolerated.
+    assert_ne!(
+        horse_fall_line("entity_data E1 [9=12.0f]", &last),
+        horse_fall_line("entity_data E1 [9=12.0f, 17=b1]", &last)
+    );
 }
 
 async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
@@ -410,7 +455,11 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
                     .and_then(|value| value.trim_end_matches('f').parse::<f64>().ok())
                     .is_some_and(|health| health < health_before))
     })?;
-    lab.window("a ridden horse fell", from, Style::QUIET, &horse_fall_line);
+    // The flags the client holds when the window starts: the state tracked for the rear bit.
+    let last_flags = std::cell::Cell::new(HORSE_FLAGS_AT_MOUNT);
+    lab.window("a ridden horse fell", from, Style::QUIET, &|l| {
+        horse_fall_line(l, &last_flags)
+    });
     Ok(())
 }
 
