@@ -281,7 +281,10 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
             CommandNode {
                 kind,
                 executable: node.command().is_some(),
-                restricted: !node.is_root() && !node.requirement().test(&level_zero),
+                // Paper marks a node restricted when its (level) requirement fails at
+                // level 0; its custom (Bukkit permission) predicates count as
+                // unrestricted, like `Requirement::is_restricted`.
+                restricted: !node.is_root() && node.requirement().is_restricted(),
                 children: node
                     .children()
                     .iter()
