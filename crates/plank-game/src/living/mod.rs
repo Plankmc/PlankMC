@@ -384,6 +384,11 @@ pub enum LivingEvent {
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),
+    /// The awards queued so far go out now, before the events behind this one: a player
+    /// hurt that a shield blocked in full fires its hurt triggers inside the hurt (Paper's
+    /// duplicate trigger point), so their advancement updates and announcements precede
+    /// the block sound the hurt's tail plays.
+    FlushAwards,
 }
 
 /// The outbox of the living rules.

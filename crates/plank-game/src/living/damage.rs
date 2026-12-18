@@ -396,7 +396,8 @@ pub fn hurt(
         return refused;
     };
     // `ENTITY_HURT_PLAYER` and `PLAYER_HURT_ENTITY` with the damage's statistics, at
-    // `hurtServer`'s place after `actuallyHurt`.
+    // `hurtServer`'s place after `actuallyHurt` (Paper fires them there again after
+    // its duplicate inside `actuallyHurt` for a hurt a shield blocked in full).
     hurt_awards(
         ctx,
         source,
@@ -604,7 +605,64 @@ fn damage_fact(
     }
 }
 
-/// The hurt triggers and damage statistics of one applied hurt, at `hurtServer`'s place.
+/// The hurt triggers of one applied hurt: `ENTITY_HURT_PLAYER` for a player victim and
+/// `PLAYER_HURT_ENTITY` for a player cause, with the damage's facts. Fired at `hurtServer`'s
+/// tail place, or inside `actuallyHurt` when a shield blocked the hurt in full (Paper
+/// fires its duplicate triggers there, before the block sound).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the hurt"
+)]
+fn fire_hurt_triggers(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    raw: f32,
+    taken: f32,
+    shield_share: f32,
+) {
+    let victim_is_player = ctx.is_player();
+    let victim_id = ctx.entity_id();
+    let causing_player = match source.causing {
+        Some(EntityRef::Player(id))
+            if entities
+                .causing
+                .as_ref()
+                .is_some_and(|causing| causing.player) =>
+        {
+            Some(id)
+        }
+        _ => None,
+    };
+    if victim_is_player {
+        let damage = damage_fact(ctx, source, entities, raw, taken, shield_share);
+        ctx.world().context().award.trigger_facts(
+            victim_id,
+            crate::award::trigger::ENTITY_HURT_PLAYER,
+            crate::award::TriggerFacts {
+                damage: Some(damage),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+    if let Some(attacker) = causing_player {
+        let victim = victim_fact(ctx);
+        let damage = damage_fact(ctx, source, entities, raw, taken, shield_share);
+        ctx.world().context().award.trigger_facts(
+            attacker,
+            crate::award::trigger::PLAYER_HURT_ENTITY,
+            crate::award::TriggerFacts {
+                entity: Some(victim),
+                damage: Some(damage),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+}
+
+/// The hurt triggers and damage statistics of one applied hurt, at `hurtServer`'s place
+/// (also fired inside `actuallyHurt` for a hurt a shield blocked in full: Paper reaches
+/// this tail, so both firings and both blocked awards happen, in that order).
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per fact of the hurt"
@@ -633,30 +691,7 @@ fn hurt_awards(
         }
         _ => None,
     };
-    if victim_is_player {
-        let damage = damage_fact(ctx, source, entities, raw, dealt, shield_share);
-        ctx.world().context().award.trigger_facts(
-            victim_id,
-            crate::award::trigger::ENTITY_HURT_PLAYER,
-            crate::award::TriggerFacts {
-                damage: Some(damage),
-                ..crate::award::TriggerFacts::default()
-            },
-        );
-    }
-    if let Some(attacker) = causing_player {
-        let victim = victim_fact(ctx);
-        let damage = damage_fact(ctx, source, entities, raw, dealt, shield_share);
-        ctx.world().context().award.trigger_facts(
-            attacker,
-            crate::award::trigger::PLAYER_HURT_ENTITY,
-            crate::award::TriggerFacts {
-                entity: Some(victim),
-                damage: Some(damage),
-                ..crate::award::TriggerFacts::default()
-            },
-        );
-    }
+    fire_hurt_triggers(ctx, source, entities, raw, dealt, shield_share);
     let award = &mut ctx.world().context().award;
     if victim_is_player {
         if absorbed > 0.0 {
@@ -1052,8 +1087,11 @@ pub fn scale_for_difficulty(amount: f32, difficulty: i32) -> f32 {
 /// `actuallyHurt` in Paper's form (the helmet's durability from the cooldown-reduced amount
 /// before the ×0.75, the armor's durability, the blocking item's effects when something was
 /// blocked (M10b B40), then armor, resistance, enchantment protection, absorption; exhaustion,
-/// the combat record and the health when damage is left). Returns the damage after the
-/// reductions (health and absorption) and whether the blocking item broke.
+/// the combat record and the health when damage is left). When a player victim's blocking
+/// item took it all (the final damage is 0), the hurt triggers and the blocked statistic
+/// fire here, at Paper's duplicate trigger point, before the hurt's tail plays the block
+/// sound (the tail fires them again). Returns the damage after the reductions (health
+/// and absorption) and whether the blocking item broke.
 #[allow(
     clippy::too_many_arguments,
     reason = "the pipeline's stages share the hurt's facts"
@@ -1133,6 +1171,27 @@ fn actually_hurt(
             reference,
             crate::world::game_event::GameEventContext::of(reference),
         );
+    }
+    // Paper's blocked branch of `actuallyHurt`: a player whose blocking item took off
+    // a positive share and whose final damage is 0 fires the hurt triggers (and the
+    // blocked statistic) here, before the hurt's tail plays the block sound; the flush
+    // marker puts the awards queued so far on the wire at this point.
+    let duplicate_triggers = left == 0.0 && player && block.blocked > 0.0;
+    if duplicate_triggers {
+        fire_hurt_triggers(
+            ctx,
+            source,
+            entities,
+            block.original,
+            reduced,
+            block.blocked,
+        );
+        ctx.world().context().award.award_stat(
+            victim,
+            crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD,
+            round10(block.blocked),
+        );
+        ctx.events().push(LivingEvent::FlushAwards);
     }
     (reduced, broke, reduced - left, resisted, left)
 }
