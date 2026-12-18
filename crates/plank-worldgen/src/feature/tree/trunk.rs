@@ -194,7 +194,7 @@ impl TrunkPlacer {
                 }
                 vec![Attachment::new(off(origin, 0, height, 0), 0, false)]
             }
-            Kind::Forking => self.forking(level, sets, random, height, origin, tree),
+            Kind::Forking => self.leaning_fork_trunk(level, sets, random, height, origin, tree),
             Kind::Giant => self.giant(level, sets, random, height, origin, tree),
             Kind::MegaJungle => {
                 let mut attachments = self.giant(level, sets, random, height, origin, tree);
@@ -328,62 +328,127 @@ impl TrunkPlacer {
         }
     }
 
-    fn forking(
+    fn leaning_fork_trunk(
         &self,
         level: &mut FeatureLevel<'_>,
         sets: &mut TreeSets,
         random: &mut Random,
-        height: i32,
+        column_height: i32,
         origin: BlockPos,
         tree: &Tree,
     ) -> Vec<Attachment> {
         Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
-        let mut attachments = Vec::new();
-        let lean = random_horizontal(random);
-        let lean_height = height - random.next_int_bounded(4) - 1;
-        let mut lean_steps = 3 - random.next_int_bounded(3);
-        let (mut tx, mut tz) = (origin.x, origin.z);
-        let mut ey = None;
-        let (lx, _, lz) = super::steps(lean);
-        for yo in 0..height {
-            let yy = origin.y + yo;
-            if yo >= lean_height && lean_steps > 0 {
-                tx += lx;
-                tz += lz;
-                lean_steps -= 1;
+        let mut gathered = Vec::new();
+        let (lean_direction, lean_from_level, main_end_x, main_end_z, main_top_level) =
+            self.climb_leaning_column(level, sets, random, origin, column_height, tree);
+        Self::record_foliage_point(&mut gathered, main_end_x, main_top_level, main_end_z, 1);
+        if let Some((fork_end_x, fork_end_z, fork_top_level)) = self.climb_side_fork(
+            level,
+            sets,
+            random,
+            origin,
+            column_height,
+            tree,
+            lean_direction,
+            lean_from_level,
+        ) {
+            Self::record_foliage_point(&mut gathered, fork_end_x, fork_top_level, fork_end_z, 0);
+        }
+        gathered
+    }
+
+    fn climb_leaning_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        base: BlockPos,
+        column_height: i32,
+        tree: &Tree,
+    ) -> (Direction, i32, i32, i32, Option<i32>) {
+        // Draw order matters: lean direction first, then its height bound, then its step bound.
+        let lean_direction = random_horizontal(random);
+        let lean_from_level = column_height - random.next_int_bounded(4) - 1;
+        let mut lean_steps_left = 3 - random.next_int_bounded(3);
+        let (step_x, _step_y, step_z) = super::steps(lean_direction);
+        let (mut drift_x, mut drift_z) = (base.x, base.z);
+        let mut foliage_level = None;
+        for level_offset in 0..column_height {
+            let absolute_level = base.y + level_offset;
+            if level_offset >= lean_from_level && lean_steps_left > 0 {
+                (drift_x, drift_z, lean_steps_left) =
+                    (drift_x + step_x, drift_z + step_z, lean_steps_left - 1);
             }
-            if self.place_log(level, sets, random, BlockPos::new(tx, yy, tz), tree, None) {
-                ey = Some(yy + 1);
+            let cell_pos = BlockPos::new(drift_x, absolute_level, drift_z);
+            if self.place_log(level, sets, random, cell_pos, tree, None) {
+                foliage_level = Some(absolute_level + 1);
             }
         }
-        if let Some(ey) = ey {
-            attachments.push(Attachment::new(BlockPos::new(tx, ey, tz), 1, false));
+        (
+            lean_direction,
+            lean_from_level,
+            drift_x,
+            drift_z,
+            foliage_level,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the fork walk needs the whole placement context"
+    )]
+    fn climb_side_fork(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        base: BlockPos,
+        column_height: i32,
+        tree: &Tree,
+        lean_direction: Direction,
+        lean_from_level: i32,
+    ) -> Option<(i32, i32, Option<i32>)> {
+        // Draw order matters: the fork direction is drawn even when it matches the lean;
+        // only a different direction goes on to draw its start bound and step bound.
+        let fork_direction = random_horizontal(random);
+        if fork_direction == lean_direction {
+            return None;
         }
-        let (mut tx, mut tz) = (origin.x, origin.z);
-        let branch = random_horizontal(random);
-        if branch != lean {
-            let branch_pos = lean_height - random.next_int_bounded(2) - 1;
-            let mut branch_steps = 1 + random.next_int_bounded(3);
-            let mut ey = None;
-            let (bx, _, bz) = super::steps(branch);
-            let mut yo = branch_pos;
-            while yo < height && branch_steps > 0 {
-                if yo >= 1 {
-                    let yy = origin.y + yo;
-                    tx += bx;
-                    tz += bz;
-                    if self.place_log(level, sets, random, BlockPos::new(tx, yy, tz), tree, None) {
-                        ey = Some(yy + 1);
-                    }
+        let fork_from_level = lean_from_level - random.next_int_bounded(2) - 1;
+        let mut fork_steps_left = 1 + random.next_int_bounded(3);
+        let (step_x, _step_y, step_z) = super::steps(fork_direction);
+        let (mut drift_x, mut drift_z) = (base.x, base.z);
+        let mut foliage_level = None;
+        let mut level_offset = fork_from_level;
+        while level_offset < column_height && fork_steps_left > 0 {
+            if level_offset >= 1 {
+                let absolute_level = base.y + level_offset;
+                (drift_x, drift_z) = (drift_x + step_x, drift_z + step_z);
+                let cell_pos = BlockPos::new(drift_x, absolute_level, drift_z);
+                if self.place_log(level, sets, random, cell_pos, tree, None) {
+                    foliage_level = Some(absolute_level + 1);
                 }
-                yo += 1;
-                branch_steps -= 1;
             }
-            if let Some(ey) = ey {
-                attachments.push(Attachment::new(BlockPos::new(tx, ey, tz), 0, false));
-            }
+            level_offset += 1;
+            fork_steps_left -= 1;
         }
-        attachments
+        Some((drift_x, drift_z, foliage_level))
+    }
+
+    fn record_foliage_point(
+        gathered: &mut Vec<Attachment>,
+        end_x: i32,
+        top_level: Option<i32>,
+        end_z: i32,
+        crown_offset: i32,
+    ) {
+        if let Some(foliage_level) = top_level {
+            gathered.push(Attachment::new(
+                BlockPos::new(end_x, foliage_level, end_z),
+                crown_offset,
+                false,
+            ));
+        }
     }
 
     fn giant(
