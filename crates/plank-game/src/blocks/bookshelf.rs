@@ -213,7 +213,10 @@ pub fn use_without_item(
     world.block_changed(pos);
     Some(UseOutcome {
         result: InteractionResult::Success(SwingSource::Client),
-        replies: vec![UseReply::GiveItem { stack: retrieved }],
+        replies: vec![UseReply::GiveItem {
+            stack: retrieved,
+            unless_present: false,
+        }],
     })
 }
 

@@ -7,7 +7,8 @@
 //! 2. unless the player sneaks with something in a hand, the clicked block reacts first:
 //!    its `useItemOn` (redstone ore and note blocks through [`redstone::interact`]; sign
 //!    applicators; a hanging sign item clicked under a hanging sign passes through; lecterns;
-//!    a shovel douses a lit campfire), then, for the main hand, its `useWithoutItem` (sign
+//!    a shovel douses a lit campfire; cauldrons take buckets, bottles and washing), then, for
+//!    the main hand, its `useWithoutItem` (sign
 //!    editor, doors, trapdoors and fence gates opened by hand, a moving piston without its
 //!    block entity removed, the redstone blocks through [`redstone::interact`], and
 //!    containers and other menu blocks through [`ContainerUse`]);
@@ -164,6 +165,9 @@ pub enum UseReply {
     GiveItem {
         /// The stack.
         stack: ItemStack,
+        /// Skip it when the inventory already holds an equal stack (a creative player's
+        /// filled result: `Inventory.contains`, same item and components).
+        unless_present: bool,
     },
     /// The placement ran past the top of the world (`sendBuildLimitMessage`): the
     /// `build.tooHigh` overlay with this limit (a scaffolding column's end above the
@@ -516,6 +520,10 @@ fn block_use_item_on(
             return UseOutcome::of(InteractionResult::Success(SwingSource::Server));
         }
         return UseOutcome::of(InteractionResult::TryWithEmptyHand);
+    }
+    // Cauldrons: buckets, bottles and washing by hand (`CauldronInteractions`).
+    if let Some(outcome) = crate::blocks::cauldron::use_item_on(world, context, stack, state, hit) {
+        return outcome;
     }
     if let Some(outcome) = m10_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
