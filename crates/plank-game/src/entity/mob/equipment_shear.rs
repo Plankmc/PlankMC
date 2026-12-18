@@ -158,7 +158,7 @@ fn passenger_offset(cx: &MobCtx<'_>) -> Vec3 {
     let name = crate::entity::types::type_name(cx.type_id()).unwrap_or_default();
     let height = f64::from(cx.base().height);
     let scale = f64::from(super::scale_of(cx.mob()));
-    crate::entity::attachments::passenger_average(name, height, scale)
+    crate::entity::attachments::passenger_average(name, height, cx.mob().is_baby(), scale)
 }
 
 /// The equippable's shearing sound at the mob (`playSound` at 1.0/1.0: a silent mob plays

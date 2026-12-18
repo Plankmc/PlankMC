@@ -1149,6 +1149,43 @@ fn a_loaded_scale_attribute_scales_the_box() {
     }
 }
 
+/// Types with explicit baby dimensions use them, not the adult box scaled by a half:
+/// the horse family's 0.7, the camel's standing and sitting boxes, the axolotl's small
+/// box and eye, and a snifflet's half-grown standing box.
+#[test]
+fn explicit_baby_dimensions_win_over_the_half_grown_fallback() {
+    let horse = type_id("horse");
+    let info = crate::entity::types::info(horse).unwrap();
+    assert_eq!(
+        super::dimensions(horse, &super::species::Species::for_type(horse), true),
+        (info.width * 0.7, info.height * 0.7, info.eye_height * 0.7)
+    );
+    let camel = type_id("camel");
+    assert_eq!(
+        super::dimensions(camel, &super::species::Species::for_type(camel), true),
+        (0.95, 1.4, 1.38)
+    );
+    let mut sitting = super::species::Species::for_type(camel);
+    if let super::species::Species::Camel(data) = &mut sitting {
+        data.camel.last_pose_tick = -10;
+    }
+    assert_eq!(
+        super::dimensions(camel, &sitting, true),
+        (0.95, 0.425, 0.41)
+    );
+    let axolotl = type_id("axolotl");
+    assert_eq!(
+        super::dimensions(axolotl, &super::species::Species::for_type(axolotl), true),
+        (0.375, 0.21, 0.09375)
+    );
+    let sniffer = type_id("sniffer");
+    let info = crate::entity::types::info(sniffer).unwrap();
+    assert_eq!(
+        super::dimensions(sniffer, &super::species::Species::for_type(sniffer), true),
+        (info.width * 0.5, info.height * 0.5, info.eye_height * 0.5)
+    );
+}
+
 fn the_mob_mut(entity: &mut Entity) -> &mut Mob {
     match &mut entity.kind {
         EntityKind::Mob(mob) => mob,

@@ -866,41 +866,23 @@ fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
 }
 
 /// The vehicle's `PASSENGER` attachment point `index` for `passenger` (a type name when the
-/// rider is a stored entity), before the yaw rotation: the baby shapes, a cart's lowered point
-/// for a villager, then the entity types' table ([`super::attachments`]), and the top of the
-/// box for a type without an entry.
+/// rider is a stored entity), before the yaw rotation: a cart's lowered point for a
+/// villager, then the entity types' table (the baby table for a baby vehicle,
+/// [`super::attachments`]), and the top of the box for a type without an entry.
 fn passenger_attachment(vehicle: &Entity, index: usize, passenger: Option<&str>) -> Vec3 {
     let name = super::types::type_name(vehicle.base.type_id);
     let baby = is_baby(vehicle);
     let scale = f64::from(entity_scale(vehicle));
-    match name {
-        Some("minecraft:chicken") if baby => {
-            return Vec3::new(0.0, f64::from(0.375_f32) * scale, 0.0);
-        }
-        // M11d NT: the nautilus's passenger attachment (a baby's 0.5).
-        Some("minecraft:nautilus" | "minecraft:zombie_nautilus") if baby => {
-            return Vec3::new(0.0, f64::from(0.5_f32) * scale, 0.0);
-        }
-        // M11c1 PG: piglin babies ride hoglins and each other.
-        Some("minecraft:hoglin") if baby => {
-            return Vec3::new(0.0, f64::from(0.875_f32) * scale, 0.0);
-        }
-        Some("minecraft:piglin" | "minecraft:piglin_brute") if baby => {
-            return Vec3::new(0.0, f64::from(vehicle.base.height), 0.0);
-        }
-        // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
-        Some(cart)
-            if cart.ends_with("minecart")
-                && matches!(
-                    passenger,
-                    Some("minecraft:villager" | "minecraft:wandering_trader")
-                ) =>
-        {
-            return Vec3::default();
-        }
-        _ => {}
+    // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
+    if name.is_some_and(|cart| cart.ends_with("minecart"))
+        && matches!(
+            passenger,
+            Some("minecraft:villager" | "minecraft:wandering_trader")
+        )
+    {
+        return Vec3::default();
     }
-    name.and_then(|name| super::attachments::passenger_point(name, index, scale))
+    name.and_then(|name| super::attachments::passenger_point(name, index, baby, scale))
         .unwrap_or_else(|| Vec3::new(0.0, f64::from(vehicle.base.height), 0.0))
 }
 
@@ -913,19 +895,6 @@ fn vehicle_attachment(passenger: &Entity, vehicle: &Entity) -> Vec3 {
     let scale = entity_scale(passenger);
     let scaled = f64::from(scale);
     match name {
-        Some(
-            "minecraft:zombie"
-            | "minecraft:husk"
-            | "minecraft:frostbite"
-            | "minecraft:drowned"
-            | "minecraft:zombified_piglin"
-            // M11c1 PG: the piglin's baby dimensions.
-            | "minecraft:piglin",
-        ) if baby => return Vec3::new(0.0, f64::from(0.1875_f32) * scaled, 0.0),
-        // ZF: the zombie villager's baby.
-        Some("minecraft:zombie_villager") if baby => {
-            return Vec3::new(0.0, f64::from(0.125_f32) * scaled, 0.0);
-        }
         Some("minecraft:spider") if vehicle.base.width <= passenger.base.width => {
             return Vec3::new(0.0, f64::from(0.3125_f32 * scale), 0.0);
         }
@@ -934,7 +903,7 @@ fn vehicle_attachment(passenger: &Entity, vehicle: &Entity) -> Vec3 {
         }
         _ => {}
     }
-    name.and_then(|name| super::attachments::vehicle_height(name, scaled))
+    name.and_then(|name| super::attachments::vehicle_height(name, baby, scaled))
         .map_or_else(Vec3::default, |y| Vec3::new(0.0, y, 0.0))
 }
 

@@ -819,8 +819,11 @@ pub fn passenger_attachment(
             offset += 0.2;
         }
     }
-    let scale = super::super::scale_of(mob);
-    let height = body_anchor_y(camel, driver, vehicle.base.height, game_time, scale);
+    // The passenger point's scale is `getScale × getAgeScale` (a baby camel's age
+    // scale is 0.6); the anchor's sit offset is the baby's own.
+    let baby = mob.is_baby();
+    let scale = super::super::scale_of(mob) * if baby { 0.6 } else { 1.0 };
+    let height = body_anchor_y(camel, driver, vehicle.base.height, game_time, scale, baby);
     Some(plank_types::Vec3::new(
         0.0,
         height,
@@ -828,9 +831,16 @@ pub fn passenger_attachment(
     ))
 }
 
-/// `getBodyAnchorAnimationYOffset(isFront, 0, dimensions, scale)` of an adult.
-fn body_anchor_y(camel: &CamelState, front: bool, height: f32, game_time: i64, scale: f32) -> f64 {
-    let mut base = f64::from(height) - 0.375;
+/// `getBodyAnchorAnimationYOffset(isFront, 0, dimensions, scale)`.
+fn body_anchor_y(
+    camel: &CamelState,
+    front: bool,
+    height: f32,
+    game_time: i64,
+    scale: f32,
+    baby: bool,
+) -> f64 {
+    let mut base = f64::from(height) - if baby { 0.09375 } else { 0.375 };
     let sitting_difference = SITTING_HEIGHT_DIFFERENCE * scale;
     let vertical_drop = sitting_difference - 0.2 * scale;
     let bottom = sitting_difference - vertical_drop;
@@ -1224,13 +1234,13 @@ mod tests {
     #[test]
     fn rider_heights_follow_the_pose() {
         let standing = CamelState::default();
-        let y = body_anchor_y(&standing, true, 2.375, 10_000, 1.0);
+        let y = body_anchor_y(&standing, true, 2.375, 10_000, 1.0, false);
         assert_eq!(y, f64::from(2.375_f32) - 0.375);
         let sitting = CamelState {
             last_pose_tick: -10,
             ..CamelState::default()
         };
-        let low = body_anchor_y(&sitting, true, 2.375 - 1.43, 10_000, 1.0);
+        let low = body_anchor_y(&sitting, true, 2.375 - 1.43, 10_000, 1.0, false);
         let bottom = 1.43_f32 - (1.43_f32 - 0.2);
         assert_eq!(low, f64::from(2.375_f32 - 1.43) - 0.375 + f64::from(bottom));
     }
@@ -1565,6 +1575,7 @@ mod tests {
             sitting_height,
             10_000,
             1.0,
+            false,
         );
         assert!((sitting_final - 0.77).abs() < 1.0e-6, "{sitting_final}");
         // Standing up starts where sitting ended and finishes at the standing anchor.
@@ -1573,11 +1584,14 @@ mod tests {
             ..CamelState::default()
         };
         assert!(
-            (body_anchor_y(&standing_up, true, standing_height, 10_000, 1.0) - sitting_final).abs()
+            (body_anchor_y(&standing_up, true, standing_height, 10_000, 1.0, false)
+                - sitting_final)
+                .abs()
                 < 1.0e-6
         );
         assert!(
-            (body_anchor_y(&standing_up, true, standing_height, 10_052, 1.0) - 2.0).abs() < 1.0e-6
+            (body_anchor_y(&standing_up, true, standing_height, 10_052, 1.0, false) - 2.0).abs()
+                < 1.0e-6
         );
         // Sitting down starts at the standing anchor and finishes where sitting sits.
         let sitting_down = CamelState {
@@ -1585,10 +1599,13 @@ mod tests {
             ..CamelState::default()
         };
         assert!(
-            (body_anchor_y(&sitting_down, true, sitting_height, 10_000, 1.0) - 2.0).abs() < 1.0e-6
+            (body_anchor_y(&sitting_down, true, sitting_height, 10_000, 1.0, false) - 2.0).abs()
+                < 1.0e-6
         );
         assert!(
-            (body_anchor_y(&sitting_down, true, sitting_height, 10_040, 1.0) - sitting_final).abs()
+            (body_anchor_y(&sitting_down, true, sitting_height, 10_040, 1.0, false)
+                - sitting_final)
+                .abs()
                 < 1.0e-6
         );
     }

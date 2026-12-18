@@ -228,6 +228,14 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(cube) = species.cube() {
         return kinds::slime::scaled(cube, (width, height, eye));
     }
+    // A baby camel's standing and sitting boxes are explicit (`Camel`).
+    if baby && let Species::Camel(data) = species {
+        return if data.camel.sitting() {
+            (0.95, 0.425, 0.41)
+        } else {
+            (0.95, 1.4, 1.38)
+        };
+    }
     // M11c1 MR: a sitting camel's box.
     if let Some(sitting) = kinds::camel::sitting_dimensions(species, width, height) {
         return sitting;
@@ -292,6 +300,12 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         // M11d GT: `Goat.BABY_DIMENSIONS` and `PolarBear.BABY_DIMENSIONS`.
         Species::Goat(_) => (0.45, 0.65, 0.593_75),
         Species::PolarBear(_) => (0.7, 0.7, 0.343_75),
+        // `Axolotl.BABY_DIMENSIONS`.
+        Species::Axolotl(_) => (0.375, 0.21, 0.09375),
+        // The horse family's `BABY_DIMENSIONS` (the type's box scaled 0.7).
+        Species::Horse(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => {
+            (width * 0.7, height * 0.7, eye * 0.7)
+        }
         // M11d HG: `HappyGhast.BABY_DIMENSIONS` (the type's box scaled 0.2375, eye 0.46875).
         Species::HappyGhast(_) => (
             width * kinds::happy_ghast::BABY_SCALE,
