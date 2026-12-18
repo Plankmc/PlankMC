@@ -1230,9 +1230,9 @@ impl ServerState {
                 }
                 let bb = target.bounding_box;
                 camera_pos = Some(Vec3::new(
-                    (bb.min.x + bb.max.x) / 2.0,
-                    bb.min.y,
-                    (bb.min.z + bb.max.z) / 2.0,
+                    (bb[0] + bb[3]) / 2.0,
+                    bb[1],
+                    (bb[2] + bb[5]) / 2.0,
                 ));
                 id
             }

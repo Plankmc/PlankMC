@@ -25,7 +25,7 @@ use crate::game::scoreboard::{
 
 /// The formatted display name of team `name` (`PlayerTeam.getFormattedDisplayName`),
 /// as every success message shows it; the plain name when the team is gone.
-fn team_display(exec: &Exec<'_>, name: &str) -> TextComponent {
+fn team_display(exec: &mut Exec<'_>, name: &str) -> TextComponent {
     exec.state()
         .scoreboard
         .board
