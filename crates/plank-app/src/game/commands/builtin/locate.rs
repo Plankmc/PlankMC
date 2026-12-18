@@ -5,8 +5,10 @@
 //! `resource_or_tag_key`: any id or `#tag` parses and the command answers
 //! `commands.locate.structure.invalid` for an unknown one. In 26.4 it is the checked
 //! `resource_or_tag`: an unknown id or tag fails while parsing. A tag expands to the member
-//! structures of the structure tag. `biome` asks it for the first biome in vanilla's spiral
-//! within 6400 blocks, sampling every 32 blocks horizontally and 64 vertically
+//! structures of the structure tag. `biome` and `poi` take the checked element-or-tag in
+//! both versions, so an unknown id or tag is refused while parsing; a tag searches all its
+//! members. `biome` asks the generator for the first biome in vanilla's spiral within 6400
+//! blocks, sampling every 32 blocks horizontally and 64 vertically
 //! (`commands.locate.biome.not_found`). `poi` searches the source level's point-of-interest
 //! index within 256 blocks, any occupancy (`commands.locate.poi.not_found`).
 //!
@@ -224,32 +226,58 @@ fn biome_targets(reference: &ResourceOrTagRef) -> Vec<Identifier> {
 }
 
 fn locate_poi(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceOrTagRef>("poi")?.id.clone();
-    let printable = id.to_string();
-    let Some(kind) = PoiKind::from_name(id.as_str()) else {
-        return Err(not_found("poi", &printable));
-    };
+    let reference = context.argument::<ResourceOrTagRef>("poi")?.clone();
+    let printable = reference.printable();
+    let kinds = poi_kinds(&reference);
     let center = source_pos(exec);
     let found = exec.state().level_blocks().poi_find_closest(
-        kind,
+        &|kind| kinds.contains(&kind),
         center,
         POI_SEARCH_RADIUS,
         Occupancy::Any,
     );
-    let Some(pos) = found else {
+    let Some((kind, pos)) = found else {
         return Err(not_found("poi", &printable));
+    };
+    // Vanilla names the element itself, or the tag with the found member in parentheses.
+    let found_name = if reference.tag {
+        format!("{printable} ({})", kind.name())
+    } else {
+        printable
     };
     let distance = horizontal_distance(center, pos);
     let message = TextComponent::translatable_with(
         "commands.locate.poi.success",
         vec![
-            TranslationArg::Component(TextComponent::text(printable)),
+            TranslationArg::Component(TextComponent::text(found_name)),
             TranslationArg::Component(coordinates(pos, false)),
             TranslationArg::Int(distance),
         ],
     );
     exec.success(message, false);
     Ok(distance.into())
+}
+
+/// The point-of-interest types a known element or tag names: the element alone, or the
+/// tag's members in tag order.
+fn poi_kinds(reference: &ResourceOrTagRef) -> Vec<PoiKind> {
+    if !reference.tag {
+        return PoiKind::from_name(reference.id.as_str())
+            .into_iter()
+            .collect();
+    }
+    let Some(tag) =
+        plank_data::tags::registry_tag(reference.registry.as_str(), reference.id.as_str())
+    else {
+        return Vec::new();
+    };
+    let Some(registry) = plank_data::registry::static_registry(reference.registry.as_str()) else {
+        return Vec::new();
+    };
+    tag.ids
+        .iter()
+        .filter_map(|&id| PoiKind::from_name(registry.entry(id)?))
+        .collect()
 }
 
 /// `commands.locate.<kind>.not_found`.
@@ -408,6 +436,54 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// A `#tag` of the point-of-interest registry is a checked argument in both versions:
+    /// the search covers every member, and the success names the tag with the member found.
+    #[test]
+    fn poi_ids_and_tags_follow_the_version() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("setblock 4 -60 0 bell");
+                server.chats();
+                server.run("locate poi minecraft:meeting");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.poi.success");
+                assert_eq!(args(&chats[0])[0], "minecraft:meeting");
+                server.run("locate poi #minecraft:village");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.poi.success");
+                assert_eq!(args(&chats[0])[0], "#minecraft:village (minecraft:meeting)");
+                server.run("locate poi #minecraft:nope");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "argument.resource_tag.not_found");
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:nope", "minecraft:point_of_interest_type"]
+                );
+            });
+        }
+    }
+
+    /// The point-of-interest tag expands to every member of the registry tag.
+    #[test]
+    fn a_poi_tag_expands_to_its_members() {
+        use plank_game::village::poi::PoiKind;
+        use plank_types::Identifier;
+
+        let reference = super::ResourceOrTagRef {
+            registry: Identifier::minecraft("point_of_interest_type").unwrap(),
+            id: Identifier::minecraft("village").unwrap(),
+            tag: true,
+        };
+        let kinds = super::poi_kinds(&reference);
+        assert!(kinds.contains(&PoiKind::Meeting));
+        assert!(kinds.contains(&PoiKind::Farmer));
+        assert!(!kinds.contains(&PoiKind::Beehive));
     }
 
     /// The biome tag expands to every member of the registry tag, in tag order.
