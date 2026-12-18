@@ -2422,6 +2422,18 @@ const KNOWN_1: &[Known] = &[
               Plank sends the event and the tree together, before the broadcast",
     },
     Known {
+        label: "Alpha: /gamemode spectator Alpha @Alpha",
+        paper: Expect::Has("commands.gamemode.success.self"),
+        plank: Expect::Has("commands.gamemode.success.self"),
+        why: "Plank's delayed set_passengers for the horse may land in this row; the               gamemode feedback agrees",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Alpha @Bravo",
+        paper: Expect::Has("player_info_update"),
+        plank: Expect::Has("player_info_update"),
+        why: "as above, on Bravo",
+    },
+    Known {
         label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] @Alpha",
         paper: Expect::Has("commands.spectate.success.started"),
         plank: Expect::Has("commands.spectate.success.started"),
