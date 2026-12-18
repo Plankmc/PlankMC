@@ -340,13 +340,18 @@ fn net_capture(world: NormalizedWorld, visits: &[Visit]) -> NetCapture {
     }
 }
 
-/// The biome registry (`minecraft:worldgen/biome`) a server sent, in network id order.
+/// The biome names in canonical network id order. A 26.3 session's configuration registry
+/// has the 26.3 entry order, but `TestClient` normalizes Play packet bodies to the canonical
+/// tables, so the biome ids in chunk packets are canonical.
 pub fn biome_names(trace: &JoinTrace) -> Result<Vec<String>> {
     let registries = plank_testkit::trace::registries(trace)?;
-    let biomes = registries
-        .get("minecraft:worldgen/biome")
-        .context("the server sent no minecraft:worldgen/biome registry")?;
-    Ok(biomes.entries.iter().map(|e| e.id.to_string()).collect())
+    ensure!(
+        registries.contains_key("minecraft:worldgen/biome"),
+        "the server sent no minecraft:worldgen/biome registry"
+    );
+    let biomes = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .context("no canonical minecraft:worldgen/biome registry")?;
+    Ok(biomes.entries.iter().map(|&e| e.to_owned()).collect())
 }
 
 /// Normalizes one chunk packet.
@@ -1066,7 +1071,8 @@ fn client_biome_bits(bits: u8, global: u32) -> u32 {
     }
 }
 
-/// Canonical block state names by global id, cached per chunk.
+/// Canonical block state names by global id, cached per chunk. Play packet bodies are
+/// normalized to canonical tables in every session, so `id` is already canonical.
 #[derive(Default)]
 struct BlockNames(HashMap<u32, String>);
 
@@ -1077,8 +1083,6 @@ impl BlockNames {
             .or_insert_with(|| {
                 u16::try_from(id)
                     .ok()
-                    .and_then(|old| plank_data::translation::BLOCK_STATES.from_26_3(u32::from(old)))
-                    .and_then(|canonical| u16::try_from(canonical).ok())
                     .and_then(canonical_state_name)
                     .unwrap_or_else(|| format!("?{id}"))
             })
@@ -1155,7 +1159,7 @@ mod tests {
     }
 
     /// The 26.3 biome registry in network id order (the entries the 26.3 session sends).
-    fn synced_biomes() -> Vec<String> {
+    fn session_biomes() -> Vec<String> {
         plank_data::registry::synced_registry_for(
             plank_data::GameVersion::V26_3,
             "minecraft:worldgen/biome",
@@ -1165,6 +1169,17 @@ mod tests {
         .iter()
         .map(|&e| e.to_owned())
         .collect()
+    }
+
+    /// The canonical 26.4 biome registry in network id order (the ids a normalized Play
+    /// packet body carries, in both a 26.3 and a 26.4 session).
+    fn synced_biomes() -> Vec<String> {
+        plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .unwrap()
+            .entries
+            .iter()
+            .map(|&e| e.to_owned())
+            .collect()
     }
 
     /// The canonical 26.4 biome id of `name` (for packets encoded before the 26.3 wire
@@ -1181,7 +1196,9 @@ mod tests {
     }
 
     /// Encodes like the server, translates the canonical packet to the 26.3 session wire,
-    /// and decodes it like the client, so the test sees real bytes.
+    /// then decodes it the way `TestClient::read` returns a 26.3 session's Play packet: the
+    /// session wire id with the canonical (26.4) body. Tests pass the id from `ids_26_3` and
+    /// this body, as a real trace does.
     fn wire(packet: &LevelChunkWithLight) -> (Vec<u8>, LevelChunkWithLight) {
         let mut body = Vec::new();
         packet.encode(&mut body).unwrap();
@@ -1194,8 +1211,11 @@ mod tests {
             plank_data::GameVersion::V26_4,
             plank_data::GameVersion::V26_3,
         );
-        let translated = adapter
+        let wire = adapter
             .clientbound(plank_protocol::State::Play, &full)
+            .unwrap();
+        let translated = adapter
+            .clientbound_from_session(plank_protocol::State::Play, &wire)
             .unwrap();
         let (_, body) = plank_protocol::frame::split_packet_id(&translated).unwrap();
         let bytes = body.to_vec();
@@ -1371,6 +1391,26 @@ mod tests {
     }
 
     #[test]
+    fn a_26_3_session_trace_uses_canonical_block_and_biome_ids() {
+        let mut chunk = flat_chunk(0, 0);
+        chunk.set_block(1, -60, 1, state_of("minecraft:sunflower"));
+        let (body, _) = wire(&encode_chunk(&chunk).unwrap());
+        let trace = synthetic_trace(vec![(ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT, body)]);
+        let world = fold_trace(&trace, SourceKind::PlankNet, "plank").unwrap();
+        let chunk = &world.chunks[&ChunkCoord::new(0, 0)];
+        assert_eq!(
+            chunk.sections[0].blocks.get((4 << 8) | (1 << 4) | 1),
+            "minecraft:sunflower[half=lower]"
+        );
+        assert!(
+            chunk
+                .sections
+                .iter()
+                .all(|s| s.biomes == Paletted::single("minecraft:plains"))
+        );
+    }
+
+    #[test]
     fn block_entities_and_unknown_ids() {
         let mut packet = encode_chunk(&flat_chunk(0, 0)).unwrap();
         let chest = plank_data::registry::static_registry("minecraft:block_entity_type")
@@ -1392,7 +1432,7 @@ mod tests {
             },
         ];
         let (_, packet) = wire(&packet);
-        // Only the first biome is known: plains (41) becomes `?41`.
+        // Only the first biome is known: plains becomes `?<canonical plains id>`.
         let biomes = vec!["minecraft:badlands".to_owned()];
         let normalized =
             normalize_chunk_packet(&packet, &biomes, -4, 24, SourceKind::PaperNet).unwrap();
@@ -1415,7 +1455,10 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(normalized.sections[0].biomes, Paletted::single("?41"));
+        assert_eq!(
+            normalized.sections[0].biomes,
+            Paletted::single(format!("?{}", canonical_biome("minecraft:plains")))
+        );
         // Too few sections for the data: an error, not a panic.
         assert!(normalize_chunk_packet(&packet, &biomes, -4, 25, SourceKind::PaperNet).is_err());
     }
@@ -1435,7 +1478,7 @@ mod tests {
     fn synthetic_trace(play: Vec<(i32, Vec<u8>)>) -> JoinTrace {
         let registry = RegistryData {
             registry: Identifier::parse("minecraft:worldgen/biome").unwrap(),
-            entries: synced_biomes()
+            entries: session_biomes()
                 .iter()
                 .map(|name| RegistryEntry {
                     id: Identifier::parse(name).unwrap(),
@@ -1562,19 +1605,11 @@ mod tests {
         body
     }
 
-    /// The 26.3 wire id of a canonical block state.
-    fn wire_state(state: u16) -> i32 {
-        plank_data::translation::BLOCK_STATES
-            .to_26_3(u32::from(state))
-            .and_then(|id| i32::try_from(id).ok())
-            .unwrap_or_else(|| panic!("state {state} has no 26.3 counterpart"))
-    }
-
     fn block_update_body(x: i32, y: i32, z: i32, state: u16) -> Vec<u8> {
         let mut body = Vec::new();
         BlockUpdate {
             pos: plank_types::BlockPos::new(x, y, z),
-            state: VarInt(wire_state(state)),
+            state: VarInt(i32::from(state)),
         }
         .encode(&mut body)
         .unwrap();
@@ -1594,7 +1629,7 @@ mod tests {
         let stone = state_of("minecraft:stone");
         let (packet, _) = wire(&encode_chunk(&flat_chunk(1, 0)).unwrap());
         let (other, _) = wire(&encode_chunk(&flat_chunk(0, 0)).unwrap());
-        let stone = wire_state(stone);
+        let stone = i32::from(stone);
         let mut sections = Vec::new();
         SectionBlocksUpdate {
             section: plank_types::SectionPos::new(1, -4, 0),
@@ -1723,7 +1758,10 @@ mod tests {
     fn biome_names_come_from_the_trace() {
         let trace = synthetic_trace(Vec::new());
         let names = biome_names(&trace).unwrap();
-        assert_eq!(names[41], "minecraft:plains");
+        assert_eq!(
+            names[canonical_biome("minecraft:plains") as usize],
+            "minecraft:plains"
+        );
         assert!(biome_names(&JoinTrace::default()).is_err());
     }
 
@@ -2080,7 +2118,10 @@ mod tests {
         biomes: (u8, &[u32], usize),
     ) -> LevelChunkWithLight {
         let plains = canonical_biome("minecraft:plains");
-        assert_eq!(synced_biomes()[41], "minecraft:plains");
+        assert_eq!(
+            synced_biomes()[canonical_biome("minecraft:plains") as usize],
+            "minecraft:plains"
+        );
         let mut data = Vec::new();
         raw_section(&mut data, blocks, biomes);
         for _ in 1..24 {

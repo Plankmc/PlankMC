@@ -498,6 +498,62 @@ mod tests {
         );
     }
 
+    /// Block entity data follows the running version: a 26.3 container locks a 26.4-only
+    /// stack (an empty client view) while 26.4 reads it, through `/setblock` and `/fill`.
+    #[test]
+    fn block_entity_data_names_follow_the_running_version() {
+        use plank_game::container::block_entity::ContainerContents;
+
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run(
+                    "setblock 0 -60 3 chest{Items:[{Slot:0b,id:\"minecraft:ice_ball\",count:1}]}",
+                );
+                assert_eq!(
+                    super::test_support::key(&server.chats()[0]),
+                    "commands.setblock.success",
+                    "{version}"
+                );
+                server.run(
+                    "fill 2 -60 3 3 -60 3 chest{Items:[{Slot:0b,id:\"minecraft:ice_ball\",count:1}]}",
+                );
+                assert_eq!(
+                    super::test_support::key(&server.chats()[0]),
+                    "commands.fill.success",
+                    "{version}"
+                );
+                for x in [0, 2, 3] {
+                    let nbt = {
+                        let world = server.state.level_blocks();
+                        world
+                            .block_entity(BlockPos::new(x, -60, 3))
+                            .unwrap()
+                            .nbt
+                            .clone()
+                    };
+                    let (contents, locked) = ContainerContents::decode(&nbt, 27);
+                    if version == plank_data::GameVersion::V26_3 {
+                        assert_eq!(locked, 1, "{x}");
+                        let slot = &contents.slots()[0];
+                        assert!(slot.is_locked(), "{x}");
+                        assert!(slot.client_view().is_empty(), "{x}");
+                    } else {
+                        assert_eq!(locked, 0, "{x}");
+                        assert_eq!(
+                            contents.slots()[0].stack().map(|s| s.item().name()),
+                            Some("minecraft:ice_ball"),
+                            "{x}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+
     #[test]
     fn needs_gamemaster_level() {
         let mut server = server();

@@ -1520,35 +1520,159 @@ fn match_block_predicate(value: &Value, state: Option<u16>) -> bool {
     object.get("nbt").is_none()
 }
 
+/// `FluidPredicate`: `fluids` (a fluid name, a `#tag` or a list of them) and `state`
+/// (the fluid state's properties, `level` and `falling`). 26.3 has separate source and
+/// flowing fluid types, 26.4 one water and one lava type with a level.
 fn match_fluid_predicate(value: &Value, context: &TriggerContext<'_>) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    let Some(state) = context.block_state else {
+    let Some(block_state) = context.block_state else {
         return false;
     };
-    if !plank_data::blocks::has_fluid(state) {
-        return false;
-    }
-    let name = plank_data::blocks::block_of_state(state).map(|b| b.name);
+    let fluid = crate::fluids::state::fluid_state(block_state);
     for (key, value) in object {
-        match key.as_str() {
-            "fluid" => {
-                if let Some(id) = value.as_str()
-                    && name != Some(id)
-                    && id != "minecraft:water"
-                    && id != "minecraft:flowing_water"
-                    && id != "minecraft:lava"
-                    && id != "minecraft:flowing_lava"
-                {
-                    return false;
-                }
-            }
-            "state" => {}
-            _ => return false,
+        let ok = match key.as_str() {
+            "fluids" => match_fluid_set(value, fluid),
+            "state" => match_fluid_state(value, fluid),
+            _ => false,
+        };
+        if !ok {
+            return false;
         }
     }
     true
+}
+
+/// `FluidState.is(HolderSet<Fluid>)`: any holder of the set (a name, a tag or a list).
+fn match_fluid_set(value: &Value, fluid: crate::fluids::state::FluidState) -> bool {
+    match value {
+        Value::String(name) => match_fluid_name(name, fluid),
+        Value::Array(list) => list.iter().any(|entry| match_fluid_set(entry, fluid)),
+        _ => false,
+    }
+}
+
+fn match_fluid_name(name: &str, fluid: crate::fluids::state::FluidState) -> bool {
+    let source = fluid.amount == crate::fluids::state::AMOUNT_FULL && !fluid.falling;
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+    if let Some(tag) = name.strip_prefix('#') {
+        // The tag ids are canonical and hold both 26.3 water (or lava) ids, so a tag
+        // matches the fluid type, source or flowing.
+        let Some(tag) = plank_data::tags::registry_tag("minecraft:fluid", tag) else {
+            return false;
+        };
+        let Some(registry) = plank_data::registry::static_registry("minecraft:fluid") else {
+            return false;
+        };
+        return tag.ids.iter().any(|&id| {
+            registry
+                .entries
+                .get(id as usize)
+                .is_some_and(|entry| fluid_type_matches(entry, fluid))
+        });
+    }
+    match name {
+        // 26.3's source types need a source state; 26.4's fluid types match any level.
+        "minecraft:water" | "minecraft:lava" => {
+            fluid_type_matches(name, fluid) && (modern || source)
+        }
+        "minecraft:flowing_water" => {
+            !modern && fluid_type_matches("minecraft:water", fluid) && !source
+        }
+        "minecraft:flowing_lava" => {
+            !modern && fluid_type_matches("minecraft:lava", fluid) && !source
+        }
+        "minecraft:empty" => fluid.fluid == crate::fluids::EMPTY,
+        _ => false,
+    }
+}
+
+fn fluid_type_matches(name: &str, fluid: crate::fluids::state::FluidState) -> bool {
+    match name {
+        "minecraft:water" => fluid.fluid == crate::fluids::WATER,
+        "minecraft:lava" => fluid.fluid == crate::fluids::LAVA,
+        "minecraft:empty" => fluid.fluid == crate::fluids::EMPTY,
+        _ => false,
+    }
+}
+
+/// `StatePropertiesPredicate` over a fluid state: each named property must exist on the
+/// fluid's type and match exactly or within `min`/`max` (`StatePropertiesPredicate`.
+/// `PropertyMatcher.match`: an unknown property is false).
+///
+/// The property sets are the official ones: 26.3's source (water, lava) has only
+/// `falling`, its flowing fluids have `level` and `falling`; 26.4's `FlowingFluid` has
+/// `source` and `level` and no `falling`. The empty fluid has no property.
+fn match_fluid_state(value: &Value, fluid: crate::fluids::state::FluidState) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+    if fluid.fluid == crate::fluids::EMPTY {
+        // No property exists, so any named one is false.
+        return object.is_empty();
+    }
+    let source = fluid.amount == crate::fluids::state::AMOUNT_FULL && !fluid.falling;
+    for (name, matcher) in object {
+        let ok = match (modern, name.as_str()) {
+            // 26.3: `falling` on both types, `level` only on a flowing one.
+            (false, "falling") => match_boolean(matcher, fluid.falling),
+            (false, "level") if !source => match_level(matcher, fluid.amount),
+            // 26.4: `source` and `level`; no `falling`.
+            (true, "level") => match_level(matcher, fluid.amount),
+            (true, "source") => match_boolean(matcher, source),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// A `level` matcher: an exact value or a `min`/`max` range. The values are `1` to `8` as
+/// the property writes them; any other text (also as a bound) matches nothing.
+fn match_level(value: &Value, actual: u8) -> bool {
+    // `IntegerProperty.getValue` is `Integer.parseInt`, so "08" and "+8" are 8.
+    let legal =
+        |text: &str| -> Option<i32> { text.parse::<i32>().ok().filter(|v| (1..=8).contains(v)) };
+    match_number(value, i32::from(actual), legal)
+}
+
+/// A `falling`/`source` matcher: `true` or `false`, exact or as a `min`/`max` range
+/// (`false < true`).
+fn match_boolean(value: &Value, actual: bool) -> bool {
+    let legal = |text: &str| -> Option<i32> {
+        match text {
+            "false" => Some(0),
+            "true" => Some(1),
+            _ => None,
+        }
+    };
+    match_number(value, i32::from(actual), legal)
+}
+
+/// An exact value matcher (a string) or a `min`/`max` range object; a text no `legal`
+/// accepts makes the match false.
+fn match_number(value: &Value, actual: i32, legal: impl Fn(&str) -> Option<i32>) -> bool {
+    match value {
+        Value::String(text) => legal(text) == Some(actual),
+        Value::Object(range) => {
+            let bound = |key: &str| -> Option<Option<i32>> {
+                match range.get(key) {
+                    Some(Value::String(text)) => legal(text).map(Some),
+                    None => Some(None),
+                    _ => None,
+                }
+            };
+            let (Some(min), Some(max)) = (bound("min"), bound("max")) else {
+                return false;
+            };
+            min.is_none_or(|min| actual >= min) && max.is_none_or(|max| actual <= max)
+        }
+        _ => false,
+    }
 }
 
 fn match_biomes(value: &Value, context: &TriggerContext<'_>) -> bool {
@@ -2018,5 +2142,152 @@ mod tests {
         assert!(match_bounds(Some(&range), Some(3.0)));
         assert!(!match_bounds(Some(&range), Some(5.0)));
         assert!(match_bounds(None, None));
+    }
+    /// `FluidPredicate` in both versions: names, the `#water` tag, lists, and the
+    /// `level`/`falling` state properties. 26.3 tells source from flowing fluids, 26.4 has
+    /// one water and one lava type.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of predicate forms in two versions"
+    )]
+    fn fluid_predicates_match_the_fluid_state() {
+        let state = |name: &str, props: &[(&str, &str)]| {
+            plank_data::blocks::block(name)
+                .unwrap()
+                .state_with(props)
+                .unwrap()
+        };
+        let water = state("minecraft:water", &[("level", "0")]);
+        let flowing = state("minecraft:water", &[("level", "1")]);
+        let falling = state("minecraft:water", &[("level", "8")]);
+        let lava = state("minecraft:lava", &[("level", "0")]);
+        let stone = state("minecraft:stone", &[]);
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let modern = version == plank_data::GameVersion::V26_4;
+                let context = |block_state: u16| TriggerContext {
+                    block_state: Some(block_state),
+                    ..TriggerContext::new("minecraft:overworld")
+                };
+                let matches = |predicate: serde_json::Value, block_state: u16| {
+                    match_fluid_predicate(&predicate, &context(block_state))
+                };
+                assert!(matches(
+                    serde_json::json!({"fluids": "minecraft:water"}),
+                    water
+                ));
+                assert!(!matches(
+                    serde_json::json!({"fluids": "minecraft:lava"}),
+                    water
+                ));
+                // A flowing state is another fluid in 26.3, the same type in 26.4.
+                assert_eq!(
+                    matches(serde_json::json!({"fluids": "minecraft:water"}), flowing),
+                    modern,
+                    "{version}"
+                );
+                assert_eq!(
+                    matches(
+                        serde_json::json!({"fluids": "minecraft:flowing_water"}),
+                        flowing
+                    ),
+                    !modern,
+                    "{version}"
+                );
+                assert!(!matches(
+                    serde_json::json!({"fluids": "minecraft:flowing_water"}),
+                    water
+                ));
+                // Falling is flowing in 26.3; in 26.4 it is water with a level.
+                assert_eq!(
+                    matches(
+                        serde_json::json!({"fluids": "minecraft:flowing_water"}),
+                        falling
+                    ),
+                    !modern
+                );
+                assert!(matches(
+                    serde_json::json!({"fluids": "#minecraft:water"}),
+                    water
+                ));
+                assert!(matches(
+                    serde_json::json!({"fluids": "#minecraft:water"}),
+                    flowing
+                ));
+                assert!(!matches(
+                    serde_json::json!({"fluids": "#minecraft:water"}),
+                    lava
+                ));
+                assert!(matches(
+                    serde_json::json!({"fluids": ["minecraft:lava", "minecraft:water"]}),
+                    water
+                ));
+                // The state properties, per version: 26.3's source has only
+                // `falling`, its flowing fluids `level` and `falling`; 26.4 has
+                // `source` and `level`. The last two columns are 26.3 and 26.4.
+                let table: &[(&str, u16, bool, bool)] = &[
+                    (r#"{"state":{"falling":"false"}}"#, water, true, false),
+                    (r#"{"state":{"falling":"true"}}"#, falling, true, false),
+                    (r#"{"state":{"falling":"true"}}"#, water, false, false),
+                    (r#"{"state":{"level":"8"}}"#, water, false, true),
+                    (r#"{"state":{"level":"8"}}"#, falling, true, true),
+                    (r#"{"state":{"level":"7"}}"#, flowing, true, true),
+                    (r#"{"state":{"source":"true"}}"#, water, false, true),
+                    (r#"{"state":{"source":"false"}}"#, flowing, false, true),
+                    (r#"{"state":{"source":"true"}}"#, falling, false, false),
+                    (
+                        r#"{"state":{"level":{"min":"1","max":"7"}}}"#,
+                        flowing,
+                        true,
+                        true,
+                    ),
+                    // A text that is no legal value is false, also as a bound.
+                    (r#"{"state":{"level":"0"}}"#, water, false, false),
+                    (r#"{"state":{"level":"9"}}"#, water, false, false),
+                    // `Integer.parseInt` forms: a source has no level in 26.3.
+                    (r#"{"state":{"level":"08"}}"#, water, false, true),
+                    (r#"{"state":{"level":"+8"}}"#, water, false, true),
+                    (r#"{"state":{"level":"08"}}"#, falling, true, true),
+                    (r#"{"state":{"level":"+8"}}"#, falling, true, true),
+                    (r#"{"state":{"level":{"min":"0"}}}"#, water, false, false),
+                    (r#"{"state":{"falling":"yes"}}"#, falling, false, false),
+                    (r#"{"state":{"nope":"1"}}"#, water, false, false),
+                    (r#"{"state":{}}"#, water, true, true),
+                ];
+                for (index, (predicate, block_state, old, new)) in table.iter().enumerate() {
+                    let parsed: serde_json::Value = serde_json::from_str(predicate).unwrap();
+                    assert_eq!(
+                        matches(parsed, *block_state),
+                        if modern { *new } else { *old },
+                        "{version} row {index} {predicate}"
+                    );
+                }
+                // Both fields together: `water` is 26.3's source type only.
+                assert_eq!(
+                    matches(
+                        serde_json::json!({"fluids": "minecraft:water", "state": {"level": "7"}}),
+                        flowing
+                    ),
+                    modern
+                );
+                assert!(!matches(
+                    serde_json::json!({"fluids": "minecraft:lava", "state": {"level": "8"}}),
+                    water
+                ));
+                // No fluid: only the empty fluid matches.
+                assert!(!matches(
+                    serde_json::json!({"fluids": "minecraft:water"}),
+                    stone
+                ));
+                assert!(matches(
+                    serde_json::json!({"fluids": "minecraft:empty"}),
+                    stone
+                ));
+            });
+        }
     }
 }

@@ -660,7 +660,28 @@ fn translate_holder_set(
 impl VersionTranslate for SoundEventRef {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         if let Self::Registry(id) = self {
-            *id = ids.registry("minecraft:sound_event", *id)?;
+            let raw = *id;
+            match ids.registry("minecraft:sound_event", raw) {
+                Ok(translated) => *id = translated,
+                Err(error) => {
+                    // A sound only the source version has, with a direct form: a 26.3
+                    // session's silence id becomes the direct event. The write side stays
+                    // direct: `/playsound` deliberately sends a direct holder and the two
+                    // cannot be told apart on the wire.
+                    let entry = translation::entry_name("minecraft:sound_event", ids.source(), raw);
+                    if let Some(entry) = entry
+                        && entry == translation::SILENT_SOUND
+                        && let Ok(location) = Identifier::parse(entry)
+                    {
+                        *self = Self::Direct {
+                            location,
+                            fixed_range: None,
+                        };
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+            }
         }
         Ok(())
     }
@@ -2231,6 +2252,33 @@ mod tests {
         };
         let translated = round_trip(packet);
         assert_eq!(translated.sound, SoundEventRef::Registry(new));
+    }
+
+    /// A sound only 26.3 has (`minecraft:intentionally_empty`) is read as its direct form; a
+    /// direct holder is never rewritten to the registry id (a `/playsound` holder is direct on
+    /// purpose and the two cannot be told apart).
+    #[test]
+    fn a_26_3_only_sound_reads_as_direct_and_stays_direct_on_write() {
+        let adapter = adapter();
+        let silence_26_3 =
+            plank_data::registry::static_registry_for(GameVersion::V26_3, "minecraft:sound_event")
+                .unwrap()
+                .id_of(translation::SILENT_SOUND)
+                .unwrap();
+        let mut sound = SoundEventRef::Registry(i32::try_from(silence_26_3).unwrap());
+        // The test adapter's canonical tables are 26.3, so `ids_to_session` is 26.3 -> 26.4.
+        sound.translate(&adapter.ids_to_session()).unwrap();
+        assert_eq!(
+            sound,
+            SoundEventRef::Direct {
+                location: Identifier::parse(translation::SILENT_SOUND).unwrap(),
+                fixed_range: None,
+            }
+        );
+
+        let mut direct = sound.clone();
+        direct.translate(&adapter.ids_to_canonical()).unwrap();
+        assert_eq!(direct, sound);
     }
 
     #[test]

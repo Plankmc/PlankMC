@@ -344,17 +344,18 @@ impl Effects {
         }
     }
 
-    /// Reads `active_effects` (unknown effect ids are dropped, as vanilla's codec does).
+    /// Reads `active_effects` (unknown effect ids are dropped, as vanilla's codec does; an
+    /// effect only the other version has is unknown to the running one).
     pub fn from_nbt(nbt: &Compound) -> Self {
         let mut effects = Self::default();
         for entry in nbt.list(KEY).unwrap_or(&[]) {
             let Tag::Compound(entry) = entry else {
                 continue;
             };
-            let Some(effect) = entry
-                .string("id")
-                .and_then(plank_data::effects::mob_effect_id)
-            else {
+            let Some(effect) = entry.string("id").and_then(|name| {
+                plank_data::registry::id_in_version("minecraft:mob_effect", name)
+                    .and_then(|id| u16::try_from(id).ok())
+            }) else {
                 continue;
             };
             let effect = u32::from(effect);

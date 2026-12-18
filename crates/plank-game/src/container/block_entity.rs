@@ -320,7 +320,7 @@ fn count_matches(value: &Tag, count: i32) -> bool {
 
 fn components_match(components: &Compound, stack: &ItemStack) -> bool {
     components.iter().all(|(name, expected)| {
-        let Some(ty) = ComponentType::from_name(name) else {
+        let Some(ty) = ComponentType::from_name_in_version(name) else {
             return false;
         };
         let Ok(expected) = ComponentValue::decode(ty, &NbtOps, expected) else {
@@ -381,6 +381,44 @@ mod tests {
         assert_eq!(nbt.int("Unknown"), Some(7));
         let (again, _) = ContainerContents::decode(&nbt, 27);
         assert_eq!(again.slots(), contents.slots());
+    }
+
+    #[test]
+    fn container_items_follow_the_running_version() {
+        let ice_ball = entry(0, "minecraft:ice_ball", 1);
+        let new_component = Tag::Compound(
+            Compound::new()
+                .with("Slot", Tag::Byte(1))
+                .with("id", "minecraft:stone")
+                .with("count", 1)
+                .with(
+                    "components",
+                    Compound::new().with("minecraft:dispense_behavior", "minecraft:brush"),
+                ),
+        );
+        let nbt = Compound::new().with(ITEMS, Tag::List(vec![ice_ball, new_component]));
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let (contents, locked) = ContainerContents::decode(&nbt, 27);
+            assert_eq!(locked, 2);
+            let slots = contents.slots();
+            assert!(slots[0].is_locked());
+            assert!(slots[0].client_view().is_empty());
+            assert!(slots[1].is_locked());
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (contents, locked) = ContainerContents::decode(&nbt, 27);
+            assert_eq!(locked, 0);
+            let slots = contents.slots();
+            assert_eq!(
+                slots[0].stack().map(|s| s.item().name()),
+                Some("minecraft:ice_ball")
+            );
+            assert!(
+                slots[1]
+                    .stack()
+                    .is_some_and(|s| s.has(ComponentType::DISPENSE_BEHAVIOR))
+            );
+        });
     }
 
     #[test]

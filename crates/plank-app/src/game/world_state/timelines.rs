@@ -7,8 +7,7 @@
 //! eyeblossoms, turtle eggs) are parsed by the domain (`plank_game::environment::timeline`,
 //! M9b D6) and sampled once per tick for the rules' snapshot (`game::environment`).
 
-use std::sync::OnceLock;
-
+use plank_data::game_data::PerVersion;
 use serde_json::Value;
 
 /// One timeline.
@@ -80,7 +79,7 @@ impl TimeMarker {
 
 /// Every known timeline, in registry order.
 pub(crate) fn timelines() -> &'static [Timeline] {
-    static TIMELINES: OnceLock<Vec<Timeline>> = OnceLock::new();
+    static TIMELINES: PerVersion<Vec<Timeline>> = PerVersion::new();
     TIMELINES.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:timeline")
             .unwrap_or_default()
@@ -205,6 +204,29 @@ mod tests {
             ]
         );
         assert_eq!(timeline("early_game").unwrap().period_ticks, None);
+    }
+
+    #[test]
+    fn timelines_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let snapshots = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                timelines()
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.id.clone(),
+                            t.clock.clone(),
+                            t.period_ticks,
+                            t.markers.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(snapshots[0], snapshots[1]);
+        assert!(!snapshots[0].is_empty());
     }
 
     #[test]

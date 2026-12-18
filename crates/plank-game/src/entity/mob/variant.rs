@@ -14,8 +14,7 @@
 //!
 //! The parsed registries are cached for the process: the JSON is static generated data.
 
-use std::sync::OnceLock;
-
+use plank_data::game_data::PerVersion;
 use serde_json::Value;
 
 use crate::loot::random::RandomSource;
@@ -100,22 +99,22 @@ struct VariantRegistry {
 
 /// The parsed registry `name` (`minecraft:pig_variant`), parsed at first use.
 ///
-/// One [`OnceLock`] per known registry: the data is immutable after the first parse, so a
-/// reader never locks and nothing is leaked.
+/// One [`PerVersion`] slot per known registry: the running version's data is parsed at first
+/// use, so a reader never locks and nothing is leaked.
 fn registry(name: &str) -> Option<&'static VariantRegistry> {
-    static WOLF_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static WOLF_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static PIG_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static PIG_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static FROG_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static CAT_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static CAT_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static COW_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static COW_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static CHICKEN_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static CHICKEN_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static ZOMBIE_NAUTILUS_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
-    static PAINTING_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static WOLF_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static WOLF_SOUND_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static PIG_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static PIG_SOUND_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static FROG_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static CAT_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static CAT_SOUND_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static COW_SOUND_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static COW_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static CHICKEN_SOUND_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static CHICKEN_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static ZOMBIE_NAUTILUS_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    static PAINTING_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
     let cell = match name {
         "minecraft:wolf_variant" => &WOLF_VARIANT,
         "minecraft:wolf_sound_variant" => &WOLF_SOUND_VARIANT,
@@ -341,6 +340,68 @@ mod tests {
             random.next_int_bounded(1000),
             expected.next_int_bounded(1000)
         );
+    }
+
+    #[test]
+    fn variant_registries_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let names = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                [
+                    "minecraft:wolf_variant",
+                    "minecraft:wolf_sound_variant",
+                    "minecraft:pig_variant",
+                    "minecraft:pig_sound_variant",
+                    "minecraft:frog_variant",
+                    "minecraft:cat_variant",
+                    "minecraft:cat_sound_variant",
+                    "minecraft:cow_sound_variant",
+                    "minecraft:cow_variant",
+                    "minecraft:chicken_sound_variant",
+                    "minecraft:chicken_variant",
+                    "minecraft:zombie_nautilus_variant",
+                    "minecraft:painting_variant",
+                ]
+                .iter()
+                .map(|name| {
+                    (
+                        (*name).to_owned(),
+                        registry(name)
+                            .unwrap()
+                            .entries
+                            .iter()
+                            .map(|entry| entry.name)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(names[0], names[1]);
+        assert!(names[0].iter().all(|(_, entries)| !entries.is_empty()));
+
+        // The parsed selectors are the running version's too: the same context and seed
+        // pick the same entries in both releases.
+        let picks = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                let context = VariantContext {
+                    biome: "minecraft:plains",
+                    ..VariantContext::default()
+                };
+                names[0]
+                    .iter()
+                    .map(|(name, _)| {
+                        pick(
+                            name,
+                            &context,
+                            &mut crate::loot::random::LegacyRandom::new(5),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(picks[0], picks[1]);
     }
 
     #[test]
