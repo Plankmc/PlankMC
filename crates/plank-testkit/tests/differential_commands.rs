@@ -2468,6 +2468,12 @@ const KNOWN_1: &[Known] = &[
         why: "as above",
     },
     Known {
+        label: "Alpha: /random value 1..100 test:seq @Alpha",
+        paper: Expect::Has("commands.random.sample.success"),
+        plank: Expect::Has("commands.random.sample.success"),
+        why: "Plank's late set_passengers pairing packet may land in this row; the draw agrees",
+    },
+    Known {
         label: "Alpha: /random value 1..100 test:seq @Alpha #2",
         paper: Expect::Has("commands.random.sample.success"),
         plank: Expect::Has("commands.random.sample.success"),
