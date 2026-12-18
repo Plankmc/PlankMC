@@ -11,7 +11,8 @@
 //!    `DISALLOWED`; an `intangible_projectile` stack makes it `CREATIVE_ONLY`), the weapon kept
 //!    with Piercing's level; then `setBaseDamageFromMob`: `power × 2 + triangle(difficulty id ×
 //!    0.11, 0.57425)`;
-//! 3. the aim at one third of the target's height, raised by the horizontal distance × 0.2,
+//! 3. the aim at one third of the target's height, raised by the horizontal distance × the
+//!    trajectory correction (26.3: the hardcoded 0.2F; 26.4: the arrow's gravity × 4),
 //!    shot at 1.6 with the inaccuracy `14 − 4 × difficulty id` (`Projectile.shoot`: three
 //!    triangle draws);
 //! 4. `entity.shoot_bow` (a cancel discards the arrow and plays no sound), then
@@ -204,7 +205,11 @@ pub fn shoot_arrow_with(
     let dy = target_pos.y + target_height * 0.333_333_333_333_333_3 - start.y;
     let dz = target_pos.z - pos.z;
     let distance = (dx * dx + dz * dz).sqrt();
-    let direction = Vec3::new(dx, dy + distance * f64::from(0.2_f32), dz);
+    let direction = Vec3::new(
+        dx,
+        dy + distance * super::motion::trajectory_correction_factor(super::motion::ARROW_GRAVITY),
+        dz,
+    );
     shoot(
         &mut entity.base,
         &mut cx.world.context().entity_random,

@@ -169,6 +169,17 @@ pub fn normalize(v: Vec3) -> Vec3 {
     }
 }
 
+/// The rise mob shots add per block of horizontal distance: 26.4's
+/// `Projectile.getTrajectoryCorrectionFactor` (`getGravity() × 4`, a double product);
+/// 26.3 hardcodes `distance × 0.2F` at the shoot sites (the float widened to double).
+pub fn trajectory_correction_factor(gravity: f64) -> f64 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        gravity * 4.0
+    } else {
+        f64::from(0.2_f32)
+    }
+}
+
 /// `Vec3.isFinite`: every component finite.
 pub fn is_finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
