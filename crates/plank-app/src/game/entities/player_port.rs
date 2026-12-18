@@ -723,11 +723,49 @@ impl GamePlayers<'_> {
                             flags: wire.flags(),
                         });
                     }
+                    // `ServerPlayer.onEffectAdded/onEffectUpdated`: levitation's start
+                    // is recorded (a refresh keeps it), then the effects trigger.
+                    let levitation = plank_items::registry::id_of(
+                        "minecraft:mob_effect",
+                        "minecraft:levitation",
+                    );
+                    if Some(effect) == levitation && player.living().levitation_start.is_none() {
+                        let at = player.pos();
+                        let time = world.game_time();
+                        player.living_mut().levitation_start = Some((at, time));
+                    }
+                    let effects = super::super::advancements::effect_facts_of(player);
+                    world.context().award.trigger_facts(
+                        entity_id,
+                        plank_game::award::trigger::EFFECTS_CHANGED,
+                        plank_game::award::TriggerFacts {
+                            effects,
+                            ..plank_game::award::TriggerFacts::default()
+                        },
+                    );
                 }
-                LivingEvent::EffectRemoved { effect } => player.send(&RemoveMobEffect {
-                    entity_id: VarInt(entity_id),
-                    effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
-                }),
+                LivingEvent::EffectRemoved { effect } => {
+                    player.send(&RemoveMobEffect {
+                        entity_id: VarInt(entity_id),
+                        effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
+                    });
+                    let levitation = plank_items::registry::id_of(
+                        "minecraft:mob_effect",
+                        "minecraft:levitation",
+                    );
+                    if Some(effect) == levitation {
+                        player.living_mut().levitation_start = None;
+                    }
+                    let effects = super::super::advancements::effect_facts_of(player);
+                    world.context().award.trigger_facts(
+                        entity_id,
+                        plank_game::award::trigger::EFFECTS_CHANGED,
+                        plank_game::award::TriggerFacts {
+                            effects,
+                            ..plank_game::award::TriggerFacts::default()
+                        },
+                    );
+                }
                 LivingEvent::MotionChanged => player.vitals_mut().body.hurt_marked = true,
                 LivingEvent::HealthSync => {
                     let living = player.living();

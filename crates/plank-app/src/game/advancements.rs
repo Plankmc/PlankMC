@@ -883,6 +883,69 @@ impl ServerState {
             if location {
                 self.trigger(connection, TriggerEvent::Location);
             }
+            // `trackStartFallingPosition` and the levitation trigger of `doTick`.
+            let mut fires: Vec<TriggerEvent> = Vec::new();
+            {
+                let now = self.tick_count;
+                if let Some(player) = self.players.get_mut(&connection) {
+                    let living = player.living_mut();
+                    if living.fall_distance > 0.0 && living.starting_to_fall_position.is_none() {
+                        living.starting_to_fall_position = Some(pos);
+                        if let Some(impact) = living.current_explosion_impact_pos.take() {
+                            let cause = living.current_explosion_cause.take();
+                            if impact.y <= pos.y {
+                                fires.push(TriggerEvent::Facts {
+                                    trigger: plank_game::award::trigger::FALL_AFTER_EXPLOSION,
+                                    facts: Box::new(plank_game::award::TriggerFacts {
+                                        start_position: Some(impact),
+                                        position: Some(pos),
+                                        cause,
+                                        ..plank_game::award::TriggerFacts::default()
+                                    }),
+                                });
+                            }
+                        } else {
+                            living.current_explosion_cause = None;
+                        }
+                    }
+                    if living.fall_distance == 0.0
+                        && let Some(start) = living.starting_to_fall_position.take()
+                        && living.health > 0.0
+                    {
+                        fires.push(TriggerEvent::Facts {
+                            trigger: plank_game::award::trigger::FALL_FROM_HEIGHT,
+                            facts: Box::new(plank_game::award::TriggerFacts {
+                                start_position: Some(start),
+                                position: Some(pos),
+                                ..plank_game::award::TriggerFacts::default()
+                            }),
+                        });
+                    }
+                    if let Some((start_pos, start_time)) = living.levitation_start
+                        && plank_items::registry::id_of(
+                            "minecraft:mob_effect",
+                            "minecraft:levitation",
+                        )
+                        .is_some_and(|id| living.effects.has(id))
+                    {
+                        let duration =
+                            i32::try_from(i64::try_from(now).unwrap_or(i64::MAX) - start_time)
+                                .unwrap_or(i32::MAX);
+                        fires.push(TriggerEvent::Facts {
+                            trigger: plank_game::award::trigger::LEVITATION,
+                            facts: Box::new(plank_game::award::TriggerFacts {
+                                start_position: Some(start_pos),
+                                position: Some(pos),
+                                duration: Some(duration),
+                                ..plank_game::award::TriggerFacts::default()
+                            }),
+                        });
+                    }
+                }
+            }
+            for event in fires {
+                self.trigger(connection, event);
+            }
         }
         for record in self.awards.take() {
             match record {
@@ -1635,6 +1698,29 @@ fn ray_box(eye: Vec3, dir: Vec3, b: [f64; 6]) -> Option<f64> {
         }
     }
     (tmax >= 0.0).then_some(tmin.max(0.0))
+}
+
+/// The player's active effects as trigger facts (`EffectsChangedTrigger`).
+pub(in crate::game) fn effect_facts_of(player: &Player) -> Vec<plank_game::award::EffectFact> {
+    let registry = plank_data::registry::synced_registry("minecraft:mob_effect");
+    player
+        .living()
+        .effects
+        .active
+        .values()
+        .filter_map(|instance| {
+            let name = registry
+                .and_then(|registry| registry.entries.get(instance.effect as usize))
+                .copied()?;
+            Some(plank_game::award::EffectFact {
+                effect: name.to_owned(),
+                amplifier: instance.amplifier,
+                duration: instance.duration,
+                ambient: instance.ambient,
+                visible: instance.visible,
+            })
+        })
+        .collect()
 }
 
 /// The player's own facts for the player predicates (`equipment`, `stepping_on` is added
@@ -3168,6 +3254,253 @@ mod tests {
     }
 
     #[test]
+    fn fires_nether_travel() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::NETHER_TRAVEL,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.0, 64.0, 0.0)),
+                position: Some(Vec3::new(7000.0, -60.0, 0.0)),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/fast_travel"));
+    }
+
+    #[test]
+    fn fires_fall_from_height() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::FALL_FROM_HEIGHT,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.5, 320.0, 0.5)),
+                position: Some(Vec3::new(0.5, -60.0, 0.5)),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/fall_from_world_height"
+        ));
+    }
+
+    #[test]
+    fn fires_fall_after_explosion() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::FALL_AFTER_EXPLOSION,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.5, 64.0, 0.5)),
+                position: Some(Vec3::new(0.5, 72.0, 0.5)),
+                cause: Some(fact_of_type("minecraft:wind_charge")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/who_needs_rockets"
+        ));
+    }
+
+    #[test]
+    fn fires_levitation() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::LEVITATION,
+            plank_game::award::TriggerFacts {
+                start_position: Some(Vec3::new(0.5, 0.0, 0.5)),
+                position: Some(Vec3::new(0.5, 60.0, 0.5)),
+                duration: Some(100),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:end/levitate"));
+    }
+
+    #[test]
+    fn fires_slide_down_block() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::SLIDE_DOWN_BLOCK,
+            plank_game::award::TriggerFacts {
+                block_state: Some(block_state("minecraft:honey_block")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/honey_block_slide"
+        ));
+    }
+
+    #[test]
+    fn fires_lightning_strike() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::LIGHTNING_STRIKE,
+            plank_game::award::TriggerFacts {
+                lightning: Some(plank_game::award::EntityFact {
+                    entity_type: "minecraft:lightning_bolt".to_owned(),
+                    distance_delta: Some(Vec3::new(10.0, 0.0, 0.0)),
+                    blocks_set_on_fire: Some(0),
+                    ..plank_game::award::EntityFact::default()
+                }),
+                victims: vec![fact_of_type("minecraft:villager")],
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/lightning_rod_with_villager_no_fire"
+        ));
+    }
+
+    #[test]
+    fn fires_kill_mob_near_sculk_catalyst() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::KILL_MOB_NEAR_SCULK_CATALYST,
+            plank_game::award::TriggerFacts {
+                entity: Some(fact_of_type("minecraft:zombie")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/kill_mob_near_sculk_catalyst"
+        ));
+    }
+
+    #[test]
+    fn fires_bee_nest_destroyed() {
+        let (mut fx, conn) = adv_fixture();
+        let mut pickaxe = stack("minecraft:diamond_pickaxe");
+        {
+            use std::collections::BTreeMap;
+            use std::sync::Arc;
+            let levels = BTreeMap::from([(
+                plank_items::registry::Ref::from_name("minecraft:silk_touch").unwrap(),
+                1,
+            )]);
+            pickaxe.set(
+                plank_items::ComponentType::ENCHANTMENTS,
+                plank_items::ComponentValue::Enchantments(Arc::new(
+                    plank_items::components::records::Enchantments { levels },
+                )),
+            );
+        }
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::BEE_NEST_DESTROYED,
+            plank_game::award::TriggerFacts {
+                block_state: Some(block_state("minecraft:bee_nest")),
+                item: Some(pickaxe),
+                num_bees: Some(3),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/silk_touch_nest"
+        ));
+    }
+
+    #[test]
+    fn fires_avoid_vibration() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let mut shared = fx.state.awards.clone();
+        shared.trigger(player, plank_game::award::trigger::AVOID_VIBRATION);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/avoid_vibration"
+        ));
+    }
+
+    #[test]
+    fn fires_effects_changed() {
+        let (mut fx, conn) = adv_fixture();
+        let names = [
+            "absorption",
+            "bad_omen",
+            "blindness",
+            "breath_of_the_nautilus",
+            "conduit_power",
+            "darkness",
+            "dolphins_grace",
+            "fire_resistance",
+            "glowing",
+            "haste",
+            "hero_of_the_village",
+            "hunger",
+            "infested",
+            "invisibility",
+            "jump_boost",
+            "levitation",
+            "mining_fatigue",
+            "nausea",
+            "night_vision",
+            "oozing",
+            "poison",
+            "raid_omen",
+            "regeneration",
+            "resistance",
+            "slow_falling",
+            "slowness",
+            "speed",
+            "strength",
+            "trial_omen",
+            "water_breathing",
+            "weakness",
+            "weaving",
+            "wind_charged",
+            "wither",
+        ];
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::EFFECTS_CHANGED,
+            plank_game::award::TriggerFacts {
+                effects: names
+                    .iter()
+                    .map(|name| plank_game::award::EffectFact {
+                        effect: format!("minecraft:{name}"),
+                        amplifier: 0,
+                        duration: 100,
+                        ambient: false,
+                        visible: true,
+                    })
+                    .collect(),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(&fx.state, conn, "minecraft:nether/all_effects"));
+    }
+
+    #[test]
     fn fires_bred_animals() {
         let (mut fx, conn) = adv_fixture();
         let player = fx.state.players[&conn].entity_id();
@@ -3349,6 +3682,52 @@ mod tests {
             "fires_thrown_item_picked_up_by_player",
             fires_thrown_item_picked_up_by_player,
         ),
+        (
+            "minecraft:nether_travel",
+            "fires_nether_travel",
+            fires_nether_travel,
+        ),
+        (
+            "minecraft:fall_from_height",
+            "fires_fall_from_height",
+            fires_fall_from_height,
+        ),
+        (
+            "minecraft:fall_after_explosion",
+            "fires_fall_after_explosion",
+            fires_fall_after_explosion,
+        ),
+        ("minecraft:levitation", "fires_levitation", fires_levitation),
+        (
+            "minecraft:slide_down_block",
+            "fires_slide_down_block",
+            fires_slide_down_block,
+        ),
+        (
+            "minecraft:lightning_strike",
+            "fires_lightning_strike",
+            fires_lightning_strike,
+        ),
+        (
+            "minecraft:kill_mob_near_sculk_catalyst",
+            "fires_kill_mob_near_sculk_catalyst",
+            fires_kill_mob_near_sculk_catalyst,
+        ),
+        (
+            "minecraft:bee_nest_destroyed",
+            "fires_bee_nest_destroyed",
+            fires_bee_nest_destroyed,
+        ),
+        (
+            "minecraft:avoid_vibration",
+            "fires_avoid_vibration",
+            fires_avoid_vibration,
+        ),
+        (
+            "minecraft:effects_changed",
+            "fires_effects_changed",
+            fires_effects_changed,
+        ),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
@@ -3358,38 +3737,14 @@ mod tests {
             "minecraft:allay_drop_item_on_block",
             "no allay drop call site",
         ),
-        ("minecraft:avoid_vibration", "no vibration call site"),
-        (
-            "minecraft:bee_nest_destroyed",
-            "no nest destruction call site",
-        ),
         (
             "minecraft:cured_zombie_villager",
             "no cure completion call site",
         ),
-        ("minecraft:effects_changed", "no effects change call site"),
-        (
-            "minecraft:fall_after_explosion",
-            "no fall tracking call site",
-        ),
-        ("minecraft:fall_from_height", "no fall tracking call site"),
         ("minecraft:hero_of_the_village", "no raid win call site"),
         (
             "minecraft:impossible",
             "vanilla never fires the impossible trigger",
-        ),
-        (
-            "minecraft:kill_mob_near_sculk_catalyst",
-            "no sculk catalyst kill call site",
-        ),
-        ("minecraft:levitation", "no levitation tracking call site"),
-        (
-            "minecraft:lightning_strike",
-            "no lightning strike call site",
-        ),
-        (
-            "minecraft:nether_travel",
-            "no nether travel tracking call site",
         ),
         (
             "minecraft:player_generates_container_loot",
@@ -3399,7 +3754,6 @@ mod tests {
             "minecraft:ride_entity_in_lava",
             "no lava ride tracking call site",
         ),
-        ("minecraft:slide_down_block", "no honey slide call site"),
         ("minecraft:summoned_entity", "no summon call site"),
     ];
 
@@ -3486,32 +3840,12 @@ mod tests {
     /// (see [`ADVANCEMENT_OPEN_AT_START`]).
     const ADVANCEMENT_OPEN: &[(&str, &str)] = &[
         (
-            "minecraft:adventure/avoid_vibration",
-            "avoid_vibration is not fired",
-        ),
-        (
             "minecraft:adventure/craft_decorated_pot_using_only_sherds",
             "a crafted recipe's ingredients are not passed to recipe_crafted",
         ),
         (
-            "minecraft:adventure/fall_from_world_height",
-            "fall_from_height is not fired",
-        ),
-        (
             "minecraft:adventure/hero_of_the_village",
             "hero_of_the_village is not fired",
-        ),
-        (
-            "minecraft:adventure/honey_block_slide",
-            "slide_down_block is not fired",
-        ),
-        (
-            "minecraft:adventure/kill_mob_near_sculk_catalyst",
-            "kill_mob_near_sculk_catalyst is not fired",
-        ),
-        (
-            "minecraft:adventure/lightning_rod_with_villager_no_fire",
-            "lightning_strike is not fired",
         ),
         (
             "minecraft:adventure/minecraft_trials_edition",
@@ -3538,14 +3872,9 @@ mod tests {
             "the stepping_on predicate lacks the on-ground check",
         ),
         (
-            "minecraft:adventure/who_needs_rockets",
-            "fall_after_explosion is not fired",
-        ),
-        (
             "minecraft:end/find_end_city",
             "the structures location predicate is not evaluated",
         ),
-        ("minecraft:end/levitate", "levitation is not fired"),
         (
             "minecraft:end/respawn_dragon",
             "summoned_entity is not fired",
@@ -3566,19 +3895,6 @@ mod tests {
             "minecraft:husbandry/safely_harvest_honey",
             "the smokey location predicate is not evaluated",
         ),
-        (
-            "minecraft:husbandry/silk_touch_nest",
-            "bee_nest_destroyed is not fired",
-        ),
-        (
-            "minecraft:nether/all_effects",
-            "effects_changed is not fired",
-        ),
-        (
-            "minecraft:nether/all_potions",
-            "effects_changed is not fired",
-        ),
-        ("minecraft:nether/fast_travel", "nether_travel is not fired"),
         (
             "minecraft:nether/find_bastion",
             "the structures location predicate is not evaluated",
@@ -3691,39 +4007,21 @@ mod tests {
     const UNSUPPORTED_KEYS: &[&str] = &[
         "can_see_sky",
         "components",
-        "cause",
-        "distance",
-        "duration",
-        "effects",
         "ingredients",
         "levels",
         "light",
         "loot_tables",
         "nbt",
-        "predicates",
         "smokey",
         "source",
-        "start_position",
         "structures",
-        "type_specific/lightning",
     ];
 
-    fn unsupported_key(value: &Value, trigger: &str) -> Option<String> {
+    fn unsupported_key(value: &Value) -> Option<String> {
         match value {
             Value::Object(object) => {
                 for (key, inner) in object {
                     let key = key.strip_prefix("minecraft:").unwrap_or(key);
-                    // The killed entity's and the target projectile's distances from
-                    // the player are carried by their events; other entity distances
-                    // are not evaluated yet.
-                    if key == "distance"
-                        && matches!(
-                            trigger,
-                            "minecraft:player_killed_entity" | "minecraft:target_hit"
-                        )
-                    {
-                        continue;
-                    }
                     // Component matchers are implemented per component: the variant
                     // components of cat, wolf and frog entities and the item damage.
                     if key == "components"
@@ -3743,18 +4041,30 @@ mod tests {
                         }
                         continue;
                     }
+                    // Item sub-predicates are implemented per sub-predicate: the
+                    // enchantments matcher.
+                    if key == "predicates"
+                        && let Some(predicates) = inner.as_object()
+                    {
+                        if predicates.keys().any(|name| {
+                            name.strip_prefix("minecraft:").unwrap_or(name) != "enchantments"
+                        }) {
+                            return Some("predicates".to_owned());
+                        }
+                        continue;
+                    }
                     if UNSUPPORTED_KEYS.contains(&key)
                         && !(key == "smokey" && inner.as_bool() == Some(false))
                     {
                         return Some(key.to_owned());
                     }
-                    if let Some(found) = unsupported_key(inner, trigger) {
+                    if let Some(found) = unsupported_key(inner) {
                         return Some(found);
                     }
                 }
                 None
             }
-            Value::Array(list) => list.iter().find_map(|item| unsupported_key(item, trigger)),
+            Value::Array(list) => list.iter().find_map(unsupported_key),
             _ => None,
         }
     }
@@ -3813,7 +4123,7 @@ mod tests {
                             criterion.trigger
                         );
                         assert!(
-                            unsupported_key(&criterion.conditions, &criterion.trigger).is_none(),
+                            unsupported_key(&criterion.conditions).is_none(),
                             "{} criterion {} needs an unsupported predicate (see the open list)",
                             advancement.id,
                             criterion.name

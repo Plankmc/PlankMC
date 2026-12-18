@@ -315,6 +315,23 @@ fn cobweb_stuck() {
     );
 }
 
+/// A player sliding down a honey block side fires `slide_down_block` with the block's
+/// state (at game time 0, like every twentieth tick).
+#[test]
+fn honey_slide_awards_the_slide_trigger() {
+    let awards = crate::award::RecordingAwards::default();
+    let mut host = world_with(st("minecraft:honey_block"));
+    host.world.context().award = Box::new(awards.clone());
+    let mut body = player_at(Vec3::new(1.24, 0.5, 0.5));
+    body.motion = Vec3::new(0.1, -0.2, 0.02);
+    tick(&mut host, &mut body);
+    let recorded = awards.facts.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let (player, trigger, facts) = &recorded[0];
+    assert_eq!((*player, *trigger), (1, "minecraft:slide_down_block"));
+    assert_eq!(facts.block_state, Some(st("minecraft:honey_block")));
+}
+
 #[test]
 fn honey_slide() {
     let honey = st("minecraft:honey_block");

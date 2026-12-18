@@ -434,3 +434,40 @@ fn channeling_awards_its_trigger_on_the_struck_mob() {
     );
     let _ = cow;
 }
+
+/// When a bolt finishes, nearby players get `lightning_strike` with the bolt and the
+/// alive entities around it that it did not hit.
+#[test]
+fn a_finished_bolt_awards_lightning_strike_to_nearby_players() {
+    let mut world = storm();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    world.add_player(PlayerFacts::standing(500, Vec3::new(2.5, 64.0, 0.5)));
+    let villager = world.add_mob("minecraft:villager", Vec3::new(10.5, 64.0, 0.5));
+    strike(&mut world, AT, false, None, LightningCause::Weather).unwrap();
+    for _ in 0..300 {
+        world.step(1);
+        if bolts(&world).is_empty() {
+            break;
+        }
+    }
+    assert!(bolts(&world).is_empty(), "the bolt finished");
+    let recorded = awards.facts.lock().unwrap().clone();
+    let strikes: Vec<_> = recorded
+        .into_iter()
+        .filter(|(_, trigger, _)| *trigger == "minecraft:lightning_strike")
+        .collect();
+    assert_eq!(strikes.len(), 1, "{strikes:?}");
+    let (player, _, facts) = &strikes[0];
+    assert_eq!(*player, 500);
+    let lightning = facts.lightning.as_ref().expect("the lightning fact");
+    assert_eq!(lightning.entity_type, "minecraft:lightning_bolt");
+    assert!(
+        facts
+            .victims
+            .iter()
+            .any(|victim| victim.entity_type == "minecraft:villager"),
+        "the villager watched the strike: {facts:?}"
+    );
+    let _ = villager;
+}

@@ -501,6 +501,20 @@ pub fn destroy_block(
         return false;
     }
     let block_entity = world.block_entity(pos).cloned();
+    // The beehive's occupants before the break empties it (the trigger reads them).
+    let bee_count = crate::blocks::beehive::is_hive(state).then(|| {
+        if let Some(live) = world.context_ref().block_entities.get(pos)
+            && let crate::block_entity::LiveState::Beehive(hive) = &live.state
+        {
+            hive.stored.len()
+        } else {
+            block_entity.as_ref().map_or(0, |entity| {
+                crate::block_entity::beehive::BeehiveLive::decode(&entity.nbt)
+                    .stored
+                    .len()
+            })
+        }
+    });
     if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
         world.block_changed(pos);
         return false;
@@ -541,6 +555,7 @@ pub fn destroy_block(
             adjusted,
             block_entity.as_ref(),
             &tool,
+            bee_count,
         );
     }
     out.broke = changed;
@@ -626,6 +641,10 @@ fn mine_block_damage(tool: &ItemStack, state: u16) -> i32 {
 /// `Block.playerDestroy`: the drops with the breaker's tool (stats and exhaustion are not
 /// modelled), plus ice's melt into water when not mined with Silk Touch over something that
 /// melts it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the break"
+)]
 fn player_destroy(
     world: &mut dyn BlockWorld,
     random: &mut DropRandom,
@@ -634,7 +653,28 @@ fn player_destroy(
     state: u16,
     block_entity: Option<&plank_world::BlockEntity>,
     tool: &ItemStack,
+    bee_count: Option<usize>,
 ) {
+    // `BeehiveBlock.playerDestroy`: the destroyed-hive trigger with the tool and the
+    // occupant count from before the break.
+    if let Some(count) = bee_count {
+        let num_bees = i32::try_from(count).unwrap_or(i32::MAX);
+        world.context().award.trigger_facts(
+            digger.entity_id,
+            crate::award::trigger::BEE_NEST_DESTROYED,
+            crate::award::TriggerFacts {
+                block_state: Some(state),
+                item: Some(tool.clone()),
+                num_bees: Some(num_bees),
+                position: Some(Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                )),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
     drops::drop_resources(
         world,
         random,

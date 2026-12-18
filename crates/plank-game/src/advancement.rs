@@ -1082,6 +1082,7 @@ impl Criterion {
             }
             "minecraft:enter_block" | "minecraft:slide_down_block" => {
                 match_block_field(self.conditions.get("blocks"), context.block_state)
+                    && match_state_field(self.conditions.get("state"), context.block_state)
             }
             "minecraft:placed_block" | "minecraft:item_used_on_block" => {
                 match_location(self.conditions.get("location"), context)
@@ -1159,6 +1160,7 @@ impl Criterion {
             }
             "minecraft:bee_nest_destroyed" => {
                 match_block_field(self.conditions.get("blocks"), context.block_state)
+                    && match_state_field(self.conditions.get("state"), context.block_state)
                     && match_item_field(self.conditions.get("item"), context.item)
                     && match_bounds(
                         self.conditions.get("num_bees_inside"),
@@ -1191,17 +1193,34 @@ impl Criterion {
             "minecraft:spear_mobs" => {
                 match_bounds(self.conditions.get("count"), context.count.map(f64::from))
             }
-            "minecraft:levitation"
-            | "minecraft:nether_travel"
+            "minecraft:levitation" => match_distance_trigger(&self.conditions, context, true),
+            "minecraft:nether_travel"
             | "minecraft:fall_from_height"
-            | "minecraft:ride_entity_in_lava"
-            | "minecraft:fall_after_explosion" => {
-                match_bounds(self.conditions.get("distance"), context.distance)
+            | "minecraft:ride_entity_in_lava" => {
+                match_distance_trigger(&self.conditions, context, false)
+            }
+            "minecraft:fall_after_explosion" => {
+                match_distance_trigger(&self.conditions, context, false)
+                    && match_entity_fact_of(
+                        self.conditions.get("cause"),
+                        context,
+                        context.cause_fact,
+                        None,
+                    )
             }
             "minecraft:construct_beacon" => {
                 match_bounds(self.conditions.get("level"), context.level.map(f64::from))
             }
-            "minecraft:effects_changed" => self.conditions.get("effects").is_none(),
+            "minecraft:effects_changed" => {
+                match_player_entity(self.conditions.get("player"), context)
+                    && match_effects_field(self.conditions.get("effects"), context)
+                    && match_entity_fact_of(
+                        self.conditions.get("source"),
+                        context,
+                        context.source_fact,
+                        None,
+                    )
+            }
             "minecraft:hero_of_the_village"
             | "minecraft:slept_in_bed"
             | "minecraft:avoid_vibration"
@@ -1362,9 +1381,54 @@ pub fn match_item_predicate(predicate: &Value, stack: &ItemStack) -> bool {
     } else if object.contains_key("components") {
         return false;
     }
-    object
-        .get("predicates")
-        .is_none_or(|v| v.as_object().is_none_or(serde_json::Map::is_empty))
+    // Sub-predicates: the enchantments matcher (an enchantment id or tag at a level
+    // range); every other sub-predicate refuses.
+    if let Some(predicates) = object.get("predicates")
+        && let Some(predicates) = predicates.as_object()
+    {
+        for (name, value) in predicates {
+            let ok = strip_namespace(name) == "enchantments" && match_enchantments(value, stack);
+            if !ok {
+                return false;
+            }
+        }
+    } else if object.contains_key("predicates") {
+        return false;
+    }
+    true
+}
+
+/// `EnchantmentPredicate`s: each entry's enchantment (id, tag or list) present on the
+/// stack within its level bounds.
+fn match_enchantments(value: &Value, stack: &ItemStack) -> bool {
+    let Some(list) = value.as_array() else {
+        return false;
+    };
+    let present = crate::enchant::item_enchantments(stack);
+    list.iter().all(|entry| {
+        let Some(entry) = entry.as_object() else {
+            return false;
+        };
+        let wanted = entry.get("enchantments");
+        let levels = entry.get("levels");
+        present.iter().any(|(enchantment, level)| {
+            let named = match wanted {
+                Some(Value::String(id)) => {
+                    if let Some(tag) = id.strip_prefix('#') {
+                        plank_data::tags::registry_tag("minecraft:enchantment", tag)
+                            .is_some_and(|tag| tag.contains(enchantment.id))
+                    } else {
+                        enchantment.key == id
+                    }
+                }
+                Some(Value::Array(ids)) => ids
+                    .iter()
+                    .any(|id| id.as_str().is_some_and(|name| name == enchantment.key)),
+                _ => false,
+            };
+            named && match_bounds(levels, Some(f64::from(*level)))
+        })
+    })
 }
 
 fn match_block_field(field: Option<&Value>, state: Option<u16>) -> bool {
@@ -1829,6 +1893,120 @@ fn match_position(value: &Value, pos: Vec3) -> bool {
     match_bounds(object.get("x"), Some(pos.x))
         && match_bounds(object.get("y"), Some(pos.y))
         && match_bounds(object.get("z"), Some(pos.z))
+}
+
+/// `StatePropertiesPredicate`: each named property of the block state must match.
+fn match_state_field(field: Option<&Value>, state: Option<u16>) -> bool {
+    let Some(field) = field else {
+        return true;
+    };
+    let Some(state) = state else {
+        return false;
+    };
+    let Some(properties) = field.as_object() else {
+        return false;
+    };
+    for (name, expected) in properties {
+        let actual = plank_data::blocks::property_of(state, name);
+        let expected = match expected {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => return false,
+        };
+        if actual != Some(expected.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `DistanceTrigger` and friends: the player predicate, the start position's location
+/// predicate, the distance from the start to the player, and (levitation) the duration.
+fn match_distance_trigger(
+    conditions: &Value,
+    context: &TriggerContext<'_>,
+    with_duration: bool,
+) -> bool {
+    if !match_player_entity(conditions.get("player"), context) {
+        return false;
+    }
+    if let Some(start_predicate) = conditions.get("start_position")
+        && !match_start_position(start_predicate, context)
+    {
+        return false;
+    }
+    if conditions.get("distance").is_some()
+        && !match_measured_distance(conditions.get("distance"), context)
+    {
+        return false;
+    }
+    !with_duration || match_bounds(conditions.get("duration"), context.duration.map(f64::from))
+}
+
+fn match_start_position(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(start) = context.start_position else {
+        return false;
+    };
+    let mut local = TriggerContext::new(context.dimension);
+    local.position = start;
+    local.blocks = context.blocks;
+    local.inventory = context.inventory;
+    local.block_state = context
+        .blocks
+        .and_then(|blocks| blocks.block_at(block_pos(start)))
+        .or(if start == context.position {
+            context.block_state
+        } else {
+            None
+        });
+    match_location_predicate(value, &local)
+}
+
+fn match_measured_distance(field: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(field) = field else {
+        return true;
+    };
+    if let Some(start) = context.start_position {
+        let dx = context.position.x - start.x;
+        let dy = context.position.y - start.y;
+        let dz = context.position.z - start.z;
+        return match_distance_predicate(field, dx, dy, dz);
+    }
+    // The legacy scalar distance of an event that carried no start position.
+    match_bounds(field.get("absolute").or(Some(field)), context.distance)
+}
+
+/// `MobEffectsPredicate`: every named effect present, within its amplifier, duration,
+/// ambient and visible bounds.
+fn match_effects_field(field: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(field) = field else {
+        return true;
+    };
+    let Some(object) = field.as_object() else {
+        return false;
+    };
+    object.iter().all(|(effect_id, predicate)| {
+        let Some(instance) = context
+            .effects
+            .iter()
+            .find(|effect| effect.effect == *effect_id)
+        else {
+            return false;
+        };
+        let Some(predicate) = predicate.as_object() else {
+            return false;
+        };
+        predicate
+            .iter()
+            .all(|(key, expected)| match strip_namespace(key) {
+                "amplifier" => match_bounds(Some(expected), Some(f64::from(instance.amplifier))),
+                "duration" => match_bounds(Some(expected), Some(f64::from(instance.duration))),
+                "ambient" => expected.as_bool() == Some(instance.ambient),
+                "visible" => expected.as_bool() == Some(instance.visible),
+                _ => false,
+            })
+    })
 }
 
 fn match_block_predicate(value: &Value, state: Option<u16>) -> bool {
