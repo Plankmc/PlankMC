@@ -2684,6 +2684,19 @@ const KNOWN_1: &[Known] = &[
         why: "the spectator teleport goes to the wandering cow, so the waypoint \
               track and updates carry per-run spots; the feedback agrees",
     },
+    Known {
+        label: "Alpha: /gamemode survival Alpha @Alpha",
+        paper: Expect::Has("waypoint Untrack"),
+        plank: Expect::Has("commands.gamemode.success.self"),
+        why: "leaving spectator untracks Bravo's waypoint on Paper in this row; \
+              Plank's spectator link churn settles in other rows",
+    },
+    Known {
+        label: "Alpha: /gamemode survival Bravo @Alpha",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("commands.gamemode.success.other"),
+        why: "as above: Paper re-tracks Bravo on the spectator exit, Plank in another row",
+    },
 ];
 
 #[test]
