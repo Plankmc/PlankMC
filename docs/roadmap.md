@@ -95,8 +95,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
 - Server administration: statistics and advancements exist (per-player persistence, the packets,
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
-  trigger call sites and `/advancement`); predicates that need NBT, structures, light or
-  player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
+  trigger call sites and `/advancement`); every data trigger but `impossible` has a firing
+  call site, guarded by firing tests in both game versions; the structures location
+  predicate, light/can-see-sky/NBT predicates (unused by today's data) and the effect
+  source entity still refuse, so the structure advancements and `kill_axolotl_target`
+  cannot complete yet. Scoreboards, teams and boss bars exist with team rules
   in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` and `stopwatch` are not there yet, and predicate registry
