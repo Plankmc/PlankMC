@@ -305,18 +305,28 @@ pub struct SwizzleArgument;
 
 impl ArgumentType<CommandSource> for SwizzleArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        let start = reader.cursor();
-        let text = reader.read_unquoted_string();
+        // Vanilla reads the axes one character at a time and throws right after the bad
+        // one, so the error's context marker points there.
+        let mut text = String::new();
         let mut seen = [false; 3];
-        let valid = text.chars().all(|c| match c {
-            'x' => !std::mem::replace(&mut seen[0], true),
-            'y' => !std::mem::replace(&mut seen[1], true),
-            'z' => !std::mem::replace(&mut seen[2], true),
-            _ => false,
-        });
-        if !valid {
-            reader.set_cursor(start);
-            return Err(command_error("arguments.swizzle.invalid", Vec::new()).with_context(reader));
+        while reader.can_read() && reader.peek() != u16::from(b' ') {
+            let ch = char::from_u32(u32::from(reader.read())).unwrap_or('\u{FFFD}');
+            let axis = match ch {
+                'x' => 0,
+                'y' => 1,
+                'z' => 2,
+                _ => {
+                    return Err(
+                        command_error("arguments.swizzle.invalid", Vec::new()).with_context(reader)
+                    );
+                }
+            };
+            if std::mem::replace(&mut seen[axis], true) {
+                return Err(
+                    command_error("arguments.swizzle.invalid", Vec::new()).with_context(reader)
+                );
+            }
+            text.push(ch);
         }
         Ok(ArgumentValue::new(text))
     }
