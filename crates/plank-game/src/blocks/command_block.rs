@@ -21,7 +21,10 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, TextComponent};
 
 use super::families::state;
-use crate::world::{BlockWorld, Direction, relative};
+use crate::entity::events::EntityEvent;
+use crate::redstone::signal::{has_neighbor_signal, update_neighbour_for_output_signal};
+use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// `BaseCommandBlock.NO_LAST_EXECUTION`: the mark of a block that never ran (or does not
 /// record its runs).
@@ -265,6 +268,146 @@ pub fn mark_condition_met(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
         this.condition_met = met;
     })
     .is_some_and(|()| met)
+}
+
+/// `CommandBlockEntity.scheduleTick`: mark the condition, then schedule for the next tick.
+fn schedule_marked(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    mark_condition_met(world, pos);
+    schedule_plain(world, pos, state);
+}
+
+/// `level.scheduleTick(pos, block, 1)` with the normal priority.
+fn schedule_plain(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    schedule_tick(
+        world,
+        TickKind::Block,
+        pos,
+        block_id(state),
+        1,
+        TickPriority::Normal,
+    );
+}
+
+/// `CommandBlockEntity.setAutomatic`: on a false-to-true switch while unpowered and not in
+/// sequence mode, the block is marked and scheduled for the next tick.
+pub fn set_automatic(world: &mut dyn BlockWorld, pos: BlockPos, auto: bool) {
+    let state = world.state(pos);
+    let Some(previous) = with_fields(world, pos, |fields| {
+        let previous = fields.auto;
+        fields.auto = auto;
+        previous
+    }) else {
+        return;
+    };
+    let powered = fields(world.as_dyn(), pos).is_some_and(|fields| fields.powered);
+    if !previous && auto && !powered && mode_of(state) != Mode::Sequence {
+        schedule_marked(world, pos, state);
+    }
+}
+
+/// `CommandBlock.neighborChanged`'s power update: `setPoweredAndUpdate` with the signal
+/// any neighbour gives the block (`hasNeighborSignal`).
+pub fn neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let powered = has_neighbor_signal(world.as_dyn(), pos);
+    set_powered_and_update(world, pos, state, powered);
+}
+
+/// `CommandBlock.setPoweredAndUpdate`: a rising edge on a block that is neither automatic
+/// nor a chain block marks the condition and schedules the next tick.
+pub fn set_powered_and_update(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    is_powered: bool,
+) {
+    let Some(was_powered) = with_fields(world, pos, |fields| {
+        let was = fields.powered;
+        fields.powered = is_powered;
+        was
+    }) else {
+        return;
+    };
+    if is_powered == was_powered {
+        return;
+    }
+    if is_powered {
+        let automatic = fields(world.as_dyn(), pos).is_some_and(|fields| fields.auto);
+        if automatic || mode_of(state) == Mode::Sequence {
+            return;
+        }
+        schedule_marked(world, pos, state);
+    }
+}
+
+/// `CommandBlock.tick`: the repeating (`AUTO`) block marks first and runs on the previous
+/// mark, rescheduling while powered or automatic; the impulse (`REDSTONE`) block runs on
+/// its mark; a failed condition on a conditional block zeroes its success count. Running
+/// (and the chain after it) is the application's
+/// ([`EntityEvent::CommandBlockRun`]); the neighbour output signal is updated here unless
+/// the block executed, in which case the application updates it after the chain.
+pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let Some(before) = fields(world.as_dyn(), pos) else {
+        return;
+    };
+    let was_met = before.condition_met;
+    let mut executed = false;
+    match mode_of(state) {
+        Mode::Auto => {
+            mark_condition_met(world, pos);
+            if was_met {
+                executed = true;
+            } else if conditional_of(state) {
+                with_fields(world, pos, |fields| {
+                    fields.success_count = 0;
+                });
+            }
+            if before.powered || before.auto {
+                schedule_plain(world, pos, state);
+            }
+        }
+        Mode::Redstone => {
+            if was_met {
+                executed = true;
+            } else if conditional_of(state) {
+                with_fields(world, pos, |fields| {
+                    fields.success_count = 0;
+                });
+            }
+        }
+        Mode::Sequence => {}
+    }
+    if executed {
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::CommandBlockRun { pos });
+    } else {
+        update_neighbour_for_output_signal(world, pos, block_id(state));
+    }
+}
+
+/// `CommandBlock.setPlacedBy`: placed without block-entity data, the track switch takes
+/// the `send_command_feedback` rule and `auto` the block's own; then the neighbour signal
+/// at placement updates the power like a neighbour change.
+pub fn set_placed_by(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    has_block_entity_data: bool,
+) {
+    if fields(world.as_dyn(), pos).is_none() {
+        return;
+    }
+    if !has_block_entity_data {
+        let track = world.context_ref().rules.send_command_feedback;
+        with_fields(world, pos, |fields| {
+            fields.track_output = track;
+        });
+        set_automatic(world, pos, automatic_of(state));
+    }
+    let powered = has_neighbor_signal(world.as_dyn(), pos);
+    set_powered_and_update(world, pos, state, powered);
 }
 
 #[cfg(test)]

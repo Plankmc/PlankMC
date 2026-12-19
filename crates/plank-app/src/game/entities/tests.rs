@@ -835,3 +835,256 @@ fn a_command_minecart_runs_its_queued_command() {
     );
     assert_eq!(state.level_blocks().state(other), 0);
 }
+
+// =============================================================================================
+// Command blocks: the scheduled tick drains a run through the dispatcher, chains included.
+// =============================================================================================
+
+use plank_data::blocks::{block as cb_block, default_state as cb_default_state};
+use plank_game::blocks::command_block;
+use plank_game::world::BlockWorld as _;
+use plank_game::world::flags::UpdateFlags;
+
+fn cb_state(name: &str, facing: &str, conditional: bool) -> u16 {
+    cb_block(&format!("minecraft:{name}"))
+        .unwrap()
+        .state_with(&[
+            ("facing", facing),
+            ("conditional", if conditional { "true" } else { "false" }),
+        ])
+        .unwrap()
+}
+
+/// Places a command block at `pos` with `command` in it; `auto` overrides the fresh
+/// `auto` when set (a chain in a line is normally always active, or it would not run).
+fn put_command_block(
+    state: &mut ServerState,
+    pos: BlockPos,
+    name: &str,
+    conditional: bool,
+    command: &str,
+    auto: Option<bool>,
+) {
+    let mut world = state.level_blocks();
+    assert!(world.set_block_default(pos, cb_state(name, "east", conditional), UpdateFlags::ALL));
+    let entity = world.block_entity_mut(pos).unwrap();
+    entity
+        .nbt
+        .insert("Command", Tag::String(command.to_owned()));
+    if let Some(auto) = auto {
+        entity.nbt.insert("auto", Tag::Byte(i8::from(auto)));
+    }
+}
+
+/// The fields of the command block at `pos`.
+fn cb_fields(state: &mut ServerState, pos: BlockPos) -> command_block::Fields {
+    let world = state.level_blocks();
+    command_block::fields(&world, pos).unwrap()
+}
+
+/// The state id at `pos` (0 = air).
+fn state_at(state: &mut ServerState, pos: BlockPos) -> u16 {
+    state.level_blocks().state(pos)
+}
+
+fn stone_state() -> u16 {
+    cb_default_state("minecraft:stone").unwrap()
+}
+
+/// Powers the block at `pos` from above with a redstone block.
+fn power(state: &mut ServerState, pos: BlockPos) {
+    let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+    assert!(state.level_blocks().set_block_default(
+        above,
+        cb_default_state("minecraft:redstone_block").unwrap(),
+        UpdateFlags::ALL
+    ));
+}
+
+/// An impulse and its chain of five run in the tick after the power rises: the conditional
+/// chain behind a success runs, the one behind a failure does not (its count zeroed), and
+/// the unconditional block after it runs anyway.
+#[test]
+fn a_chain_runs_in_one_tick_with_its_conditionals() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = |x: i32| BlockPos::new(x, -60, 10);
+    let marker = |x: i32| BlockPos::new(x, -60, 20);
+    let sets = |x: i32| format!("setblock {x} -60 20 minecraft:stone");
+    put_command_block(&mut state, at(0), "command_block", false, &sets(0), None);
+    put_command_block(
+        &mut state,
+        at(1),
+        "chain_command_block",
+        false,
+        &sets(1),
+        Some(true),
+    );
+    put_command_block(
+        &mut state,
+        at(2),
+        "chain_command_block",
+        true,
+        &sets(2),
+        Some(true),
+    );
+    put_command_block(
+        &mut state,
+        at(3),
+        "chain_command_block",
+        false,
+        &format!("execute if block 9 -60 20 minecraft:stone run {}", sets(3)),
+        Some(true),
+    );
+    put_command_block(
+        &mut state,
+        at(4),
+        "chain_command_block",
+        true,
+        &sets(4),
+        Some(true),
+    );
+    put_command_block(
+        &mut state,
+        at(5),
+        "chain_command_block",
+        false,
+        &sets(5),
+        Some(true),
+    );
+    // The conditional block behind the failure starts with a count to lose.
+    state
+        .level_blocks()
+        .block_entity_mut(at(4))
+        .unwrap()
+        .nbt
+        .insert("SuccessCount", Tag::Int(9));
+
+    assert_eq!(state_at(&mut state, marker(0)), 0, "nothing ran yet");
+    power(&mut state, at(0));
+    state.tick(Instant::now());
+
+    for x in [0, 1, 2, 5] {
+        assert_eq!(
+            state_at(&mut state, marker(x)),
+            stone_state(),
+            "marker {x} set"
+        );
+    }
+    for x in [3, 4] {
+        assert_eq!(state_at(&mut state, marker(x)), 0, "marker {x} not set");
+    }
+    let mut counts = Vec::new();
+    for x in 0..=5 {
+        counts.push(cb_fields(&mut state, at(x)).success_count);
+    }
+    assert_eq!(counts, [1, 1, 1, 0, 0, 1]);
+    assert!(
+        cb_fields(&mut state, at(2)).condition_met,
+        "conditional saw the success"
+    );
+    assert!(
+        !cb_fields(&mut state, at(4)).condition_met,
+        "conditional saw the failure"
+    );
+}
+
+/// `max_command_sequence_length` bounds the chain: with the rule at 2 only the first two
+/// chain blocks run, and the rest keep their counts untouched.
+#[test]
+fn the_chain_stops_at_the_rule_limit() {
+    use crate::game::world_state::game_rules::RuleValue;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state
+        .set_game_rule("max_command_sequence_length", RuleValue::Int(2))
+        .unwrap();
+    let at = |x: i32| BlockPos::new(x, -60, 10);
+    let marker = |x: i32| BlockPos::new(x, -60, 20);
+    let sets = |x: i32| format!("setblock {x} -60 20 minecraft:stone");
+    put_command_block(&mut state, at(0), "command_block", false, &sets(0), None);
+    for x in 1..=3 {
+        put_command_block(
+            &mut state,
+            at(x),
+            "chain_command_block",
+            false,
+            &sets(x),
+            Some(true),
+        );
+    }
+    state
+        .level_blocks()
+        .block_entity_mut(at(3))
+        .unwrap()
+        .nbt
+        .insert("SuccessCount", Tag::Int(9));
+
+    power(&mut state, at(0));
+    state.tick(Instant::now());
+
+    for x in [0, 1, 2] {
+        assert_eq!(
+            state_at(&mut state, marker(x)),
+            stone_state(),
+            "marker {x} set"
+        );
+    }
+    assert_eq!(
+        state_at(&mut state, marker(3)),
+        0,
+        "past the limit: not run"
+    );
+    assert_eq!(
+        cb_fields(&mut state, at(3)).success_count,
+        9,
+        "past the limit: untouched"
+    );
+}
+
+/// A repeating block that needs redstone runs every tick while powered and once more after
+/// the fall, counting on a scoreboard.
+#[test]
+fn a_repeating_clock_counts_while_powered() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.console_command("scoreboard objectives add clk dummy");
+    let clock = BlockPos::new(0, -60, 5);
+    put_command_block(
+        &mut state,
+        clock,
+        "repeating_command_block",
+        false,
+        "scoreboard players add #c clk 1",
+        None,
+    );
+    state
+        .level_blocks()
+        .block_entity_mut(clock)
+        .unwrap()
+        .nbt
+        .insert("auto", Tag::Byte(0));
+    let score = |state: &ServerState| {
+        state
+            .scoreboard
+            .board
+            .score("clk", "#c")
+            .map_or(0, |score| score.value)
+    };
+    assert_eq!(score(&state), 0);
+    power(&mut state, clock);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(score(&state), 3, "one run per tick while powered");
+    assert_eq!(cb_fields(&mut state, clock).success_count, 1);
+    // The power falls: one last run on the already-scheduled tick, then it stops.
+    let above = BlockPos::new(clock.x, clock.y + 1, clock.z);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(above, 0, UpdateFlags::ALL)
+    );
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(score(&state), 4, "one last run, then stopped");
+}

@@ -1037,6 +1037,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Jukebox => jukebox::neighbor_changed(world, state, pos),
             R::Tnt => crate::blocks::tnt::neighbor_changed(world, state, pos),
             R::BigDripleaf => crate::blocks::dripleaf::neighbor_changed(world, state, pos),
+            R::Analog(AnalogKind::CommandBlock) => {
+                super::command_block::neighbor_changed(world, state, pos);
+            }
             _ => {}
         }
     }
@@ -1216,6 +1219,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Analog(AnalogKind::CreakingHeart) => {
                 super::creaking_heart::tick(world, state, pos);
             }
+            // Command blocks: mark, execute (through the application) and reschedule.
+            R::Analog(AnalogKind::CommandBlock) => {
+                super::command_block::tick(world, state, pos);
+            }
             // Hanging moss has no reaction of its own: its survival tick comes with its
             // family.
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
@@ -1372,12 +1379,25 @@ impl BlockBehaviour for FamiliesBehaviour {
         state: u16,
         pos: BlockPos,
         placer: Option<&Placer>,
+        item: Option<&plank_items::ItemStack>,
     ) {
         match reactor(state) {
             Reactor::Repeater => repeater::set_placed_by(world, state, pos, placer),
             Reactor::Comparator => comparator::set_placed_by(world, state, pos, placer),
             Reactor::PistonBase { .. } => piston::base::set_placed_by(world, state, pos, placer),
             Reactor::Crafter => crafter::set_placed_by(world, state, pos, placer),
+            Reactor::Analog(AnalogKind::CommandBlock) => {
+                super::command_block::set_placed_by(
+                    world,
+                    state,
+                    pos,
+                    item.is_some_and(|stack| {
+                        stack
+                            .get(plank_items::components::ComponentType::BLOCK_ENTITY_DATA)
+                            .is_some()
+                    }),
+                );
+            }
             // A placed kelp head draws its random age (`growth_plants::placement_head_age`).
             Reactor::Kelp => growth_plants::draw_head_age(world),
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),

@@ -518,6 +518,9 @@ pub struct Rules {
     pub spawn_wardens: bool,
     /// `show_advancement_messages` (default on): completing an advancement is announced in chat.
     pub show_advancement_messages: bool,
+    /// `send_command_feedback` (default on): a command block placed without block-entity
+    /// data takes it as its `TrackOutput` (`CommandBlock.setPlacedBy`).
+    pub send_command_feedback: bool,
 }
 
 impl Default for Rules {
@@ -561,6 +564,7 @@ impl Default for Rules {
             raids: true,
             spawn_wardens: true,
             show_advancement_messages: true,
+            send_command_feedback: true,
         }
     }
 }
