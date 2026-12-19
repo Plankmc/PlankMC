@@ -54,7 +54,8 @@
 //! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
 //!   ([`bone_meal::dispense`]): level event 1505 there and the click when it did something,
 //!   the failed click (1001) otherwise;
-//! * flint and steel (M9b D22): fire placed in front, or a campfire, candle or candle cake lit
+//! * flint and steel (M9b D22): an exploding sulfur cube in front is primed first, else
+//!   fire placed in front, or a campfire, candle or candle cake lit
 //!   ([`fire::starter::dispense_flint_and_steel`]), one durability point on success; TNT in
 //!   front primes and is removed (M10 design D18), or fails (1001) when `tnt_explodes` is
 //!   false;
@@ -2927,6 +2928,51 @@ mod tests {
                 sound_names(&world)
             );
         });
+    }
+
+    /// Both versions prime an exploding sulfur cube in front (`tryIgniteExplosiveEntities`
+    /// before the fire check): the cube primed, no fire placed where fire could go, one
+    /// durability point.
+    #[test]
+    fn flint_and_steel_primes_a_sulfur_cube() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+
+        fn primed(world: &MemoryWorld, id: i32) -> bool {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            let Species::SulfurCube(data) = &mob.species else {
+                panic!("a sulfur cube");
+            };
+            data.is_primed()
+        }
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let front = BlockPos::new(0, 64, -1);
+                let mut world = MemoryWorld::new();
+                world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+                let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+                assert!(
+                    crate::entity::mob::kinds::sulfur_cube::equip_item_at(
+                        &mut world,
+                        cube,
+                        &stack("tnt", 1),
+                    ),
+                    "the cube holds an exploding body"
+                );
+                dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+                fire(&mut world);
+                assert!(primed(&world, cube), "primed in {version:?}");
+                assert_eq!(world.state(front), 0, "no fire placed in {version:?}");
+                assert_eq!(
+                    slots(&mut world, P)[0].stack().unwrap().damage(),
+                    1,
+                    "{version:?}"
+                );
+            });
+        }
     }
 
     /// Bone meal (M9b D34): on a valid target the growth, level event 1505 at the target, the
