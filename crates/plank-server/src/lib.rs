@@ -489,6 +489,7 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 /// chosen by the caller: downloading when `download`, otherwise only a verified jar
 /// already in the cache is used (the offline start-up test drives this variant with an
 /// empty cache).
+#[cfg(test)]
 fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
     let assets = load_jar_and_registries(config, download)?;
     load_templates(&assets)

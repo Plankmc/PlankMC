@@ -951,7 +951,6 @@ mod tests {
     fn prefetched_positions_match_synchronous_for_every_preset() {
         use crate::biome::BiomeSource;
         use plank_data::GameVersion;
-        plank_mojang::testing::install_templates().expect("official server jar");
         const SEEDS: [i64; 5] = [0, 1_234_567, -42, 1_234_567_890, -987_654_321];
         // (preset name, settings id, fixed biome) - None biome: the overworld
         // multi-noise preset, as normal / large_biomes / amplified use.
@@ -965,6 +964,7 @@ mod tests {
                 Some("minecraft:plains"),
             ),
         ];
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut mismatches = Vec::new();
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             plank_data::game_data::with_version(version, || {
