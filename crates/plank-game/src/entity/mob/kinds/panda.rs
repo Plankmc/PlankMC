@@ -384,70 +384,125 @@ pub(super) fn nearby_ground_food(cx: &MobCtx<'_>, range: f64) -> Vec<i32> {
     out
 }
 
-/// `mobInteract`'s species part. The caller uses up the player's item when the answer
-/// consumes the action (the framework convention).
+/// The species part of handing something to a panda. The caller uses up the
+/// player's item when the answer consumes the action (the framework convention).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    offer_hand_item(cx, player, hand)
+}
+
+/// The hand's offer in precedence order: a scared panda refuses everything
+/// first, a panda on its back only stands up, then food is dealt with, and a
+/// baby's golden dandelion falls through to the breeding answer last.
+fn offer_hand_item(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     use crate::interaction::use_on::SwingSource;
 
-    let Some(item) = super::cow::hand_item(cx, player, hand) else {
+    let Some(offered_item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
     if is_scared(cx) {
         return InteractionResult::Pass;
     }
-    if panda_data(cx).is_some_and(|data| data.is_on_back()) {
-        update(cx, |data| data.set_on_back(false));
+    if panda_data(cx).is_some_and(|posture| posture.is_on_back()) {
+        update(cx, |posture| posture.set_on_back(false));
         return InteractionResult::Success(SwingSource::Client);
     }
-    if is_food(item) {
-        if cx.mob().mob.target.is_some() {
-            update(cx, |data| data.got_bamboo = true);
-        }
-        if breeding::can_age_up(cx.mob()) {
-            let age = breeding::age(cx.mob());
-            // `(int)(-age / 20 * 0.1F)`: the integer division first.
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                reason = "vanilla's int-to-float-to-int"
-            )]
-            let seconds = ((-age / 20) as f32 * 0.1) as i32;
-            breeding::age_up(cx, seconds, true);
-            return InteractionResult::Success(SwingSource::Client);
-        }
-        if cx.mob().is_baby() {
-            return InteractionResult::Pass;
-        }
-        let age = breeding::age(cx.mob());
-        if age == 0 && breeding::can_fall_in_love(cx.mob()) {
-            breeding::set_in_love(cx, Some(player));
-            return InteractionResult::Success(SwingSource::Server);
-        }
-        if panda_data(cx).is_some_and(|data| data.is_sitting()) || in_water(cx) {
-            return InteractionResult::Pass;
-        }
-        try_to_sit(cx);
-        update(cx, |data| data.eat(true));
-        let current = cx
-            .mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, ItemStack::of(item, 1));
-        let infinite = cx
-            .world
-            .players()
-            .iter()
-            .find(|facts| facts.entity_id == player)
-            .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative);
-        if !current.is_empty() && !infinite {
-            super::chicken::spawn_at_location(cx, current);
-        }
-        return InteractionResult::Success(SwingSource::Server);
+    if is_food(offered_item) {
+        return offer_food_snack(cx, player, offered_item);
     }
-    if cx.mob().is_baby() && item.name() == "minecraft:golden_dandelion" {
+    if cx.mob().is_baby() && offered_item.name() == "minecraft:golden_dandelion" {
         return breeding::interact(cx, player, hand);
     }
     InteractionResult::Pass
+}
+
+/// A growing youngster fed a snack ages up before the baby and breeding answers
+/// are even considered. The aging amount does its integer division first, then
+/// widens and scales: grouping matters here.
+fn grow_youngster_with_snack(cx: &mut MobCtx<'_>) -> Option<InteractionResult> {
+    use crate::interaction::use_on::SwingSource;
+
+    if !breeding::can_age_up(cx.mob()) {
+        return None;
+    }
+    let age_now = breeding::age(cx.mob());
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "the aging amount goes int to float to int"
+    )]
+    let grown_seconds = ((-age_now / 20) as f32 * 0.1) as i32;
+    breeding::age_up(cx, grown_seconds, true);
+    Some(InteractionResult::Success(SwingSource::Client))
+}
+
+/// Settle an adult with the offered snack: sit and start eating first, then put
+/// the snack in hand, and only then drop whatever was displaced (a creative
+/// giver's displaced stack simply vanishes).
+fn settle_for_snack(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    offered_item: plank_items::ItemId,
+) -> InteractionResult {
+    use crate::interaction::use_on::SwingSource;
+
+    // Already settled (sitting, or in water where settling is off): a further
+    // offer changes nothing.
+    if panda_data(cx).is_some_and(|posture| posture.is_sitting()) || in_water(cx) {
+        return InteractionResult::Pass;
+    }
+    try_to_sit(cx);
+    update(cx, |posture| posture.eat(true));
+    let displaced_stack = cx
+        .mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, ItemStack::of(offered_item, 1));
+    drop_displaced_snack(cx, player, displaced_stack);
+    InteractionResult::Success(SwingSource::Server)
+}
+
+/// Whether the giving player is in creative mode (and so gives for free).
+fn giver_has_unlimited_supply(cx: &MobCtx<'_>, player: i32) -> bool {
+    cx.world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player)
+        .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative)
+}
+
+/// Drop the displaced stack in the world, unless it was empty or the giver is
+/// creative.
+fn drop_displaced_snack(cx: &mut MobCtx<'_>, player: i32, displaced_stack: ItemStack) {
+    if !displaced_stack.is_empty() && !giver_has_unlimited_supply(cx, player) {
+        super::chicken::spawn_at_location(cx, displaced_stack);
+    }
+}
+
+/// Food offered to the panda: note the bamboo when it has a quarry, grow a
+/// youngster that can still age, pass on a baby that cannot, set an adult in
+/// love, and otherwise settle it with the snack in hand.
+fn offer_food_snack(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    offered_item: plank_items::ItemId,
+) -> InteractionResult {
+    use crate::interaction::use_on::SwingSource;
+
+    if cx.mob().mob.target.is_some() {
+        update(cx, |posture| posture.got_bamboo = true);
+    }
+    if let Some(growth_answer) = grow_youngster_with_snack(cx) {
+        return growth_answer;
+    }
+    if cx.mob().is_baby() {
+        return InteractionResult::Pass;
+    }
+    let adult_age = breeding::age(cx.mob());
+    if adult_age == 0 && breeding::can_fall_in_love(cx.mob()) {
+        breeding::set_in_love(cx, Some(player));
+        return InteractionResult::Success(SwingSource::Server);
+    }
+    settle_for_snack(cx, player, offered_item)
 }
 
 /// `tryToSit()`: not in water: no forward input, the navigation stops and it sits.
