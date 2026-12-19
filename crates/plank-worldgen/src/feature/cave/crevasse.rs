@@ -514,6 +514,313 @@ mod tests {
         });
     }
 
+    fn level_over<'a>(
+        chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
+        fallback: &'a dyn Fn(i32, i32, i32) -> u32,
+    ) -> FeatureLevel<'a> {
+        FeatureLevel::new(chunks, ChunkPos::new(0, 0), 1, 63, fallback)
+    }
+
+    fn decoded_ice_crevasse() -> Crevasse {
+        let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+        let value: serde_json::Value = serde_json::from_str(source).unwrap();
+        Crevasse::decode(value.as_object().unwrap()).unwrap()
+    }
+
+    /// The surface search starts half a range above the centre, carries whether the
+    /// block above was open into each cell test, and stops at the range floor.
+    #[test]
+    fn carvable_search_starts_half_a_range_up_and_stops_at_its_floor() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = level_over(&mut chunks, &fallback);
+            let ice = plank_data::blocks::default_state("minecraft:packed_ice").unwrap();
+            for y in 0..=10 {
+                level.set_block(BlockPos::new(8, y, 8), ice, 2);
+            }
+            let crevasse = decoded_ice_crevasse();
+            let top = BlockPos::new(8, 10, 8);
+            assert_eq!(
+                crevasse.find_carvable_surface(&level, top, 6),
+                Some((top, ice))
+            );
+            assert_eq!(
+                crevasse.find_carvable_surface(&level, top, 2),
+                Some((top, ice)),
+                "a short range still reaches the top from half a range above"
+            );
+            assert_eq!(
+                crevasse.find_carvable_surface(&level, BlockPos::new(8, 20, 8), 4),
+                None,
+                "cells below the range floor are not tested"
+            );
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            level.set_block(BlockPos::new(8, 11, 8), stone, 2);
+            assert_eq!(
+                crevasse.find_carvable_surface(&level, top, 0),
+                None,
+                "the first cell test uses whether the block above the start is open"
+            );
+        });
+    }
+
+    /// A column touching a steep neighbour is not expanded through, and a steep
+    /// origin clears everything.
+    #[test]
+    fn disconnected_removal_keeps_only_flat_connected_columns() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let crevasse = decoded_ice_crevasse();
+            let column = |x: i32, y: i32, z: i32| CarveColumn {
+                surface: BlockPos::new(x, y, z),
+                original_surface: 0,
+                depth: 2,
+            };
+            let pack = |x: i32, z: i32| ChunkPos::new(x, z).pack();
+            let mut columns: HashMap<i64, CarveColumn> = [
+                (pack(0, 0), column(0, 10, 0)),
+                (pack(1, 0), column(1, 10, 0)),
+                (pack(2, 0), column(2, 10, 0)),
+                (pack(2, 1), column(2, 20, 1)),
+                (pack(2, 2), column(2, 20, 2)),
+                (pack(9, 9), column(9, 10, 9)),
+            ]
+            .into_iter()
+            .collect();
+            crevasse.remove_disconnected_columns(&mut columns, BlockPos::new(0, 10, 0));
+            let mut kept: Vec<i64> = columns.keys().copied().collect();
+            kept.sort_unstable();
+            assert_eq!(kept, vec![pack(0, 0), pack(1, 0)]);
+
+            let mut steepened: HashMap<i64, CarveColumn> = [
+                (pack(0, 0), column(0, 10, 0)),
+                (pack(0, 1), column(0, 20, 1)),
+            ]
+            .into_iter()
+            .collect();
+            crevasse.remove_disconnected_columns(&mut steepened, BlockPos::new(0, 10, 0));
+            assert!(
+                steepened.is_empty(),
+                "a steep origin neighbour keeps nothing"
+            );
+        });
+    }
+
+    /// Each branch step draws a gaussian then a float, even when the step finds
+    /// no carvable surface and collects nothing.
+    #[test]
+    fn branch_walk_draws_gaussian_then_float_on_every_step() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let level = level_over(&mut chunks, &fallback);
+            let crevasse = decoded_ice_crevasse();
+            let mut columns: HashMap<i64, CarveColumn> = HashMap::new();
+            let mut random = Random::legacy(42);
+            crevasse.append_branch_columns(
+                &mut columns,
+                &level,
+                BlockPos::new(8, 10, 8),
+                3,
+                5,
+                0.7,
+                &mut random,
+            );
+            let mut expected = Random::legacy(42);
+            for _ in 0..3 {
+                let _ = expected.next_gaussian();
+                let _ = expected.next_float();
+            }
+            assert_eq!(random, expected);
+            assert!(columns.is_empty());
+        });
+    }
+
+    /// Placement draws the carve depth first and, near the floor, stops before
+    /// the yaw and fill-depth draws.
+    #[test]
+    fn placement_near_the_floor_stops_after_the_depth_draw() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = level_over(&mut chunks, &fallback);
+            let crevasse = decoded_ice_crevasse();
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: crate::feature::provider::HeightContext {
+                    min_y: 0,
+                    height: 64,
+                    sea_level: 63,
+                },
+            };
+            let mut random = Random::legacy(11);
+            let placed = crevasse.place(&mut context, &mut random, BlockPos::new(8, -63, 8));
+            assert!(!placed);
+            let mut expected = Random::legacy(11);
+            let _ = crevasse.carve_depth.sample(&mut expected);
+            assert_eq!(random, expected);
+        });
+    }
+
+    /// Side sealing distinguishes a barrier neighbour, a covered neighbour and
+    /// the placement block itself; other neighbours get the surface block back.
+    #[test]
+    fn side_sealing_skips_barrier_covered_and_placement_neighbours() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = level_over(&mut chunks, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            let water = known().water_state;
+            let brittle = plank_data::blocks::default_state("minecraft:brittle_ice").unwrap();
+            level.set_block(BlockPos::new(7, 9, 8), stone, 2);
+            level.set_block(BlockPos::new(8, 9, 7), water, 2);
+            let crevasse = decoded_ice_crevasse();
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: brittle,
+                depth: 5,
+            };
+            let covering = CarveColumn {
+                surface: BlockPos::new(8, 10, 9),
+                original_surface: brittle,
+                depth: 5,
+            };
+            let columns = HashMap::from([
+                (ChunkPos::new(8, 8).pack(), column),
+                (ChunkPos::new(8, 9).pack(), covering),
+            ]);
+            let placement =
+                plank_data::blocks::block_index(water).and_then(|index| u32::try_from(index).ok());
+            crevasse.seal_external_sides(
+                &mut level,
+                &columns,
+                column,
+                BlockPos::new(8, 9, 8),
+                placement,
+            );
+            assert_eq!(
+                level.block(BlockPos::new(9, 9, 8)),
+                brittle,
+                "open east sealed"
+            );
+            assert_eq!(
+                level.block(BlockPos::new(7, 9, 8)),
+                stone,
+                "barrier west kept"
+            );
+            assert_eq!(
+                level.block(BlockPos::new(8, 9, 7)),
+                water,
+                "placement south kept"
+            );
+            assert!(
+                is_air(level.block(BlockPos::new(8, 9, 9))),
+                "covered north kept open"
+            );
+        });
+    }
+
+    /// The filled bottom is plugged with the surface block unless the cell below
+    /// is a barrier or already holds the fill block.
+    #[test]
+    fn filled_bottom_plug_skips_barrier_and_fill_cells() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = level_over(&mut chunks, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            let water = known().water_state;
+            let brittle = plank_data::blocks::default_state("minecraft:brittle_ice").unwrap();
+            let crevasse = decoded_ice_crevasse();
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: brittle,
+                depth: 5,
+            };
+            let fill_block =
+                plank_data::blocks::block_index(water).and_then(|index| u32::try_from(index).ok());
+            let at = BlockPos::new(8, 5, 8);
+            crevasse.seal_filled_bottom(&mut level, column, at, fill_block);
+            assert_eq!(
+                level.block(BlockPos::new(8, 4, 8)),
+                brittle,
+                "open below plugged"
+            );
+            level.set_block(BlockPos::new(8, 4, 8), stone, 2);
+            crevasse.seal_filled_bottom(&mut level, column, at, fill_block);
+            assert_eq!(
+                level.block(BlockPos::new(8, 4, 8)),
+                stone,
+                "barrier below kept"
+            );
+            level.set_block(BlockPos::new(8, 4, 8), water, 2);
+            crevasse.seal_filled_bottom(&mut level, column, at, fill_block);
+            assert_eq!(
+                level.block(BlockPos::new(8, 4, 8)),
+                water,
+                "fill below kept"
+            );
+        });
+    }
+
+    /// A side liquid above the fill level stops the carve before anything is
+    /// placed or the surface block is drawn.
+    #[test]
+    fn carve_stops_before_placement_when_a_side_holds_liquid() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = level_over(&mut chunks, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            for y in 0..=10 {
+                level.set_block(BlockPos::new(8, y, 8), stone, 2);
+            }
+            level.set_block(BlockPos::new(9, 10, 8), known().water_state, 2);
+            let crevasse = decoded_ice_crevasse();
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: stone,
+                depth: 5,
+            };
+            let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
+            let mut random = Random::legacy(7);
+            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+            for y in 5..=10 {
+                assert_eq!(
+                    level.block(BlockPos::new(8, y, 8)),
+                    stone,
+                    "y {y} was carved"
+                );
+            }
+        });
+    }
+
     /// An origin with no column clears the map: vanilla then places nothing.
     #[test]
     fn ice_crevasse_without_an_origin_column_places_nothing() {

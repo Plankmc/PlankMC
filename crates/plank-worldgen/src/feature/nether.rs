@@ -757,6 +757,59 @@ impl Placer for ReplaceBlobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feature::level::ProtoChunk;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    /// The surface and air searches test at most their limit of cells, counting
+    /// the first cell, and return the first match from the starting side.
+    #[test]
+    fn stepped_searches_test_exactly_their_limit_of_cells() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let source = plank_data::worldgen::feature("minecraft:small_basalt_columns").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let cluster_object = value["features"][0]["data"]["feature"]
+                .as_object()
+                .expect("stepped column cluster config");
+            let cluster = SteppedColumnCluster::decode(cluster_object).unwrap();
+
+            let dimension = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+            let chunk_pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(
+                chunk_pos,
+                ProtoChunk::new(Chunk::empty(chunk_pos, dimension, 0)),
+            );
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, chunk_pos, 1, 63, &fallback);
+            let rack = plank_data::blocks::default_state("minecraft:netherrack").unwrap();
+            for y in 0..=20 {
+                level.set_block(BlockPos::new(8, y, 8), rack, 2);
+            }
+            let above_floor = BlockPos::new(8, 21, 8);
+            assert_eq!(
+                cluster.find_surface(&level, BlockPos::new(8, 25, 8), 4),
+                None,
+                "four cells down from y25 do not reach the placeable cell"
+            );
+            assert_eq!(
+                cluster.find_surface(&level, BlockPos::new(8, 25, 8), 5),
+                Some(above_floor)
+            );
+            assert_eq!(
+                cluster.find_air(&level, BlockPos::new(8, 20, 8), 1),
+                None,
+                "one tested cell is not yet the air above the floor"
+            );
+            assert_eq!(
+                cluster.find_air(&level, BlockPos::new(8, 20, 8), 2),
+                Some(above_floor)
+            );
+        });
+    }
 
     #[test]
     fn manhattan_box_visits_rings_in_vanilla_order() {
