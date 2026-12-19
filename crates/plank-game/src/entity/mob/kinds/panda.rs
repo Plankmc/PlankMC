@@ -800,37 +800,80 @@ fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
     }
 }
 
-/// `handleEating`: starts eating while sitting with an item, ends it, and clears a
-/// from-ground item past counter 100.
-fn handle_eating(cx: &mut MobCtx<'_>, data: &mut PandaData) {
-    let hand = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
-    let scared = data.is_worried() && cx.environment().thundering;
-    if !data.is_eating()
-        && data.is_sitting()
-        && !scared
-        && !hand.is_empty()
-        && cx.e().next_int(80) == 1
-    {
-        data.eat(true);
-    } else if hand.is_empty() || !data.is_sitting() {
-        data.eat(false);
-    }
-    if !data.is_eating() {
-        return;
-    }
-    add_eating_particles(cx, data);
-    if data.eat_counter > 80 && cx.e().next_int(20) == 1 {
-        if data.eat_counter > 100 && item_tagged(hand.item(), "minecraft:panda_eats_from_ground") {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
-            data.sit(false);
+/// One meal step: starts eating while sitting with a snack, ends it, and
+/// clears a from-ground snack past counter 100. The hand snack and the
+/// storm-scared flag are snapshotted first; then the start is settled, and
+/// while eating the particle draws and the finish roll run, with the counter
+/// advancing only when the meal did not finish.
+fn handle_eating(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    let snack_in_hand = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
+    let storm_scared = posture.is_worried() && cx.environment().thundering;
+    decide_meal_start(cx, posture, &snack_in_hand, storm_scared);
+    if posture.is_eating() {
+        add_eating_particles(cx, posture);
+        if !attempt_meal_finish(cx, posture, &snack_in_hand) {
+            posture.eat_counter += 1;
         }
-        data.eat(false);
-        return;
     }
-    data.eat_counter += 1;
+}
+
+/// What the meal-start decision comes to.
+enum MealStart {
+    RollForBegin,
+    EndMeal,
+    HoldMeal,
+}
+
+/// Classify the start from the snapshot: ready to roll for a first bite, the
+/// meal plainly off (no snack or no seat), or simply holding what it has.
+fn classify_meal_start(posture: &PandaData, snack: &ItemStack, storm_scared: bool) -> MealStart {
+    if !posture.is_eating() && posture.is_sitting() && !storm_scared && !snack.is_empty() {
+        MealStart::RollForBegin
+    } else if snack.is_empty() || !posture.is_sitting() {
+        MealStart::EndMeal
+    } else {
+        MealStart::HoldMeal
+    }
+}
+
+/// Maybe begin the meal. The 1-in-80 draw is spent only on the roll branch,
+/// where every other condition already holds.
+fn decide_meal_start(
+    cx: &mut MobCtx<'_>,
+    posture: &mut PandaData,
+    snack: &ItemStack,
+    storm_scared: bool,
+) {
+    match classify_meal_start(posture, snack, storm_scared) {
+        MealStart::RollForBegin => {
+            if cx.e().next_int(80) == 1 {
+                posture.eat(true);
+            }
+        }
+        MealStart::EndMeal => posture.eat(false),
+        MealStart::HoldMeal => {}
+    }
+}
+
+/// The finish roll, drawn only past counter 80: a hit ends the meal, and past
+/// counter 100 a from-ground snack is also cleared with the panda standing up.
+/// A hit counter is not incremented afterwards.
+fn attempt_meal_finish(cx: &mut MobCtx<'_>, posture: &mut PandaData, snack: &ItemStack) -> bool {
+    let finish_roll_hits = posture.eat_counter > 80 && cx.e().next_int(20) == 1;
+    if !finish_roll_hits {
+        return false;
+    }
+    if posture.eat_counter > 100 && item_tagged(snack.item(), "minecraft:panda_eats_from_ground") {
+        // A from-ground snack is finished with: out of the hand, and the panda
+        // stands up with it.
+        cx.mob_mut()
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        posture.sit(false);
+    }
+    posture.eat(false);
+    true
 }
 
 /// `addEatingParticles`: the eat sound every fifth counter tick, its draws kept (the six
