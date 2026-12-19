@@ -102,9 +102,16 @@ impl std::fmt::Debug for StructureEnv<'_> {
 pub enum BaseTerrain<'g> {
     /// A noise generator's base noise column (no surfaces, carvers or beardifier).
     Noise(&'g NoiseGenerator),
-    /// A flat generator's layers: one state per layer row from the bottom of the level, with
-    /// air for the rows vanilla moves into decoration (layers that do not block motion).
-    Flat(&'g [u16]),
+    /// A flat generator's layers: one state per layer row from the bottom of the level.
+    /// `rows` holds the stored rows (air for the layers vanilla moves into decoration,
+    /// those that do not block motion), which the 26.3 reads use; `layers` holds every
+    /// layer state as written, which the 26.4 column kinds read.
+    Flat {
+        /// The stored motion-blocking rows, air where a fill layer goes.
+        rows: &'g [u16],
+        /// Every layer row as written.
+        layers: &'g [u16],
+    },
 }
 
 impl StructureEnv<'_> {

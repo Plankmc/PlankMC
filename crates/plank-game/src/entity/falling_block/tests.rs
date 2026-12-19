@@ -835,3 +835,84 @@ fn mv_b2_anvil_damage_in_26_4() {
         );
     });
 }
+
+/// The health of the stored mob `id`.
+fn mob_health(world: &MemoryWorld, id: i32) -> f32 {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        other => panic!("not a mob: {other:?}"),
+    }
+}
+
+/// `causeFallDamage` (`getEntities(this, box, NO_CREATIVE_OR_SPECTATOR and
+/// LIVING_ENTITY_STILL_ALIVE)`): a cow in the falling anvil's box takes the fall damage
+/// beside the survival player, a creative player and an item entity in the same box take
+/// none, and the stalactite's damage type reaches the mob too.
+#[test]
+fn fall_damage_hurts_mobs_in_the_box() {
+    let mut world = floor_world();
+    world.add_player(PlayerFacts::standing(1000, Vec3::new(0.5, 70.0, 0.5)));
+    let mut creative = PlayerFacts::standing(1001, Vec3::new(0.5, 70.0, 0.5));
+    creative.game_mode = plank_types::GameMode::Creative;
+    world.add_player(creative);
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 70.0, 0.5));
+    let item = crate::entity::item::spawn(
+        &mut world,
+        plank_items::ItemStack::of(
+            plank_items::ItemId::from_name("minecraft:stone").unwrap(),
+            1,
+        ),
+        &crate::entity::item::SpawnSpec {
+            pos: [0.5, 70.0, 0.5],
+            motion: [0.0, 0.0, 0.0],
+            pickup_delay: 0,
+            thrower: None,
+        },
+    )
+    .unwrap();
+    let id = summon(&mut world, s("anvil"), p(0, 70, 0));
+    with_falling(&mut world, id, |_, block| block.set_hurts_entities(2.0, 40));
+    outbox(&mut world);
+    // A fall of 5 counts 4 blocks: 4 × 2 = 8 damage, from the anvil itself.
+    cause_fall_damage(&mut world, id, 5.0);
+    assert_eq!(
+        mob_health(&world, cow),
+        2.0,
+        "the cow took the anvil's damage"
+    );
+    let events = outbox(&mut world);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EntityEvent::PlayerHurt { target: 1000, amount, source }
+            if (*amount - 8.0).abs() < f32::EPSILON && source.kind == "minecraft:falling_anvil"
+        )),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EntityEvent::PlayerHurt { target: 1001, .. })),
+        "the creative player is spared: {events:?}"
+    );
+    match &world.context_ref().entities.get(item).unwrap().kind {
+        EntityKind::Item(item) => assert_eq!(item.health, 5, "the item is untouched"),
+        other => panic!("not an item: {other:?}"),
+    }
+
+    // The stalactite: same reach, its own damage type and 1 per block.
+    let mut world = floor_world();
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 70.0, 0.5));
+    let drip = sw(
+        "pointed_dripstone",
+        &[("vertical_direction", "down"), ("thickness", "tip")],
+    );
+    let id = summon(&mut world, drip, p(0, 70, 0));
+    with_falling(&mut world, id, |_, block| block.set_hurts_entities(1.0, 40));
+    cause_fall_damage(&mut world, id, 5.0);
+    assert_eq!(
+        mob_health(&world, cow),
+        6.0,
+        "the cow took the stalactite's damage"
+    );
+}
