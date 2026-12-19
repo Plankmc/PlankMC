@@ -154,6 +154,30 @@ pub enum VehicleKind {
 }
 
 impl VehicleKind {
+    /// The vehicle kind a stack spawns: 26.3 by the item (`BoatItem`/`MinecartItem`'s own
+    /// type), 26.4 by the stack's `entity_data` type (`TypedEntityData.getType`), `None`
+    /// when there is none or it is no vehicle.
+    pub fn of_stack(stack: &plank_items::ItemStack) -> Option<Self> {
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            let plank_items::ComponentValue::EntityData(data) =
+                stack.get(plank_items::ComponentType::ENTITY_DATA)?
+            else {
+                return None;
+            };
+            Self::of_name(data.kind.name())
+        } else {
+            Self::of_name(stack.item().name())
+        }
+    }
+
+    /// The minecart kind a stack spawns (see [`Self::of_stack`]).
+    pub fn minecart_of_stack(stack: &plank_items::ItemStack) -> Option<MinecartKind> {
+        match Self::of_stack(stack) {
+            Some(Self::Minecart(kind)) => Some(kind),
+            _ => None,
+        }
+    }
+
     /// The kind of the modern entity type `name` (`minecraft:oak_chest_boat`), if it is a
     /// vehicle.
     pub fn of_name(name: &str) -> Option<Self> {

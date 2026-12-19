@@ -617,11 +617,11 @@ fn minecart(world: &dyn BlockWorld, source: &Source) -> Behaviour {
 /// dispenser, one block higher when the block in front is water, facing the dispenser's
 /// direction. Whether it spawned.
 fn spawn_boat(world: &mut dyn BlockWorld, source: &Source, stack: &ItemStack) -> bool {
-    let name = stack.item().name();
-    let Some(kind) = crate::entity::vehicle::VehicleKind::of_name(name) else {
+    // 26.4: the boat's type is the stack's `entity_data` type (see `VehicleKind::of_stack`).
+    let Some(kind) = crate::entity::vehicle::VehicleKind::of_stack(stack) else {
         return false;
     };
-    let Some(width) = crate::entity::types::type_id(name)
+    let Some(width) = crate::entity::types::type_id(&kind.entity_name())
         .and_then(crate::entity::types::info)
         .map(|info| info.width)
     else {
@@ -823,6 +823,14 @@ fn execute(
             }
         }
         Behaviour::Boat => {
+            // 26.4's chain (`PlaceBoatDispenseBehavior`, then drop): an unresolvable type
+            // falls through to the drop.
+            if !matches!(
+                crate::entity::vehicle::VehicleKind::of_stack(&stack),
+                Some(crate::entity::vehicle::VehicleKind::Boat { .. })
+            ) {
+                return (default_execute(world, source, stack), Outcome::Success);
+            }
             let spawned = spawn_boat(world, source, &stack);
             if spawned {
                 stack.shrink(1);
@@ -837,9 +845,9 @@ fn execute(
             )
         }
         Behaviour::Minecart => {
-            if let Some(kind) =
-                crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
-            {
+            // 26.4's chain (`PlaceMinecartDispenseBehavior`, then drop): the kind comes
+            // from the stack's `entity_data` type.
+            if let Some(kind) = crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack) {
                 let [sx, sy, sz] = step(source.facing);
                 let front = source.target();
                 let front_state = world.state(front);
@@ -872,6 +880,8 @@ fn execute(
                     &stack,
                 );
                 stack.shrink(1);
+            } else {
+                stack = default_execute(world, source, stack);
             }
             (stack, Outcome::Success)
         }
