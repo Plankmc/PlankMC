@@ -336,26 +336,36 @@ fn team_join_command(
         return Err(team_not_found(name));
     }
     let names: Vec<String> = members.iter().map(|member| member.name.clone()).collect();
-    for member in &names {
-        exec.state().scoreboard_change().join_team(member, name);
+    let mut tracker: ResponseTracker<ScoreHolderName> = ResponseTracker::new();
+    for member in members {
+        let previous = exec
+            .state()
+            .scoreboard_change()
+            .join_team(&member.name, name);
+        // `Scoreboard.addPlayerToTeam` returns whether the player was new to the
+        // team: joining the team it is already on changes nothing.
+        tracker.track_changed(member.clone(), previous.as_deref() != Some(name));
     }
     exec.state().broadcast_scoreboard(&team_join(name, &names));
     for member in &names {
         exec.state().refresh_waypoint_for_name(member);
     }
-    let count = i32::try_from(names.len()).unwrap_or(i32::MAX);
-    let message = match members {
-        [only] => TextComponent::translatable(
+    let message = if let Some(only) = tracker.only_changed() {
+        TextComponent::translatable(
             "commands.team.join.success.single",
             vec![feedback_member(exec, only), team_display(exec, name)],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             "commands.team.join.success.multiple",
-            vec![count.into(), team_display(exec, name).into()],
-        ),
+            vec![
+                i32::try_from(tracker.changed()).unwrap_or(i32::MAX).into(),
+                team_display(exec, name).into(),
+            ],
+        )
     };
     exec.success(message, true);
-    Ok(count.into())
+    Ok(tracker.total().into())
 }
 
 #[allow(
@@ -992,6 +1002,78 @@ mod tests {
                             if key == "chat.square_brackets"
                     ),
                     "{version}: {formatted:?}"
+                );
+            });
+        }
+    }
+
+    /// `/team join` counts and prints only the members that changed
+    /// (`TeamCommand.joinTeam` tracks `Scoreboard.addPlayerToTeam`): joining the team a
+    /// player is already on prints the multiple form with 0 and returns 0, and one
+    /// changed member among several prints the single form naming it, in both versions.
+    #[test]
+    fn join_counts_only_changed_members() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                let stored = |server: &Server| {
+                    server
+                        .state
+                        .scoreboard
+                        .board
+                        .score("res", "#res")
+                        .map(|score| score.value)
+                };
+                server.run("scoreboard objectives add res dummy");
+                server.run("team add red");
+                server.chats();
+                // The first join changes Alex: the single form, result 1.
+                server.run("execute store result score #res res run team join red Alex");
+                assert_eq!(stored(&server), Some(1), "{version}");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.join.success.single",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(args(&chats[0])[0], "Alex", "{version}");
+                assert_team_display(&component_arg(&chats[0], 1), "red", "red", version);
+                // The same join changes nothing: the multiple form with 0.
+                server.run("execute store result score #res res run team join red Alex");
+                assert_eq!(stored(&server), Some(0), "{version}");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.join.success.multiple",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(args(&chats[0])[0], "0", "{version}");
+                // One changed member among two prints the single form naming it.
+                server.run("execute store result score #res res run team join red @a");
+                assert_eq!(stored(&server), Some(1), "{version}");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.join.success.single",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(args(&chats[0])[0], "Bravo", "{version}");
+                // Nothing changes any more.
+                server.run("execute store result score #res res run team join red @a");
+                assert_eq!(stored(&server), Some(0), "{version}");
+                // Moving a member to another team changes it again.
+                server.run("team add blue");
+                server.chats();
+                server.run("execute store result score #res res run team join blue Alex");
+                assert_eq!(stored(&server), Some(1), "{version}");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.join.success.single",
+                    "{version}: {chats:?}"
                 );
             });
         }
