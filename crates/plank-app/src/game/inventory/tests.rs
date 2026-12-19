@@ -789,6 +789,7 @@ fn bundle_selection(stack: &ItemStack) -> i32 {
 
 #[test]
 fn bundle_item_selected_toggles_the_menu_slot() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dirt = ItemStack::of(ItemId::from_name("minecraft:dirt").unwrap(), 5);
     let mut game = Game::new(None);
     game.state

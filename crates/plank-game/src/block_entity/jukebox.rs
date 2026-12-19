@@ -1590,6 +1590,7 @@ mod tests {
     /// The saved playlist position round-trips in 26.4 and is dropped in 26.3.
     #[test]
     fn playlist_position_saves_only_in_26_4() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let disc = stack("minecraft:music_disc_11", 1).to_nbt().unwrap();
         let mut nbt = Compound::new();
         nbt.insert(RECORD_ITEM, disc);

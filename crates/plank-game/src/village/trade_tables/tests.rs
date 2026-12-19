@@ -467,6 +467,7 @@ fn m11e_tr_restock_hook() {
 /// (the deprecated bonus) still resets the uses in full.
 #[test]
 fn m11e_tr_restock_modify_resets_the_uses() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
     let result = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1);
     let mut offers = MerchantOffers::new();

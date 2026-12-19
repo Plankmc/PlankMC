@@ -96,6 +96,7 @@ fn tag_queries(recorder: &Recorder) -> Vec<TagQuery> {
 
 #[test]
 fn a_gamemasters_block_entity_query_is_answered_without_metadata() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (mut state, _storage, _channel, recorder) = ready(true);
     let pos = BlockPos::new(1, -60, 2);
     let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
@@ -142,6 +143,7 @@ fn a_gamemasters_block_entity_query_is_answered_without_metadata() {
 
 #[test]
 fn a_block_entity_query_without_a_block_entity_answers_an_absent_tag() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (mut state, _storage, _channel, recorder) = ready(true);
     state.handle_packet(
         ALEX,
@@ -158,6 +160,7 @@ fn a_block_entity_query_without_a_block_entity_answers_an_absent_tag() {
 
 #[test]
 fn a_non_gamemasters_tag_queries_get_no_answer() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (mut state, _storage, _channel, recorder) = ready(false);
     state.handle_packet(
         ALEX,
@@ -178,6 +181,7 @@ fn a_non_gamemasters_tag_queries_get_no_answer() {
 
 #[test]
 fn a_gamemasters_entity_query_is_answered_without_the_id() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     use plank_game::entity::item::{SpawnSpec, new_entity};
 
     let (mut state, _storage, _channel, recorder) = ready(true);
@@ -208,6 +212,7 @@ fn a_gamemasters_entity_query_is_answered_without_the_id() {
 
 #[test]
 fn an_entity_query_for_a_missing_entity_gets_no_answer() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (mut state, _storage, _channel, recorder) = ready(true);
     state.handle_packet(
         ALEX,
@@ -221,6 +226,7 @@ fn an_entity_query_for_a_missing_entity_gets_no_answer() {
 
 #[test]
 fn a_gamemasters_own_entity_query_is_answered() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (mut state, _storage, _channel, recorder) = ready(true);
     let entity_id = state.players[&ALEX].entity_id();
     state.handle_packet(

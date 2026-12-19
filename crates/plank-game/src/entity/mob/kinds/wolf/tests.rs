@@ -1333,6 +1333,7 @@ fn tail_angry_wins_over_tame_and_the_ratio_bits() {
 /// `nextInt(3)`, and zero splits into the whine (tame, health below 20) and the pant.
 #[test]
 fn ambient_sound_angry_never_draws_and_zero_splits() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let voices = sound_names("minecraft:classic", false);
     let hurt_tame = WolfAmbient {
         angry: false,
