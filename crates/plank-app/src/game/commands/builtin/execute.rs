@@ -29,7 +29,6 @@ use plank_brigadier::{
     ArgumentBuilder, CommandSyntaxError, MessageArg, NodeId, Requirement, argument, literal,
 };
 use plank_game::enchant::condition::{EntityFacts, player_type};
-use plank_game::entity::nbt as entity_nbt;
 use plank_game::entity::{EntityKind, EntityRef, mount};
 use plank_game::loot::eval::{EntityRoll, LootContext, test_with_entity};
 use plank_game::world::BlockWorld;
@@ -662,19 +661,6 @@ fn source_entity_id(source: &CommandSource, state: &crate::game::ServerState) ->
     }
 }
 
-/// The UUID of an `Owner`-style tag: the four-int array of the vanilla UUID codec.
-fn tag_uuid(tag: &Tag) -> Option<u128> {
-    let Tag::IntArray(words) = tag else {
-        return None;
-    };
-    if words.len() != 4 {
-        return None;
-    }
-    Some(words.iter().fold(0_u128, |acc, word| {
-        (acc << 32) | u128::from(word.cast_unsigned())
-    }))
-}
-
 /// The entity id of UUID `uuid`: a player or a stored entity.
 fn id_of_uuid(state: &crate::game::ServerState, uuid: u128) -> Option<i32> {
     state
@@ -694,22 +680,53 @@ fn id_of_uuid(state: &crate::game::ServerState, uuid: u128) -> Option<i32> {
 }
 
 /// The entity ids related to `id` by `relation`, in vanilla's order (empty when the source
-/// entity has no such relation). A player source only has a vehicle; everything else is read
-/// from the stored entity.
+/// entity has no such relation, or the related entity is gone). A player source has a
+/// vehicle, passengers and a last attacker (from its last damage source); the other
+/// relations read the stored entity: `owner` only for the ownable kinds, `origin` only for
+/// projectiles and evoker fangs, `attacker` the last mob (or player) that hurt it
+/// (`getLastAttacker` is `getLastHurtByMob`), `target` and `leasher` for mobs.
 fn related_entity_ids(
     state: &mut crate::game::ServerState,
     id: i32,
     relation: Relation,
     player: Option<plank_ports::ConnectionId>,
 ) -> Vec<i32> {
-    if relation == Relation::Vehicle
-        && let Some(connection) = player
-        && let Some(vehicle) = state
+    // A player source: its vehicle, who rides it, and who last hurt it.
+    if let Some(connection) = player
+        && state
             .players
             .get(&connection)
-            .and_then(crate::game::player::Player::vehicle)
+            .is_some_and(|p| p.entity_id() == id)
     {
-        return vec![vehicle];
+        return match relation {
+            Relation::Vehicle => state
+                .players
+                .get(&connection)
+                .and_then(crate::game::player::Player::vehicle)
+                .into_iter()
+                .collect(),
+            Relation::Passengers => state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| entity.base.vehicle == Some(id))
+                .map(|entity| entity.base.id)
+                .collect(),
+            Relation::Attacker => state
+                .players
+                .get(&connection)
+                .and_then(|p| {
+                    p.living()
+                        .last_damage
+                        .as_ref()
+                        .and_then(|(source, _)| source.causing.or(source.direct))
+                })
+                .map(EntityRef::id)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
     }
     let (mut ids, uuid) = {
         let world = state.level_blocks();
@@ -728,18 +745,15 @@ fn related_entity_ids(
                 EntityKind::Mob(mob) => mob.mob.target.map(EntityRef::id).into_iter().collect(),
                 _ => Vec::new(),
             },
-            Relation::Attacker => {
-                let mut ids = Vec::new();
-                if let EntityKind::Mob(mob) = &entity.kind {
-                    if let Some((target, _)) = &mob.mob.last_hurt_by_mob {
-                        ids.push(target.id());
-                    }
-                    if let Some((_, attacker, _)) = mob.mob.last_hurt_by_player {
-                        ids.push(attacker);
-                    }
-                }
-                ids
-            }
+            Relation::Attacker => match &entity.kind {
+                EntityKind::Mob(mob) => mob
+                    .mob
+                    .last_hurt_by_mob
+                    .map(|(target, _)| target.id())
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            },
             Relation::Leasher => {
                 if let EntityKind::Mob(mob) = &entity.kind {
                     uuid = mob
@@ -750,10 +764,18 @@ fn related_entity_ids(
                 }
                 Vec::new()
             }
-            Relation::Owner | Relation::Origin => {
-                if let Some(data) = entity_nbt::encode(entity) {
-                    uuid = data.get("Owner").and_then(tag_uuid);
+            Relation::Owner => {
+                if let EntityKind::Mob(mob) = &entity.kind {
+                    uuid = mob.owner_uuid();
                 }
+                Vec::new()
+            }
+            Relation::Origin => {
+                uuid = match &entity.kind {
+                    EntityKind::Projectile(projectile) => projectile.common.owner,
+                    EntityKind::Fangs(fangs) => fangs.owner,
+                    _ => None,
+                };
                 Vec::new()
             }
         };

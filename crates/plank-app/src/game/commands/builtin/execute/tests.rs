@@ -1322,6 +1322,125 @@ fn anchored_eyes_and_local_coordinates_use_the_entity_eye_height() {
 }
 
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::too_many_lines,
+    reason = "the UUID words are the four signed chunks of the value; one linear script"
+)]
+fn execute_on_relations_cover_every_entity_kind() {
+    let mut levels = levels();
+    levels.rcon("gamerule spawn_mobs false");
+    levels.rcon("kill @e[type=!minecraft:player]");
+    levels.state.tick(Instant::now());
+    levels.pump();
+    for connection in [1, 2] {
+        levels.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+    }
+    levels.pump();
+    levels.rcon("scoreboard objectives add points dummy");
+    let alex_uuid = levels.state.players[&1].uuid();
+    let words = |uuid: uuid::Uuid| {
+        let value = uuid.as_u128();
+        format!(
+            "[I;{},{},{},{}]",
+            (value >> 96) as i32,
+            (value >> 64) as i32,
+            (value >> 32) as i32,
+            value as i32
+        )
+    };
+    let alex_score = |levels: &Levels| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .map(|score| score.value)
+    };
+    // Owner: a tamed wolf's owner is Alex; the pig (not ownable) has none even with the tag.
+    levels.rcon(&format!(
+        "summon minecraft:wolf 0 -60 0 {{Owner:{}}}",
+        words(alex_uuid)
+    ));
+    levels.rcon(&format!(
+        "summon minecraft:pig 1 -60 0 {{Owner:{}}}",
+        words(alex_uuid)
+    ));
+    levels
+        .rcon("execute as @e[type=minecraft:wolf] on owner run scoreboard players set @s points 3");
+    assert_eq!(alex_score(&levels), Some(3), "the wolf's owner ran the set");
+    levels
+        .rcon("execute as @e[type=minecraft:pig] on owner run scoreboard players set @s points 9");
+    assert_eq!(alex_score(&levels), Some(3), "a pig has no owner relation");
+    // Origin: a projectile's shooter.
+    levels.rcon(&format!(
+        "summon minecraft:arrow 2 -60 0 {{Owner:{}}}",
+        words(alex_uuid)
+    ));
+    levels.rcon(
+        "execute as @e[type=minecraft:arrow] on origin run scoreboard players set @s points 4",
+    );
+    assert_eq!(
+        alex_score(&levels),
+        Some(4),
+        "the arrow's origin ran the set"
+    );
+    // Attacker: the zombie Alex just hurt; then from Alex's side, the zombie that hurt him.
+    levels.rcon("summon minecraft:zombie 3 -60 0");
+    let zombie_uuid = levels
+        .state
+        .command_entities()
+        .into_iter()
+        .find(|entity| {
+            entity.type_id.as_str() == "minecraft:zombie"
+                && entity.level == LevelId::OVERWORLD
+                && (entity.pos.x - 3.5).abs() < 0.01
+        })
+        .map(|entity| entity.uuid.to_string())
+        .expect("the summoned zombie");
+    levels.rcon(&format!("damage {zombie_uuid} 1 minecraft:generic by Alex"));
+    levels.rcon(&format!(
+        "execute as {zombie_uuid} on attacker run scoreboard players set @s points 5"
+    ));
+    assert_eq!(
+        alex_score(&levels),
+        Some(5),
+        "the zombie's attacker ran the set"
+    );
+    levels.rcon(&format!("damage Alex 1 minecraft:generic by {zombie_uuid}"));
+    levels.rcon("execute as Alex on attacker run scoreboard players set @s points 6");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &zombie_uuid)
+            .map(|score| score.value),
+        Some(6),
+        "the player's attacker (the zombie) ran the set"
+    );
+    // Vehicle from the player's side: Alex rides the zombie.
+    levels.rcon(&format!("ride Alex mount {zombie_uuid}"));
+    levels.rcon("execute as Alex on vehicle run scoreboard players set @s points 8");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &zombie_uuid)
+            .map(|score| score.value),
+        Some(8),
+        "the player's vehicle ran the set"
+    );
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");

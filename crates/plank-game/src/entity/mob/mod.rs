@@ -92,6 +92,19 @@ pub struct Mob {
 }
 
 impl Mob {
+    /// The tame owner's UUID for the ownable species (`TamableAnimal` and the abstract
+    /// horse family, `OwnableEntity.getOwner`'s UUID), `None` for every other kind.
+    pub fn owner_uuid(&self) -> Option<u128> {
+        match &self.species {
+            Species::Wolf(data) => data.tame.owner,
+            Species::Cat(data) => data.tame.owner,
+            Species::Parrot(data) => data.tame.owner,
+            Species::Nautilus(data) => data.base.tame.owner,
+            Species::ZombieNautilus(data) => data.base.tame.owner,
+            _ => kinds::abstract_horse::with_horse(self, |horse| horse.tame.owner).flatten(),
+        }
+    }
+
     /// `isBaby`: a zombie's baby flag, or an ageable mob's negative age.
     pub fn is_baby(&self) -> bool {
         match (&self.species, self.species.zombie()) {
