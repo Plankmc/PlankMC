@@ -1212,6 +1212,10 @@ fn container_open_stat(kind: ContainerKind) -> Option<&'static str> {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one block per menu kind and target, in vanilla's open order"
+)]
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
     // The statistic of a container block's use (an entity's menu, a chest boat or a
     // minecart, awards none).

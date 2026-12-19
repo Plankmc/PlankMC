@@ -42,6 +42,7 @@ fn item(name: &str) -> ItemId {
 /// the tick's time statistics, a mob kill, a pickup, a drop, a craft, the death and its
 /// resets, and the leave at the quit.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one scripted session, step by step")]
 fn every_statistic_award_reaches_its_objective() {
     let (mut state, storage, channel, connection) = fixture();
     let checks: Vec<(&str, &str, StatKey)> = vec![

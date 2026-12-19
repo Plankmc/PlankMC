@@ -1011,6 +1011,10 @@ impl ServerState {
 
     /// `ServerPlayer.awardStat`: the player's counter and every objective on the
     /// statistic. The only place a statistic is awarded.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the key is used twice: for the counter and for the objectives"
+    )]
     pub(in crate::game) fn award_stat(
         &mut self,
         connection: ConnectionId,
@@ -1028,6 +1032,10 @@ impl ServerState {
 
     /// `ServerPlayer.resetStat`: the counter set to zero and every objective on the
     /// statistic set to zero.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the key is used twice: for the counter and for the objectives"
+    )]
     pub(in crate::game) fn reset_stat(
         &mut self,
         connection: ConnectionId,
@@ -1044,6 +1052,10 @@ impl ServerState {
 
     /// `StatsCounter.setValue`: the counter and every objective on the statistic set to
     /// `value`.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the key is used twice: for the counter and for the objectives"
+    )]
     pub(in crate::game) fn set_stat(
         &mut self,
         connection: ConnectionId,

@@ -17,6 +17,8 @@
 #![cfg(feature = "docker")]
 // Test code: panicking on failure and printing progress are the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// One linear script.
+#![allow(clippy::too_many_lines)]
 
 use std::path::Path;
 use std::time::Duration;
