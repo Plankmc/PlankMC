@@ -723,12 +723,11 @@ fn game_master_data_filtered() {
     let chest_nbt = &world.block_entity(p(0, 61, 0)).unwrap().nbt;
     assert_eq!(chest_nbt.string("CustomName"), Some("\"Loot\""));
     assert_eq!(chest_nbt.get("x"), Some(&Tag::Int(0)));
-    assert_eq!(
-        world
-            .block_entity(p(4, 61, 0))
-            .and_then(|e| e.nbt.string("Command")),
-        None
-    );
+    // The game-master data is dropped whole: the landed block is a fresh command block
+    // entity, whose Command is the empty default (and no custom name survives).
+    let command_nbt = &world.block_entity(p(4, 61, 0)).unwrap().nbt;
+    assert_eq!(command_nbt.string("Command"), Some(""));
+    assert_eq!(command_nbt.get("CustomName"), None);
 }
 
 /// D17 (should): the dragon egg teleports on attack to an air cell within ±15 laterally and

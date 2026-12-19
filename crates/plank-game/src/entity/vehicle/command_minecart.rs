@@ -8,8 +8,8 @@
 //! in the same level time. The domain has no command dispatcher, so it queues
 //! [`EntityEvent::CommandBlock`] for the application's drain, which parses and runs it.
 //!
-//! Known difference: the command's output is not captured back into `LastOutput` (that needs
-//! a command sender that writes to the cart), and `SuccessCount` stays as it was.
+//! The application's drain runs the command with a command-block sender: the output is
+//! captured back into `LastOutput` while tracked, and each success is counted.
 
 use plank_nbt::{Compound, Tag};
 
@@ -180,9 +180,9 @@ fn perform_command(world: &mut dyn BlockWorld, id: i32) {
     }
     let command = command(world, id);
     if command.eq_ignore_ascii_case("Searge") {
+        // Vanilla returns here, before the last-execution update.
         set_last_output(world, id, Some(Tag::String("#itzlipofutzli".to_owned())));
         set_success_count(world, id, 1);
-        update_execution(world, id, time);
         return;
     }
     set_success_count(world, id, 0);

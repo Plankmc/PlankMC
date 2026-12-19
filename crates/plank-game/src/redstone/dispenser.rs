@@ -1924,7 +1924,7 @@ fn place_shulker_box(world: &mut dyn BlockWorld, source: &Source, stack: &mut It
         let current = world.state(target);
         world
             .behaviour()
-            .set_placed_by(world, current, target, None);
+            .set_placed_by(world, current, target, None, Some(&held));
     }
     let final_state = world.state(target);
     play_place_sound(world, final_state, target);

@@ -343,6 +343,7 @@ fn rules(rules: &GameRules) -> Rules {
         raids: rules.get_bool("raids"),
         spawn_wardens: rules.get_bool("spawn_wardens"),
         show_advancement_messages: rules.get_bool("show_advancement_messages"),
+        send_command_feedback: rules.get_bool("send_command_feedback"),
         global_sound_events: rules.get_bool("global_sound_events"),
     }
 }

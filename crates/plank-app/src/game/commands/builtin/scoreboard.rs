@@ -463,13 +463,25 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                             || TextComponent::text(objective.clone()),
                             formatted_objective_name,
                         );
+                    let mut result = 0;
                     for holder in &holders {
-                        let score = exec
+                        // Vanilla errors on a holder with no score (`getScore`).
+                        let Some(score) = exec
                             .state()
                             .scoreboard
                             .board
                             .score(&objective, &holder.name)
-                            .map_or(0, |score| score.value);
+                        else {
+                            return Err(command_error_key_with(
+                                "commands.scoreboard.players.get.null",
+                                vec![
+                                    TextComponent::text(objective.clone()).into(),
+                                    holder.display.clone().into(),
+                                ],
+                            ));
+                        };
+                        let score = score.value;
+                        result = score;
                         exec.success(
                             TextComponent::translatable_with(
                                 "commands.scoreboard.players.get.success",
@@ -482,7 +494,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                             false,
                         );
                     }
-                    Ok(i32::try_from(holders.len()).unwrap_or(i32::MAX).into())
+                    Ok(result.into())
                 }),
             ),
     );
@@ -526,14 +538,15 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                                 .insert((holder.name.clone(), objective.clone()));
                         }
                         let count = i32::try_from(holders.len()).unwrap_or(i32::MAX);
+                        let formatted = formatted_objective(exec.state(), &objective);
                         let message = match holders.as_slice() {
                             [only] => TextComponent::translatable(
                                 "commands.scoreboard.players.enable.success.single",
-                                vec![TextComponent::text(objective), only.display.clone()],
+                                vec![formatted, only.display.clone()],
                             ),
                             _ => TextComponent::translatable_with(
                                 "commands.scoreboard.players.enable.success.multiple",
-                                vec![TextComponent::text(objective).into(), count.into()],
+                                vec![formatted.into(), count.into()],
                             ),
                         };
                         exec.success(message, true);
@@ -643,6 +656,15 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
 
 /// The score holders of `score_holder` argument `name` (`ScoreHolderArgument.getNames` with
 /// the tracked players as the wildcard).
+/// `Objective.getFormattedDisplayName` of the named objective (the plain name when the
+/// objective is gone, which the callers have already refused).
+fn formatted_objective(state: &crate::game::ServerState, objective: &str) -> TextComponent {
+    state.scoreboard.board.objective(objective).map_or_else(
+        || TextComponent::text(objective.to_owned()),
+        formatted_objective_name,
+    )
+}
+
 fn holders(
     context: &Context,
     exec: &mut Exec<'_>,
@@ -701,12 +723,18 @@ fn score_command(
                             });
                         }
                         let count = i32::try_from(holders.len()).unwrap_or(i32::MAX);
+                        let formatted = formatted_objective(exec.state(), &objective);
                         let message = match holders.as_slice() {
+                            // Vanilla's set success takes no leading value; add/remove do.
+                            [only] if name == "set" => TextComponent::translatable_with(
+                                "commands.scoreboard.players.set.success.single",
+                                vec![formatted.into(), only.display.clone().into(), value.into()],
+                            ),
                             [only] => TextComponent::translatable_with(
                                 format!("commands.scoreboard.players.{name}.success.single"),
                                 vec![
                                     value.into(),
-                                    TextComponent::text(objective.clone()).into(),
+                                    formatted.into(),
                                     only.display.clone().into(),
                                     exec.state()
                                         .scoreboard
@@ -716,13 +744,13 @@ fn score_command(
                                         .into(),
                                 ],
                             ),
+                            _ if name == "set" => TextComponent::translatable_with(
+                                "commands.scoreboard.players.set.success.multiple",
+                                vec![formatted.into(), count.into(), value.into()],
+                            ),
                             _ => TextComponent::translatable_with(
                                 format!("commands.scoreboard.players.{name}.success.multiple"),
-                                vec![
-                                    value.into(),
-                                    TextComponent::text(objective.clone()).into(),
-                                    count.into(),
-                                ],
+                                vec![value.into(), formatted.into(), count.into()],
                             ),
                         };
                         exec.success(message, true);
@@ -758,13 +786,29 @@ fn reset_scores(context: &Context, exec: &mut Exec<'_>, objective: Option<&str>)
         }
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
-    let key = match objective {
-        Some(_) => "commands.scoreboard.players.reset.specific",
-        None => "commands.scoreboard.players.reset.all",
-    };
-    let message = match targets.as_slice() {
-        [only] => TextComponent::translatable(format!("{key}.single"), vec![only.display.clone()]),
-        _ => TextComponent::translatable_with(format!("{key}.multiple"), vec![count.into()]),
+    let message = match (targets.as_slice(), objective) {
+        ([only], Some(objective)) => TextComponent::translatable(
+            "commands.scoreboard.players.reset.specific.single",
+            vec![
+                formatted_objective(exec.state(), objective),
+                only.display.clone(),
+            ],
+        ),
+        ([only], None) => TextComponent::translatable(
+            "commands.scoreboard.players.reset.all.single",
+            vec![only.display.clone()],
+        ),
+        (_, Some(objective)) => TextComponent::translatable_with(
+            "commands.scoreboard.players.reset.specific.multiple",
+            vec![
+                formatted_objective(exec.state(), objective).into(),
+                count.into(),
+            ],
+        ),
+        (_, None) => TextComponent::translatable_with(
+            "commands.scoreboard.players.reset.all.multiple",
+            vec![count.into()],
+        ),
     };
     exec.success(message, true);
     Ok(count.into())
@@ -880,11 +924,12 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         }
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+    let formatted = formatted_objective(exec.state(), &objective);
     let message = match targets.as_slice() {
         [only] => TextComponent::translatable_with(
             "commands.scoreboard.players.operation.success.single",
             vec![
-                TextComponent::text(objective.clone()).into(),
+                formatted.clone().into(),
                 only.display.clone().into(),
                 exec.state()
                     .scoreboard
@@ -896,7 +941,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         ),
         _ => TextComponent::translatable_with(
             "commands.scoreboard.players.operation.success.multiple",
-            vec![TextComponent::text(objective).into(), count.into()],
+            vec![formatted.into(), count.into()],
         ),
     };
     exec.success(message, true);
@@ -958,15 +1003,32 @@ fn set_score_display(
         });
         count += 1;
     }
-    let verb = if display.is_some() { "set" } else { "clear" };
+    let formatted = formatted_objective(exec.state(), &objective);
     let message = match holders.as_slice() {
+        // Vanilla's set message leads with the display component itself.
+        [only] if display.is_some() => TextComponent::translatable(
+            "commands.scoreboard.players.display.name.set.success.single",
+            vec![
+                display.cloned().unwrap_or_default(),
+                only.display.clone(),
+                formatted,
+            ],
+        ),
         [only] => TextComponent::translatable(
-            format!("commands.scoreboard.players.display.name.{verb}.success.single"),
-            vec![only.display.clone(), TextComponent::text(objective)],
+            "commands.scoreboard.players.display.name.clear.success.single",
+            vec![only.display.clone(), formatted],
+        ),
+        _ if display.is_some() => TextComponent::translatable_with(
+            "commands.scoreboard.players.display.name.set.success.multiple",
+            vec![
+                display.cloned().unwrap_or_default().into(),
+                count.into(),
+                formatted.into(),
+            ],
         ),
         _ => TextComponent::translatable_with(
-            format!("commands.scoreboard.players.display.name.{verb}.success.multiple"),
-            vec![count.into(), TextComponent::text(objective).into()],
+            "commands.scoreboard.players.display.name.clear.success.multiple",
+            vec![count.into(), formatted.into()],
         ),
     };
     exec.success(message, true);
@@ -1007,14 +1069,15 @@ fn set_score_number_format(
         count += 1;
     }
     let verb = if format.is_some() { "set" } else { "clear" };
+    let formatted = formatted_objective(exec.state(), &objective);
     let message = match holders.as_slice() {
         [only] => TextComponent::translatable(
             format!("commands.scoreboard.players.display.numberFormat.{verb}.success.single"),
-            vec![only.display.clone(), TextComponent::text(objective)],
+            vec![only.display.clone(), formatted],
         ),
         _ => TextComponent::translatable_with(
             format!("commands.scoreboard.players.display.numberFormat.{verb}.success.multiple"),
-            vec![count.into(), TextComponent::text(objective).into()],
+            vec![count.into(), formatted.into()],
         ),
     };
     exec.success(message, true);
