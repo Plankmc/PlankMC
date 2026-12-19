@@ -1320,65 +1320,159 @@ impl MineshaftPiece {
     ) {
         let wood = self.kind.wood();
         if block_index(self.get_block(level, x, y, z, chunk_box)) == wood.planks_block {
-            self.fill_pillar_down_or_chain_up(level, wood.log, (x, y, z), chunk_box);
+            self.brace_floor_below_or_hang_chain(level, wood.log, (x, y, z), chunk_box);
         }
         if block_index(self.get_block(level, x + 2, y, z, chunk_box)) == wood.planks_block {
-            self.fill_pillar_down_or_chain_up(level, wood.log, (x + 2, y, z), chunk_box);
+            self.brace_floor_below_or_hang_chain(level, wood.log, (x + 2, y, z), chunk_box);
         }
     }
 
-    /// `fillPillarDownOrChainUp`: searches down (up to 20 blocks, through replaceable blocks
-    /// other than lava) for a sturdy top to stand a pillar on, and up (up to 50 blocks) for a
-    /// ceiling to hang a fence and chain from, alternating; the first hit wins.
-    fn fill_pillar_down_or_chain_up(
+    /// Braces a floor from below with a pillar standing on the first sturdy top found under
+    /// it (searching through replaceable blocks other than lava, at most
+    /// `MAX_PILLAR_HEIGHT` blocks down), or hangs a fence and chain from the first ceiling
+    /// that can hold them (at most `MAX_CHAIN_HEIGHT` blocks up). The downward probe runs
+    /// before the upward probe at each reach, so a support below at the same distance as a
+    /// ceiling above wins; the first hit fills its column and ends the search.
+    fn brace_floor_below_or_hang_chain(
         &self,
-        level: &mut FeatureLevel<'_>,
-        pillar: u16,
-        (x, y, z): (i32, i32, i32),
-        chunk_box: &BoundingBox,
+        world: &mut FeatureLevel<'_>,
+        pillar_state: u16,
+        (sideways, base_height, along_run): (i32, i32, i32),
+        writable: &BoundingBox,
     ) {
-        let pos = self.header.world_pos(x, y, z);
-        if !chunk_box.is_inside(pos) {
+        let anchor = self.header.world_pos(sideways, base_height, along_run);
+        if !writable.is_inside(anchor) {
             return;
         }
-        let known = known();
-        let world_y = pos.y;
-        let at = |y: i32| BlockPos::new(pos.x, y, pos.z);
-        let mut distance = 1;
-        let mut check_below = true;
-        let mut check_above = true;
-        while check_below || check_above {
-            if check_below {
-                let below_y = world_y - distance;
-                let below = level.block(at(below_y));
-                let empty_below =
-                    is_replaceable_by_structures(below) && block_index(below) != known.lava_block;
-                if !empty_below && sturdy(below, Face::Up, SupportType::Full) {
-                    for pillar_y in below_y + 1..world_y {
-                        level.set_block(at(pillar_y), pillar, UPDATE_CLIENTS);
+        let materials = known();
+        let floor_height = anchor.y;
+        let mut reach = 1;
+        let mut downward_open = true;
+        let mut upward_open = true;
+        while downward_open || upward_open {
+            if downward_open {
+                match probe_downward(
+                    world,
+                    anchor.x,
+                    anchor.z,
+                    floor_height,
+                    reach,
+                    materials.lava_block,
+                ) {
+                    SearchProbe::Anchored(support_top) => {
+                        for fill_height in support_top + 1..floor_height {
+                            world.set_block(
+                                BlockPos::new(anchor.x, fill_height, anchor.z),
+                                pillar_state,
+                                UPDATE_CLIENTS,
+                            );
+                        }
+                        return;
                     }
-                    return;
+                    SearchProbe::StillSearching => {}
+                    SearchProbe::Stopped => downward_open = false,
                 }
-                check_below =
-                    distance <= MAX_PILLAR_HEIGHT && empty_below && below_y > level.min_y() + 1;
             }
-            if check_above {
-                let above_y = world_y + distance;
-                let above = level.block(at(above_y));
-                let empty_above = is_replaceable_by_structures(above);
-                if !empty_above && can_hang_chain_below(above) {
-                    level.set_block(at(world_y + 1), self.kind.wood().fence, UPDATE_CLIENTS);
-                    for chain_y in world_y + 2..above_y {
-                        level.set_block(at(chain_y), known.iron_chain, UPDATE_CLIENTS);
+            if upward_open {
+                match probe_upward(world, anchor.x, anchor.z, floor_height, reach) {
+                    SearchProbe::Anchored(ceiling_height) => {
+                        hang_chain_below_ceiling(
+                            world,
+                            anchor.x,
+                            anchor.z,
+                            floor_height,
+                            ceiling_height,
+                            self.kind.wood().fence,
+                            materials.iron_chain,
+                        );
+                        return;
                     }
-                    return;
+                    SearchProbe::StillSearching => {}
+                    SearchProbe::Stopped => upward_open = false,
                 }
-                // `getMaxY()` is the highest buildable y.
-                check_above =
-                    distance <= MAX_CHAIN_HEIGHT && empty_above && above_y < level.max_y() - 1;
             }
-            distance += 1;
+            reach += 1;
         }
+    }
+}
+
+/// What one step of the pillar-or-chain search found in a column.
+enum SearchProbe {
+    /// A usable support at this height: a sturdy top below, a hangable ceiling above.
+    Anchored(i32),
+    /// Open space: the search may continue one block further in this direction.
+    StillSearching,
+    /// Not usable, and the search in this direction is over.
+    Stopped,
+}
+
+/// Probes the block `reach` below `floor_height` in one column: a sturdy top in open space
+/// anchors a pillar, lava counts as neither open space nor support.
+fn probe_downward(
+    world: &mut FeatureLevel<'_>,
+    column_x: i32,
+    column_z: i32,
+    floor_height: i32,
+    reach: i32,
+    lava_block: u32,
+) -> SearchProbe {
+    let candidate_height = floor_height - reach;
+    let candidate = world.block(BlockPos::new(column_x, candidate_height, column_z));
+    let open_space =
+        is_replaceable_by_structures(candidate) && block_index(candidate) != lava_block;
+    if !open_space && sturdy(candidate, Face::Up, SupportType::Full) {
+        return SearchProbe::Anchored(candidate_height);
+    }
+    if reach <= MAX_PILLAR_HEIGHT && open_space && candidate_height > world.min_y() + 1 {
+        SearchProbe::StillSearching
+    } else {
+        SearchProbe::Stopped
+    }
+}
+
+/// Probes the block `reach` above `floor_height` in one column: a block that can hold a
+/// chain underneath anchors a hanging chain.
+fn probe_upward(
+    world: &mut FeatureLevel<'_>,
+    column_x: i32,
+    column_z: i32,
+    floor_height: i32,
+    reach: i32,
+) -> SearchProbe {
+    let candidate_height = floor_height + reach;
+    let candidate = world.block(BlockPos::new(column_x, candidate_height, column_z));
+    let open_space = is_replaceable_by_structures(candidate);
+    if !open_space && can_hang_chain_below(candidate) {
+        return SearchProbe::Anchored(candidate_height);
+    }
+    if reach <= MAX_CHAIN_HEIGHT && open_space && candidate_height < world.max_y() - 1 {
+        SearchProbe::StillSearching
+    } else {
+        SearchProbe::Stopped
+    }
+}
+
+/// Hangs a fence just under the floor position and chain links up to the ceiling block.
+fn hang_chain_below_ceiling(
+    world: &mut FeatureLevel<'_>,
+    column_x: i32,
+    column_z: i32,
+    floor_height: i32,
+    ceiling_height: i32,
+    fence_state: u16,
+    chain_state: u16,
+) {
+    world.set_block(
+        BlockPos::new(column_x, floor_height + 1, column_z),
+        fence_state,
+        UPDATE_CLIENTS,
+    );
+    for chain_height in floor_height + 2..ceiling_height {
+        world.set_block(
+            BlockPos::new(column_x, chain_height, column_z),
+            chain_state,
+            UPDATE_CLIENTS,
+        );
     }
 }
 
@@ -1932,7 +2026,7 @@ mod tests {
         let probe = |blocks: &[((i32, i32, i32), u16)], at: (i32, i32, i32)| {
             let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
             with_blocks(crate::plains_biome_id(), blocks, |level| {
-                piece.fill_pillar_down_or_chain_up(level, log, at, &chunk_box());
+                piece.brace_floor_below_or_hang_chain(level, log, at, &chunk_box());
             })
         };
         let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);
