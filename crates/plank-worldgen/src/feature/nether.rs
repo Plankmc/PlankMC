@@ -790,6 +790,140 @@ mod tests {
     use plank_world::Chunk;
     use rustc_hash::FxHashMap;
 
+    /// A downward pillar grows through replaceable cells, drawing the continue
+    /// float on each grown cell but not on the non-replaceable cell that stops
+    /// it, and still reports placement.
+    #[test]
+    fn pillar_draws_no_float_on_the_cell_that_stops_it() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+            let chunk_pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(
+                chunk_pos,
+                ProtoChunk::new(Chunk::empty(chunk_pos, dimension, 0)),
+            );
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, chunk_pos, 1, 63, &fallback);
+            let rack = plank_data::blocks::default_state("minecraft:netherrack").unwrap();
+            for y in 0..=5 {
+                level.set_block(BlockPos::new(8, y, 8), rack, 2);
+            }
+            let pillar = SingleBlockPillar {
+                block: BlockStateProvider::decode(
+                    &serde_json::json!({"id": "minecraft:basalt"}),
+                )
+                .unwrap(),
+                can_replace: Some(
+                    BlockPredicate::decode(
+                        &serde_json::json!({"type": "minecraft:matching_blocks", "blocks": "minecraft:air"}),
+                    )
+                    .unwrap(),
+                ),
+                direction: Direction::Down,
+                chance_to_continue: 1.0,
+                cap_feature: None,
+            };
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: crate::feature::provider::HeightContext {
+                    min_y: 0,
+                    height: 128,
+                    sea_level: 63,
+                },
+            };
+            let mut random = Random::legacy(9);
+            let placed = pillar.place(&mut context, &mut random, BlockPos::new(8, 10, 8));
+            assert!(placed);
+            let basalt = plank_data::blocks::default_state("minecraft:basalt").unwrap();
+            for y in 6..=10 {
+                assert_eq!(context.level.block(BlockPos::new(8, y, 8)), basalt, "y {y}");
+            }
+            assert_eq!(context.level.block(BlockPos::new(8, 5, 8)), rack);
+            let mut expected = Random::legacy(9);
+            for _ in 0..5 {
+                let _ = expected.next_float();
+            }
+            assert_eq!(
+                random, expected,
+                "five grown cells draw five floats, the stop draws none"
+            );
+        });
+    }
+
+    /// A patchy square draws its keep roll for every cell in row order, drops
+    /// kept cells through the open cells below up to the projection limit,
+    /// and sets the provider state at the landing cell.
+    #[test]
+    fn patchy_square_draws_per_cell_and_drops_to_the_limit() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+            let chunk_pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(
+                chunk_pos,
+                ProtoChunk::new(Chunk::empty(chunk_pos, dimension, 0)),
+            );
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, chunk_pos, 1, 63, &fallback);
+            let rack = plank_data::blocks::default_state("minecraft:netherrack").unwrap();
+            for x in 7..=9 {
+                for z in 7..=9 {
+                    for y in 0..=5 {
+                        level.set_block(BlockPos::new(x, y, z), rack, 2);
+                    }
+                }
+            }
+            let square = ProjectedRandomPatchySquare {
+                block: BlockStateProvider::decode(
+                    &serde_json::json!({"id": "minecraft:basalt"}),
+                )
+                .unwrap(),
+                project_through: BlockPredicate::decode(
+                    &serde_json::json!({"type": "minecraft:matching_blocks", "blocks": "minecraft:air"}),
+                )
+                .unwrap(),
+                size: IntProvider::decode(&serde_json::json!(1)).unwrap(),
+                max_projection_height: 2,
+            };
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: crate::feature::provider::HeightContext {
+                    min_y: 0,
+                    height: 128,
+                    sea_level: 63,
+                },
+            };
+            let mut random = Random::legacy(3);
+            let placed = square.place(&mut context, &mut random, BlockPos::new(8, 10, 8));
+            assert!(placed);
+            let basalt = plank_data::blocks::default_state("minecraft:basalt").unwrap();
+            for (x, z) in [(8, 8), (7, 8), (9, 8), (8, 7), (8, 9)] {
+                assert_eq!(
+                    context.level.block(BlockPos::new(x, 8, z)),
+                    basalt,
+                    "cross cell {x},{z} lands on the limit cell"
+                );
+                assert!(
+                    blocks::is_air(context.level.block(BlockPos::new(x, 9, z))),
+                    "cross cell {x},{z} drops through y9 unset"
+                );
+            }
+            let mut expected = Random::legacy(3);
+            for _dx in -1..=1 {
+                for _dz in -1..=1 {
+                    let _ = expected.next_int_bounded(2);
+                }
+            }
+            assert_eq!(
+                random, expected,
+                "nine cells draw nine keep rolls in row order"
+            );
+        });
+    }
+
     /// The surface and air searches test at most their limit of cells, counting
     /// the first cell, and return the first match from the starting side.
     #[test]
