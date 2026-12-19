@@ -2637,14 +2637,15 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::HasOrLate("set_passengers"),
-        why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
-              tick, landing in a following row (pinned there)",
+        plank: Expect::Has("waypoint Track"),
+        why: "Paper sends set_passengers with the mount; Plank's tracker sends it on a later \
+              tick, landing in a following row (pinned there); the waypoint track for the \
+              seat move is already here on both",
     },
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Bravo",
         paper: Expect::Has("set_passengers other []"),
-        plank: Expect::HasOrLate("set_passengers"),
+        plank: Expect::Has("waypoint"),
         why: "as above",
     },
     Known {
