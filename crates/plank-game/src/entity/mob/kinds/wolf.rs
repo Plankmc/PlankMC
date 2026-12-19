@@ -890,20 +890,21 @@ fn block_pos(pos: Vec3) -> plank_types::BlockPos {
 /// `Wolf.getTailAngle`: angry, tame (by its health ratio) or wild.
 pub fn tail_angle(cx: &MobCtx<'_>) -> f32 {
     /// `Wolf.DEFAULT_TAIL_ANGLE`: π/5.
-    const DEFAULT: f32 = std::f32::consts::PI / 5.0;
+    const RESTING: f32 = std::f32::consts::PI / 5.0;
+    // Anger outranks tameness, so it is settled before the wolf record is read.
     if anger::is_angry(cx) {
         return 1.539_380_4;
     }
-    let Some(wolf) = wolf_data(cx) else {
-        return DEFAULT;
-    };
-    if !wolf.tame.tame {
-        return DEFAULT;
+    // The missing-health fraction exists only for a tame wolf; a wild wolf (or
+    // anything that is not a wolf) keeps the resting angle instead.
+    let missing_fraction = wolf_data(cx).filter(|wolf| wolf.tame.tame).map(|_| {
+        let living = &cx.mob().living;
+        (living.max_health() - living.health) / living.max_health()
+    });
+    match missing_fraction {
+        Some(fraction) => (0.55 - fraction * 0.4) * std::f32::consts::PI,
+        None => RESTING,
     }
-    let max = cx.mob().living.max_health();
-    let health = cx.mob().living.health;
-    let damage_ratio = (max - health) / max;
-    (0.55 - damage_ratio * 0.4) * std::f32::consts::PI
 }
 
 /// `Wolf.tick`'s tail: the wet shake's animation, sound and end.
