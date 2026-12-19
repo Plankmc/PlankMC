@@ -2103,3 +2103,96 @@ fn a_hurt_without_knockback_sends_one_motion() {
         .count();
     assert_eq!(motions, 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Pairing bundles of a vehicle and its player rider (tracking review 2)
+// ---------------------------------------------------------------------------------------------
+
+/// The bundles (between delimiter pairs) among the packets recorded after `mark`.
+fn bundles_since(recorder: &Recorder, mark: usize) -> Vec<Vec<(i32, Vec<u8>)>> {
+    let mut bundles = Vec::new();
+    let mut current: Option<Vec<(i32, Vec<u8>)>> = None;
+    for packet in packets(recorder).into_iter().skip(mark) {
+        if packet.0 == cb::BUNDLE_DELIMITER {
+            match current.take() {
+                Some(bundle) => bundles.push(bundle),
+                None => current = Some(Vec::new()),
+            }
+        } else if let Some(bundle) = &mut current {
+            bundle.push(packet);
+        }
+    }
+    bundles
+}
+
+/// Whether `bundle` pairs `add_id` and names `passengers` on `vehicle` with `set_passengers`.
+fn bundle_has_passengers(
+    bundle: &[(i32, Vec<u8>)],
+    add_id: i32,
+    vehicle: i32,
+    passengers: &[i32],
+) -> bool {
+    use plank_protocol::packets::play::{AddEntity, SetPassengers};
+    let has_add = bundle.iter().any(|(id, body)| {
+        *id == cb::ADD_ENTITY
+            && plank_protocol::decode_exact::<AddEntity>(body)
+                .map(|a| a.entity_id.0 == add_id)
+                .unwrap_or(false)
+    });
+    let has_link = bundle.iter().any(|(id, body)| {
+        *id == cb::SET_PASSENGERS && {
+            let sp: SetPassengers = plank_protocol::decode_exact(body).unwrap();
+            sp.vehicle.0 == vehicle
+                && sp
+                    .passengers
+                    .iter()
+                    .map(|v| v.0)
+                    .eq(passengers.iter().copied())
+        }
+    });
+    has_add && has_link
+}
+
+#[test]
+fn a_riding_players_pairing_bundle_names_his_vehicle() {
+    let (mut game, alpha, _bravo) = settled_pair();
+    let at = game.player(1).pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 3.0, at.y, at.z),
+            None,
+        )
+        .unwrap();
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+    }
+    game.ticks(2);
+    // Alpha forgets Bravo, then sees him again: the player's own pairing must name the
+    // vehicle he rides, or the client shows him standing instead of seated (the vehicle's
+    // pairing may reach the viewer before the rider is known to it).
+    game.state
+        .tracking
+        .tracked
+        .get_mut(&2)
+        .unwrap()
+        .seen_by
+        .remove(&1);
+    let mark = packets(&alpha).len();
+    game.ticks(2);
+    let bundles = bundles_since(&alpha, mark);
+    assert!(
+        bundles
+            .iter()
+            .any(|b| bundle_has_passengers(b, bravo_id, boat, &[bravo_id])),
+        "the rider's pairing bundle names his vehicle: {bundles:?}"
+    );
+}

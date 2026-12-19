@@ -11,6 +11,7 @@
 )]
 use super::*;
 use crate::game::chunks::ChunkManager;
+use plank_protocol::packets::play::SetPassengers;
 
 // =============================================================================================
 // Synched data and attributes
@@ -378,6 +379,17 @@ impl Tracked {
         // `sendPairingData`: the equipment after the attributes (M7 D24).
         if let Some(equipment) = crate::game::inventory::equipment::pairing_packet(player) {
             packets.extend(encode(&equipment));
+        }
+        // Tracking review 2: a riding player's pairing names its vehicle, so a viewer that
+        // learns of the rider and the vehicle in the same tick still sees him seated (the
+        // vehicle's own `set_passengers` may have arrived before the rider existed).
+        if let Some(vehicle) = player.vehicle()
+            && let Some(bytes) = encode(&SetPassengers {
+                vehicle: VarInt(vehicle),
+                passengers: vec![VarInt(self.entity_id)],
+            })
+        {
+            packets.push(bytes);
         }
         packets.extend(encode(&BundleDelimiter));
         packets
