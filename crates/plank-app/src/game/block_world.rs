@@ -876,6 +876,10 @@ fn player_snapshot(
                         .living()
                         .attributes
                         .value("minecraft:explosion_knockback_resistance"),
+                    block_interaction_range: player
+                        .living()
+                        .attributes
+                        .value("minecraft:block_interaction_range"),
                     team: teams.member_id(player.name()),
                     entity_id: player.entity_id(),
                     feet,
@@ -959,6 +963,10 @@ pub(crate) fn player_snapshot_full(
                     .living()
                     .attributes
                     .value("minecraft:explosion_knockback_resistance"),
+                block_interaction_range: player
+                    .living()
+                    .attributes
+                    .value("minecraft:block_interaction_range"),
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
                 feet,

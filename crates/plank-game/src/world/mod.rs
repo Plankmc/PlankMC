@@ -761,6 +761,8 @@ pub struct PlayerFacts {
     /// `minecraft:explosion_knockback_resistance` (Blast Protection; an explosion's
     /// push scales by `1 −` it).
     pub explosion_knockback_resistance: f64,
+    /// `minecraft:block_interaction_range` (the brush's view ray reads it).
+    pub block_interaction_range: f64,
 }
 
 impl PlayerFacts {
@@ -802,6 +804,7 @@ impl PlayerFacts {
             spawn_protection: None,
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
+            block_interaction_range: 4.5,
         }
     }
 }

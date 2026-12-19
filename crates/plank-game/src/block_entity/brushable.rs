@@ -8,14 +8,19 @@
 //! item drops toward the hit face (split 10–30 by the level random), level event
 //! 3008 fires and the block turns into plain sand or gravel.
 
+use plank_data::shapes::Aabb;
 use plank_items::ItemSlot;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
-use plank_types::{BlockPos, GameMode};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::families::state::{self, with_int};
-use crate::interaction::clip::{self, ClipFluid};
-use crate::interaction::place_context::{Hand, Placer};
+use crate::entity::projectile::ProjectileKind;
+use crate::entity::projectile::hit::single_entity_hit;
+use crate::entity::static_entity::StaticKind;
+use crate::entity::{EntityKind, EntityRef};
+use crate::interaction::clip;
+use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::loot::random::RandomSource;
 use crate::world::events::{Particle, SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
@@ -304,6 +309,93 @@ pub fn item_of(world: &dyn BlockWorld, pos: BlockPos) -> ItemSlot {
     })
 }
 
+/// `BrushItem.calculateHitResult`: `ProjectileUtil.getHitResultOnViewVector` with
+/// `EntitySelector.CAN_BE_PICKED` over `range` — a collider clip including the border to
+/// the first block, then the nearest pickable entity on that segment. `Some` only for a
+/// BLOCK result (an entity in the way, or a miss, ends the brush).
+pub fn brush_hit(world: &dyn BlockWorld, placer: &Placer, range: f64) -> Option<Hit> {
+    let (from, to) = clip::hand_ray(placer, range);
+    let block = clip::clip_collider_hit(world, from, to, true);
+    let end = block.as_ref().map_or(to, |found| found.hit.location);
+    let source = EntityRef::Player(placer.entity_id);
+    let search = search_box(world, placer, from, to);
+    let entity_hit = single_entity_hit(world, from, end, &search, 0.0, &|entity| {
+        entity != source && brush_pickable(world, entity)
+    });
+    if entity_hit.is_some() {
+        return None;
+    }
+    block.map(|found| found.hit)
+}
+
+/// The entity search box of `getHitResultOnViewVector`: the source's box stretched
+/// towards `to` and inflated by 1.
+fn search_box(world: &dyn BlockWorld, placer: &Placer, from: Vec3, to: Vec3) -> Aabb {
+    let base = world
+        .players()
+        .iter()
+        .find(|player| player.entity_id == placer.entity_id)
+        .map_or(
+            [
+                placer.feet.x - 0.3,
+                placer.feet.y,
+                placer.feet.z - 0.3,
+                placer.feet.x + 0.3,
+                placer.feet.y + 1.8,
+                placer.feet.z + 0.3,
+            ],
+            |player| player.bounding_box,
+        );
+    let delta = [to.x - from.x, to.y - from.y, to.z - from.z];
+    [
+        base[0] + delta[0].min(0.0) - 1.0,
+        base[1] + delta[1].min(0.0) - 1.0,
+        base[2] + delta[2].min(0.0) - 1.0,
+        base[3] + delta[0].max(0.0) + 1.0,
+        base[4] + delta[1].max(0.0) + 1.0,
+        base[5] + delta[2].max(0.0) + 1.0,
+    ]
+}
+
+/// `Entity.isPickable` for the brush ray: players not spectating, living mobs, primed
+/// TNT, falling blocks, vehicles, redirectable projectiles and shulker bullets, and the
+/// block-attached and crystal statics (an armor stand unless it is a marker); dragon
+/// parts count with their parent's graph.
+fn brush_pickable(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    match entity {
+        EntityRef::Player(id) => world.players().iter().any(|player| {
+            player.entity_id == id && !player.spectator && player.game_mode != GameMode::Spectator
+        }),
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            if store.is_part(id) {
+                return true;
+            }
+            store.get(id).is_some_and(|record| {
+                record.base.is_alive()
+                    && match &record.kind {
+                        EntityKind::Mob(_)
+                        | EntityKind::PrimedTnt(_)
+                        | EntityKind::FallingBlock(_)
+                        | EntityKind::Vehicle(_) => true,
+                        EntityKind::Static(stored) => match stored.kind() {
+                            Some(StaticKind::ArmorStand) => {
+                                !crate::entity::static_entity::armor_stand::is_marker(&stored.raw)
+                            }
+                            Some(_) => true,
+                            None => false,
+                        },
+                        EntityKind::Projectile(projectile) => {
+                            projectile.kind.is_redirectable()
+                                || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_))
+                        }
+                        _ => false,
+                    }
+            })
+        }
+    }
+}
+
 /// The dust of one brush attempt (`BrushItem.spawnDustParticles`): a block particle
 /// per grain at the hit, thrown sideways of the view by the brushing arm.
 fn dust(
@@ -383,9 +475,8 @@ pub fn on_use_tick(
         secondary_use: false,
         op_level: 0,
     };
-    let range = if infinite { 5.0 } else { 4.5 };
-    let (from, to) = clip::hand_ray(&placer, range);
-    let Some(hit) = clip::clip(ctx.world(), from, to, ClipFluid::None) else {
+    let range = state.attributes.value("minecraft:block_interaction_range");
+    let Some(hit) = brush_hit(ctx.world(), &placer, range) else {
         crate::inventory::use_state::release_using_item(state, ctx);
         return;
     };
@@ -912,6 +1003,182 @@ mod tests {
         assert!(
             matches!(item_of(&world, POS), ItemSlot::Empty),
             "useOn only starts the use; the first brush tick rolls the loot"
+        );
+    }
+
+    /// `BrushItem.calculateHitResult`: a pickable entity on the view ray ends the ray
+    /// with an ENTITY hit, so `useOn` consumes without starting the use and `onUseTick`
+    /// releases it; the reach is the `block_interaction_range` attribute.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one assertion block per ray case (use tick and useOn)"
+    )]
+    fn brush_ray_stops_at_entities_and_uses_the_range_attribute() {
+        struct Ctx<'a> {
+            world: &'a mut MemoryWorld,
+            held: ItemStack,
+            events: LivingEvents,
+        }
+        impl LivingCtx for Ctx<'_> {
+            fn entity_id(&self) -> i32 {
+                7
+            }
+            fn world(&mut self) -> &mut dyn BlockWorld {
+                self.world
+            }
+            fn equipment(
+                &self,
+                _slot: plank_items::components::equippable::EquipmentSlot,
+            ) -> &ItemStack {
+                &self.held
+            }
+            fn abilities(&self) -> crate::living::Abilities {
+                crate::living::Abilities {
+                    instabuild: false,
+                    ..Default::default()
+                }
+            }
+            fn events(&mut self) -> &mut LivingEvents {
+                &mut self.events
+            }
+            fn position(&self) -> Vec3 {
+                Vec3::new(0.5, 64.0, 2.5)
+            }
+            fn yaw(&self) -> f32 {
+                180.0
+            }
+            fn pitch(&self) -> f32 {
+                0.0
+            }
+            fn eye_position(&self) -> Vec3 {
+                Vec3::new(0.5, 64.5, 2.5)
+            }
+        }
+
+        fn ticking(world: MemoryWorld, edit: impl FnOnce(&mut LivingState)) -> LivingState {
+            let mut world = world;
+            let mut state = LivingState::new_player();
+            edit(&mut state);
+            state
+                .use_state
+                .start(Hand::Main, stack("minecraft:brush", 1), 200);
+            let mut ctx = Ctx {
+                world: &mut world,
+                held: stack("minecraft:brush", 1),
+                events: LivingEvents::new(),
+            };
+            on_use_tick(&mut state, &mut ctx, &stack("minecraft:brush", 1), 196);
+            state
+        }
+
+        fn world_with_pig() -> MemoryWorld {
+            let mut world = world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:archaeology/desert_well", 3),
+            );
+            world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, 1.5));
+            world
+        }
+
+        // A pig between the eyes and the sand: the use releases at once.
+        let state = ticking(world_with_pig(), |_| {});
+        assert!(
+            !state.use_state.is_using(),
+            "an entity on the ray releases the brush use"
+        );
+
+        // The range attribute at 1: the sand (2.5 away) is out of reach, release again.
+        let state = ticking(
+            world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:archaeology/desert_well", 3),
+            ),
+            |state| {
+                state
+                    .attributes
+                    .set_base("minecraft:block_interaction_range", 1.0);
+            },
+        );
+        assert!(
+            !state.use_state.is_using(),
+            "out of block_interaction_range releases the brush use"
+        );
+
+        // `useOn` with the pig in the way: consume, but no start.
+        let mut world = world_with_pig();
+        let who = Placer {
+            entity_id: 7,
+            uuid: 0xAB,
+            mode: GameMode::Survival,
+            yaw: 180.0,
+            pitch: 0.0,
+            eyes: Vec3::new(0.5, 64.5, 2.5),
+            feet: Vec3::new(0.5, 64.0, 2.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let mut signs = SignEditors::new();
+        let mut random = LegacyRandom::new(1);
+        let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let mut context = UseContext {
+            luck: 0.0,
+            fall_flying: false,
+            placer: &who,
+            signs: &mut signs,
+            random: &mut random,
+            containers: &mut hook,
+            sequences: None,
+            hotbar: None,
+        };
+        let mut held = stack("minecraft:brush", 1);
+        let outcome: UseOutcome = use_item_on(
+            &mut world,
+            &mut context,
+            Hand::Main,
+            &mut held,
+            &ItemStack::EMPTY,
+            Hit {
+                pos: POS,
+                face: Direction::South,
+                location: Vec3::new(0.5, 64.5, 1.0),
+                inside: false,
+            },
+        );
+        assert_eq!(outcome.result, InteractionResult::Consume);
+        assert!(
+            outcome.replies.is_empty(),
+            "no start behind an entity: {:?}",
+            outcome.replies
+        );
+
+        // The same ray over a facts range of 1: the sand is out of reach, no start.
+        let mut world = world_with(
+            "minecraft:suspicious_sand",
+            loot_nbt("minecraft:archaeology/desert_well", 3),
+        );
+        let mut facts = crate::world::PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 2.5));
+        facts.block_interaction_range = 1.0;
+        world.set_players(vec![facts]);
+        let mut held = stack("minecraft:brush", 1);
+        let outcome: UseOutcome = use_item_on(
+            &mut world,
+            &mut context,
+            Hand::Main,
+            &mut held,
+            &ItemStack::EMPTY,
+            Hit {
+                pos: POS,
+                face: Direction::South,
+                location: Vec3::new(0.5, 64.5, 1.0),
+                inside: false,
+            },
+        );
+        assert_eq!(outcome.result, InteractionResult::Consume);
+        assert!(
+            outcome.replies.is_empty(),
+            "no start out of range: {:?}",
+            outcome.replies
         );
     }
 }
