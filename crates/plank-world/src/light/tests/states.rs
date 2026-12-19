@@ -223,6 +223,7 @@ fn hidden_block_nibbles_after_removal() {
 
 #[test]
 fn nether_has_no_sky_engine() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let nether = dimension_type("minecraft:the_nether").unwrap();
     assert!(!nether.has_skylight);

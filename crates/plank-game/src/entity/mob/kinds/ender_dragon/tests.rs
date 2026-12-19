@@ -1118,13 +1118,17 @@ fn m11c2_de_death_climb_sound_draws_and_removal() {
         world
             .context_ref()
             .events
-            .entities
             .events()
             .iter()
             .any(|event| matches!(
                 event,
-                crate::entity::events::EntityEvent::LevelEvent { event: 1028, pos, data: 0 }
-                    if *pos == BlockPos::new(0, 64, 0)
+                crate::world::events::WorldEvent::LevelEvent {
+                    event: 1028,
+                    pos,
+                    data: 0,
+                    global: true,
+                    ..
+                } if *pos == BlockPos::new(0, 64, 0)
             )),
         "the death sound rings on the first tick"
     );

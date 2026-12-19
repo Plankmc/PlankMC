@@ -18,6 +18,7 @@ thread_local! {
 
 #[test]
 fn chunk_state_selects_section_once_per_x_run() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let pos = BlockPos::new(0, 0, 0);
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     let chunk = Chunk::empty(pos.chunk(), dimension, 0);
@@ -40,6 +41,7 @@ fn chunk_state_selects_section_once_per_x_run() {
 
 #[test]
 fn chunk_state_runs_match_scalar_order() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     let mut terrain = Chunk::empty(ChunkPos::new(-2, 0), dimension, 0);
     let stone = state("minecraft:stone");

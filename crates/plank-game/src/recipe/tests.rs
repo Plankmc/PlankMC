@@ -19,6 +19,7 @@ fn id(name: &str) -> ItemId {
 }
 
 fn item(name: &str, count: i32) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(id(name), count)
 }
 
@@ -53,6 +54,7 @@ fn craft_stacks(width: usize, cells: &[ItemStack]) -> Option<(String, ItemStack)
 }
 
 fn craft(width: usize, cells: &[&str]) -> Option<(String, ItemStack)> {
+    plank_mojang::testing::install_registries().expect("official server jar");
     craft_stacks(width, &grid(width, cells))
 }
 
@@ -214,6 +216,7 @@ fn shapeless_needs_a_bipartite_assignment() {
 
 #[test]
 fn transmute_keeps_components_and_refuses_no_change() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // Dyeing a shulker box keeps its components.
     let mut box_stack = item("shulker_box", 1);
     box_stack.set(ComponentType::REPAIR_COST, ComponentValue::Int(3));
@@ -265,6 +268,7 @@ fn dye_and_imbue() {
 
 #[test]
 fn special_recipes_repair_and_rockets() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut a = item("iron_pickaxe", 1);
     a.set(ComponentType::DAMAGE, ComponentValue::Int(200));
     let mut b = item("iron_pickaxe", 1);
@@ -294,6 +298,7 @@ fn book_cloning_copies_a_signed_book() {
 
     use plank_items::components::book::{Filterable, WrittenBookContent};
     use plank_items::components::text::Text;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let mut book = item("written_book", 1);
     book.set(
@@ -375,6 +380,7 @@ fn place_sticks(inv: &mut PlayerInventory, grid: &mut [ItemStack], shift: bool) 
 
 #[test]
 fn place_recipe_amounts_and_centering() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let cells = |w: usize, h: usize, rw: usize, rh: usize, n: usize| {
         let mut out = Vec::new();
         place_cells(w, h, rw, rh, n, |entry, cell| out.push((entry, cell)));

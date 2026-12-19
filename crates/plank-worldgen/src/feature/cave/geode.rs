@@ -156,38 +156,74 @@ fn can_cluster_grow_at(state: u16) -> bool {
             && physics::state(state).is_some_and(|facts| facts.fluid_amount == 8)
 }
 
-impl Placer for Geode {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one vanilla method, kept in its order"
-    )]
-    fn place(
+/// The field-strength edges that separate the geode layers, plus the crack edge.
+/// A cell's shell sum decides which layer it belongs to.
+struct LayerBands {
+    hollow: f64,
+    lining: f64,
+    crust: f64,
+    shell: f64,
+    crack: f64,
+}
+
+/// What one scanned cell becomes, decided before any provider draw for that cell.
+#[derive(Clone, Copy)]
+enum CellFate {
+    BeyondShell,
+    Filling,
+    Cracked,
+    Lining { alternate: bool },
+    Crust,
+    OuterShell,
+}
+
+/// Sums the field of every target point at a cell, in point order.
+fn field_sum(targets: &[(BlockPos, f64)], pos: BlockPos, noise_offset: f64) -> f64 {
+    let mut sum = 0.0;
+    for (point, point_offset) in targets {
+        sum += inv_sqrt(dist_sqr(pos, *point) + *point_offset) + noise_offset;
+    }
+    sum
+}
+
+impl Geode {
+    /// Computes the layer edges. Draw order matters: the crack-size roll comes
+    /// first, then the whether-to-crack roll.
+    fn bands(&self, num_points: i32, random: &mut Random) -> (LayerBands, bool) {
+        let crack_adjustment =
+            f64::from(num_points) / f64::from(int_max(&self.outer_wall_distance));
+        let bands = LayerBands {
+            hollow: 1.0 / self.filling_layer.sqrt(),
+            lining: 1.0 / (self.inner_layer_size + crack_adjustment).sqrt(),
+            crust: 1.0 / (self.middle_layer_size + crack_adjustment).sqrt(),
+            shell: 1.0 / (self.outer_layer_size + crack_adjustment).sqrt(),
+            crack: 1.0
+                / (self.base_crack_size
+                    + random.next_double() / 2.0
+                    + if num_points > 3 {
+                        crack_adjustment
+                    } else {
+                        0.0
+                    })
+                .sqrt(),
+        };
+        let generate_crack = f64::from(random.next_float()) < self.generate_crack_chance;
+        (bands, generate_crack)
+    }
+
+    /// Samples the distribution points around the origin: three wall-distance
+    /// samples per point, the validity check, then the point-offset sample.
+    /// Returns `None` when too many sampled points sit in air or invalid blocks
+    /// (in that case the offset sample for the offending point never happens).
+    fn sample_points(
         &self,
-        context: &mut FeatureContext<'_, '_>,
+        level: &FeatureLevel<'_>,
         random: &mut Random,
         origin: BlockPos,
-    ) -> bool {
-        let level: &mut FeatureLevel<'_> = context.level;
-        let num_points = self.distribution_points.sample(random);
-        let noise = self.noise(level.seed());
-        let crack_size_adjustment =
-            f64::from(num_points) / f64::from(int_max(&self.outer_wall_distance));
-        let inner_air = 1.0 / self.filling_layer.sqrt();
-        let innermost_layer = 1.0 / (self.inner_layer_size + crack_size_adjustment).sqrt();
-        let inner_crust = 1.0 / (self.middle_layer_size + crack_size_adjustment).sqrt();
-        let outer_crust = 1.0 / (self.outer_layer_size + crack_size_adjustment).sqrt();
-        let crack_size = 1.0
-            / (self.base_crack_size
-                + random.next_double() / 2.0
-                + if num_points > 3 {
-                    crack_size_adjustment
-                } else {
-                    0.0
-                })
-            .sqrt();
-        let generate_crack = f64::from(random.next_float()) < self.generate_crack_chance;
+        num_points: i32,
+    ) -> Option<Vec<(BlockPos, i32)>> {
         let mut invalid_points = 0;
-        let mut points: Vec<(BlockPos, i32)> = Vec::new();
+        let mut points = Vec::new();
         for _ in 0..num_points {
             let x = self.outer_wall_distance.sample(random);
             let y = self.outer_wall_distance.sample(random);
@@ -197,95 +233,134 @@ impl Placer for Geode {
             if is_air(state) || self.invalid_blocks.contains(state) {
                 invalid_points += 1;
                 if invalid_points > self.invalid_blocks_threshold {
-                    return false;
+                    return None;
                 }
             }
             points.push((pos, self.point_offset.sample(random)));
         }
+        Some(points)
+    }
 
-        let mut crack_points = Vec::new();
-        if generate_crack {
-            let index = random.next_int_bounded(4);
-            let distance = num_points * 2 + 1;
-            let (cx, cz) = match index {
-                0 => (distance, 0),
-                1 => (0, distance),
-                2 => (distance, distance),
-                _ => (0, 0),
-            };
-            for dy in [7, 5, 1] {
-                crack_points.push(offset(origin, cx, dy, cz));
-            }
+    /// The three crack seed points on one side of the geode, chosen by one draw.
+    fn crack_sites(
+        random: &mut Random,
+        origin: BlockPos,
+        num_points: i32,
+        generate_crack: bool,
+    ) -> Vec<BlockPos> {
+        if !generate_crack {
+            return Vec::new();
         }
+        let corner = random.next_int_bounded(4);
+        let distance = num_points * 2 + 1;
+        let (cx, cz) = match corner {
+            0 => (distance, 0),
+            1 => (0, distance),
+            2 => (distance, distance),
+            _ => (0, 0),
+        };
+        [7, 5, 1]
+            .into_iter()
+            .map(|dy| offset(origin, cx, dy, cz))
+            .collect()
+    }
 
-        let cannot_replace = &self.cannot_replace;
-        let can_replace = |state: u16| !cannot_replace.contains(state);
-        let mut potential_placements = Vec::new();
-        let (min, max) = (self.min_gen_offset, self.max_gen_offset);
-        for z in origin.z + min..=origin.z + max {
-            for y in origin.y + min..=origin.y + max {
-                for x in origin.x + min..=origin.x + max {
-                    let pos = BlockPos::new(x, y, z);
-                    let noise_offset =
-                        f64::from(noise.get(f64::from(x), f64::from(y), f64::from(z)))
-                            * self.noise_multiplier;
-                    let mut shell = 0.0;
-                    for (point, point_offset) in &points {
-                        shell += inv_sqrt(dist_sqr(pos, *point) + f64::from(*point_offset))
-                            + noise_offset;
-                    }
-                    if shell < outer_crust {
-                        continue;
-                    }
-                    if shell >= inner_air {
-                        let state = self.filling.state(level, random, pos);
-                        safe_set_block(level, pos, state, can_replace);
-                        continue;
-                    }
-                    let mut crack = 0.0;
-                    for point in &crack_points {
-                        crack +=
-                            inv_sqrt(dist_sqr(pos, *point) + f64::from(self.crack_point_offset))
-                                + noise_offset;
-                    }
-                    if generate_crack && crack >= crack_size {
-                        safe_set_block(level, pos, known().air, can_replace);
-                        for direction in DIRECTIONS {
-                            let adjacent = step(pos, direction);
-                            let fluid = level.fluid(adjacent);
-                            if !fluid.is_empty() {
-                                level.schedule_fluid_tick(adjacent, fluid_id(fluid), 0);
-                            }
-                        }
-                    } else if shell >= innermost_layer {
-                        let alternate =
-                            f64::from(random.next_float()) < self.use_alternate_layer0_chance;
-                        let state = if alternate {
-                            self.alternate_inner_layer.state(level, random, pos)
-                        } else {
-                            self.inner_layer.state(level, random, pos)
-                        };
-                        safe_set_block(level, pos, state, can_replace);
-                        if (!self.placements_require_layer0_alternate || alternate)
-                            && f64::from(random.next_float()) < self.use_potential_placements_chance
-                        {
-                            potential_placements.push(pos);
-                        }
-                    } else if shell >= inner_crust {
-                        let state = self.middle_layer.state(level, random, pos);
-                        safe_set_block(level, pos, state, can_replace);
-                    } else {
-                        let state = self.outer_layer.state(level, random, pos);
-                        safe_set_block(level, pos, state, can_replace);
+    /// Classifies one cell from its shell sum (and its crack sum when the cell is
+    /// inside the hollow edge). The lining roll is drawn here, only for lining
+    /// cells; the provider states themselves are drawn when the cell is filled.
+    fn fate(
+        &self,
+        random: &mut Random,
+        shell: f64,
+        crack_sum: Option<f64>,
+        bands: &LayerBands,
+        generate_crack: bool,
+    ) -> CellFate {
+        if shell < bands.shell {
+            CellFate::BeyondShell
+        } else if shell >= bands.hollow {
+            CellFate::Filling
+        } else if generate_crack && crack_sum.unwrap_or(0.0) >= bands.crack {
+            CellFate::Cracked
+        } else if shell >= bands.lining {
+            CellFate::Lining {
+                alternate: f64::from(random.next_float()) < self.use_alternate_layer0_chance,
+            }
+        } else if shell >= bands.crust {
+            CellFate::Crust
+        } else {
+            CellFate::OuterShell
+        }
+    }
+
+    /// Writes one classified cell with its layer provider. Lining cells may also
+    /// be remembered as crystal sites: the potential roll happens after the
+    /// lining block is placed, and only when the alternate-layer condition lets
+    /// it through.
+    fn fill_cell(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+        fate: CellFate,
+        can_replace: &impl Fn(u16) -> bool,
+        crystal_sites: &mut Vec<BlockPos>,
+    ) {
+        match fate {
+            CellFate::BeyondShell => {}
+            CellFate::Filling => {
+                let state = self.filling.state(level, random, pos);
+                safe_set_block(level, pos, state, can_replace);
+            }
+            CellFate::Cracked => {
+                safe_set_block(level, pos, known().air, can_replace);
+                for direction in DIRECTIONS {
+                    let adjacent = step(pos, direction);
+                    let fluid = level.fluid(adjacent);
+                    if !fluid.is_empty() {
+                        level.schedule_fluid_tick(adjacent, fluid_id(fluid), 0);
                     }
                 }
             }
+            CellFate::Lining { alternate } => {
+                let state = if alternate {
+                    self.alternate_inner_layer.state(level, random, pos)
+                } else {
+                    self.inner_layer.state(level, random, pos)
+                };
+                safe_set_block(level, pos, state, can_replace);
+                if (!self.placements_require_layer0_alternate || alternate)
+                    && f64::from(random.next_float()) < self.use_potential_placements_chance
+                {
+                    crystal_sites.push(pos);
+                }
+            }
+            CellFate::Crust => {
+                let state = self.middle_layer.state(level, random, pos);
+                safe_set_block(level, pos, state, can_replace);
+            }
+            CellFate::OuterShell => {
+                let state = self.outer_layer.state(level, random, pos);
+                safe_set_block(level, pos, state, can_replace);
+            }
         }
+    }
 
-        let count = i32::try_from(self.inner_placements.len()).unwrap_or(1);
-        for crystal in potential_placements {
-            let mut state =
-                self.inner_placements[usize::try_from(random.next_int_bounded(count)).unwrap_or(0)];
+    /// Grows one crystal cluster at each remembered lining cell. Draw order
+    /// matters: the cluster choice is drawn before the direction scan, and the
+    /// scan sets facing and waterlogged from each neighbour it tries until the
+    /// first neighbour that can hold a cluster.
+    fn sprout_crystals(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        sites: &[BlockPos],
+        can_replace: &impl Fn(u16) -> bool,
+    ) {
+        let choices = i32::try_from(self.inner_placements.len()).unwrap_or(1);
+        for crystal in sites.iter().copied() {
+            let mut state = self.inner_placements
+                [usize::try_from(random.next_int_bounded(choices)).unwrap_or(0)];
             for direction in DIRECTIONS {
                 if property(state, "facing").is_some() {
                     state = with_property(state, "facing", direction_name(direction));
@@ -304,6 +379,54 @@ impl Placer for Geode {
                 }
             }
         }
+    }
+}
+
+impl Placer for Geode {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level: &mut FeatureLevel<'_> = context.level;
+        let num_points = self.distribution_points.sample(random);
+        let noise = self.noise(level.seed());
+        let (bands, generate_crack) = self.bands(num_points, random);
+        let Some(points) = self.sample_points(level, random, origin, num_points) else {
+            return false;
+        };
+        let crack_sites = Self::crack_sites(random, origin, num_points, generate_crack);
+        let point_targets: Vec<(BlockPos, f64)> = points
+            .iter()
+            .map(|(point, point_offset)| (*point, f64::from(*point_offset)))
+            .collect();
+        let crack_targets: Vec<(BlockPos, f64)> = crack_sites
+            .iter()
+            .map(|point| (*point, f64::from(self.crack_point_offset)))
+            .collect();
+
+        let cannot_replace = &self.cannot_replace;
+        let can_replace = |state: u16| !cannot_replace.contains(state);
+        let mut crystal_sites = Vec::new();
+        let (min, max) = (self.min_gen_offset, self.max_gen_offset);
+        for z in origin.z + min..=origin.z + max {
+            for y in origin.y + min..=origin.y + max {
+                for x in origin.x + min..=origin.x + max {
+                    let pos = BlockPos::new(x, y, z);
+                    let noise_offset =
+                        f64::from(noise.get(f64::from(x), f64::from(y), f64::from(z)))
+                            * self.noise_multiplier;
+                    let shell = field_sum(&point_targets, pos, noise_offset);
+                    let crack_sum = (shell >= bands.shell && shell < bands.hollow)
+                        .then(|| field_sum(&crack_targets, pos, noise_offset));
+                    let fate = self.fate(random, shell, crack_sum, &bands, generate_crack);
+                    self.fill_cell(level, random, pos, fate, &can_replace, &mut crystal_sites);
+                }
+            }
+        }
+
+        self.sprout_crystals(level, random, &crystal_sites, &can_replace);
         true
     }
 }

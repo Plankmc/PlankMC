@@ -35,10 +35,12 @@ use plank_world::{
 // --- helpers -------------------------------------------------------------------------------
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 
 fn dimension_of(fixture: &str) -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let name = fixture.rsplit('/').next().unwrap();
     let id = if name.starts_with("nether.") {
         "minecraft:the_nether"
@@ -109,6 +111,7 @@ fn state(name: &str) -> u16 {
 }
 
 fn plains() -> u32 {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .unwrap()
         .id_of("minecraft:plains")
@@ -1080,6 +1083,7 @@ fn unknown_blocks_become_air_and_unknown_biomes_plains() {
 }
 
 fn biome_id(name: &str) -> u32 {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .unwrap()
         .id_of(name)
@@ -2148,6 +2152,7 @@ fn a_retrogen_chunk_is_never_loaded_as_content() {
 fn a_4096_entry_biome_container_loads_in_26_4() {
     use plank_data::GameVersion;
     use plank_data::game_data::with_version;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     with_version(GameVersion::V26_4, || {
         let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
@@ -2255,6 +2260,7 @@ fn a_damaged_26_3_biome_container_is_corrupt_not_pending() {
 fn a_4096_entry_biome_container_is_recognized_for_every_palette_width() {
     use plank_data::GameVersion;
     use plank_data::game_data::with_version;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     with_version(GameVersion::V26_4, || {
         let registry = plank_data::registry::synced_registry("minecraft:worldgen/biome").unwrap();

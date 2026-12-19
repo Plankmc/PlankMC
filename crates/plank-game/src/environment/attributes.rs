@@ -5,7 +5,7 @@
 //! (`EnvironmentAttributeSystem`):
 //!
 //! 1. the attribute's default ([`DEFINITIONS`]);
-//! 2. the dimension type's constant map (`attributes` in `data/26.3/registry_data.json`);
+//! 2. the dimension type's constant map (its `attributes` in the registry data);
 //! 3. the biome layer (positional reads only: the noise biome of the position's quart cell);
 //! 4. the dimension's timelines (its `timelines` tag, in tag order) at their clocks' ticks
 //!    ([`super::timeline`]);
@@ -465,6 +465,8 @@ impl Dimension {
 /// Every dimension type of the registry data.
 pub fn dimensions() -> &'static [Dimension] {
     static DIMENSIONS: PerVersion<Vec<Dimension>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     DIMENSIONS.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:dimension_type")
             .unwrap_or_default()

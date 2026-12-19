@@ -111,6 +111,7 @@ mod tests {
     use plank_items::{ItemId, ItemStack};
 
     fn shulker_with_items() -> BlockEntity {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let kind =
             plank_items::registry::id_of("minecraft:block_entity_type", "minecraft:shulker_box")
                 .unwrap();

@@ -231,18 +231,22 @@ impl super::d1::Hooks for Hooks {
     }
 
     fn ai_step(&self, cx: &mut MobCtx<'_>) {
-        // `Wolf.aiStep`: the persistent anger update on the server.
+        // `Wolf.aiStep`: the persistent anger update runs first on the server
+        // (it may draw), then the wet shake gets its start.
         anger::update_persistent_anger(cx, true);
-        // Then the wet shake's start (`isPathFinding` is not reachable from this hook).
-        if wolf_data(cx).is_some_and(|wolf| wolf.is_wet && !wolf.is_shaking) && cx.base().on_ground
-        {
-            set_wolf_fields(cx, |wolf| {
-                wolf.is_shaking = true;
-                wolf.shake_anim = 0.0;
-                wolf.shake_anim_o = 0.0;
-            });
-            cx.entity_event(8);
+        // Only a wet, not-yet-shaking wolf standing on the ground starts to shake.
+        let Some(wolf) = wolf_data(cx) else {
+            return;
+        };
+        if !(wolf.is_wet && !wolf.is_shaking && cx.base().on_ground) {
+            return;
         }
+        set_wolf_fields(cx, |wolf| {
+            wolf.is_shaking = true;
+            wolf.shake_anim = 0.0;
+            wolf.shake_anim_o = 0.0;
+        });
+        cx.entity_event(8);
     }
 
     fn post_tick(&self, cx: &mut MobCtx<'_>) {
@@ -775,18 +779,18 @@ pub fn ambient_sound(
     wolf: WolfAmbient,
     e: &mut crate::util::java_random::JavaRandom,
 ) -> Option<u32> {
-    let names = sound_names(wolf.sound_variant, wolf.baby);
+    let voices = sound_names(wolf.sound_variant, wolf.baby);
     if wolf.angry {
-        return names.growl;
+        return voices.growl;
     }
-    if e.next_int(3) == 0 {
-        if wolf.tame && wolf.health < 20.0 {
-            names.whine
-        } else {
-            names.pant
-        }
-    } else {
-        names.ambient
+    // One bounded draw decides the conversational sounds: a zero draw is a whine
+    // from a hurt tame wolf and a pant from any other wolf; the rest is ambient.
+    let drawn = e.next_int(3);
+    let hurt_and_tame = wolf.tame && wolf.health < 20.0;
+    match (drawn == 0, hurt_and_tame) {
+        (true, true) => voices.whine,
+        (true, false) => voices.pant,
+        (false, _) => voices.ambient,
     }
 }
 
@@ -809,19 +813,22 @@ fn wolf_data_of(mob: &Mob) -> Option<&WolfData> {
 /// `Wolf.canMate(partner)`'s kind part: only a tamed wolf mates, and never with a sitting
 /// partner (`wolf.isInSittingPose() ? false : ...`).
 pub fn mate_allowed(cx: &MobCtx<'_>, partner: i32) -> bool {
-    let Some(wolf) = wolf_data(cx) else {
-        return false;
-    };
-    if !wolf.tame.tame {
+    // Only a tame wolf mates at all; anything else is refused before the
+    // partner is even looked up.
+    if wolf_data(cx).is_none_or(|wolf| !wolf.tame.tame) {
         return false;
     }
-    let Some(partner) = cx.world.context_ref().entities.get(partner) else {
-        return false;
-    };
-    let crate::entity::EntityKind::Mob(partner) = &partner.kind else {
-        return false;
-    };
-    wolf_data_of(partner).is_some_and(|partner| !partner.tame.sitting)
+    // The partner must be found in the world as a wolf that is not sitting.
+    let partner_wolf =
+        cx.world
+            .context_ref()
+            .entities
+            .get(partner)
+            .and_then(|entity| match &entity.kind {
+                crate::entity::EntityKind::Mob(partner) => wolf_data_of(partner),
+                _ => None,
+            });
+    partner_wolf.is_some_and(|partner| !partner.tame.sitting)
 }
 
 /// Stores the wolf fields of the mob in `cx` and writes its synched values.
@@ -890,20 +897,30 @@ fn block_pos(pos: Vec3) -> plank_types::BlockPos {
 /// `Wolf.getTailAngle`: angry, tame (by its health ratio) or wild.
 pub fn tail_angle(cx: &MobCtx<'_>) -> f32 {
     /// `Wolf.DEFAULT_TAIL_ANGLE`: π/5.
-    const DEFAULT: f32 = std::f32::consts::PI / 5.0;
-    if anger::is_angry(cx) {
-        return 1.539_380_4;
+    const RESTING: f32 = std::f32::consts::PI / 5.0;
+    /// How the tail is carried: raised in anger, scaled by a tame wolf's health,
+    /// or resting.
+    enum TailPosture {
+        Angry,
+        Tame(f32),
+        Resting,
     }
-    let Some(wolf) = wolf_data(cx) else {
-        return DEFAULT;
+    // Anger outranks tameness: an angry wolf's posture never reaches the
+    // health fraction, however tame it is.
+    let tame_wolf = wolf_data(cx).filter(|wolf| wolf.tame.tame);
+    let posture = match (anger::is_angry(cx), tame_wolf) {
+        (true, _) => TailPosture::Angry,
+        (false, Some(_)) => {
+            let living = &cx.mob().living;
+            TailPosture::Tame((living.max_health() - living.health) / living.max_health())
+        }
+        (false, None) => TailPosture::Resting,
     };
-    if !wolf.tame.tame {
-        return DEFAULT;
+    match posture {
+        TailPosture::Angry => 1.539_380_4,
+        TailPosture::Tame(fraction) => (0.55 - fraction * 0.4) * std::f32::consts::PI,
+        TailPosture::Resting => RESTING,
     }
-    let max = cx.mob().living.max_health();
-    let health = cx.mob().living.health;
-    let damage_ratio = (max - health) / max;
-    (0.55 - damage_ratio * 0.4) * std::f32::consts::PI
 }
 
 /// `Wolf.tick`'s tail: the wet shake's animation, sound and end.

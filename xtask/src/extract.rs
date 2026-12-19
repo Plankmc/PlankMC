@@ -102,53 +102,15 @@ pub fn transform(version: &str) -> Result<()> {
     write_json(&out.join("blocks.json"), &blocks)?;
 
     let pack = generated.join("data").join("minecraft");
+    // The data-driven registries of the generated pack, in memory only: their entry lists
+    // and synchronized entry data are read from the server jar at startup now, but the
+    // world generation files, the tags and the providers below are still derived from this
+    // listing while they stay committed.
     let dynamic = dynamic_registries(&pack)?;
-    let dynamic_json: IndexMap<&String, &Vec<String>> =
-        dynamic.iter().map(|(k, v)| (k, &v.entries)).collect();
-    write_json(
-        &out.join("dynamic_registries.json"),
-        &serde_json::to_value(dynamic_json)?,
-    )?;
 
     // The data-driven worldgen registries the noise world generation layers consume (M12).
     worldgen(&dynamic, &out)?;
     enchantment_providers(&dynamic, &out)?;
-
-    // Entry data of every synchronized registry, for clients that do not confirm the core
-    // pack (vanilla then sends every entry with its data).
-    let mut registry_data: IndexMap<&str, IndexMap<String, Value>> = IndexMap::new();
-    for name in crate::synced_registries(version) {
-        let registry = dynamic
-            .get(name)
-            .with_context(|| format!("synchronized registry {name} missing from generated data"))?;
-        let mut entries = IndexMap::new();
-        for (id, path) in &registry.files {
-            let mut value = read_json(path)?;
-            if name == "minecraft:worldgen/biome"
-                && let Value::Object(map) = &mut value
-            {
-                map.retain(|k, _| crate::BIOME_NETWORK_FIELDS.contains(&k.as_str()));
-            }
-            entries.insert(id.clone(), value);
-        }
-        registry_data.insert(name, entries);
-    }
-    write_json(
-        &out.join("registry_data.json"),
-        &serde_json::to_value(registry_data)?,
-    )?;
-
-    let dimension_types: IndexMap<String, Value> = dynamic
-        .get("minecraft:dimension_type")
-        .context("no dimension_type registry in generated data")?
-        .files
-        .iter()
-        .map(|(id, path)| Ok((id.clone(), read_json(path)?)))
-        .collect::<Result<_>>()?;
-    write_json(
-        &out.join("dimension_types.json"),
-        &serde_json::to_value(dimension_types)?,
-    )?;
 
     let mut registry_entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (name, registry) in &static_registries {
@@ -436,8 +398,8 @@ fn dynamic_registries(pack: &Path) -> Result<BTreeMap<String, DynamicRegistry>> 
 pub const ENCHANTMENT_PROVIDERS_FILE: &str = "enchantment_providers.json";
 
 /// Writes `enchantment_providers.json` from the generated vanilla data pack: every
-/// `enchantment_provider` entry, values unchanged, in vanilla registry order (verified against
-/// `dynamic_registries.json`). The raid and mob-spawn call sites consume them; the item is
+/// `enchantment_provider` entry, values unchanged, in vanilla registry order. The raid and
+/// mob-spawn call sites consume them; the item is
 /// enchanted by Plank's own `plank_game::enchant::provider`.
 fn enchantment_providers(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<()> {
     let registry = dynamic
@@ -608,9 +570,9 @@ const PREDICATE_TYPES: [&str; 1] = ["minecraft:match_block"];
 /// Writes `context_providers.json` from the server jar's built-in data pack (the generator
 /// writes the same files): every `context_int_provider` and `context_float_provider` entry,
 /// values unchanged, and the `predicate` entries they refer to by id (the tool predicates that
-/// only loot tables use stay in `loot_blocks.json`). Verified: the entries equal
-/// `dynamic_registries.json`; every provider and predicate has a type the evaluator knows;
-/// every reference resolves, and so does every provider id the item components name.
+/// only loot tables use stay in `loot_blocks.json`). Verified: every provider and predicate
+/// has a type the evaluator knows; every reference resolves, and so does every provider id
+/// the item components name.
 pub fn context_providers(inner_jar: &Path, out: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(fs::File::open(inner_jar)?)?;
     let mut files: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
@@ -640,7 +602,6 @@ pub fn context_providers(inner_jar: &Path, out: &Path) -> Result<()> {
         });
     }
 
-    let dynamic = read_json(&out.join("dynamic_registries.json"))?;
     let components = read_json(&out.join("item_components.json"))?;
     let predicates: IndexMap<String, Value> = files
         .remove("predicate")
@@ -656,19 +617,7 @@ pub fn context_providers(inner_jar: &Path, out: &Path) -> Result<()> {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let expected: Vec<&str> = dynamic[format!("minecraft:{folder}")]
-            .as_array()
-            .with_context(|| format!("minecraft:{folder} missing from dynamic_registries.json"))?
-            .iter()
-            .map(|v| v.as_str().context("registry entry"))
-            .collect::<Result<_>>()?;
-        ensure!(
-            entries
-                .keys()
-                .map(String::as_str)
-                .eq(expected.iter().copied()),
-            "{folder}: the jar's entries differ from dynamic_registries.json"
-        );
+        ensure!(!entries.is_empty(), "{folder}: no entries in the jar");
         registries.insert(folder, entries);
     }
     for (folder, fields) in PROVIDER_REGISTRIES {
@@ -886,8 +835,8 @@ pub const BIOME_GENERATION_SETTINGS: (&str, &str) =
 /// Writes every worldgen registry in [`WORLDGEN_REGISTRIES`] and the bootstrap-only biome
 /// generation settings into `data/<version>/worldgen/`.
 ///
-/// The entries come from `dynamic` (the same generator output `dynamic_registries.json` lists),
-/// so their ids and order match that file; each value is the data pack's JSON, unchanged. The
+/// The entries come from `dynamic` (the generator output's listing of the data pack), in
+/// vanilla registry order; each value is the data pack's JSON, unchanged. The
 /// files are committed facts only, never interpreted here (that is the later layers' job).
 fn worldgen(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<()> {
     let worldgen_dir = out.join("worldgen");

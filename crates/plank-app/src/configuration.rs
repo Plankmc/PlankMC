@@ -37,6 +37,8 @@ pub fn build_plan(
     brand: &str,
     game_version: GameVersion,
 ) -> Result<ConfigurationPlan, EncodeError> {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut brand_data = Vec::new();
     brand.encode(&mut brand_data)?;
 

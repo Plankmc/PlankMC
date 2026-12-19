@@ -39,6 +39,7 @@ const SWEEPER: ConnectionId = 4;
 const OUTSIDER: ConnectionId = 5;
 
 fn world_info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,
@@ -96,6 +97,7 @@ fn console(state: &mut ServerState, line: &str) {
 }
 
 fn stack(item: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(&format!("minecraft:{item}")).unwrap(), 1)
 }
 

@@ -568,6 +568,7 @@ mod tests {
     use plank_types::BlockPos;
 
     fn info(clocks: Vec<ClockSnapshot>, advance_time: bool) -> WorldInfo {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let spawn = SpawnPoint {
             pos: BlockPos::new(8, -60, -8),
             yaw: 90.0,
@@ -795,6 +796,7 @@ mod tests {
     #[test]
     fn default_clock_follow_both_version_data_sets() {
         use plank_data::{GameVersion, game_data};
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let clocks = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
             game_data::with_version(version, || {

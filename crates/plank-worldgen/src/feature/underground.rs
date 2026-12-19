@@ -971,6 +971,7 @@ mod tests {
     /// state and for tags that exist and one that does not.
     #[test]
     fn tag_rules_match_the_registry_tags() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let names = [
             "minecraft:stone_ore_replaceables",
             "minecraft:deepslate_ore_replaceables",

@@ -880,6 +880,7 @@ mod tests {
 
     #[test]
     fn state_providers_follow_both_version_data_sets() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let counts = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
             game_data::with_version(version, || {
                 FeatureCompiler::from_tables(&[], &[])

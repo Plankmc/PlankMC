@@ -19,6 +19,7 @@ fn state(name: &str) -> u16 {
 }
 
 fn stack(name: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 

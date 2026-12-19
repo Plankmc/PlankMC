@@ -35,6 +35,7 @@ const ITEMS: [&str; 13] = [
 /// know. Every projectile item still has a sound: its configured one, or the default launch.
 #[test]
 fn a_26_4_launch_does_not_use_the_removed_level_events() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let removed = [1002, 1004, 1018, 1051];
     let mut silent = Vec::new();
     for name in ITEMS {
@@ -56,6 +57,7 @@ fn a_26_4_launch_does_not_use_the_removed_level_events() {
 /// towards its facing, source BLOCKS, after the smoke.
 #[test]
 fn a_26_4_launch_plays_the_launch_sound() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     with_version(GameVersion::V26_4, || {
         let mut world = MemoryWorld::new();
         let (min_y, height) = (world.min_y(), world.height());

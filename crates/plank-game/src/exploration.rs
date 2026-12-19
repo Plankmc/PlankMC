@@ -64,6 +64,7 @@ mod tests {
     /// The null sink keeps the stack as it was.
     #[test]
     fn no_maps_changes_nothing() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut stack = ItemStack::of(
             plank_items::ItemId::from_name("minecraft:filled_map").unwrap(),
             1,
