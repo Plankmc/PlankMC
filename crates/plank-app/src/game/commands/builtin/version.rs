@@ -39,8 +39,11 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 pub(super) fn send_system(exec: &mut Exec<'_>, message: TextComponent) {
     match exec.source().sender {
         Sender::Player(connection) => exec.system(connection, message),
-        // The console and RCON always accept success feedback; nothing reaches `Null`.
-        Sender::Console | Sender::Rcon(_) => exec.success(message, false),
+        // The console and RCON always accept success feedback; a command block captures
+        // it; nothing reaches `Null`.
+        Sender::Console | Sender::Rcon(_) | Sender::CommandBlock { .. } => {
+            exec.success(message, false);
+        }
         Sender::Null => {}
     }
 }

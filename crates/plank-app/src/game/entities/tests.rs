@@ -1088,3 +1088,319 @@ fn a_repeating_clock_counts_while_powered() {
     }
     assert_eq!(score(&state), 4, "one last run, then stopped");
 }
+
+/// Removes the redstone block `power` put above `pos`.
+fn unpower(state: &mut ServerState, pos: BlockPos) {
+    let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(above, 0, UpdateFlags::ALL)
+    );
+}
+
+/// The rendered `LastOutput` of the block at `pos`.
+fn rendered_output(state: &mut ServerState, pos: BlockPos) -> String {
+    let fields = cb_fields(state, pos);
+    crate::game::commands::render_english(&fields.last_output_component())
+}
+
+/// The admin-broadcast (`chat.type.admin`) system chats in `recorder`'s packets.
+fn admin_chats(recorder: &Recorder) -> usize {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|packet| match packet {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                VarInt::decode(&mut body).is_ok_and(|id| {
+                    id.0 == cb::SYSTEM_CHAT
+                        && body
+                            .windows(b"chat.type.admin".len())
+                            .any(|w| w == b"chat.type.admin")
+                })
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// The captured output is stamped `[HH:mm:ss] ` and held only while tracked.
+#[test]
+fn output_is_captured_with_its_stamp_and_tracked_switch() {
+    plank_mojang::testing::install_lang().expect("official server jar");
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let impulse = BlockPos::new(0, -60, 10);
+    let marker = BlockPos::new(1, -60, 20);
+    put_command_block(
+        &mut state,
+        impulse,
+        "command_block",
+        false,
+        "setblock 1 -60 20 minecraft:stone",
+        None,
+    );
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    let got = rendered_output(&mut state, impulse);
+    assert!(
+        got.starts_with('[') && got.as_bytes().get(3) == Some(&b':'),
+        "stamped output: {got:?}"
+    );
+    assert!(
+        got.contains("Changed the block at"),
+        "the run's message: {got:?}"
+    );
+    assert_eq!(cb_fields(&mut state, impulse).success_count, 1);
+
+    // Untracked: the next run captures nothing (and the old output is cleared).
+    state
+        .level_blocks()
+        .block_entity_mut(impulse)
+        .unwrap()
+        .nbt
+        .insert("TrackOutput", Tag::Byte(0));
+    unpower(&mut state, impulse);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(marker, 0, UpdateFlags::ALL)
+    );
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), stone_state(), "it still ran");
+    assert_eq!(cb_fields(&mut state, impulse).success_count, 1);
+    assert_eq!(cb_fields(&mut state, impulse).last_output, None);
+}
+
+/// A failure is captured (red, stamped) even with `send_command_feedback` off, while a
+/// success then is not.
+#[test]
+fn failure_is_captured_even_without_command_feedback() {
+    use crate::game::world_state::game_rules::RuleValue;
+
+    plank_mojang::testing::install_lang().expect("official server jar");
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let bad = BlockPos::new(0, -60, 30);
+    put_command_block(
+        &mut state,
+        bad,
+        "command_block",
+        false,
+        "nosuchcmdxyz",
+        None,
+    );
+    power(&mut state, bad);
+    state.tick(Instant::now());
+    let got = rendered_output(&mut state, bad);
+    assert!(
+        got.contains("Unknown or incomplete command"),
+        "the failure: {got:?}"
+    );
+    assert_eq!(cb_fields(&mut state, bad).success_count, 0);
+
+    state
+        .set_game_rule("send_command_feedback", RuleValue::Bool(false))
+        .unwrap();
+    let good = BlockPos::new(1, -60, 30);
+    let marker = BlockPos::new(2, -60, 40);
+    put_command_block(
+        &mut state,
+        good,
+        "command_block",
+        false,
+        "setblock 2 -60 40 minecraft:stone",
+        None,
+    );
+    power(&mut state, good);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), stone_state(), "it ran");
+    assert_eq!(
+        cb_fields(&mut state, good).last_output,
+        None,
+        "success not captured while feedback is off"
+    );
+    let bad2 = BlockPos::new(2, -60, 30);
+    put_command_block(
+        &mut state,
+        bad2,
+        "command_block",
+        false,
+        "nosuchcmdxyz",
+        None,
+    );
+    power(&mut state, bad2);
+    state.tick(Instant::now());
+    assert!(
+        rendered_output(&mut state, bad2).contains("Unknown or incomplete command"),
+        "failure still captured"
+    );
+}
+
+/// `Searge` answers with its literal output and no last-execution update; with
+/// `command_blocks_work` off a run does nothing but zero the count and still record the
+/// run, keeping the previous output.
+#[test]
+fn searge_and_the_disabled_rule() {
+    use crate::game::world_state::game_rules::RuleValue;
+
+    plank_mojang::testing::install_lang().expect("official server jar");
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let impulse = BlockPos::new(0, -60, 10);
+    put_command_block(&mut state, impulse, "command_block", false, "Searge", None);
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    let got = cb_fields(&mut state, impulse);
+    assert_eq!(got.success_count, 1);
+    assert_eq!(
+        crate::game::commands::render_english(&got.last_output_component()),
+        "#itzlipofutzli"
+    );
+    assert_eq!(got.last_execution, command_block::NO_LAST_EXECUTION);
+
+    state
+        .set_game_rule("command_blocks_work", RuleValue::Bool(false))
+        .unwrap();
+    let marker = BlockPos::new(1, -60, 20);
+    let other = BlockPos::new(0, -60, 30);
+    put_command_block(
+        &mut state,
+        other,
+        "command_block",
+        false,
+        "setblock 1 -60 20 minecraft:stone",
+        None,
+    );
+    let mut blocks = state.level_blocks();
+    let entity = blocks.block_entity_mut(other).unwrap();
+    entity.nbt.insert("SuccessCount", Tag::Int(5));
+    entity.nbt.insert("LastOutput", Tag::String("old".into()));
+    power(&mut state, other);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), 0, "nothing ran");
+    let got = cb_fields(&mut state, other);
+    assert_eq!(got.success_count, 0, "the count is zeroed");
+    assert_eq!(
+        crate::game::commands::render_english(&got.last_output_component()),
+        "old",
+        "the previous output stands"
+    );
+    assert!(got.last_execution > 0, "the run is still recorded");
+}
+
+/// A comparator reading an impulse block turns three forks of one command into an
+/// output signal of 3.
+#[test]
+fn a_comparator_reads_the_success_count() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.console_command("scoreboard objectives add cbtest dummy");
+    for x in [2.5, 3.5, 4.5] {
+        state.console_command(&format!(
+            "summon minecraft:armor_stand {x} -60 12.5 {{NoGravity:1b,PersistenceRequired:1b}}"
+        ));
+    }
+    // A diode's `facing` points at its input: the comparator at 0 facing east reads the
+    // impulse block at 1.
+    let impulse = BlockPos::new(1, -60, 10);
+    let comparator_pos = BlockPos::new(0, -60, 10);
+    put_command_block(
+        &mut state,
+        impulse,
+        "command_block",
+        false,
+        "execute as @e[type=minecraft:armor_stand] run scoreboard players set #x cbtest 1",
+        None,
+    );
+    let comparator = cb_block("minecraft:comparator")
+        .unwrap()
+        .state_with(&[("facing", "east"), ("mode", "compare")])
+        .unwrap();
+    // A diode needs a block below it that can carry it.
+    let below = BlockPos::new(comparator_pos.x, comparator_pos.y - 1, comparator_pos.z);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(below, stone_state(), UpdateFlags::ALL)
+    );
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(comparator_pos, comparator, UpdateFlags::ALL)
+    );
+    power(&mut state, impulse);
+    for _ in 0..6 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(cb_fields(&mut state, impulse).success_count, 3);
+    let mut world = state.level_blocks();
+    let behaviour = world.behaviour();
+    let impulse_state = world.state(impulse);
+    assert_eq!(
+        behaviour.analog_output(&mut world, impulse_state, impulse),
+        3,
+        "the analog read"
+    );
+    let comparator_state = world.state(comparator_pos);
+    assert_eq!(
+        plank_game::redstone::comparator::input_signal(
+            &mut world,
+            comparator_state,
+            comparator_pos
+        ),
+        3,
+        "the comparator's input"
+    );
+    let output =
+        plank_game::redstone::comparator::output_signal(&world, comparator_state, comparator_pos);
+    assert_eq!(output, 3, "the comparator holds the count");
+}
+
+/// A tracked-off block still informs the ops (Paper), until `command_block_output` is off.
+#[test]
+fn admin_broadcast_follows_command_block_output() {
+    use plank_ports::NameAndId;
+
+    use crate::game::world_state::game_rules::RuleValue;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    assert!(state.admin.op(NameAndId::of(&GameProfile::offline("Alex"))));
+    let impulse = BlockPos::new(0, -60, 10);
+    let marker = BlockPos::new(1, -60, 20);
+    put_command_block(
+        &mut state,
+        impulse,
+        "command_block",
+        false,
+        "setblock 1 -60 20 minecraft:stone",
+        None,
+    );
+    state
+        .level_blocks()
+        .block_entity_mut(impulse)
+        .unwrap()
+        .nbt
+        .insert("TrackOutput", Tag::Byte(0));
+    recorder.0.lock().unwrap().clear();
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), stone_state());
+    assert!(admin_chats(&recorder) >= 1, "the ops heard the run");
+    assert_eq!(cb_fields(&mut state, impulse).last_output, None);
+
+    recorder.0.lock().unwrap().clear();
+    state
+        .set_game_rule("command_block_output", RuleValue::Bool(false))
+        .unwrap();
+    unpower(&mut state, impulse);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(marker, 0, UpdateFlags::ALL)
+    );
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), stone_state(), "it ran again");
+    assert_eq!(admin_chats(&recorder), 0, "nobody heard it");
+}

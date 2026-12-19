@@ -1305,10 +1305,10 @@ impl ServerState {
     }
 
     /// Runs a command block entity's command (M11d MH): a command block minecart queued it
-    /// from its activator rail. The source is at the cart, with gamemaster permissions and a
-    /// null sender (the cart's `LastOutput` is not captured yet, a known difference); the
-    /// `command_blocks_work` rule gates it. The source level is the spawn level (the tick does
-    /// not carry the level id).
+    /// from its activator rail. The source is at the cart, with gamemaster permissions, its
+    /// output captured into the cart's `LastOutput` while tracked and each success counted
+    /// back; the `command_blocks_work` rule gates it. The source level is the spawn level
+    /// (the tick does not carry the level id).
     fn run_command_block(&mut self, id: i32, command: &str) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
@@ -1318,8 +1318,15 @@ impl ServerState {
         };
         let pos = entity.base.pos;
         let rot = (entity.base.pitch, entity.base.yaw);
+        let track_output = {
+            let world = self.level_blocks();
+            plank_game::entity::vehicle::command_minecart::track_output(&world, id)
+        };
         let source = CommandSource {
-            sender: Sender::Null,
+            sender: Sender::CommandBlock {
+                target: super::commands::CommandBlockTarget::Entity(id),
+                track_output,
+            },
             pos,
             rot,
             level: self.spawn_level(),
@@ -1333,7 +1340,23 @@ impl ServerState {
             signed_command: false,
             callback: crate::game::commands::ResultCallback::default(),
         };
+        let source = source.with_callback(move |state, success, _result| {
+            if success {
+                state.bump_minecart_success(id);
+            }
+        });
         self.dispatch_command(source, command, None);
+    }
+
+    /// One more success on the command cart `id` (the `performCommand` callback).
+    fn bump_minecart_success(&mut self, id: i32) {
+        let mut world = self.level_blocks();
+        let count = plank_game::entity::vehicle::command_minecart::success_count(&world, id);
+        plank_game::entity::vehicle::command_minecart::set_success_count(
+            &mut world,
+            id,
+            count.wrapping_add(1),
+        );
     }
 
     /// A command block's scheduled tick decided to execute it (`CommandBlock.execute`):
@@ -1413,7 +1436,10 @@ impl ServerState {
             };
             let name = fields.name();
             let source = CommandSource {
-                sender: Sender::Null,
+                sender: Sender::CommandBlock {
+                    target: super::commands::CommandBlockTarget::Block(pos),
+                    track_output: fields.track_output,
+                },
                 pos: Vec3::new(
                     f64::from(pos.x) + 0.5,
                     f64::from(pos.y) + 0.5,
