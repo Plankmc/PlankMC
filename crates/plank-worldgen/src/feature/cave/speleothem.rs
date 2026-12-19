@@ -1036,7 +1036,7 @@ impl Placer for SpeleothemCluster {
 // ----- LargeDripstoneFeature ---------------------------------------------------------------
 
 #[derive(Debug)]
-pub(super) struct LargeDripstone {
+pub(super) struct LargeColumnPair {
     replaceable: BlockSet,
     /// The block the column is embedded in: `dripstone_block` in 26.3, configurable from
     /// 26.4 (`large_speleothem`).
@@ -1054,7 +1054,7 @@ pub(super) struct LargeDripstone {
     min_bluntness_for_wind: f32,
 }
 
-impl LargeDripstone {
+impl LargeColumnPair {
     pub(super) fn decode(object: &Object) -> Result<Self, FeatureError> {
         Ok(Self {
             replaceable: block_set_field(object, "replaceable_blocks")?,
@@ -1087,9 +1087,104 @@ impl LargeDripstone {
             min_bluntness_for_wind: float_field(object, "min_bluntness_for_wind", None)?,
         })
     }
+
+    /// Measures the cave span at `origin`: the ground and roof cells and the
+    /// clear height between them, or none when the origin is not inside a
+    /// bounded open run.
+    fn measure_cave_span(&self, level: &FeatureLevel<'_>, origin: BlockPos) -> Option<CaveSpan> {
+        let known_blocks = known();
+        let edge = |block: u16| {
+            is_block(block, self.base_block)
+                || self.replaceable.contains(block)
+                || is_block(block, known_blocks.lava)
+        };
+        let column = Column::scan(
+            level,
+            origin,
+            self.floor_to_ceiling_search_range,
+            is_empty_or_water,
+            edge,
+        )?;
+        Some(CaveSpan {
+            ground_y: column.floor?,
+            roof_y: column.ceiling?,
+            clear_height: column.height()?,
+        })
+    }
+
+    /// Draws the column radius for a cave of the given clear height: the
+    /// height-scaled bound clamped into the provider's range, then one draw.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the height scales as a float and truncates"
+    )]
+    fn draw_column_radius(&self, clear_height: i32, random: &mut Random) -> i32 {
+        let by_height = (clear_height as f32 * self.max_column_radius_to_cave_height_ratio) as i32;
+        let narrowest = int_min(&self.column_radius);
+        let widest_allowed =
+            by_height.clamp(narrowest, int_max(&self.column_radius).max(narrowest));
+        random.next_int_bounded(widest_allowed - narrowest + 1) + narrowest
+    }
+
+    /// Builds the hanging and rising pair for a drawn radius. Draw order
+    /// matters: each side draws its bluntness then its scale, hanging side
+    /// first.
+    fn span_pair(
+        &self,
+        origin: BlockPos,
+        span: &CaveSpan,
+        radius: i32,
+        random: &mut Random,
+    ) -> (Dripstone, Dripstone) {
+        let hanging = Dripstone {
+            root: BlockPos::new(origin.x, span.roof_y - 1, origin.z),
+            pointing_up: false,
+            base_state: self.base_state,
+            radius,
+            bluntness: f64::from(self.stalactite_bluntness.sample(random)),
+            scale: f64::from(self.height_scale.sample(random)),
+        };
+        let rising = Dripstone {
+            root: BlockPos::new(origin.x, span.ground_y + 1, origin.z),
+            pointing_up: true,
+            base_state: self.base_state,
+            radius,
+            bluntness: f64::from(self.stalagmite_bluntness.sample(random)),
+            scale: f64::from(self.height_scale.sample(random)),
+        };
+        (hanging, rising)
+    }
+
+    /// The shared wind for the pair, drawn only when both sides suit it.
+    fn shared_wind(
+        &self,
+        hanging: &Dripstone,
+        rising: &Dripstone,
+        origin_y: i32,
+        radius: i32,
+        random: &mut Random,
+    ) -> Wind {
+        if hanging.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
+            && rising.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
+        {
+            Wind::new(origin_y, random, &self.wind_speed, 16 - radius)
+        } else {
+            Wind::none()
+        }
+    }
 }
 
-/// `LargeDripstoneFeature.WindOffsetter`.
+/// The measured cave span at one origin: ground cell, roof cell, and the
+/// clear height between them.
+#[derive(Debug, Clone, Copy)]
+struct CaveSpan {
+    ground_y: i32,
+    roof_y: i32,
+    clear_height: i32,
+}
+
+/// The sideways drift applied to a large column as it hangs or rises.
 #[derive(Debug, Clone, Copy)]
 struct Wind {
     origin_y: i32,
@@ -1268,7 +1363,7 @@ impl Dripstone {
     }
 }
 
-impl Placer for LargeDripstone {
+impl Placer for LargeColumnPair {
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
@@ -1279,68 +1374,23 @@ impl Placer for LargeDripstone {
         if !is_empty_or_water(level.block(origin)) {
             return false;
         }
-        let known = known();
-        let edge = |state: u16| {
-            is_block(state, self.base_block)
-                || self.replaceable.contains(state)
-                || is_block(state, known.lava)
-        };
-        let Some(column) = Column::scan(
-            level,
-            origin,
-            self.floor_to_ceiling_search_range,
-            is_empty_or_water,
-            edge,
-        ) else {
+        let Some(span) = self.measure_cave_span(level, origin) else {
             return false;
         };
-        let (Some(floor), Some(ceiling), Some(height)) =
-            (column.floor, column.ceiling, column.height())
-        else {
-            return false;
-        };
-        if height < 4 {
+        if span.clear_height < 4 {
             return false;
         }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss,
-            reason = "Java's int * float and (int)"
-        )]
-        let by_height = (height as f32 * self.max_column_radius_to_cave_height_ratio) as i32;
-        let min_radius = int_min(&self.column_radius);
-        let max_radius = by_height.clamp(min_radius, int_max(&self.column_radius).max(min_radius));
-        let radius = random.next_int_bounded(max_radius - min_radius + 1) + min_radius;
-        let mut stalactite = Dripstone {
-            root: BlockPos::new(origin.x, ceiling - 1, origin.z),
-            pointing_up: false,
-            base_state: self.base_state,
-            radius,
-            bluntness: f64::from(self.stalactite_bluntness.sample(random)),
-            scale: f64::from(self.height_scale.sample(random)),
-        };
-        let mut stalagmite = Dripstone {
-            root: BlockPos::new(origin.x, floor + 1, origin.z),
-            pointing_up: true,
-            base_state: self.base_state,
-            radius,
-            bluntness: f64::from(self.stalagmite_bluntness.sample(random)),
-            scale: f64::from(self.height_scale.sample(random)),
-        };
-        let wind = if stalactite.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
-            && stalagmite.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
-        {
-            Wind::new(origin.y, random, &self.wind_speed, 16 - radius)
-        } else {
-            Wind::none()
-        };
-        let stalactite_ok = stalactite.settle(level, wind);
-        let stalagmite_ok = stalagmite.settle(level, wind);
-        if stalactite_ok {
-            stalactite.lay_column_blocks(level, random, wind);
+        let radius = self.draw_column_radius(span.clear_height, random);
+        let (mut hanging, mut rising) = self.span_pair(origin, &span, radius, random);
+        let wind = self.shared_wind(&hanging, &rising, origin.y, radius, random);
+        // Both sides settle before either is built.
+        let hanging_settled = hanging.settle(level, wind);
+        let rising_settled = rising.settle(level, wind);
+        if hanging_settled {
+            hanging.lay_column_blocks(level, random, wind);
         }
-        if stalagmite_ok {
-            stalagmite.lay_column_blocks(level, random, wind);
+        if rising_settled {
+            rising.lay_column_blocks(level, random, wind);
         }
         true
     }
@@ -1866,7 +1916,7 @@ mod tests {
             ),
         ];
         for (seed, tail, hash, counts) in cases {
-            let large = LargeDripstone::decode(&decoded("minecraft:large_dripstone")).unwrap();
+            let large = LargeColumnPair::decode(&decoded("minecraft:large_dripstone")).unwrap();
             let mut chunks = one_chunk();
             let fallback = |_: i32, _: i32, _: i32| 0;
             let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
