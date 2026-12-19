@@ -691,9 +691,19 @@ impl GenState {
         if !self.refresh_weight_total() {
             return None;
         }
-        if let Some(mandated_piece) =
-            self.draft_mandated_piece(placed_pieces, draws, doorway, facing, nesting_depth)
-        {
+        // The mandated type is spent here, before the weighted attempts, whether or not
+        // its box fits; a mandated piece carries no weight bookkeeping.
+        let mandated_piece = self.imposed.take().and_then(|mandated_kind| {
+            create_piece(
+                mandated_kind,
+                placed_pieces,
+                draws,
+                doorway,
+                facing,
+                nesting_depth,
+            )
+        });
+        if let Some(mandated_piece) = mandated_piece {
             return Some(mandated_piece);
         }
         for _attempt in 0..5 {
@@ -704,27 +714,6 @@ impl GenState {
             }
         }
         filler_corridor_at_doorway(placed_pieces, doorway, facing, nesting_depth)
-    }
-
-    /// Takes the mandated next type (spent whether or not its box fits) and builds its
-    /// piece at the doorway. No weight bookkeeping follows a mandated piece.
-    fn draft_mandated_piece(
-        &mut self,
-        placed_pieces: &PiecesBuilder,
-        draws: &mut Random,
-        doorway: (i32, i32, i32),
-        facing: Direction,
-        nesting_depth: i32,
-    ) -> Option<StrongholdPiece> {
-        let mandated_kind = self.imposed.take()?;
-        create_piece(
-            mandated_kind,
-            placed_pieces,
-            draws,
-            doorway,
-            facing,
-            nesting_depth,
-        )
     }
 
     /// One weighted attempt at the doorway: a single selection draw walks the table in
