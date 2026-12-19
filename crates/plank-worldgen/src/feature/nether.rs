@@ -584,21 +584,19 @@ impl SteppedColumnCluster {
         !blocks::is_air(below) && !self.cannot_place_on.contains(below)
     }
 
-    /// `findSurface`: walks down at most `limit` blocks to a placeable spot.
-    fn find_surface(
+    /// The first placeable cell at or below `start`, testing at most
+    /// `max_steps_down` cells in descending order and never reaching the
+    /// bottom bound cell.
+    fn descend_to_a_placeable_cell(
         &self,
         level: &FeatureLevel<'_>,
-        mut pos: BlockPos,
-        mut limit: i32,
+        start: BlockPos,
+        max_steps_down: i32,
     ) -> Option<BlockPos> {
-        while pos.y > level.min_y() + 1 && limit > 0 {
-            limit -= 1;
-            if self.can_place_at(level, pos) {
-                return Some(pos);
-            }
-            pos = offset(pos, 0, -1, 0);
-        }
-        None
+        (0..max_steps_down)
+            .map(|steps_down| offset(start, 0, -steps_down, 0))
+            .take_while(|cell| cell.y > level.min_y() + 1)
+            .find(|cell| self.can_place_at(level, *cell))
     }
 
     /// `findAir`: walks up at most `limit` blocks to air, stopping at an excluded block.
@@ -636,7 +634,7 @@ impl SteppedColumnCluster {
         for pos in between_closed(min, max) {
             let step_limit = manhattan(pos, origin);
             let start = if self.can_replace.test(level, pos) {
-                self.find_surface(level, pos, step_limit)
+                self.descend_to_a_placeable_cell(level, pos, step_limit)
             } else {
                 self.find_air(level, pos, step_limit)
             };
@@ -791,12 +789,12 @@ mod tests {
             }
             let above_floor = BlockPos::new(8, 21, 8);
             assert_eq!(
-                cluster.find_surface(&level, BlockPos::new(8, 25, 8), 4),
+                cluster.descend_to_a_placeable_cell(&level, BlockPos::new(8, 25, 8), 4),
                 None,
                 "four cells down from y25 do not reach the placeable cell"
             );
             assert_eq!(
-                cluster.find_surface(&level, BlockPos::new(8, 25, 8), 5),
+                cluster.descend_to_a_placeable_cell(&level, BlockPos::new(8, 25, 8), 5),
                 Some(above_floor)
             );
             assert_eq!(
