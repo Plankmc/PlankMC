@@ -1504,54 +1504,57 @@ impl<'a> SurfaceGenerator<'a> {
         min_y: i32,
         max_y: i32,
     ) {
-        let pillar_buffer = (f64::from(self.noise("minecraft:badlands_surface").get(
-            f64::from(world_x),
-            0.0,
-            f64::from(world_z),
-        )) * 8.25)
-            .abs()
-            .min(
-                // A float noise times a float constant: the product is a float.
-                f64::from(
-                    self.noise("minecraft:badlands_pillar").get(
-                        f64::from(world_x) * 0.2,
-                        0.0,
-                        f64::from(world_z) * 0.2,
-                    ) * 15.0,
-                ),
-            );
-        if pillar_buffer <= 0.0 {
+        // The roof sample is taken only past the margin test, in this order.
+        let margin = self.badlands_pillar_margin(world_x, world_z);
+        if margin <= 0.0 {
             return;
         }
-        let pillar_floor = (f64::from(self.noise("minecraft:badlands_pillar_roof").get(
-            f64::from(world_x) * 0.75,
-            0.0,
-            f64::from(world_z) * 0.75,
-        )) * 1.5)
-            .abs();
-        let start_y = (64.0
-            + (pillar_buffer * pillar_buffer * 2.5).min((pillar_floor * 50.0).ceil() + 24.0))
-        .floor() as i32;
-        if height > start_y || start_y >= max_y {
+        let roof = self.badlands_roof_amount(world_x, world_z);
+        let top_y = badlands_pillar_top(margin, roof);
+        if height > top_y || top_y >= max_y {
             return;
         }
         let stone = blocks::default_state(self.settings.default_block()).unwrap_or(0);
         let water = blocks::default_state("minecraft:water").unwrap_or(0);
-        for y in (min_y..=start_y).rev() {
-            let old = chunk.block(x, y, z);
-            if old == stone {
-                break;
-            }
-            if old == water {
-                return;
-            }
+        if !column_open_below(chunk, x, z, min_y, top_y, stone, water) {
+            return;
         }
-        for y in (min_y..=start_y).rev() {
+        for y in (min_y..=top_y).rev() {
             if !blocks::is_air(chunk.block(x, y, z)) {
                 break;
             }
             chunk.set_block_unmapped(x, y, z, stone);
         }
+    }
+
+    /// How far a badlands pillar may rise at this column: the smaller of the surface
+    /// amount and the pillar amount, each sampled at its own scale.
+    fn badlands_pillar_margin(&self, world_x: i32, world_z: i32) -> f64 {
+        let surface_part = (f64::from(self.noise("minecraft:badlands_surface").get(
+            f64::from(world_x),
+            0.0,
+            f64::from(world_z),
+        )) * 8.25)
+            .abs();
+        // A float noise times a float constant: the product stays a float.
+        let pillar_part = f64::from(
+            self.noise("minecraft:badlands_pillar").get(
+                f64::from(world_x) * 0.2,
+                0.0,
+                f64::from(world_z) * 0.2,
+            ) * 15.0,
+        );
+        surface_part.min(pillar_part)
+    }
+
+    /// The roof amount capping a badlands pillar at this column.
+    fn badlands_roof_amount(&self, world_x: i32, world_z: i32) -> f64 {
+        (f64::from(self.noise("minecraft:badlands_pillar_roof").get(
+            f64::from(world_x) * 0.75,
+            0.0,
+            f64::from(world_z) * 0.75,
+        )) * 1.5)
+            .abs()
     }
 
     #[allow(
@@ -2067,6 +2070,40 @@ impl<'a> SurfaceGenerator<'a> {
             .get(id)
             .unwrap_or_else(|| panic!("compiled positional random factory '{id}'"))
     }
+}
+
+/// The highest row a badlands pillar reaches: the sea-level base plus the smaller of
+/// the squared-margin rise and the ceilinged roof rise, floored.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the bounded extension heights intentionally use Java numeric narrowing"
+)]
+fn badlands_pillar_top(margin: f64, roof: f64) -> i32 {
+    let rise = (margin * margin * 2.5).min((roof * 50.0).ceil() + 24.0);
+    (64.0 + rise).floor() as i32
+}
+
+/// Whether the column up to `top_y` may be filled: scanning down from the top, stone
+/// leaves it open and water closes it; anything else is passed over.
+fn column_open_below(
+    chunk: &Chunk,
+    x: usize,
+    z: usize,
+    min_y: i32,
+    top_y: i32,
+    stone: u16,
+    water: u16,
+) -> bool {
+    for y in (min_y..=top_y).rev() {
+        let old = chunk.block(x, y, z);
+        if old == stone {
+            return true;
+        }
+        if old == water {
+            return false;
+        }
+    }
+    true
 }
 
 fn resolve_anchor(anchor: VerticalAnchor, context: &MaterialContext<'_>) -> i32 {
