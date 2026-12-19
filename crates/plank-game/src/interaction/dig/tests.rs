@@ -199,6 +199,32 @@ fn survival_insta_mine_breaks_on_start_and_drops() {
     assert!(!s.dig.is_destroying());
 }
 
+/// `Block.playerDestroy` in both versions: breaking a block with the correct tool in
+/// survival costs 0.005 food exhaustion; creative breaks and wrong-tool breaks cost
+/// nothing (they never reach `playerDestroy`).
+#[test]
+fn breaking_with_the_correct_tool_costs_exhaustion() {
+    // Survival, correct tool (the hand on a torch): 0.005.
+    let mut s = Session::new("minecraft:torch");
+    let hand = ItemStack::EMPTY;
+    let out = s.act(&digger(GameMode::Survival, &hand), DigAction::Start);
+    assert!(out.broke);
+    assert_eq!(out.exhaustion, 0.005);
+    // Creative: nothing.
+    let mut s = Session::new("minecraft:stone");
+    let out = s.act(&digger(GameMode::Creative, &hand), DigAction::Start);
+    assert!(out.broke);
+    assert_eq!(out.exhaustion, 0.0);
+    // Survival, wrong tool (the hand on stone breaks it on STOP at 0.7): no exhaustion.
+    let mut s = Session::new("minecraft:stone");
+    let d = digger(GameMode::Survival, &hand);
+    let _ = s.act(&d, DigAction::Start);
+    s.tick(&d, START + 104);
+    let out = s.act(&d, DigAction::Stop);
+    assert!(out.broke, "the stone breaks by hand on STOP");
+    assert_eq!(out.exhaustion, 0.0);
+}
+
 /// A silk-touch pickaxe breaking a full bee nest fires `bee_nest_destroyed` with the
 /// tool and the occupant count from before the break.
 #[test]
