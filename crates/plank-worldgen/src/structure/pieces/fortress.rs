@@ -517,7 +517,7 @@ impl GenState {
     ) {
         if exit_beyond_reach(&self.start_box, exit_foot) {
             let _discarded_filler =
-                end_filler(placed_pieces, draws, exit_foot, facing, nesting_depth);
+                cap_piece_beyond_exit(placed_pieces, draws, exit_foot, facing, nesting_depth);
             return;
         }
         let drafted_piece = self.draft_weighted_piece_at_exit(
@@ -592,7 +592,7 @@ impl GenState {
                 }
             }
         }
-        end_filler(placed_pieces, draws, exit_foot, facing, nesting_depth)
+        cap_piece_beyond_exit(placed_pieces, draws, exit_foot, facing, nesting_depth)
     }
 }
 
@@ -658,19 +658,34 @@ fn fits(builder: &PiecesBuilder, bbox: &BoundingBox) -> bool {
     bbox.min_y > LOWEST_Y && builder.find_collision(bbox).is_none()
 }
 
-/// `BridgeEndFiller.createPiece`: the filler at the exit when it fits (drawing its seed).
-fn end_filler(
-    builder: &PiecesBuilder,
-    random: &mut Random,
-    (x, y, z): (i32, i32, i32),
-    direction: Direction,
-    depth: i32,
+/// The oriented box of the ragged cap beyond an exit foot, before any fit test.
+fn box_for_bridge_end_cap(exit_foot: (i32, i32, i32), facing: Direction) -> BoundingBox {
+    let (foot_x, foot_y, foot_z) = exit_foot;
+    BoundingBox::orient_box(foot_x, foot_y, foot_z, -1, -3, 0, 5, 10, 8, facing)
+}
+
+/// The ragged cap piece at an exit foot, when its box fits among the placed pieces.
+///
+/// Order matters: the box is oriented before any test, and its seed is drawn only on
+/// the fitting path, before the piece is built with the given depth and facing.
+fn cap_piece_beyond_exit(
+    placed_pieces: &PiecesBuilder,
+    draws: &mut Random,
+    exit_foot: (i32, i32, i32),
+    facing: Direction,
+    nesting_depth: i32,
 ) -> Option<FortressPiece> {
-    let bbox = BoundingBox::orient_box(x, y, z, -1, -3, 0, 5, 10, 8, direction);
-    fits(builder, &bbox).then(|| {
-        let seed = random.next_int();
-        FortressPiece::new(Room::BridgeEndFiller { seed }, depth, bbox, direction)
-    })
+    let cap_box = box_for_bridge_end_cap(exit_foot, facing);
+    if !fits(placed_pieces, &cap_box) {
+        return None;
+    }
+    let cap_seed = draws.next_int();
+    Some(FortressPiece::new(
+        Room::BridgeEndFiller { seed: cap_seed },
+        nesting_depth,
+        cap_box,
+        facing,
+    ))
 }
 
 /// `findAndCreateBridgePieceFactory`: the piece of type `kind` at the exit, or `None` when its
@@ -1757,7 +1772,7 @@ mod tests {
         ] {
             let builder = PiecesBuilder::new();
             let mut draws = Random::legacy(13);
-            let piece = end_filler(&builder, &mut draws, (20, 64, 20), direction, 5)
+            let piece = cap_piece_beyond_exit(&builder, &mut draws, (20, 64, 20), direction, 5)
                 .expect("the filler box fits the empty builder");
             let mut probe = Random::legacy(13);
             let expected_seed = probe.next_int();
@@ -1785,7 +1800,7 @@ mod tests {
         )));
         let mut draws = Random::legacy(13);
         assert_eq!(
-            end_filler(&builder, &mut draws, (20, 64, 20), Direction::South, 5),
+            cap_piece_beyond_exit(&builder, &mut draws, (20, 64, 20), Direction::South, 5),
             None
         );
         let mut probe = Random::legacy(13);
@@ -1794,11 +1809,14 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(13);
         assert_eq!(
-            end_filler(&builder, &mut draws, (20, 13, 20), Direction::South, 5),
+            cap_piece_beyond_exit(&builder, &mut draws, (20, 13, 20), Direction::South, 5),
             None
         );
         let mut probe = Random::legacy(13);
         assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
-        assert!(end_filler(&builder, &mut draws, (20, 14, 20), Direction::South, 5).is_some());
+        assert!(
+            cap_piece_beyond_exit(&builder, &mut draws, (20, 14, 20), Direction::South, 5)
+                .is_some()
+        );
     }
 }
