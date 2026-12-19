@@ -30,7 +30,8 @@
 //!   own delta, Feather Falling IV, `fall_damage false` and creative (D25).
 //! * [`contact_and_air`]: fire, lava (to death), cactus, magma standing and sneaking, a sweet
 //!   berry bush still and moving, a lit campfire, powder snow to 140 frozen ticks, drowning,
-//!   suffocation in sand and none in glass, and the void in creative (D11, D24).
+//!   breath of the nautilus holding the air and water breathing refilling it, suffocation in
+//!   sand and none in glass, and the void in creative (D11, D24).
 //! * [`food_and_eating`]: hunger timelines with Paper's duplicate `set_health` on each food
 //!   decrement, the saturation effect, natural regeneration and starvation; eating bread, a
 //!   golden apple, a cake slice, a honey bottle, suspicious stew, chorus fruit and milk (D28–D30,
@@ -1354,6 +1355,26 @@ fn max_data(l: &Living, marks: &Marks, name: &str, index: &str) -> Result<String
     Ok(best.map_or_else(|| "-".to_owned(), |b| b.to_string()))
 }
 
+/// The last value of synched data `index` `name` received for itself since `marks`.
+fn last_data(l: &Living, marks: &Marks, name: &str, index: &str) -> Result<String> {
+    let key = format!("{index}=");
+    let last = l
+        .crew
+        .lines(marks, name)?
+        .iter()
+        .filter(|line| line.text.starts_with("set_entity_data self"))
+        .flat_map(|line| {
+            line.text
+                .split(['[', ',', ']'])
+                .map(str::trim)
+                .filter_map(|part| part.strip_prefix(key.as_str()))
+                .filter_map(|v| v.trim_end_matches('f').parse::<f64>().ok())
+                .collect::<Vec<_>>()
+        })
+        .last();
+    Ok(last.map_or_else(|| "-".to_owned(), |b| b.to_string()))
+}
+
 async fn contact_script(server: &TickServer) -> Result<Report> {
     let mut l = Living::start(server, &["Alpha"]).await?;
     l.crew
@@ -1480,6 +1501,47 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     )?;
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
     l.pump(2.0).await?;
+    reset_contact(&mut l).await?;
+
+    // Air with effects: Breath of the Nautilus holds the air underwater without
+    // refilling it; Water Breathing refills it (4 per tick) to full.
+    l.crew.teleport(a, 36.5, -63.0, 10.5).await?;
+    l.pump(2.0).await?;
+    l.rcon("effect give Alpha minecraft:breath_of_the_nautilus 30 0")
+        .await?;
+    l.pump(1.0).await?;
+    let m = l.marks();
+    l.pump(2.0).await?;
+    let airs: Vec<f64> = l
+        .crew
+        .lines(&m, a)?
+        .iter()
+        .filter(|line| line.text.starts_with("set_entity_data self"))
+        .filter_map(|line| {
+            line.text.split(['[', ',', ']']).find_map(|part| {
+                part.trim()
+                    .strip_prefix("1=")
+                    .and_then(|v| v.trim_end_matches('f').parse::<f64>().ok())
+            })
+        })
+        .collect();
+    l.put(
+        format!("{CHECK}breath_of_the_nautilus @Alpha air held underwater"),
+        airs.windows(2).all(|w| w[0] == w[1]).to_string(),
+    );
+    l.rcon("effect clear Alpha").await?;
+    let m = l.marks();
+    l.rcon("effect give Alpha minecraft:water_breathing 30 0")
+        .await?;
+    l.pump(3.0).await?;
+    let refilled = last_data(&l, &m, a, "1")?;
+    l.put(
+        format!("{CHECK}water_breathing @Alpha air refilled underwater"),
+        (refilled == "300").to_string(),
+    );
+    l.rcon("effect clear Alpha").await?;
+    l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
+    l.pump(1.0).await?;
     reset_contact(&mut l).await?;
 
     // Suffocation: the eye in sand (in_wall), then in glass (nothing).
