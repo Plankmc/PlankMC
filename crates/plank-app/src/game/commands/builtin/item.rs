@@ -7,8 +7,12 @@
 //! from `with <item> [count]` or `from <block|entity> <source> <sourceSlots> [modifier]`;
 //! `modify` applies a `modifier` to every non-empty slot.
 //!
-//! An entity resolves its slot ids through its inventory, equipment and (for the horse
-//! family) mount inventory; a block through its container block entity.
+//! An entity resolves its slot ids through `Entity.getSlot` and its overrides: equipment on
+//! every living entity (with the equipment access's refusal of a stack whose own slot is
+//! another one), a player's menu, crafting grid, inventory and ender chest, the carrier
+//! inventories at 300 (villager, piglin, pillager), the horse family's chest container at
+//! 500 with the chest flag at 499, a chest vehicle's container, and slot 0 of an item
+//! entity, frame, arrow or fireball; a block through its container block entity.
 //!
 //! Item modifiers are decoded by the loot engine (`loot::table::decode_function`) and applied
 //! with the command parameter set (origin, the level random). Inline SNBT works;
@@ -25,11 +29,19 @@ use plank_brigadier::{
     literal,
 };
 use plank_game::block_entity;
+use plank_game::entity::Entity;
 use plank_game::entity::EntityKind;
 use plank_game::entity::mob::Mob;
-use plank_game::entity::mob::inventory::HORSE_SLOTS;
-use plank_game::entity::mob::kinds::abstract_horse::{with_horse, with_horse_mut};
+use plank_game::entity::mob::inventory::{CHEST_START, MobInventory};
+use plank_game::entity::mob::kinds::abstract_chested_horse::ChestData;
+use plank_game::entity::mob::kinds::abstract_horse::{HorseData, with_horse};
+use plank_game::entity::mob::kinds::llama::LlamaData;
+use plank_game::entity::mob::species::Species;
+use plank_game::entity::projectile::ProjectileKind;
+use plank_game::entity::static_entity::{StaticEntity, StaticKind, armor_stand};
+use plank_game::entity::vehicle::{Vehicle, VehicleData, VehicleKind};
 use plank_game::inventory::player::{CONTAINER_SIZE, inventory_index};
+use plank_game::loot::container::unpack_vehicle;
 use plank_game::loot::eval;
 use plank_game::loot::table::{self, Function};
 use plank_game::menu::{Menu, PlayerMenus, Storage};
@@ -325,6 +337,15 @@ fn set_player_stack(player: &mut Player, id: i32, stack: ItemStack) -> bool {
         98 => inv.items.set_main_hand(stack),
         _ => {
             if let Some(slot) = equipment_slot(id) {
+                // The equipment slot access refuses a stack whose own slot is another one
+                // (the head and hands are exempt; see `equipment_write_ok`).
+                if !equipment_write_ok(
+                    slot,
+                    &stack,
+                    plank_game::menu::slot::equipment_slot_for_item(&stack),
+                ) {
+                    return false;
+                }
                 let Some(index) = inventory_index(slot) else {
                     return inv.items.set_main_hand(stack);
                 };
@@ -346,39 +367,415 @@ fn set_player_stack(player: &mut Player, id: i32, stack: ItemStack) -> bool {
     }
 }
 
-/// The stack of slot `id` of a mob: equipment, then the horse family's mount inventory.
-fn mob_stack(mob: &mut Mob, id: i32) -> Option<ItemStack> {
+/// The slot an item goes to by its `equippable` component (`getEquipmentSlotForItem` without
+/// the species rules): the component's slot where the caller can use it, else the main hand.
+fn equippable_slot(stack: &ItemStack) -> Option<EquipmentSlot> {
+    plank_game::menu::slot::equippable(stack).map(|equippable| equippable.slot)
+}
+
+/// Whether an equipment write takes `stack`: the head and hands take anything; the other
+/// slots take the empty stack or a stack whose own equipment slot is this one
+/// (`LivingEntity.createEquipmentSlotAccess`'s predicate).
+fn equipment_write_ok(
+    slot: EquipmentSlot,
+    stack: &ItemStack,
+    slot_for_item: EquipmentSlot,
+) -> bool {
+    stack.is_empty()
+        || matches!(
+            slot,
+            EquipmentSlot::Head | EquipmentSlot::Mainhand | EquipmentSlot::Offhand
+        )
+        || slot_for_item == slot
+}
+
+/// A mob's `canUseSlot`: the kinds that restrict a slot (the rest keep the living default,
+/// true) — a baby takes no saddle, an untamed mount no saddle either, a baby happy ghast or
+/// sulfur cube and an untamed nautilus no body item (`canUseSlot` overrides; the horse kinds
+/// whose override returns true keep the default).
+fn mob_can_use_slot(mob: &Mob, slot: EquipmentSlot) -> bool {
+    let baby = mob.is_baby();
+    match &mob.species {
+        Species::HappyGhast(_) | Species::SulfurCube(_) if slot == EquipmentSlot::Body => !baby,
+        Species::Nautilus(_) | Species::ZombieNautilus(_)
+            if matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) =>
+        {
+            !baby
+                && mob.species.nautilus_base().is_some_and(
+                    plank_game::entity::mob::kinds::abstract_nautilus::NautilusBase::is_tame,
+                )
+        }
+        Species::Pig(_) | Species::Strider(_) | Species::Camel(_) | Species::CamelHusk(_)
+            if slot == EquipmentSlot::Saddle =>
+        {
+            !baby
+        }
+        Species::Donkey(_) | Species::Mule(_) if slot == EquipmentSlot::Saddle => {
+            !baby && with_horse(mob, HorseData::is_tamed).unwrap_or(false)
+        }
+        _ => true,
+    }
+}
+
+/// A mob's `getEquipmentSlotForItem`: a sulfur cube takes a swallowable item in its body slot.
+fn mob_slot_for_item(mob: &Mob, stack: &ItemStack) -> EquipmentSlot {
+    if matches!(mob.species, Species::SulfurCube(_))
+        && plank_game::entity::mob::kinds::sulfur_cube::is_swallowable(stack.item())
+    {
+        return EquipmentSlot::Body;
+    }
+    match equippable_slot(stack) {
+        Some(slot) if mob_can_use_slot(mob, slot) => slot,
+        _ => EquipmentSlot::Mainhand,
+    }
+}
+
+/// The chest item of a chested horse's flag slot (`AbstractChestedHorse.getSlot(499)`).
+fn chest_item() -> ItemStack {
+    plank_items::ItemId::from_name("minecraft:chest")
+        .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
+}
+
+/// Whether `stack` is a chest item (`ItemStack.is(Items.CHEST)`, any count).
+fn is_chest(stack: &ItemStack) -> bool {
+    plank_items::ItemId::from_name("minecraft:chest") == Some(stack.item())
+}
+
+/// The stack of the flag slot 499 of a chested-horse kind, `None` for every other mob.
+fn chest_slot_stack(mob: &Mob) -> Option<ItemStack> {
+    Some(match &mob.species {
+        Species::Donkey(data) => data.chest.slot_item().unwrap_or(ItemStack::EMPTY),
+        Species::Mule(data) => data.chest.slot_item().unwrap_or(ItemStack::EMPTY),
+        Species::Llama(data) if data.chested => chest_item(),
+        Species::TraderLlama(data) if data.llama.chested => chest_item(),
+        Species::Llama(_) | Species::TraderLlama(_) => ItemStack::EMPTY,
+        _ => return None,
+    })
+}
+
+/// Sets a donkey's or mule's chest flag through slot 499 (`setChest` with `createInventory`:
+/// the pack goes when the chest goes).
+fn set_donkey_chest(
+    chest: &mut ChestData,
+    inventory: &mut MobInventory,
+    stack: &ItemStack,
+) -> bool {
+    if stack.is_empty() {
+        if chest.chested {
+            chest.set_chest(false, inventory);
+        }
+        true
+    } else if is_chest(stack) {
+        if !chest.chested {
+            chest.set_chest(true, inventory);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Sets a llama's chest flag through slot 499.
+fn set_llama_chest(data: &mut LlamaData, stack: &ItemStack) -> bool {
+    if stack.is_empty() {
+        if data.chested {
+            data.chested = false;
+            data.create_inventory();
+        }
+        true
+    } else if is_chest(stack) {
+        if !data.chested {
+            data.chested = true;
+            data.create_inventory();
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// The stack of slot `id` of a mob: equipment, the chest flag slot, the carrier inventories
+/// (`mob.inventory.*` at 300) and the horse family's chest container (at 500). A slot the
+/// entity has no access for is `None`.
+fn mob_stack(mob: &Mob, id: i32) -> Option<ItemStack> {
     if let Some(slot) = equipment_slot(id) {
         return Some(mob.mob.equipment.get(slot).clone());
     }
+    if id == 499 {
+        return chest_slot_stack(mob);
+    }
+    if (300..308).contains(&id) {
+        let index = usize::try_from(id - 300).ok()?;
+        return match &mob.species {
+            Species::Villager(state) if index < 8 => Some(state.inventory.get_item(index)),
+            Species::WanderingTrader(state) if index < 8 => Some(state.inventory.get_item(index)),
+            Species::Piglin(data) if index < 8 => Some(
+                data.inventory
+                    .get(index)
+                    .cloned()
+                    .unwrap_or(ItemStack::EMPTY),
+            ),
+            Species::Pillager(data) if index < 5 => Some(
+                data.inventory
+                    .get(index)
+                    .cloned()
+                    .unwrap_or(ItemStack::EMPTY),
+            ),
+            _ => None,
+        };
+    }
     let index = usize::try_from(id.checked_sub(500)?).ok()?;
-    if index >= HORSE_SLOTS {
+    match &mob.species {
+        Species::Donkey(data) => donkey_stack(&data.horse, &data.chest, index),
+        Species::Mule(data) => donkey_stack(&data.horse, &data.chest, index),
+        Species::Llama(data) if index < data.inventory_size() => {
+            slot_value(data.horse.inventory.get(index))
+        }
+        Species::TraderLlama(data) if index < data.llama.inventory_size() => {
+            slot_value(data.llama.horse.inventory.get(index))
+        }
+        _ => None,
+    }
+}
+
+/// A donkey's or mule's chest container slot (`AbstractHorse.getSlot(500 + i)` over its
+/// 15-slot chest container; Plank keeps it behind the saddle and armour cells).
+fn donkey_stack(horse: &HorseData, chest: &ChestData, index: usize) -> Option<ItemStack> {
+    if index >= chest.columns() * 3 {
         return None;
     }
-    with_horse(mob, |horse| slot_value(horse.inventory.get(index))).flatten()
+    slot_value(horse.inventory.get(CHEST_START + index))
 }
 
 /// Sets slot `id` of a mob; whether it took the stack.
 fn set_mob_stack(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
     if let Some(slot) = equipment_slot(id) {
+        if !equipment_write_ok(slot, &stack, mob_slot_for_item(mob, &stack)) {
+            return false;
+        }
         mob.mob.equipment.set(slot, stack);
         return true;
+    }
+    if id == 499 {
+        return match &mut mob.species {
+            Species::Donkey(data) => {
+                let inventory = &mut data.horse.inventory;
+                set_donkey_chest(&mut data.chest, inventory, &stack)
+            }
+            Species::Mule(data) => {
+                let inventory = &mut data.horse.inventory;
+                set_donkey_chest(&mut data.chest, inventory, &stack)
+            }
+            Species::Llama(data) => set_llama_chest(data, &stack),
+            Species::TraderLlama(data) => set_llama_chest(&mut data.llama, &stack),
+            _ => false,
+        };
+    }
+    if (300..308).contains(&id) {
+        let Ok(index) = usize::try_from(id - 300) else {
+            return false;
+        };
+        return match &mut mob.species {
+            Species::Villager(state) if index < 8 => {
+                state.inventory.set_item(index, stack);
+                true
+            }
+            Species::WanderingTrader(state) if index < 8 => {
+                state.inventory.set_item(index, stack);
+                true
+            }
+            Species::Piglin(data) if index < 8 => {
+                data.inventory.resize(8, ItemStack::EMPTY);
+                data.inventory[index] = stack;
+                true
+            }
+            Species::Pillager(data) if index < 5 => {
+                if index >= data.inventory.len() {
+                    data.inventory.resize(index + 1, ItemStack::EMPTY);
+                }
+                data.inventory[index] = stack;
+                true
+            }
+            _ => false,
+        };
     }
     let Some(index) = id
         .checked_sub(500)
         .and_then(|index| usize::try_from(index).ok())
-        .filter(|index| *index < HORSE_SLOTS)
     else {
         return false;
     };
-    with_horse_mut(mob, |horse| {
-        if horse.inventory.get(index).is_locked() {
-            return false;
+    match &mut mob.species {
+        Species::Donkey(data) if index < data.chest.columns() * 3 => {
+            set_horse_slot(&mut data.horse.inventory, CHEST_START + index, stack)
         }
-        horse.inventory.set(index, ItemSlot::from_stack(stack));
-        true
-    })
-    .unwrap_or(false)
+        Species::Mule(data) if index < data.chest.columns() * 3 => {
+            set_horse_slot(&mut data.horse.inventory, CHEST_START + index, stack)
+        }
+        Species::Llama(data) if index < data.inventory_size() => {
+            set_horse_slot(&mut data.horse.inventory, index, stack)
+        }
+        Species::TraderLlama(data) if index < data.llama.inventory_size() => {
+            set_horse_slot(&mut data.llama.horse.inventory, index, stack)
+        }
+        _ => false,
+    }
+}
+
+fn set_horse_slot(inventory: &mut MobInventory, index: usize, stack: ItemStack) -> bool {
+    if inventory.get(index).is_locked() {
+        return false;
+    }
+    inventory.set(index, ItemSlot::from_stack(stack));
+    true
+}
+
+/// The stack of slot `id` of a stored (static) entity: a frame's item, an armor stand's
+/// equipment.
+fn static_stack(stored: &StaticEntity, id: i32) -> Option<ItemStack> {
+    match stored.kind() {
+        Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame) if id == 0 => {
+            Some(stored.frame_item())
+        }
+        Some(StaticKind::ArmorStand) => {
+            equipment_slot(id).map(|slot| armor_stand::item_in(stored, slot))
+        }
+        _ => None,
+    }
+}
+
+/// Sets slot `id` of a static entity; whether it took the stack.
+fn set_static_stack(stored: &mut StaticEntity, id: i32, stack: &ItemStack) -> bool {
+    match stored.kind() {
+        Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame) if id == 0 => {
+            stored.set_frame_item(stack);
+            true
+        }
+        Some(StaticKind::ArmorStand) => {
+            let Some(slot) = equipment_slot(id) else {
+                return false;
+            };
+            if !equipment_write_ok(slot, stack, armor_stand::slot_for_item(&stored.raw, stack)) {
+                return false;
+            }
+            armor_stand::set_item_in(stored, slot, stack);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The container size of a chest vehicle (a chest boat or raft 27, a chest minecart 27, a
+/// hopper minecart 5); `None` for a vehicle without one. The bounds of
+/// `ContainerEntity.getChestVehicleSlot`.
+fn vehicle_container_size(kind: VehicleKind) -> Option<usize> {
+    match kind {
+        VehicleKind::Boat { chest: true, .. } => Some(27),
+        VehicleKind::Minecart(minecart) => minecart.container_size(),
+        VehicleKind::Boat { .. } => None,
+    }
+}
+
+/// The stack of slot `id` of a vehicle (its chest container).
+fn vehicle_stack(vehicle: &Vehicle, id: i32) -> Option<ItemStack> {
+    let size = vehicle_container_size(vehicle.kind)?;
+    let index = usize::try_from(id).ok()?;
+    if index >= size {
+        return None;
+    }
+    let container = match &vehicle.data {
+        VehicleData::Boat(data) => &data.container,
+        VehicleData::Minecart(data) => &data.container,
+    };
+    match container {
+        Some(container) => slot_value(&container.slots(size)[index]),
+        None => Some(ItemStack::EMPTY),
+    }
+}
+
+/// Sets slot `id` of a vehicle; whether it took the stack. The stack is limited to the
+/// item's max size (`setChestVehicleItem`).
+fn set_vehicle_stack(vehicle: &mut Vehicle, id: i32, stack: ItemStack) -> bool {
+    let Some(size) = vehicle_container_size(vehicle.kind) else {
+        return false;
+    };
+    let Ok(index) = usize::try_from(id) else {
+        return false;
+    };
+    if index >= size {
+        return false;
+    }
+    let limited = if stack.is_empty() {
+        stack
+    } else {
+        stack.copy_with_count(stack.count().min(stack.max_stack_size()))
+    };
+    let container = match &mut vehicle.data {
+        VehicleData::Boat(data) => &mut data.container,
+        VehicleData::Minecart(data) => &mut data.container,
+    };
+    let container = container.get_or_insert_with(Default::default);
+    let mut slots = container.slots(size);
+    slots[index] = ItemSlot::from_stack(limited);
+    container.set_slots(&slots);
+    true
+}
+
+/// The stack of slot `id` of a non-player entity (`Entity.getSlot` and its overrides): an
+/// item entity's or frame's item, an arrow's pickup stack, a fireball's item, a chest
+/// vehicle's container, a static entity's frame or stand equipment, a mob's equipment and
+/// inventories.
+fn entity_stack(entity: &mut Entity, id: i32) -> Option<ItemStack> {
+    match &mut entity.kind {
+        EntityKind::Item(item) => (id == 0).then(|| item.stack().clone()),
+        EntityKind::Static(stored) => static_stack(stored, id),
+        EntityKind::Vehicle(vehicle) => vehicle_stack(vehicle, id),
+        EntityKind::Projectile(projectile) => match (&projectile.kind, id) {
+            (ProjectileKind::Arrow(arrow) | ProjectileKind::SpectralArrow(arrow), 0) => {
+                Some(arrow.item.clone())
+            }
+            (ProjectileKind::Trident(trident), 0) => Some(trident.arrow.item.clone()),
+            (
+                ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball),
+                0,
+            ) => Some(fireball.stack.clone()),
+            _ => None,
+        },
+        EntityKind::Mob(mob) => mob_stack(mob, id),
+        _ => None,
+    }
+}
+
+/// Sets slot `id` of a non-player entity; whether it took the stack.
+fn set_entity_stack(entity: &mut Entity, id: i32, stack: ItemStack) -> bool {
+    match &mut entity.kind {
+        EntityKind::Item(item) if id == 0 => {
+            item.set_stack(stack);
+            true
+        }
+        EntityKind::Static(stored) => set_static_stack(stored, id, &stack),
+        EntityKind::Vehicle(vehicle) => set_vehicle_stack(vehicle, id, stack),
+        EntityKind::Projectile(projectile) => match (&mut projectile.kind, id) {
+            (ProjectileKind::Arrow(arrow) | ProjectileKind::SpectralArrow(arrow), 0) => {
+                arrow.item = stack;
+                true
+            }
+            (ProjectileKind::Trident(trident), 0) => {
+                trident.arrow.item = stack;
+                true
+            }
+            (
+                ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball),
+                0,
+            ) => {
+                fireball.stack = stack;
+                true
+            }
+            _ => false,
+        },
+        EntityKind::Mob(mob) => set_mob_stack(mob, id, stack),
+        _ => false,
+    }
 }
 
 /// Runs `f` over a container block entity's storage at `pos` and commits the changes;
@@ -430,16 +827,16 @@ pub(crate) fn read_slots(
                 .collect())
         }
         Target::Entity(entity, level) => {
-            // The entity lives in its own level; read its inventory there.
+            // The entity lives in its own level; unpack a vehicle container's loot table
+            // there, then read its slots.
             let Some(found) = state.in_level(level, false, |state| {
-                let Some(entity) = state.block_changes.context.entities.get_mut(entity) else {
-                    return Vec::new();
-                };
-                let EntityKind::Mob(mob) = &mut entity.kind else {
+                let mut world = state.level_blocks();
+                unpack_vehicle(&mut world, entity, None);
+                let Some(entity) = world.context().entities.get_mut(entity) else {
                     return Vec::new();
                 };
                 ids.iter()
-                    .filter_map(|id| Some((*id, mob_stack(mob, *id)?)))
+                    .filter_map(|id| Some((*id, entity_stack(entity, *id)?)))
                     .collect()
             }) else {
                 return Ok(Vec::new());
@@ -532,17 +929,17 @@ fn write_slots(
             Ok(count)
         }
         Target::Entity(entity, level) => {
-            // The entity lives in its own level; write its inventory there.
+            // The entity lives in its own level; unpack a vehicle container's loot table
+            // there, then write its slots.
             let Some(count) = state.in_level(level, false, |state| {
-                let Some(entity) = state.block_changes.context.entities.get_mut(entity) else {
-                    return 0;
-                };
-                let EntityKind::Mob(mob) = &mut entity.kind else {
+                let mut world = state.level_blocks();
+                unpack_vehicle(&mut world, entity, None);
+                let Some(entity) = world.context().entities.get_mut(entity) else {
                     return 0;
                 };
                 writes
                     .iter()
-                    .filter(|(id, stack)| set_mob_stack(mob, *id, stack.clone()))
+                    .filter(|(id, stack)| set_entity_stack(entity, *id, stack.clone()))
                     .count()
             }) else {
                 return Ok(0);
@@ -1221,5 +1618,372 @@ mod tests {
         }
         operations.sort();
         assert_eq!(operations, ["fill", "modify", "override", "replace"]);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Every entity's slots (`Entity.getSlot` and its overrides), shared with `/loot replace`.
+    // ---------------------------------------------------------------------------------------
+
+    use plank_game::entity::mob::species::Species;
+    use plank_types::Vec3;
+
+    use super::super::setblock::test_support::Server;
+
+    fn mob_of(server: &Server, id: i32) -> &Mob {
+        let entity = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .expect("entity");
+        match &entity.kind {
+            EntityKind::Mob(mob) => mob.as_ref(),
+            _ => panic!("a mob"),
+        }
+    }
+
+    #[test]
+    fn item_entity_and_frame_contents_slots() {
+        let mut server = server();
+        let mut nbt = plank_nbt::Compound::new();
+        nbt.insert(
+            "Item",
+            plank_nbt::Tag::Compound(stack("minecraft:apple", 2).to_nbt().unwrap()),
+        );
+        let item = server
+            .state
+            .summon_entity("minecraft:item", Vec3::new(0.5, -60.0, 0.5), Some(&nbt))
+            .unwrap();
+        let frame = server
+            .state
+            .summon_entity("minecraft:item_frame", Vec3::new(2.5, -60.0, 2.5), None)
+            .unwrap();
+        server.chats();
+        server.run(
+            "item replace entity @e[type=minecraft:item,limit=1] contents with minecraft:stick 5",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        let entity = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(item)
+            .unwrap();
+        let EntityKind::Item(held) = &entity.kind else {
+            panic!("an item entity");
+        };
+        assert_eq!(held.stack(), &stack("minecraft:stick", 5));
+        server.run(
+            "item replace entity @e[type=minecraft:item_frame,limit=1] contents with minecraft:apple 3",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        let entity = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(frame)
+            .unwrap();
+        let EntityKind::Static(stored) = &entity.kind else {
+            panic!("a static entity");
+        };
+        assert_eq!(stored.frame_item(), stack("minecraft:apple", 1));
+    }
+
+    #[test]
+    fn armor_stand_and_equipment_validation() {
+        let mut server = server();
+        let stand = server
+            .state
+            .summon_entity("minecraft:armor_stand", Vec3::new(0.5, -60.0, 0.5), None)
+            .unwrap();
+        server.chats();
+        // A plain block is no chestplate: the equipment slot access refuses it.
+        server.run(
+            "item replace entity @e[type=minecraft:armor_stand,limit=1] armor.chest with minecraft:stone",
+        );
+        assert_eq!(server.only_key(), "commands.item.target.failed.known_item");
+        server.run(
+            "item replace entity @e[type=minecraft:armor_stand,limit=1] armor.chest with minecraft:iron_chestplate",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        let entity = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(stand)
+            .unwrap();
+        let EntityKind::Static(stored) = &entity.kind else {
+            panic!("a static entity");
+        };
+        assert_eq!(
+            plank_game::entity::static_entity::armor_stand::item_in(stored, EquipmentSlot::Chest),
+            stack("minecraft:iron_chestplate", 1)
+        );
+        // The same refusal on the player, and the baby pig's saddle slot.
+        server.run("item replace entity @s armor.chest with minecraft:stone");
+        assert_eq!(server.only_key(), "commands.item.target.failed.known_item");
+        let mut pig_nbt = plank_nbt::Compound::new();
+        pig_nbt.insert("Age", plank_nbt::Tag::Int(-1000));
+        let pig = server
+            .state
+            .summon_entity("minecraft:pig", Vec3::new(3.5, -60.0, 0.5), Some(&pig_nbt))
+            .unwrap();
+        server.chats();
+        server
+            .run("item replace entity @e[type=minecraft:pig,limit=1] saddle with minecraft:saddle");
+        assert_eq!(server.only_key(), "commands.item.target.failed.known_item");
+        assert!(
+            mob_of(&server, pig)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Saddle)
+                .is_empty()
+        );
+        // A sulfur cube takes a swallowable block in its body slot.
+        server
+            .state
+            .summon_entity("minecraft:sulfur_cube", Vec3::new(5.5, -60.0, 0.5), None)
+            .unwrap();
+        server.chats();
+        server.run(
+            "item replace entity @e[type=minecraft:sulfur_cube,limit=1] armor.body with minecraft:oak_planks",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+    }
+
+    #[test]
+    fn vehicle_container_slots() {
+        use plank_game::entity::vehicle::{VehicleData, VehicleKind};
+
+        let mut server = server();
+        let cart = server
+            .state
+            .summon_entity("minecraft:chest_minecart", Vec3::new(0.5, -60.0, 0.5), None)
+            .unwrap();
+        let boat = server
+            .state
+            .summon_entity("minecraft:oak_chest_boat", Vec3::new(3.5, -60.0, 0.5), None)
+            .unwrap();
+        server
+            .state
+            .summon_entity("minecraft:oak_boat", Vec3::new(5.5, -60.0, 0.5), None)
+            .unwrap();
+        server.chats();
+        server.run(
+            "item replace entity @e[type=minecraft:chest_minecart,limit=1] container.0 with minecraft:stone 7",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        server.run(
+            "item replace entity @e[type=minecraft:oak_chest_boat,limit=1] contents with minecraft:apple 2",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        server.run(
+            "item replace entity @e[type=minecraft:oak_boat,limit=1] container.0 with minecraft:stone",
+        );
+        assert_eq!(server.only_key(), "commands.item.target.no_such_slot");
+        let slots_of = |server: &Server, id: i32| {
+            let entity = server.state.block_changes.context.entities.get(id).unwrap();
+            let EntityKind::Vehicle(vehicle) = &entity.kind else {
+                panic!("a vehicle");
+            };
+            match (&vehicle.kind, &vehicle.data) {
+                (VehicleKind::Minecart(kind), VehicleData::Minecart(data)) => data
+                    .container
+                    .as_ref()
+                    .unwrap()
+                    .slots(kind.container_size().unwrap())[0]
+                    .stack()
+                    .cloned(),
+                (VehicleKind::Boat { .. }, VehicleData::Boat(data)) => {
+                    data.container.as_ref().unwrap().slots(27)[0]
+                        .stack()
+                        .cloned()
+                }
+                _ => None,
+            }
+        };
+        assert_eq!(slots_of(&server, cart), Some(stack("minecraft:stone", 7)));
+        assert_eq!(slots_of(&server, boat), Some(stack("minecraft:apple", 2)));
+    }
+
+    #[test]
+    fn mob_inventory_slots() {
+        let mut server = server();
+        let villager = server
+            .state
+            .summon_entity("minecraft:villager", Vec3::new(0.5, -60.0, 0.5), None)
+            .unwrap();
+        let piglin = server
+            .state
+            .summon_entity("minecraft:piglin", Vec3::new(3.5, -60.0, 0.5), None)
+            .unwrap();
+        let pillager = server
+            .state
+            .summon_entity("minecraft:pillager", Vec3::new(5.5, -60.0, 0.5), None)
+            .unwrap();
+        server.chats();
+        server.run(
+            "item replace entity @e[type=minecraft:villager,limit=1] mob.inventory.0 with minecraft:bread 3",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        server.run(
+            "item replace entity @e[type=minecraft:piglin,limit=1] mob.inventory.1 with minecraft:gold_ingot 4",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        server.run(
+            "item replace entity @e[type=minecraft:pillager,limit=1] mob.inventory.4 with minecraft:crossbow",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        server.run(
+            "item replace entity @e[type=minecraft:pillager,limit=1] mob.inventory.5 with minecraft:crossbow",
+        );
+        assert_eq!(server.only_key(), "commands.item.target.no_such_slot");
+        let Species::Villager(state) = &mob_of(&server, villager).species else {
+            panic!("a villager");
+        };
+        assert_eq!(state.inventory.get_item(0), stack("minecraft:bread", 3));
+        let Species::Piglin(data) = &mob_of(&server, piglin).species else {
+            panic!("a piglin");
+        };
+        assert_eq!(data.inventory[1], stack("minecraft:gold_ingot", 4));
+        let Species::Pillager(data) = &mob_of(&server, pillager).species else {
+            panic!("a pillager");
+        };
+        assert_eq!(data.inventory[4], stack("minecraft:crossbow", 1));
+    }
+
+    #[test]
+    fn horse_family_slots() {
+        let mut server = server();
+        // A chested donkey: `horse.N` is the chest container (fifteen slots), `horse.chest`
+        // the chest flag slot.
+        let mut items = plank_nbt::Compound::new();
+        items.insert("ChestedHorse", plank_nbt::Tag::Byte(1));
+        items.insert(
+            "Items",
+            plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(
+                stack("minecraft:apple", 2)
+                    .to_nbt()
+                    .unwrap()
+                    .with("Slot", plank_nbt::Tag::Byte(0)),
+            )]),
+        );
+        let donkey = server
+            .state
+            .summon_entity("minecraft:donkey", Vec3::new(0.5, -60.0, 0.5), Some(&items))
+            .unwrap();
+        server
+            .state
+            .summon_entity("minecraft:horse", Vec3::new(3.5, -60.0, 0.5), None)
+            .unwrap();
+        server.chats();
+        server.run(
+            "item replace entity @e[type=minecraft:donkey,limit=1] horse.0 with minecraft:stick 7",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        // `horse.15` is no slot range name at all (the ranges stop at 14): a parse error.
+        server.run(
+            "item replace entity @e[type=minecraft:donkey,limit=1] horse.15 with minecraft:stick",
+        );
+        assert_eq!(server.only_key(), "argument.resource_or_id.no_such_element");
+        server.run(
+            "item replace entity @e[type=minecraft:horse,limit=1] horse.0 with minecraft:stick",
+        );
+        assert_eq!(server.only_key(), "commands.item.target.no_such_slot");
+        let donkey_chest = |server: &Server| {
+            let Species::Donkey(data) = &mob_of(server, donkey).species else {
+                panic!("a donkey");
+            };
+            (
+                data.chest.chested,
+                data.horse
+                    .inventory
+                    .get(plank_game::entity::mob::inventory::CHEST_START)
+                    .stack()
+                    .cloned(),
+            )
+        };
+        assert_eq!(
+            donkey_chest(&server),
+            (true, Some(stack("minecraft:stick", 7)))
+        );
+        // The chest slot takes a chest and nothing else; clearing it takes the pack away.
+        server.run(
+            "item replace entity @e[type=minecraft:donkey,limit=1] horse.chest with minecraft:stone",
+        );
+        assert_eq!(server.only_key(), "commands.item.target.failed.known_item");
+        server.run(
+            "item replace entity @e[type=minecraft:donkey,limit=1] horse.chest with minecraft:air",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        assert_eq!(donkey_chest(&server), (false, None));
+        // A chested llama of strength 3 has nine chest slots.
+        let mut llama_nbt = plank_nbt::Compound::new();
+        llama_nbt.insert("ChestedHorse", plank_nbt::Tag::Byte(1));
+        llama_nbt.insert("Strength", plank_nbt::Tag::Int(3));
+        let llama = server
+            .state
+            .summon_entity(
+                "minecraft:llama",
+                Vec3::new(5.5, -60.0, 0.5),
+                Some(&llama_nbt),
+            )
+            .unwrap();
+        server.chats();
+        server.run(
+            "item replace entity @e[type=minecraft:llama,limit=1] horse.8 with minecraft:stick 2",
+        );
+        assert_eq!(
+            server.only_key(),
+            "commands.item.entity.replace.success.single.known_item"
+        );
+        server.run(
+            "item replace entity @e[type=minecraft:llama,limit=1] horse.9 with minecraft:stick",
+        );
+        assert_eq!(server.only_key(), "commands.item.target.no_such_slot");
+        let Species::Llama(data) = &mob_of(&server, llama).species else {
+            panic!("a llama");
+        };
+        assert_eq!(
+            data.horse.inventory.get(8).stack(),
+            Some(&stack("minecraft:stick", 2))
+        );
     }
 }
