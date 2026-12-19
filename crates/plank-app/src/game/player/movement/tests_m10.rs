@@ -1152,3 +1152,102 @@ fn known_movement_resets_on_a_client_tick_without_a_move() {
     rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
     assert_eq!(rig.player().vitals().known_movement, Vec3::ZERO);
 }
+// Movement-2 package: vehicle ticks, Paper's vehicle allowance, riding, border, grace
+// =============================================================================================
+
+/// A saddled NoAI horse at the spawn with the player mounted as its controller.
+fn mount_horse(rig: &mut Rig) -> i32 {
+    let nbt = plank_nbt::Compound::new().with("NoAI", true);
+    let horse = rig
+        .state
+        .summon_entity("minecraft:horse", rig.spawn, Some(&nbt))
+        .unwrap();
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut rig
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .kind
+    {
+        mob.mob.equipment.set(
+            plank_items::components::equippable::EquipmentSlot::Saddle,
+            plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                1,
+            ),
+        );
+    }
+    let player = rig.player().entity_id();
+    rig.state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player);
+    rig.player().set_vehicle(Some(horse));
+    horse
+}
+
+/// The position of the stored entity `id`.
+fn entity_pos(rig: &Rig, id: i32) -> Vec3 {
+    rig.state
+        .block_changes
+        .context
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .pos
+}
+
+/// Sends one `move_vehicle` packet to `at`.
+fn send_vehicle(rig: &mut Rig, at: Vec3, on_ground: bool) {
+    rig.send(play::Serverbound::MoveVehicle(play::MoveVehicle {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+        yaw: 0.0,
+        pitch: 0.0,
+        on_ground,
+    }));
+}
+
+/// The number of vehicle correction packets (`move_vehicle`) sent to the client.
+fn vehicle_corrections(rig: &Rig) -> usize {
+    rig.decoded::<plank_protocol::packets::play::entity::MoveVehicle>()
+        .len()
+}
+
+/// #1: `tickPlayer` resets the vehicle's first/last-good positions every tick, so a ride of
+/// more than about 10 blocks is never "moved too quickly" from where it started.
+#[test]
+fn a_long_vehicle_ride_is_never_corrected() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    for step in 1..=35 {
+        send_vehicle(
+            &mut rig,
+            Vec3::new(start.x + f64::from(step), start.y, start.z),
+            true,
+        );
+        rig.tick();
+    }
+    assert_eq!(
+        vehicle_corrections(&rig),
+        0,
+        "no correction on a 35-block ride"
+    );
+    let end = entity_pos(&rig, horse);
+    assert!(
+        (end.x - (start.x + 35.0)).abs() < 1e-9,
+        "the horse rode to {end:?}"
+    );
+    assert!(rig.online());
+}
+

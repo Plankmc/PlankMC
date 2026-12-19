@@ -184,6 +184,11 @@ pub(super) struct VehicleMove {
     last_good: Vec3,
     /// The tick of the last correction reset.
     reset_at: i32,
+    /// Set by `tickPlayer` every tick: the next controlled move first resets
+    /// `first_good`/`last_good` to the vehicle's position, so the speed check measures
+    /// from the start of the current tick (vanilla's `vehicleFirstGood*` reset), never
+    /// from where the ride began.
+    reset_pending: bool,
 }
 
 /// A step sound of the server-side travel (`playStepSound`), heard by the other players.
@@ -793,6 +798,13 @@ impl Player {
     /// tick's server-side travel is due from here on ([`Player::server_travel`]).
     pub(super) fn tick_movement(&mut self) -> bool {
         self.reset_position();
+        // `tickPlayer` also resets the vehicle's good positions every tick while the
+        // player controls them; the reset lands on the next vehicle move (the vehicle
+        // itself is only reachable there). A player riding nothing forgets the vehicle.
+        self.movement.vehicle.reset_pending = true;
+        if self.vehicle.is_none() {
+            self.movement.vehicle.last = None;
+        }
         if self.movement.client_load_timer > 0 {
             self.movement.client_load_timer -= 1;
         }
@@ -1656,15 +1668,21 @@ impl Player {
         let target_yaw = wrap_degrees(packet.yaw);
         let target_pitch = wrap_degrees(packet.pitch);
         let tick = self.movement.tick_count;
-        // Vanilla keeps these from the mount or the last reset; the first packet of a
-        // vehicle starts them at its position.
+        // `tickPlayer` resets these to the vehicle's position every tick (the reset is
+        // applied here, on the first packet of the tick); a new vehicle starts them at
+        // its position too.
         if self.movement.vehicle.last != Some(root) {
             self.movement.vehicle = VehicleMove {
                 last: Some(root),
                 first_good: old,
                 last_good: old,
                 reset_at: tick,
+                reset_pending: false,
             };
+        } else if self.movement.vehicle.reset_pending {
+            self.movement.vehicle.first_good = old;
+            self.movement.vehicle.last_good = old;
+            self.movement.vehicle.reset_pending = false;
         }
         if controls {
             let first_good = self.movement.vehicle.first_good;
