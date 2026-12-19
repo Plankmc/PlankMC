@@ -200,6 +200,7 @@ mod tests {
     use crate::recipe::place::PostPlace;
 
     fn item(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(
             ItemId::from_name(&format!("minecraft:{name}")).expect(name),
             count,
@@ -226,6 +227,7 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let ctx = CraftingContext::new(RecipeBook::new(manager()));
             let mut menus = PlayerMenus::new();
             menus.inventory.logic = player_logic(ctx.clone());

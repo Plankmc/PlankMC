@@ -1687,6 +1687,7 @@ mod tests {
 
     /// The first 26.3 id whose 26.4 id differs, `(26.3, 26.4)`.
     fn first_shifted_registry(registry: &str) -> (i32, i32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = translation::registry(registry).unwrap();
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new
@@ -1727,6 +1728,7 @@ mod tests {
     }
 
     fn adapter() -> VersionAdapter {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // A non-identity adapter: the 26.3 tables as the source and the 26.4 tables as the
         // target, independent of which version is compiled in as canonical.
         VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4)
@@ -2403,6 +2405,7 @@ mod tests {
 
     /// The first shifted `(26.3, 26.4)` id of `registry`, or `(0, 0)` when none shifted.
     fn shifted_or_first(registry: &str) -> (i32, i32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = translation::registry(registry).unwrap();
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new

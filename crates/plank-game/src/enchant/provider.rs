@@ -401,6 +401,7 @@ mod tests {
     #[test]
     fn m11e_a_single_provider_enchantments_without_draws() {
         use crate::util::java_random::JavaRandom;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let mut stack = ItemStack::of(ItemId::from_name("minecraft:iron_axe").unwrap(), 1);
         let mut random = JavaRandom::new(0);
@@ -438,6 +439,7 @@ mod tests {
     /// reaches `TagSet::decode` as its JSON, not as one joined string.
     #[test]
     fn a_list_holder_set_enchants() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let provider = decode(
             r#"{"type":"minecraft:by_cost_with_difficulty","enchantments":["minecraft:sharpness","minecraft:unbreaking"],"min_cost":5,"max_cost_span":17}"#,
         )
@@ -450,6 +452,7 @@ mod tests {
 
     #[test]
     fn spawn_equipment_selection_pins_the_official_choices() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for (item, seed, multiplier, expected, expected_draws) in CASES {
             let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
             let mut random = Recording::new(seed);

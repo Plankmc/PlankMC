@@ -3280,6 +3280,7 @@ const OPEN_PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
 /// upgraded copy), and the 26.4 oracle accepts the copy.
 #[test]
 fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // A real 26.3 world, made by the 26.3 server: spawn chunks, both extra dimensions.
     let empty = TempWorld::empty().unwrap();
     let (paper_26_3, _services) = with_local_services(

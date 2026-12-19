@@ -27,6 +27,8 @@ pub fn table(id: &str) -> Option<&'static LootTable> {
 
 fn tables() -> &'static Vec<(String, LootTable)> {
     static TABLES: OnceLock<Vec<(String, LootTable)>> = OnceLock::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     TABLES.get_or_init(|| {
         let mut out = Vec::new();
         let Ok(document) = serde_json::from_str::<serde_json::Value>(TABLES_JSON) else {

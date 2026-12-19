@@ -525,6 +525,7 @@ fn m11d_cg_transport_pickup_and_place() {
         add_items_to_container, container_accepts, pickup_item_from_container,
     };
     use crate::menu::Storage;
+    plank_mojang::testing::install_registries().expect("official server jar");
     let stone = ItemId::from_name("minecraft:stone").unwrap();
     let dirt = ItemId::from_name("minecraft:dirt").unwrap();
     let mut contents = ContainerContents::empty(27);

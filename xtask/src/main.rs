@@ -31,68 +31,9 @@ pub const TARGET_VERSION: &str = "26.4";
 /// session can select it by `plank_data::GameVersion`.
 pub const SUPPORTED_VERSIONS: &[&str] = &["26.3", "26.4"];
 
-/// Data-driven registries sent to the client during configuration, in vanilla's send order
-/// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
-pub const SYNCED_REGISTRIES: &[&str] = &[
-    "minecraft:worldgen/biome",
-    "minecraft:chat_type",
-    "minecraft:trim_pattern",
-    "minecraft:trim_material",
-    "minecraft:wolf_variant",
-    "minecraft:wolf_sound_variant",
-    "minecraft:pig_variant",
-    "minecraft:pig_sound_variant",
-    "minecraft:frog_variant",
-    "minecraft:cat_variant",
-    "minecraft:cat_sound_variant",
-    "minecraft:cow_sound_variant",
-    "minecraft:cow_variant",
-    "minecraft:chicken_sound_variant",
-    "minecraft:chicken_variant",
-    "minecraft:zombie_nautilus_variant",
-    "minecraft:painting_variant",
-    "minecraft:sulfur_cube_archetype",
-    "minecraft:dimension_type",
-    "minecraft:damage_type",
-    "minecraft:banner_pattern",
-    "minecraft:enchantment",
-    "minecraft:jukebox_song",
-    "minecraft:instrument",
-    "minecraft:test_environment",
-    "minecraft:test_instance",
-    "minecraft:dialog",
-    "minecraft:world_clock",
-    "minecraft:timeline",
-    "minecraft:decorated_pot_pattern",
-    "minecraft:block_transformer",
-    "minecraft:worldgen/block_state_provider",
-];
-
-/// The synchronized registries added after 26.3, in vanilla's send order (they follow the
-/// shared list): 26.4 synchronizes the block sound sets and the dispense behaviours.
-pub const SYNCED_REGISTRIES_26_4: &[&str] =
-    &["minecraft:block_sound_set", "minecraft:dispense_behavior"];
-
-/// Every synchronized registry of `version`, in vanilla's send order
-/// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
-pub fn synced_registries(version: &str) -> impl Iterator<Item = &'static str> {
-    let extra: &'static [&'static str] = match version {
-        "26.4" => SYNCED_REGISTRIES_26_4,
-        _ => &[],
-    };
-    SYNCED_REGISTRIES.iter().chain(extra).copied()
-}
-
-/// Fields of a biome that vanilla's `Biome.NETWORK_CODEC` sends (generation settings such as
-/// features and spawners stay on the server).
-pub const BIOME_NETWORK_FIELDS: &[&str] = &[
-    "has_precipitation",
-    "temperature",
-    "temperature_modifier",
-    "downfall",
-    "attributes",
-    "effects",
-];
+/// The synchronized registries' send order and the biome network fields live with the
+/// runtime loader now (`plank_data::registry` and the jar registry loader in `plank-mojang`);
+/// extraction no longer writes the synchronized entry data.
 
 #[derive(Parser)]
 #[command(name = "cargo xtask", about = "Plank developer automation")]

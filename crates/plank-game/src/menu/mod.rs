@@ -1498,6 +1498,7 @@ mod tests {
     /// An equippable without a sound plays nothing (26.4 leaves the field empty).
     #[test]
     fn an_equippable_without_a_sound_is_silent() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             let mut stack = ItemStack::of(ItemId::from_name("minecraft:diamond_boots").unwrap(), 1);
             stack.set(

@@ -429,6 +429,7 @@ mod tests {
     };
 
     fn item(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(
             ItemId::from_name(&format!("minecraft:{name}")).expect(name),
             count,
@@ -454,6 +455,7 @@ mod tests {
 
     impl Harness {
         fn new(menu_type: &str) -> Self {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let ctx = CraftingContext::new(RecipeBook::new(manager()));
             let awards = FurnaceAwards::new(ctx.clone());
             let data = empty_data();

@@ -20,6 +20,7 @@ use crate::inventory::player::{ItemDrop, PlayerInventory, SLOT_HEAD, SLOT_OFFHAN
 use crate::menu::quick_move::chest_like_quick_move;
 
 fn item(name: &str, count: i32) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(
         ItemId::from_name(&format!("minecraft:{name}")).expect(name),
         count,
@@ -48,6 +49,7 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut h = Self {
             menus: PlayerMenus::new(),
             inv: PlayerInventory::new(),

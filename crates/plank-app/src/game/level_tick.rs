@@ -351,6 +351,7 @@ mod tests {
     ];
 
     fn info() -> WorldInfo {
+        plank_mojang::testing::install_registries().expect("official server jar");
         WorldInfo::transient(
             "world",
             5,
@@ -979,6 +980,7 @@ mod tests {
     /// is ready.
     #[test]
     fn a_retrogen_chunk_starts_its_scheduled_ticks() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         plank_data::game_data::install(plank_data::GameVersion::V26_4);
         let origin = ChunkPos::new(0, 0);
         let sand = default_state("minecraft:sand").unwrap();
@@ -1020,6 +1022,7 @@ mod tests {
     /// the block entity it was loaded with.
     #[test]
     fn a_retrogen_chunk_starts_its_block_entity_tickers() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         plank_data::game_data::install(plank_data::GameVersion::V26_4);
         let origin = ChunkPos::new(0, 0);
         let moving = default_state("minecraft:moving_piston").unwrap();

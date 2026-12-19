@@ -44,21 +44,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:banner_pattern",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:block",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -260,91 +245,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:block_sound_set",
-        to_26_3: &[
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None,
-    ],
-        from_26_3: &[
-        
-    ],
-        only_26_4: &["minecraft:amethyst_block", "minecraft:amethyst_cluster", "minecraft:ancient_debris", "minecraft:anvil", "minecraft:azalea", "minecraft:azalea_leaves", "minecraft:bamboo", "minecraft:bamboo_sapling", "minecraft:bamboo_wood", "minecraft:bamboo_wood_hanging_sign", "minecraft:basalt", "minecraft:big_dripleaf", "minecraft:blue_ice", "minecraft:bone_block", "minecraft:brittle_ice", "minecraft:cactus_flower", "minecraft:calcite", "minecraft:candle", "minecraft:cave_vines", "minecraft:chain", "minecraft:cherry_leaves", "minecraft:cherry_sapling", "minecraft:cherry_wood", "minecraft:cherry_wood_hanging_sign", "minecraft:chiseled_bookshelf", "minecraft:chiseled_soulshale", "minecraft:cinnabar", "minecraft:cobweb", "minecraft:copper", "minecraft:copper_bulb", "minecraft:copper_golem_statue", "minecraft:copper_grate", "minecraft:coral_block", "minecraft:creaking_heart", "minecraft:crop", "minecraft:decorated_pot", "minecraft:decorated_pot_cracked", "minecraft:deepslate", "minecraft:deepslate_bricks", "minecraft:deepslate_tiles", "minecraft:dried_ghast", "minecraft:dripstone_block", "minecraft:fire", "minecraft:flowering_azalea", "minecraft:froglight", "minecraft:frogspawn", "minecraft:frosted_ice", "minecraft:fungus", "minecraft:gilded_blackstone", "minecraft:glass", "minecraft:glow_lichen", "minecraft:grass", "minecraft:gravel", "minecraft:hanging_roots", "minecraft:hanging_sign", "minecraft:hard_crop", "minecraft:heavy_core", "minecraft:honey_block", "minecraft:ice", "minecraft:ice_crystal", "minecraft:icicle", "minecraft:iron", "minecraft:ladder", "minecraft:lantern", "minecraft:large_amethyst_bud", "minecraft:leaf_litter", "minecraft:lily_pad", "minecraft:lodestone", "minecraft:mangrove_roots", "minecraft:medium_amethyst_bud", "minecraft:metal", "minecraft:moss", "minecraft:moss_carpet", "minecraft:mud", "minecraft:mud_bricks", "minecraft:muddy_mangrove_roots", "minecraft:nether_bricks", "minecraft:nether_gold_ore", "minecraft:nether_ore", "minecraft:nether_sprouts", "minecraft:nether_wart", "minecraft:nether_wood", "minecraft:nether_wood_hanging_sign", "minecraft:netherite_block", "minecraft:netherrack", "minecraft:nylium", "minecraft:packed_ice", "minecraft:packed_mud", "minecraft:pink_petals", "minecraft:pointed_dripstone", "minecraft:polished_deepslate", "minecraft:polished_tuff", "minecraft:poplar_leaves", "minecraft:potent_sulfur", "minecraft:powder_snow", "minecraft:red_shrub", "minecraft:resin", "minecraft:resin_bricks", "minecraft:rooted_dirt", "minecraft:roots", "minecraft:sand", "minecraft:scaffolding", "minecraft:sculk", "minecraft:sculk_catalyst", "minecraft:sculk_sensor", "minecraft:sculk_shrieker", "minecraft:sculk_vein", "minecraft:shelf", "minecraft:shelf_mushroom", "minecraft:shroomlight", "minecraft:slime_block", "minecraft:small_amethyst_bud", "minecraft:small_dripleaf", "minecraft:snow", "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:spawner", "minecraft:sponge", "minecraft:spore_blossom", "minecraft:stem", "minecraft:stone", "minecraft:straw_bed", "minecraft:sulfur", "minecraft:sulfur_spike", "minecraft:suspicious_gravel", "minecraft:suspicious_sand", "minecraft:sweet_berry_bush", "minecraft:trial_spawner", "minecraft:tuff", "minecraft:tuff_bricks", "minecraft:vault", "minecraft:vine", "minecraft:wart_block", "minecraft:weeping_vines", "minecraft:wet_grass", "minecraft:wet_sponge", "minecraft:wood", "minecraft:wool"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:block_transformer",
-        to_26_3: &[
-        Some(0), Some(1), None, Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(3),
-    ],
-        only_26_4: &["minecraft:honeycomb"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:cat_sound_variant",
-        to_26_3: &[
-        Some(0), Some(1),
-    ],
-        from_26_3: &[
-        Some(0), Some(1),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:cat_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:chat_type",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:chicken_sound_variant",
-        to_26_3: &[
-        Some(0), Some(1),
-    ],
-        from_26_3: &[
-        Some(0), Some(1),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:chicken_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:chunk_status",
         to_26_3: &[
         Some(0), Some(1), Some(2), None, Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9),
@@ -395,17 +295,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:context_float_provider",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:context_float_provider_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -414,19 +303,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
         Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:context_int_provider",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -458,28 +334,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &["minecraft:command"],
     },
     RegistryTranslation {
-        registry: "minecraft:cow_sound_variant",
-        to_26_3: &[
-        Some(0), Some(1),
-    ],
-        from_26_3: &[
-        Some(0), Some(1),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:cow_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:creative_mode_tab",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13),
@@ -505,23 +359,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
         Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
         Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:damage_type",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -574,30 +411,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:decorated_pot_pattern",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:dialog",
-        to_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:dialog_action_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8),
@@ -631,29 +444,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:dimension_type",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:dispense_behavior",
-        to_26_3: &[
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None,
-    ],
-        from_26_3: &[
-        
-    ],
-        only_26_4: &["minecraft:armor_stand", "minecraft:boat", "minecraft:bone_meal", "minecraft:brush", "minecraft:carved_pumpkin", "minecraft:chest", "minecraft:default", "minecraft:default_projectile", "minecraft:dropper", "minecraft:empty_bucket", "minecraft:equipment", "minecraft:filled_bucket", "minecraft:fire_charge", "minecraft:firework_rocket", "minecraft:flint_and_steel", "minecraft:glass_bottle", "minecraft:glowstone", "minecraft:honeycomb", "minecraft:minecart", "minecraft:potion", "minecraft:shears", "minecraft:shulker_box", "minecraft:spawn_egg", "minecraft:thrown_potion", "minecraft:tnt", "minecraft:wind_charge", "minecraft:wither_skeleton_skull"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:dispense_behavior_type",
         to_26_3: &[
         None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
@@ -663,21 +453,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         
     ],
         only_26_4: &["minecraft:brush_armadillo", "minecraft:charge_respawn_anchor", "minecraft:convert_to_mud", "minecraft:drop_item", "minecraft:empty_bucket", "minecraft:equip", "minecraft:equip_chest", "minecraft:equip_sulfur_cube", "minecraft:fill_bottle", "minecraft:fill_bucket", "minecraft:grow_plant", "minecraft:ignite", "minecraft:insert_into_container", "minecraft:place_armor_stand", "minecraft:place_boat", "minecraft:place_minecart", "minecraft:place_block", "minecraft:shear", "minecraft:shoot_projectile", "minecraft:spawn_golem_from_carved_pumpkin", "minecraft:spawn_mob", "minecraft:spawn_tnt", "minecraft:spawn_wither_from_wither_skeleton_skull", "minecraft:transform_block"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:enchantment",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42),
-    ],
-        only_26_4: &[],
         only_26_3: &[],
     },
     RegistryTranslation {
@@ -722,17 +497,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
     ],
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:enchantment_provider",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -843,17 +607,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &["minecraft:flowing_water", "minecraft:flowing_lava"],
     },
     RegistryTranslation {
-        registry: "minecraft:frog_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:game_event",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -924,17 +677,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
     ],
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:instrument",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -1170,19 +912,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:jukebox_song",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), None, Some(10), Some(11), Some(12), Some(13), Some(14),
-        Some(15), Some(16), Some(17), Some(18), Some(19), Some(20), Some(21),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(11), Some(12), Some(13), Some(14), Some(15), Some(16),
-        Some(17), Some(18), Some(19), Some(20), Some(21), Some(22),
-    ],
-        only_26_4: &["minecraft:flurry"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:loot_condition_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -1336,23 +1065,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:painting_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:particle_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -1395,28 +1107,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
     ],
         from_26_3: &[
         Some(0), Some(1),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:pig_sound_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:pig_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -1871,28 +1561,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:sulfur_cube_archetype",
-        to_26_3: &[
-        Some(0), None, Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11),
-    ],
-        from_26_3: &[
-        Some(0), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12),
-    ],
-        only_26_4: &["minecraft:cold"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:test_environment",
-        to_26_3: &[
-        Some(0),
-    ],
-        from_26_3: &[
-        Some(0),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:test_environment_definition_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
@@ -1905,17 +1573,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
     },
     RegistryTranslation {
         registry: "minecraft:test_function",
-        to_26_3: &[
-        Some(0),
-    ],
-        from_26_3: &[
-        Some(0),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:test_instance",
         to_26_3: &[
         Some(0),
     ],
@@ -1948,49 +1605,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:timeline",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:trade_set",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:trial_spawner",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:trigger_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -2008,30 +1622,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:trim_material",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:trim_pattern",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:villager_profession",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14),
@@ -2040,65 +1630,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14),
     ],
         only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:villager_trade",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77), Some(78), Some(79),
-        Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), Some(86), Some(87), Some(88), Some(89), Some(90), Some(91), Some(92), Some(93), Some(94), Some(95),
-        Some(96), Some(97), Some(98), Some(99), Some(100), Some(101), Some(102), Some(103), Some(104), Some(105), Some(106), Some(107), Some(108), Some(109), Some(110), Some(111),
-        Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118), Some(119), Some(120), Some(121), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127),
-        Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134), Some(135), Some(136), Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143),
-        Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150), Some(151), Some(152), Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159),
-        Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166), Some(167), Some(168), Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175),
-        Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182), Some(183), Some(184), Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191),
-        Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198), Some(199), Some(200), Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207),
-        Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214), Some(215), Some(216), Some(217), Some(218), Some(219), Some(220), Some(221), Some(222), Some(223),
-        Some(224), Some(225), Some(226), Some(227), Some(228), Some(229), Some(230), Some(231), Some(232), Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239),
-        Some(240), Some(241), Some(242), Some(243), Some(244), Some(245), Some(246), Some(247), Some(248), Some(249), Some(250), Some(251), Some(252), Some(253), Some(254), Some(255),
-        Some(256), Some(257), Some(258), Some(259), Some(260), Some(261), Some(262), Some(263), Some(264), Some(265), Some(266), Some(267), Some(268), Some(269), Some(270), Some(271),
-        Some(272), Some(273), Some(274), Some(275), Some(276), Some(277), Some(278), Some(279), Some(280), Some(281), Some(282), Some(283), Some(284), Some(285), Some(286), Some(287),
-        Some(288), Some(289), Some(290), Some(291), Some(292), Some(293), Some(294), Some(295), Some(296), Some(297), Some(298), Some(299), Some(300), Some(301), Some(302), Some(303),
-        Some(304), Some(305), Some(306), Some(307), Some(308), Some(309), Some(310), Some(311), Some(312), Some(313), Some(314), Some(315), Some(316), Some(317), Some(318), Some(319),
-        Some(320), None, None, Some(321), Some(322), Some(323), Some(324), Some(325), Some(326), Some(327), Some(328), Some(329), Some(330), Some(331), Some(332), Some(333),
-        Some(334), Some(335), Some(336), Some(337), Some(338), Some(339), Some(340), Some(341), Some(342), Some(343), Some(344), Some(345), Some(346), Some(347), Some(348), Some(349),
-        Some(350), Some(351), Some(352), Some(353), Some(354), Some(355), Some(356), Some(357), Some(358), Some(359), Some(360), Some(361), Some(362), Some(363), Some(364), Some(365),
-        Some(366), Some(367), Some(368), Some(369), Some(370), Some(371), Some(372), Some(373), Some(374), Some(375), Some(376), Some(377), Some(378), Some(379), Some(380), Some(381),
-        Some(382), Some(383), Some(384), Some(385), Some(386), Some(387), Some(388), Some(389), Some(390),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77), Some(78), Some(79),
-        Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), Some(86), Some(87), Some(88), Some(89), Some(90), Some(91), Some(92), Some(93), Some(94), Some(95),
-        Some(96), Some(97), Some(98), Some(99), Some(100), Some(101), Some(102), Some(103), Some(104), Some(105), Some(106), Some(107), Some(108), Some(109), Some(110), Some(111),
-        Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118), Some(119), Some(120), Some(121), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127),
-        Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134), Some(135), Some(136), Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143),
-        Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150), Some(151), Some(152), Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159),
-        Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166), Some(167), Some(168), Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175),
-        Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182), Some(183), Some(184), Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191),
-        Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198), Some(199), Some(200), Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207),
-        Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214), Some(215), Some(216), Some(217), Some(218), Some(219), Some(220), Some(221), Some(222), Some(223),
-        Some(224), Some(225), Some(226), Some(227), Some(228), Some(229), Some(230), Some(231), Some(232), Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239),
-        Some(240), Some(241), Some(242), Some(243), Some(244), Some(245), Some(246), Some(247), Some(248), Some(249), Some(250), Some(251), Some(252), Some(253), Some(254), Some(255),
-        Some(256), Some(257), Some(258), Some(259), Some(260), Some(261), Some(262), Some(263), Some(264), Some(265), Some(266), Some(267), Some(268), Some(269), Some(270), Some(271),
-        Some(272), Some(273), Some(274), Some(275), Some(276), Some(277), Some(278), Some(279), Some(280), Some(281), Some(282), Some(283), Some(284), Some(285), Some(286), Some(287),
-        Some(288), Some(289), Some(290), Some(291), Some(292), Some(293), Some(294), Some(295), Some(296), Some(297), Some(298), Some(299), Some(300), Some(301), Some(302), Some(303),
-        Some(304), Some(305), Some(306), Some(307), Some(308), Some(309), Some(310), Some(311), Some(312), Some(313), Some(314), Some(315), Some(316), Some(317), Some(318), Some(319),
-        Some(320), Some(323), Some(324), Some(325), Some(326), Some(327), Some(328), Some(329), Some(330), Some(331), Some(332), Some(333), Some(334), Some(335), Some(336), Some(337),
-        Some(338), Some(339), Some(340), Some(341), Some(342), Some(343), Some(344), Some(345), Some(346), Some(347), Some(348), Some(349), Some(350), Some(351), Some(352), Some(353),
-        Some(354), Some(355), Some(356), Some(357), Some(358), Some(359), Some(360), Some(361), Some(362), Some(363), Some(364), Some(365), Some(366), Some(367), Some(368), Some(369),
-        Some(370), Some(371), Some(372), Some(373), Some(374), Some(375), Some(376), Some(377), Some(378), Some(379), Some(380), Some(381), Some(382), Some(383), Some(384), Some(385),
-        Some(386), Some(387), Some(388), Some(389), Some(390), Some(391), Some(392),
-    ],
-        only_26_4: &["minecraft:wandering_trader/emerald_ice_crystal", "minecraft:wandering_trader/emerald_icicle"],
         only_26_3: &[],
     },
     RegistryTranslation {
@@ -2113,58 +1644,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:wolf_sound_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:wolf_variant",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:world_clock",
-        to_26_3: &[
-        Some(0), Some(1),
-    ],
-        from_26_3: &[
-        Some(0), Some(1),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/biome",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), None, Some(27), Some(28), Some(29), Some(30),
-        Some(31), Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46),
-        Some(47), Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62),
-        Some(63), Some(64), Some(65), Some(66),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(28), Some(29), Some(30), Some(31), Some(32),
-        Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47), Some(48),
-        Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63), Some(64),
-        Some(65), Some(66), Some(67),
-    ],
-        only_26_4: &["minecraft:ice_caves"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/biome_source",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3),
@@ -2176,34 +1655,12 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:worldgen/block_state_provider",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/block_state_provider_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9),
     ],
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/carver",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -2231,23 +1688,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:worldgen/density_function",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/density_function_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
@@ -2261,47 +1701,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
     ],
         only_26_4: &["minecraft:upscale", "minecraft:domain_warp"],
         only_26_3: &["minecraft:interpolated"],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/feature",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77), Some(78), Some(79),
-        Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), Some(86), Some(87), Some(88), Some(89), None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, Some(90), Some(91), Some(92), Some(93),
-        None, Some(94), Some(95), Some(96), Some(97), Some(98), Some(99), Some(100), Some(101), None, Some(102), Some(103), Some(104), Some(105), Some(106), Some(107),
-        Some(108), Some(109), Some(110), Some(111), Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118), Some(119), Some(120), Some(121), Some(122), Some(123),
-        Some(124), Some(125), Some(126), Some(127), Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134), Some(135), Some(136), Some(137), Some(138), Some(139),
-        Some(140), Some(141), Some(142), Some(143), Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150), Some(151), Some(152), Some(153), Some(154), Some(155),
-        Some(156), Some(157), Some(158), Some(159), Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166), Some(167), Some(168), Some(169), Some(170), Some(171),
-        Some(172), Some(173), Some(174), Some(175), Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182), Some(183), Some(184), Some(185), Some(186), Some(187),
-        Some(188), Some(189), Some(190), None, Some(191), Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198), Some(199), Some(200), Some(201), Some(202),
-        Some(203), Some(204), Some(205), Some(206), Some(207), Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214), Some(215), Some(216), Some(217), Some(218),
-        Some(219), Some(220), Some(221), Some(222), Some(223), Some(224), Some(225), Some(226), Some(227), Some(228), Some(229), Some(230), Some(231), Some(232), Some(233), Some(234),
-        Some(235), Some(236), Some(237), Some(238), Some(239),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77), Some(78), Some(79),
-        Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), Some(86), Some(87), Some(88), Some(89), Some(108), Some(109), Some(110), Some(111), Some(113), Some(114),
-        Some(115), Some(116), Some(117), Some(118), Some(119), Some(120), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127), Some(128), Some(129), Some(130), Some(131),
-        Some(132), Some(133), Some(134), Some(135), Some(136), Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143), Some(144), Some(145), Some(146), Some(147),
-        Some(148), Some(149), Some(150), Some(151), Some(152), Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159), Some(160), Some(161), Some(162), Some(163),
-        Some(164), Some(165), Some(166), Some(167), Some(168), Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175), Some(176), Some(177), Some(178), Some(179),
-        Some(180), Some(181), Some(182), Some(183), Some(184), Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191), Some(192), Some(193), Some(194), Some(195),
-        Some(196), Some(197), Some(198), Some(199), Some(200), Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207), Some(208), Some(209), Some(210), Some(212),
-        Some(213), Some(214), Some(215), Some(216), Some(217), Some(218), Some(219), Some(220), Some(221), Some(222), Some(223), Some(224), Some(225), Some(226), Some(227), Some(228),
-        Some(229), Some(230), Some(231), Some(232), Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239), Some(240), Some(241), Some(242), Some(243), Some(244),
-        Some(245), Some(246), Some(247), Some(248), Some(249), Some(250), Some(251), Some(252), Some(253), Some(254), Some(255), Some(256), Some(257), Some(258), Some(259), Some(260),
-    ],
-        only_26_4: &["minecraft:ice_cave_ore_andesite", "minecraft:ice_cave_ore_coal", "minecraft:ice_cave_ore_coal_buried", "minecraft:ice_cave_ore_copper_small", "minecraft:ice_cave_ore_diamond_buried", "minecraft:ice_cave_ore_diamond_large", "minecraft:ice_cave_ore_diamond_medium", "minecraft:ice_cave_ore_diamond_small", "minecraft:ice_cave_ore_diorite", "minecraft:ice_cave_ore_gold_buried", "minecraft:ice_cave_ore_gravel", "minecraft:ice_cave_ore_iron", "minecraft:ice_cave_ore_iron_small", "minecraft:ice_cave_ore_lapis", "minecraft:ice_cave_ore_lapis_buried", "minecraft:ice_cave_ore_redstone", "minecraft:ice_crevasse", "minecraft:ice_crystal", "minecraft:icicle_cluster", "minecraft:large_icicle", "minecraft:snow_layer"],
-        only_26_3: &[],
     },
     RegistryTranslation {
         registry: "minecraft:worldgen/feature_size_type",
@@ -2332,34 +1731,12 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &["minecraft:large_dripstone"],
     },
     RegistryTranslation {
-        registry: "minecraft:worldgen/flat_level_generator_preset",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/foliage_placer_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11),
     ],
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/material_condition",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -2376,21 +1753,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:worldgen/material_rule",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), None, Some(11), Some(12), Some(13), Some(14),
-        Some(15), Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), None, Some(25), Some(26), Some(27), Some(28), Some(29),
-        Some(30), Some(31), Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(12), Some(13), Some(14), Some(15), Some(16),
-        Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(27), Some(28), Some(29), Some(30), Some(31), Some(32), Some(33),
-        Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43),
-    ],
-        only_26_4: &["minecraft:overworld/biome_surface/ice_caves", "minecraft:overworld/ice_cave_bands"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/material_rule_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4),
@@ -2399,92 +1761,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         Some(0), Some(1), Some(2), Some(3), Some(4),
     ],
         only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/multi_noise_biome_source_parameter_list",
-        to_26_3: &[
-        Some(0), Some(1),
-    ],
-        from_26_3: &[
-        Some(0), Some(1),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/noise",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), None, Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30),
-        Some(31), Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46),
-        Some(47), Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62),
-        Some(63),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31), Some(32),
-        Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47), Some(48),
-        Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63), Some(64),
-    ],
-        only_26_4: &["minecraft:ice_cave_gradient"],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/noise_settings",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/placed_feature",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), None, None, None, None, None, None,
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-        None, Some(74), Some(75), Some(76), Some(77), None, Some(78), Some(79), Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), None, Some(86),
-        Some(87), Some(88), Some(89), Some(90), Some(91), Some(92), Some(93), Some(94), Some(95), Some(96), Some(97), Some(98), Some(99), Some(100), Some(101), Some(102),
-        Some(103), Some(104), Some(105), Some(106), Some(107), Some(108), Some(109), Some(110), Some(111), Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118),
-        Some(119), Some(120), Some(121), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127), Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134),
-        Some(135), Some(136), Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143), Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150),
-        Some(151), Some(152), Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159), Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166),
-        Some(167), Some(168), Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175), Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182),
-        Some(183), Some(184), Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191), Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198),
-        Some(199), Some(200), Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207), Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214),
-        Some(215), Some(216), Some(217), Some(218), Some(219), Some(220), Some(221), None, Some(222), Some(223), Some(224), Some(225), Some(226), Some(227), Some(228), Some(229),
-        Some(230), Some(231), Some(232), Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239), Some(240), Some(241), Some(242), Some(243), Some(244), Some(245),
-        Some(246), Some(247), Some(248), Some(249), Some(250), Some(251), Some(252), Some(253), Some(254), Some(255), Some(256), Some(257), Some(258), Some(259), Some(260), Some(261),
-        Some(262), Some(263), Some(264), Some(265), Some(266), Some(267), Some(268), Some(269), Some(270), Some(271), Some(272),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(97), Some(98), Some(99), Some(100), Some(102), Some(103),
-        Some(104), Some(105), Some(106), Some(107), Some(108), Some(109), Some(111), Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118), Some(119), Some(120),
-        Some(121), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127), Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134), Some(135), Some(136),
-        Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143), Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150), Some(151), Some(152),
-        Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159), Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166), Some(167), Some(168),
-        Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175), Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182), Some(183), Some(184),
-        Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191), Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198), Some(199), Some(200),
-        Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207), Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214), Some(215), Some(216),
-        Some(217), Some(218), Some(219), Some(220), Some(221), Some(222), Some(223), Some(224), Some(225), Some(226), Some(227), Some(228), Some(229), Some(230), Some(231), Some(232),
-        Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239), Some(240), Some(241), Some(242), Some(243), Some(244), Some(245), Some(246), Some(248), Some(249),
-        Some(250), Some(251), Some(252), Some(253), Some(254), Some(255), Some(256), Some(257), Some(258), Some(259), Some(260), Some(261), Some(262), Some(263), Some(264), Some(265),
-        Some(266), Some(267), Some(268), Some(269), Some(270), Some(271), Some(272), Some(273), Some(274), Some(275), Some(276), Some(277), Some(278), Some(279), Some(280), Some(281),
-        Some(282), Some(283), Some(284), Some(285), Some(286), Some(287), Some(288), Some(289), Some(290), Some(291), Some(292), Some(293), Some(294), Some(295), Some(296), Some(297),
-        Some(298),
-    ],
-        only_26_4: &["minecraft:ice_cave_ore_andesite_lower", "minecraft:ice_cave_ore_andesite_upper", "minecraft:ice_cave_ore_coal_lower", "minecraft:ice_cave_ore_coal_upper", "minecraft:ice_cave_ore_copper", "minecraft:ice_cave_ore_diamond", "minecraft:ice_cave_ore_diamond_buried", "minecraft:ice_cave_ore_diamond_large", "minecraft:ice_cave_ore_diamond_medium", "minecraft:ice_cave_ore_diorite_lower", "minecraft:ice_cave_ore_diorite_upper", "minecraft:ice_cave_ore_gold", "minecraft:ice_cave_ore_gold_lower", "minecraft:ice_cave_ore_gravel", "minecraft:ice_cave_ore_iron_middle", "minecraft:ice_cave_ore_iron_small", "minecraft:ice_cave_ore_iron_upper", "minecraft:ice_cave_ore_lapis", "minecraft:ice_cave_ore_lapis_buried", "minecraft:ice_cave_ore_redstone", "minecraft:ice_cave_ore_redstone_lower", "minecraft:ice_crevasse", "minecraft:ice_crystals", "minecraft:icicle_cluster", "minecraft:large_icicle", "minecraft:snow_layers"],
         only_26_3: &[],
     },
     RegistryTranslation {
@@ -2512,44 +1788,12 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:worldgen/processor_list",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/root_placer_type",
         to_26_3: &[
         Some(0),
     ],
         from_26_3: &[
         Some(0),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/structure",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -2605,66 +1849,12 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
         only_26_3: &[],
     },
     RegistryTranslation {
-        registry: "minecraft:worldgen/structure_set",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
         registry: "minecraft:worldgen/structure_type",
         to_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
     ],
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/template_pool",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77), Some(78), Some(79),
-        Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), Some(86), Some(87), Some(88), Some(89), Some(90), Some(91), Some(92), Some(93), Some(94), Some(95),
-        Some(96), Some(97), Some(98), Some(99), Some(100), Some(101), Some(102), Some(103), Some(104), Some(105), Some(106), Some(107), Some(108), Some(109), Some(110), Some(111),
-        Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118), Some(119), Some(120), Some(121), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127),
-        Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134), Some(135), Some(136), Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143),
-        Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150), Some(151), Some(152), Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159),
-        Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166), Some(167), Some(168), Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175),
-        Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182), Some(183), Some(184), Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191),
-        Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198), Some(199), Some(200), Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207),
-        Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214), Some(215), Some(216), Some(217), Some(218), Some(219), Some(220), Some(221), Some(222), Some(223),
-        Some(224), Some(225), Some(226), Some(227), Some(228), Some(229), Some(230), Some(231), Some(232), Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239),
-        Some(240), Some(241), Some(242), Some(243), Some(244),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), Some(12), Some(13), Some(14), Some(15),
-        Some(16), Some(17), Some(18), Some(19), Some(20), Some(21), Some(22), Some(23), Some(24), Some(25), Some(26), Some(27), Some(28), Some(29), Some(30), Some(31),
-        Some(32), Some(33), Some(34), Some(35), Some(36), Some(37), Some(38), Some(39), Some(40), Some(41), Some(42), Some(43), Some(44), Some(45), Some(46), Some(47),
-        Some(48), Some(49), Some(50), Some(51), Some(52), Some(53), Some(54), Some(55), Some(56), Some(57), Some(58), Some(59), Some(60), Some(61), Some(62), Some(63),
-        Some(64), Some(65), Some(66), Some(67), Some(68), Some(69), Some(70), Some(71), Some(72), Some(73), Some(74), Some(75), Some(76), Some(77), Some(78), Some(79),
-        Some(80), Some(81), Some(82), Some(83), Some(84), Some(85), Some(86), Some(87), Some(88), Some(89), Some(90), Some(91), Some(92), Some(93), Some(94), Some(95),
-        Some(96), Some(97), Some(98), Some(99), Some(100), Some(101), Some(102), Some(103), Some(104), Some(105), Some(106), Some(107), Some(108), Some(109), Some(110), Some(111),
-        Some(112), Some(113), Some(114), Some(115), Some(116), Some(117), Some(118), Some(119), Some(120), Some(121), Some(122), Some(123), Some(124), Some(125), Some(126), Some(127),
-        Some(128), Some(129), Some(130), Some(131), Some(132), Some(133), Some(134), Some(135), Some(136), Some(137), Some(138), Some(139), Some(140), Some(141), Some(142), Some(143),
-        Some(144), Some(145), Some(146), Some(147), Some(148), Some(149), Some(150), Some(151), Some(152), Some(153), Some(154), Some(155), Some(156), Some(157), Some(158), Some(159),
-        Some(160), Some(161), Some(162), Some(163), Some(164), Some(165), Some(166), Some(167), Some(168), Some(169), Some(170), Some(171), Some(172), Some(173), Some(174), Some(175),
-        Some(176), Some(177), Some(178), Some(179), Some(180), Some(181), Some(182), Some(183), Some(184), Some(185), Some(186), Some(187), Some(188), Some(189), Some(190), Some(191),
-        Some(192), Some(193), Some(194), Some(195), Some(196), Some(197), Some(198), Some(199), Some(200), Some(201), Some(202), Some(203), Some(204), Some(205), Some(206), Some(207),
-        Some(208), Some(209), Some(210), Some(211), Some(212), Some(213), Some(214), Some(215), Some(216), Some(217), Some(218), Some(219), Some(220), Some(221), Some(222), Some(223),
-        Some(224), Some(225), Some(226), Some(227), Some(228), Some(229), Some(230), Some(231), Some(232), Some(233), Some(234), Some(235), Some(236), Some(237), Some(238), Some(239),
-        Some(240), Some(241), Some(242), Some(243), Some(244),
     ],
         only_26_4: &[],
         only_26_3: &[],
@@ -2687,28 +1877,6 @@ pub static REGISTRIES: &[RegistryTranslation] = &[
     ],
         from_26_3: &[
         Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:worldgen/world_preset",
-        to_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        from_26_3: &[
-        Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6),
-    ],
-        only_26_4: &[],
-        only_26_3: &[],
-    },
-    RegistryTranslation {
-        registry: "minecraft:zombie_nautilus_variant",
-        to_26_3: &[
-        Some(0), Some(1),
-    ],
-        from_26_3: &[
-        Some(0), Some(1),
     ],
         only_26_4: &[],
         only_26_3: &[],

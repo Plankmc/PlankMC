@@ -24,6 +24,7 @@ use super::{LightSettings, is_border_chunk, light_in_order};
 use crate::StorageTuning;
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 
@@ -358,6 +359,7 @@ fn light_update_carries_only_the_flagged_sections() {
 // ---------------------------------------------------------------------------------------------
 
 fn info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

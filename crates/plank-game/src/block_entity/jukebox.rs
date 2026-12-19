@@ -197,6 +197,8 @@ pub fn song(id: u32) -> Option<Song> {
 /// `version`'s songs by name, from its registry data (built once per version).
 fn songs(version: plank_data::GameVersion) -> &'static HashMap<String, Option<Song>> {
     static SONGS: [OnceLock<HashMap<String, Option<Song>>>; 2] = [OnceLock::new(), OnceLock::new()];
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let slot = match version {
         plank_data::GameVersion::V26_3 => &SONGS[0],
         plank_data::GameVersion::V26_4 => &SONGS[1],
@@ -1400,6 +1402,7 @@ mod tests {
     /// codec writes the progress only while a song plays.
     #[test]
     fn saved_progress_resumes_unless_finished() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let disc = stack("minecraft:music_disc_11", 1).to_nbt().unwrap();
         let mut nbt = Compound::new();
         nbt.insert(RECORD_ITEM, disc);
@@ -1426,6 +1429,7 @@ mod tests {
     #[test]
     fn every_song_reads_its_own_version() {
         use plank_data::GameVersion;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let canonical = plank_data::translation::canonical_version();
         let canonical_registry =

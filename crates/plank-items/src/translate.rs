@@ -238,6 +238,7 @@ mod tests {
 
     /// The first translated `(26.3, 26.4)` id pair of `registry`, shifted or not.
     fn pair(registry: &str) -> (u32, u32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = plank_data::translation::registry(registry).expect("a translated registry");
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new {
@@ -249,6 +250,7 @@ mod tests {
 
     /// The first `(26.3, 26.4)` id pair of `registry` whose ids differ.
     fn shifted(registry: &str) -> (u32, u32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = plank_data::translation::registry(registry).expect("a translated registry");
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new

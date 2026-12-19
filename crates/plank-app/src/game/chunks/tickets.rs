@@ -730,6 +730,7 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let sink = CollectingSink::new();
             let tuning = StorageTuning::default();
             let overworld = dimension_type("minecraft:overworld").unwrap();

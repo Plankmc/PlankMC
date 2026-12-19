@@ -74,6 +74,7 @@ struct Game {
 
 impl Game {
     fn new() -> Self {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let info = WorldInfo::transient(
             "world",
             5,

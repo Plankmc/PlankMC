@@ -22,6 +22,7 @@ use crate::world::{BlockWorld, PlayerFacts};
 type Breaker = (&'static str, fn(&mut AttackerSnapshot));
 
 fn item(name: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 

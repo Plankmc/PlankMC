@@ -189,6 +189,7 @@ fn assert_trace(label: &str, expected: &[BlockPos], actual: &[BlockPos]) {
 /// A world with random ticks off, a grass floor at y -61 under the test area, and the
 /// listener collecting.
 fn world() -> MemoryWorld {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut world = MemoryWorld::new();
     world.context().rules.random_tick_speed = 0;
     let grass = state("grass_block");

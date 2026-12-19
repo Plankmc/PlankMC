@@ -191,6 +191,8 @@ impl AdvancementManager {
     /// The vanilla advancements of `version`, decoded on first use.
     pub fn of(version: plank_data::GameVersion) -> &'static Self {
         static MANAGERS: [OnceLock<AdvancementManager>; 2] = [OnceLock::new(), OnceLock::new()];
+        #[cfg(test)]
+        plank_mojang::testing::install_registries().expect("official server jar");
         let slot = match version {
             plank_data::GameVersion::V26_3 => &MANAGERS[0],
             plank_data::GameVersion::V26_4 => &MANAGERS[1],
@@ -2696,6 +2698,7 @@ mod tests {
 
         #[test]
         fn the_location_predicate_reads_the_zoomed_biome_and_refuses_unloaded_places() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let chunk = chunk();
             let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
             let seed = crate::environment::biome_zoom::hashed_seed(1234);
@@ -2747,6 +2750,7 @@ mod tests {
 
         #[test]
         fn the_location_predicate_reads_the_block_in_26_4() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
                 let chunk = block_chunk();
                 let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
@@ -2780,6 +2784,7 @@ mod tests {
         /// matches; a plain item (or the same disc outside the meadow) does not.
         #[test]
         fn a_playable_disc_on_a_meadow_jukebox_matches() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
             let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, id("minecraft:meadow"));
             let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
@@ -2811,6 +2816,7 @@ mod tests {
         /// one smoke-blocking block) makes it smokey; none below makes it not.
         #[test]
         fn the_smokey_predicate_reads_the_campfire_below() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
             let lit_campfire = plank_data::blocks::block("minecraft:campfire")
                 .unwrap()
@@ -3051,6 +3057,7 @@ mod tests {
 
     #[test]
     fn inventory_conditions_match_items_and_tags() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
         let predicate = serde_json::json!({"items": "#minecraft:logs"});
         assert!(match_item_predicate(&predicate, &log));

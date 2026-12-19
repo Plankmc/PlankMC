@@ -25,6 +25,7 @@ use crate::Inbound;
 const FLOOR_Y: i32 = -61;
 
 fn world_info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

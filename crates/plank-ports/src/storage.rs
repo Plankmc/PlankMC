@@ -625,6 +625,7 @@ mod tests {
     }
 
     fn chunk() -> Chunk {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
         Chunk::empty(ChunkPos::new(0, 0), dimension, 0)
     }

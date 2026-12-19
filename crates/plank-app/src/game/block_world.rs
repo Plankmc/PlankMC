@@ -1097,6 +1097,7 @@ mod tests {
             }
             entity
         }
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunks =
@@ -1246,6 +1247,7 @@ mod tests {
 
         use super::super::tests::state_with;
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let info = WorldInfo::transient(
             "world",
             5,
@@ -1292,6 +1294,7 @@ mod tests {
         use super::super::world_state::game_rules::RuleValue;
         use crate::StorageTuning;
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let info = WorldInfo::transient(
             "world",
             5,
@@ -1388,6 +1391,7 @@ mod tests {
 
         use super::super::tests::state_with;
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let info = WorldInfo::transient(
             "world",
             5,
@@ -1436,6 +1440,7 @@ mod tests {
                 0
             }
         }
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunks =
@@ -1509,6 +1514,7 @@ mod tests {
                 0
             }
         }
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunks =

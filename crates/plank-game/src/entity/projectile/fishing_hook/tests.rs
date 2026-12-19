@@ -22,6 +22,7 @@ use crate::world::memory::MemoryWorld;
 const PLAYER: i32 = 5;
 
 fn rod() -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(ROD).unwrap(), 1)
 }
 

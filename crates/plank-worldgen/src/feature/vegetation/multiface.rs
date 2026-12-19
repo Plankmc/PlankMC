@@ -471,6 +471,7 @@ mod tests {
     /// Both versions ask for a source (26.3: the still-water fluid is only ever a source).
     #[test]
     fn multiface_waterlogging_and_spread_want_a_water_source() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
                 let dimension =

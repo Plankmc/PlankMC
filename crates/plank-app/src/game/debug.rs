@@ -218,6 +218,7 @@ mod tests {
     const AT: BlockPos = BlockPos::new(3, -60, 4);
 
     fn info() -> WorldInfo {
+        plank_mojang::testing::install_registries().expect("official server jar");
         WorldInfo::transient(
             "world",
             5,

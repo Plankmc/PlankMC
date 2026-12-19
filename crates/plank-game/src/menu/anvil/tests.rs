@@ -16,6 +16,7 @@ fn harness(levels: i32) -> Harness {
 }
 
 fn enchant_id(name: &str) -> u32 {
+    plank_mojang::testing::install_registries().expect("official server jar");
     Ref::<Enchantments>::from_name(name).expect(name).id()
 }
 

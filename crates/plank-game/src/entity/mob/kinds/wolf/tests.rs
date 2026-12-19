@@ -28,6 +28,7 @@ fn wolf_type() -> i32 {
 }
 
 fn item(name: &str) -> ItemId {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemId::from_name(name).unwrap()
 }
 
@@ -1246,6 +1247,7 @@ fn gates_a_dye_of_the_collar_colour_toggles_sitting_in_26_4() {
 #[test]
 fn sound_names_follow_both_version_data_sets() {
     use plank_data::{GameVersion, game_data};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let names = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
         game_data::with_version(version, || {

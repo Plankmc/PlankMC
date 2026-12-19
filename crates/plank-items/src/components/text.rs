@@ -781,6 +781,7 @@ mod tests {
     use serde_json::json;
 
     fn round_trip_json(value: &serde_json::Value) -> TextComponent {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let text = Text::decode(&JsonOps, value);
         assert!(text.is_ok(), "{value}: {text:?}");
         let text = text.unwrap_or_else(|_| Text::literal(""));

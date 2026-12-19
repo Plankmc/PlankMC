@@ -295,6 +295,7 @@ mod tests {
 
     #[test]
     fn empty_chunk_layout() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(3, -2), overworld, 41);
         chunk.fill_simple_light(true);
@@ -329,6 +330,7 @@ mod tests {
     #[test]
     fn a_26_4_chunk_sends_4096_biomes_per_section() {
         use plank_data::GameVersion;
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
             .and_then(|r| r.id_of("minecraft:plains"))
@@ -462,6 +464,7 @@ mod tests {
     #[test]
     fn light_states_follow_paper() {
         use plank_world::{ChunkLight, LightLayer, LightOrigin};
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
         let mut sky = vec![LightNibble::Null; 26];
@@ -488,6 +491,7 @@ mod tests {
     #[test]
     fn filters_keep_only_flagged_sections() {
         use plank_world::{ChunkLight, LightLayer, LightOrigin};
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
         let mut sky = vec![LightNibble::Init(LightLayer::filled(15)); 26];
@@ -517,6 +521,7 @@ mod tests {
 
     #[test]
     fn heightmaps_are_sent_as_stored_or_primed_when_stale() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
@@ -554,6 +559,7 @@ mod tests {
     #[test]
     fn all_zero_init_sections_are_sent() {
         use plank_world::{ChunkLight, LightLayer, LightOrigin};
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
         // Every light section Init and all zero, sky and block: all 26 bits and arrays are
@@ -585,6 +591,7 @@ mod tests {
     fn chunk_with_block_entities() -> Chunk {
         use plank_nbt::Compound;
         use plank_world::{BlockEntity, LocalPos};
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(1, -1), overworld, 41);
         let sign_state = plank_data::blocks::default_state("minecraft:oak_sign").unwrap();
@@ -687,6 +694,7 @@ mod tests {
     fn trial_spawner_tag_follows_the_block_state() {
         use plank_nbt::Compound;
         use plank_world::{BlockEntity, LocalPos};
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let trial_spawner = plank_data::blocks::block("minecraft:trial_spawner").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
@@ -741,6 +749,7 @@ mod tests {
 
     #[test]
     fn up_to_750_block_entities_stay_in_the_chunk_packet() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let chunk = crowded_chunk(750, 0);
         assert_eq!(
             encode_chunk(&chunk).unwrap().chunk.block_entities.len(),
@@ -751,6 +760,7 @@ mod tests {
 
     #[test]
     fn block_entities_past_750_with_update_packets_are_sent_apart() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // 752 signs then 3 chests: the 751st and 752nd signs move out; the chests (no update
         // packet) stay in the chunk packet even past the limit.
         let chunk = crowded_chunk(752, 3);

@@ -662,6 +662,7 @@ mod tests {
 
     #[test]
     fn strict_validation_checks_nested_counts() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut patch = ComponentPatch::new();
         patch.set(
             ComponentType::CONTAINER,

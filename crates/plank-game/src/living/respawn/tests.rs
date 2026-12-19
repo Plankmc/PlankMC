@@ -235,6 +235,7 @@ fn respawn_world_spawn_radius() {
 /// M12: each dimension type's spawn-block attributes, from the registry data.
 #[test]
 fn dimension_rules_come_from_the_data() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let overworld = bed_rule(OVERWORLD, false);
     assert_eq!(overworld, BedRule::CAN_SLEEP_WHEN_DARK);
     for dimension in [NETHER, END] {
@@ -326,6 +327,7 @@ fn nether_beds_are_no_respawn_block() {
 #[test]
 fn dimension_rules_follow_both_version_data_sets() {
     use plank_data::{GameVersion, game_data};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let rules = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
         game_data::with_version(version, || {

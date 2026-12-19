@@ -1,5 +1,5 @@
 //! Biome climate (M9b design D7; GR §1.6, TK §1.7): each biome's `temperature`, `downfall`,
-//! `has_precipitation` and `temperature_modifier` from `data/26.3/registry_data.json`, and
+//! `has_precipitation` and `temperature_modifier` from its synchronized registry data, and
 //! vanilla's temperature at a position (`Biome.getTemperature`):
 //!
 //! 1. the base temperature, or for the `frozen` modifier 0.2 inside the ice patches: where the
@@ -62,6 +62,8 @@ const ICE_PATCH_TEMPERATURE: f32 = 0.2;
 
 /// The `minecraft:worldgen/biome` network id of `name` (a full identifier).
 pub fn biome_id(name: &str) -> Option<u32> {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::registry::synced_registry(BIOME_REGISTRY)?.id_of(name)
 }
 

@@ -33,6 +33,7 @@ fn item(name: &str) -> ItemId {
 
 #[test]
 fn m11d_fr_frog_codec_round_trips_and_normalizes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let data = FrogData::default();
     assert_eq!(data.variant, "minecraft:temperate");
     let mut out = Compound::new();
@@ -58,6 +59,7 @@ fn m11d_fr_frog_codec_round_trips_and_normalizes() {
 
 #[test]
 fn m11d_fr_frog_sync_writes_non_defaults() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let type_id = frog_type();
     let mut data = SynchedData::default();
     sync_data(type_id, &FrogData::default(), &mut data);

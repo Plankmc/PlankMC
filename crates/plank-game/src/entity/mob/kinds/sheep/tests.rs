@@ -42,6 +42,7 @@ fn mob(h: &mut Harness) -> &mut crate::entity::mob::Mob {
 }
 
 fn sheep(h: &mut Harness) -> SheepData {
+    plank_mojang::testing::install_registries().expect("official server jar");
     match &mob(h).species {
         Species::Sheep(sheep) => *sheep,
         _ => unreachable!(),
@@ -220,6 +221,7 @@ fn spawn_colour_draws() {
 /// by one `L.nextBoolean()`.
 #[test]
 fn lamb_colour_mixing() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut l = LegacyRandom::new(5);
     let before = l.clone();
     assert_eq!(mixed_color(0, 15, &mut l), 7, "white and black make gray");

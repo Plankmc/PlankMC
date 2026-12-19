@@ -1439,6 +1439,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn overworld() -> &'static DimensionType {
+        plank_mojang::testing::install_registries().expect("official server jar");
         dimension_type("minecraft:overworld").unwrap()
     }
 
@@ -1452,6 +1453,7 @@ mod tests {
 
     #[test]
     fn generated_entities_are_taken_once_and_leave_the_saved_flag_alone() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let dimension = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
         chunk.mark_saved();
