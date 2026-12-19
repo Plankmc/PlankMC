@@ -814,13 +814,40 @@ impl Default for CacheCell {
 
 /// The context samplers run in (vanilla's `SamplerContext`): the per-chunk inputs (the
 /// beardifier) and, when caching is enabled, the cache cells. Not shared between threads.
-#[derive(Debug)]
 pub struct SamplerContext<'a> {
     beardifier: Option<&'a Beardifier>,
     caches: Option<RefCell<Vec<CacheCell>>>,
     /// With [`SamplerContext::by_column`]: the value of each `SliceY` sampler per block column.
     columns: Option<RefCell<ColumnValues>>,
+    /// Reusable volume scratch buffers, taken and returned by the volume loops instead of
+    /// allocating per call. A buffer handed out here is never aliased by a nested take:
+    /// taken buffers leave the pool until they are returned.
+    scratch: RefCell<Vec<Vec<f32>>>,
 }
+
+impl std::fmt::Debug for SamplerContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SamplerContext")
+            .field("beardifier", &self.beardifier)
+            .field("caches", &self.caches)
+            .field("columns", &self.columns)
+            .field(
+                "scratch_buffers",
+                &self
+                    .scratch
+                    .borrow()
+                    .iter()
+                    .map(Vec::len)
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// The largest single scratch buffer retained for reuse, in samples.
+const MAX_RETAINED_SCRATCH: usize = 1_048_576;
+/// The most scratch buffers retained at once.
+const MAX_RETAINED_BUFFERS: usize = 128;
 
 /// The values of `SliceY` samplers by column, keyed by the sampler's address and the column.
 type ColumnValues = FxHashMap<(usize, i32, i32), f32>;
@@ -832,6 +859,7 @@ impl<'a> SamplerContext<'a> {
             beardifier: context.beardifier(),
             caches: None,
             columns: None,
+            scratch: RefCell::new(Vec::new()),
         }
     }
 
@@ -841,6 +869,7 @@ impl<'a> SamplerContext<'a> {
             beardifier: context.beardifier(),
             caches: Some(RefCell::new(Vec::new())),
             columns: None,
+            scratch: RefCell::new(Vec::new()),
         }
     }
 
@@ -856,6 +885,41 @@ impl<'a> SamplerContext<'a> {
             beardifier: context.beardifier(),
             caches: None,
             columns: Some(RefCell::new(FxHashMap::default())),
+            scratch: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// A scratch buffer of exactly `size` samples for a volume loop, reused from an
+    /// earlier call when one is pooled. Its contents are whatever an earlier use left;
+    /// every volume loop writes all of its samples before reading them.
+    fn take_scratch(&self, size: usize) -> Vec<f32> {
+        let mut pool = self.scratch.borrow_mut();
+        // Prefer a buffer already sized for this volume: most takes in a sampler tree
+        // repeat the same few volume sizes (the chunk volume, the cell corners), and
+        // resizing a different-sized buffer would zero-fill the size gap on every
+        // alternating take.
+        if let Some(index) = pool.iter().rposition(|buffer| buffer.len() == size) {
+            return pool.swap_remove(index);
+        }
+        if let Some(index) = pool.iter().rposition(|buffer| buffer.len() > size) {
+            let mut buffer = pool.swap_remove(index);
+            buffer.resize(size, 0.0);
+            return buffer;
+        }
+        let mut buffer = pool.pop().unwrap_or_default();
+        buffer.resize(size, 0.0);
+        buffer
+    }
+
+    /// Returns a scratch buffer from [`SamplerContext::take_scratch`] to the pool.
+    /// Oversized buffers and a full pool are dropped instead of retained.
+    fn put_scratch(&self, buffer: Vec<f32>) {
+        if buffer.len() > MAX_RETAINED_SCRATCH {
+            return;
+        }
+        let mut pool = self.scratch.borrow_mut();
+        if pool.len() < MAX_RETAINED_BUFFERS {
+            pool.push(buffer);
         }
     }
 
@@ -929,7 +993,13 @@ impl<'a> SamplerContext<'a> {
             cells[id].volume == Some(*volume)
         };
         if !hit {
-            let mut buffer = vec![0.0; volume.size()];
+            // Reuse the cell's previous buffer storage: it is resized to this volume
+            // and fully rewritten by the volume call below.
+            let mut buffer = {
+                let mut cells = cells.borrow_mut();
+                std::mem::take(&mut cells[id].buffer)
+            };
+            buffer.resize(volume.size(), 0.0);
             input.volume(self, &mut buffer, volume);
             let mut cells = cells.borrow_mut();
             cells[id].volume = Some(*volume);
@@ -1167,13 +1237,16 @@ impl Sampler {
                 )
             }
             Self::Spline(spline) => {
-                let mut cached = vec![f32::NAN; spline.coordinates.len()];
-                spline.root.sample(&mut |index| {
+                let mut cached = cx.take_scratch(spline.coordinates.len());
+                cached.fill(f32::NAN);
+                let value = spline.root.sample(&mut |index| {
                     if cached[index].is_nan() {
                         cached[index] = spline.coordinates[index].value(cx, x, y, z);
                     }
                     cached[index]
-                })
+                });
+                cx.put_scratch(cached);
+                value
             }
             Self::SliceX(input, slice_x) => input.value(cx, *slice_x, y, z),
             Self::SliceY(input, slice_y) => cx.sliced_y(self, input, x, *slice_y, z),
@@ -1409,7 +1482,7 @@ impl Sampler {
                 y_scale,
             } => {
                 shift_x.volume(cx, out, volume);
-                let mut shift_z_buffer = vec![0.0; volume.size()];
+                let mut shift_z_buffer = cx.take_scratch(volume.size());
                 shift_z.volume(cx, &mut shift_z_buffer, volume);
                 let mut index = 0;
                 for z in 0..volume.size_z {
@@ -1425,6 +1498,7 @@ impl Sampler {
                         }
                     }
                 }
+                cx.put_scratch(shift_z_buffer);
             }
             Self::ShiftB(noise) => {
                 let transposed = DensityVolume::with_steps(
@@ -1432,7 +1506,8 @@ impl Sampler {
                     [volume.min_z, volume.min_x, 0],
                     [volume.step_z, volume.step_x, 1],
                 );
-                let mut buffer = vec![0.0; transposed.size()];
+                let mut buffer = cx.take_scratch(transposed.size());
+                buffer.fill(0.0);
                 noise.add_to_volume(&mut buffer, &transposed, 0.25, 0.25, 4.0);
                 for z in 0..volume.size_z {
                     for x in 0..volume.size_x {
@@ -1442,6 +1517,7 @@ impl Sampler {
                         out[start..start + volume.size_y as usize].fill(value);
                     }
                 }
+                cx.put_scratch(buffer);
             }
             Self::RangeChoiceConst {
                 input,
@@ -1464,9 +1540,9 @@ impl Sampler {
                 outside,
             } => {
                 inside.volume(cx, out, volume);
-                let mut input_buffer = vec![0.0; volume.size()];
+                let mut input_buffer = cx.take_scratch(volume.size());
                 input.volume(cx, &mut input_buffer, volume);
-                let mut outside_buffer = vec![0.0; volume.size()];
+                let mut outside_buffer = cx.take_scratch(volume.size());
                 outside.volume(cx, &mut outside_buffer, volume);
                 for i in 0..out.len() {
                     let value = input_buffer[i];
@@ -1474,6 +1550,8 @@ impl Sampler {
                         out[i] = outside_buffer[i];
                     }
                 }
+                cx.put_scratch(input_buffer);
+                cx.put_scratch(outside_buffer);
             }
             Self::LerpConstFirst {
                 alpha,
@@ -1481,11 +1559,12 @@ impl Sampler {
                 second,
             } => {
                 alpha.volume(cx, out, volume);
-                let mut second_buffer = vec![0.0; volume.size()];
+                let mut second_buffer = cx.take_scratch(volume.size());
                 second.volume(cx, &mut second_buffer, volume);
                 for i in 0..out.len() {
                     out[i] = lerp_choice(out[i], *first, second_buffer[i]);
                 }
+                cx.put_scratch(second_buffer);
             }
             Self::LerpConstSecond {
                 alpha,
@@ -1493,11 +1572,12 @@ impl Sampler {
                 second,
             } => {
                 alpha.volume(cx, out, volume);
-                let mut first_buffer = vec![0.0; volume.size()];
+                let mut first_buffer = cx.take_scratch(volume.size());
                 first.volume(cx, &mut first_buffer, volume);
                 for i in 0..out.len() {
                     out[i] = lerp_choice(out[i], first_buffer[i], *second);
                 }
+                cx.put_scratch(first_buffer);
             }
             Self::Lerp {
                 alpha,
@@ -1505,13 +1585,15 @@ impl Sampler {
                 second,
             } => {
                 alpha.volume(cx, out, volume);
-                let mut first_buffer = vec![0.0; volume.size()];
+                let mut first_buffer = cx.take_scratch(volume.size());
                 first.volume(cx, &mut first_buffer, volume);
-                let mut second_buffer = vec![0.0; volume.size()];
+                let mut second_buffer = cx.take_scratch(volume.size());
                 second.volume(cx, &mut second_buffer, volume);
                 for i in 0..out.len() {
                     out[i] = lerp_choice(out[i], first_buffer[i], second_buffer[i]);
                 }
+                cx.put_scratch(first_buffer);
+                cx.put_scratch(second_buffer);
             }
             Self::Interpolated {
                 input,
@@ -1525,12 +1607,15 @@ impl Sampler {
                 for (i, slot) in out.iter_mut().enumerate() {
                     *slot = spline.root.sample(&mut |index| {
                         let buffer = buffers[index].get_or_insert_with(|| {
-                            let mut buffer = vec![0.0; volume.size()];
+                            let mut buffer = cx.take_scratch(volume.size());
                             spline.coordinates[index].volume(cx, &mut buffer, volume);
                             buffer
                         });
                         buffer[i]
                     });
+                }
+                for buffer in buffers.into_iter().flatten() {
+                    cx.put_scratch(buffer);
                 }
             }
             Self::SliceX(input, slice_x) => {
@@ -1543,7 +1628,7 @@ impl Sampler {
                     [*slice_x, volume.min_y, volume.min_z],
                     [volume.step_x, volume.step_y, volume.step_z],
                 );
-                let mut buffer = vec![0.0; inner.size()];
+                let mut buffer = cx.take_scratch(inner.size());
                 input.volume(cx, &mut buffer, &inner);
                 let mut index = 0;
                 for z in 0..volume.size_z {
@@ -1554,6 +1639,7 @@ impl Sampler {
                         }
                     }
                 }
+                cx.put_scratch(buffer);
             }
             Self::SliceXz(input, slice_x, slice_z) => {
                 if volume.size_x == 1
@@ -1569,7 +1655,7 @@ impl Sampler {
                     [*slice_x, volume.min_y, *slice_z],
                     [volume.step_x, volume.step_y, volume.step_z],
                 );
-                let mut buffer = vec![0.0; inner.size()];
+                let mut buffer = cx.take_scratch(inner.size());
                 input.volume(cx, &mut buffer, &inner);
                 for z in 0..volume.size_z {
                     for x in 0..volume.size_x {
@@ -1578,6 +1664,7 @@ impl Sampler {
                         }
                     }
                 }
+                cx.put_scratch(buffer);
             }
             Self::SliceY(input, slice_y) => {
                 if volume.size_y == 1 && volume.min_y == *slice_y {
@@ -1589,7 +1676,7 @@ impl Sampler {
                     [volume.min_x, *slice_y, volume.min_z],
                     [volume.step_x, volume.step_y, volume.step_z],
                 );
-                let mut buffer = vec![0.0; inner.size()];
+                let mut buffer = cx.take_scratch(inner.size());
                 input.volume(cx, &mut buffer, &inner);
                 for z in 0..volume.size_z {
                     for x in 0..volume.size_x {
@@ -1599,6 +1686,7 @@ impl Sampler {
                         out[start..start + volume.size_y as usize].fill(value);
                     }
                 }
+                cx.put_scratch(buffer);
             }
             Self::SliceZ(input, slice_z) => {
                 if volume.size_z == 1 && volume.min_z == *slice_z {
@@ -1610,7 +1698,7 @@ impl Sampler {
                     [volume.min_x, volume.min_y, *slice_z],
                     [volume.step_x, volume.step_y, volume.step_z],
                 );
-                let mut buffer = vec![0.0; inner.size()];
+                let mut buffer = cx.take_scratch(inner.size());
                 input.volume(cx, &mut buffer, &inner);
                 let mut index = 0;
                 for _ in 0..volume.size_z {
@@ -1621,6 +1709,7 @@ impl Sampler {
                         }
                     }
                 }
+                cx.put_scratch(buffer);
             }
             Self::Distance { .. } => naive_volume(cx, self, out, volume),
             Self::Beardifier => beardifier_volume(cx, out, volume),
@@ -1642,16 +1731,19 @@ impl Sampler {
                 functions,
             } => {
                 input.volume(cx, out, volume);
-                let buffers: Vec<Vec<f32>> = functions
+                let mut buffers: Vec<Vec<f32>> = functions
                     .iter()
                     .map(|function| {
-                        let mut buffer = vec![0.0; volume.size()];
+                        let mut buffer = cx.take_scratch(volume.size());
                         function.volume(cx, &mut buffer, volume);
                         buffer
                     })
                     .collect();
                 for i in 0..out.len() {
                     out[i] = buffers[select_index(thresholds, functions.len(), out[i])][i];
+                }
+                for buffer in buffers.drain(..) {
+                    cx.put_scratch(buffer);
                 }
             }
             Self::SingleThreshold {
@@ -1661,9 +1753,9 @@ impl Sampler {
                 above,
             } => {
                 input.volume(cx, out, volume);
-                let mut below_buffer = vec![0.0; volume.size()];
+                let mut below_buffer = cx.take_scratch(volume.size());
                 below.volume(cx, &mut below_buffer, volume);
-                let mut above_buffer = vec![0.0; volume.size()];
+                let mut above_buffer = cx.take_scratch(volume.size());
                 above.volume(cx, &mut above_buffer, volume);
                 for i in 0..out.len() {
                     out[i] = if out[i] < *threshold {
@@ -1672,6 +1764,8 @@ impl Sampler {
                         above_buffer[i]
                     };
                 }
+                cx.put_scratch(below_buffer);
+                cx.put_scratch(above_buffer);
             }
             Self::FindTopSurface {
                 density,
@@ -1879,11 +1973,12 @@ fn zip(
     operation: impl Fn(f32, f32) -> f32,
 ) {
     left.volume(cx, out, volume);
-    let mut right_buffer = vec![0.0; volume.size()];
+    let mut right_buffer = cx.take_scratch(volume.size());
     right.volume(cx, &mut right_buffer, volume);
-    for (value, right) in out.iter_mut().zip(right_buffer) {
-        *value = operation(*value, right);
+    for (value, right) in out.iter_mut().zip(&right_buffer) {
+        *value = operation(*value, *right);
     }
+    cx.put_scratch(right_buffer);
 }
 
 /// A lerp sampler's per-position choice: the first value at alpha 0, the second at alpha 1.
@@ -1982,7 +2077,7 @@ fn interpolate_volume(
             ],
             [volume.min_x, volume.min_y, volume.min_z],
         );
-        let mut buffer = vec![0.0; blocks.size()];
+        let mut buffer = cx.take_scratch(blocks.size());
         interpolate_blocks(
             cx,
             input,
@@ -2001,6 +2096,7 @@ fn interpolate_volume(
                 }
             }
         }
+        cx.put_scratch(buffer);
     }
 }
 
@@ -2043,7 +2139,7 @@ fn interpolate_blocks(
         ],
         [cell_xz, cell_y, cell_xz],
     );
-    let mut corners = vec![0.0; cells.size()];
+    let mut corners = cx.take_scratch(cells.size());
     input.volume(cx, &mut corners, &cells);
     let corner = |x: i32, y: i32, z: i32| corners[cells.index(x, y, z)];
     for cell_z in 0..count_z {
@@ -2097,6 +2193,7 @@ fn interpolate_blocks(
             }
         }
     }
+    cx.put_scratch(corners);
 }
 
 /// Builds sampler trees from the parsed graph for one noise setting
