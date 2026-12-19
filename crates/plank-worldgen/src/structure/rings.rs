@@ -431,6 +431,73 @@ mod tests {
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 
+    /// Ring positions started in the background equal the synchronous ones, pinned
+    /// hash included, whichever thread joins them and whenever: each candidate keeps
+    /// the random forked for it, so neither the computing thread nor the join time
+    /// can change the result.
+    #[test]
+    fn rings_started_in_background_match_the_pinned_positions() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+        use plank_data::GameVersion;
+        use std::sync::Arc;
+        // (seed, hash 26.3, hash 26.4) for the first two pinned seeds.
+        let cases = [
+            (0, 0x96b6_488d_a452_29e0u64, 0x110e_51ab_d02a_2ddd),
+            (1_234_567_890, 0xcd17_e413_69ae_303a, 0x4f5f_5f01_68cd_f3d8),
+        ];
+        for (version, hashes) in [
+            (GameVersion::V26_3, [cases[0].1, cases[1].1]),
+            (GameVersion::V26_4, [cases[0].2, cases[1].2]),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                for ((seed, _, _), want) in cases.into_iter().zip(hashes.iter()) {
+                    // The synchronous reference, on this thread.
+                    let synchronous = synchronous_ring_hashes(seed);
+                    assert_eq!(synchronous.len(), 1, "{version:?} seed {seed}");
+                    let (set_id, sync_hash) = &synchronous[0];
+                    assert_eq!(sync_hash, want, "{version:?} seed {seed} set {set_id}");
+
+                    // The same generator, with the searches started in the background
+                    // and joined here, possibly before they ran at all.
+                    let generator = Arc::new(
+                        NoiseChunkGenerator::new(seed, GeneratorSpec::overworld().unwrap())
+                            .unwrap()
+                            .with_structures(true),
+                    );
+                    generator.start_rings_in_background();
+                    let env = generator.structure_env();
+                    let set = env
+                        .registry
+                        .sets()
+                        .iter()
+                        .find(|set| {
+                            matches!(set.placement, StructurePlacement::ConcentricRings { .. })
+                        })
+                        .expect("a ring set");
+                    let joined = generator
+                        .structure_starts()
+                        .rings()
+                        .positions(&env, set)
+                        .expect("ring positions")
+                        .positions()
+                        .to_vec();
+                    assert_eq!(positions_hash(&joined), *want, "{version:?} seed {seed}");
+                    // A second join, after the background work certainly finished,
+                    // reads the same cached positions.
+                    let again = generator
+                        .structure_starts()
+                        .rings()
+                        .positions(&env, set)
+                        .expect("ring positions")
+                        .positions()
+                        .to_vec();
+                    assert_eq!(again, joined, "{version:?} seed {seed}");
+                }
+            });
+        }
+    }
+
     #[test]
     fn ring_spread_grows_per_circle() {
         plank_mojang::testing::install_templates().expect("official server jar");
