@@ -1133,7 +1133,8 @@ impl Wind {
     }
 }
 
-/// `LargeDripstoneFeature.LargeDripstone`.
+/// One side of the large column pair: hanging from the roof or rising from
+/// the ground, with the radius, bluntness and scale its profile was drawn with.
 #[derive(Debug)]
 struct Dripstone {
     root: BlockPos,
@@ -1181,49 +1182,83 @@ impl Dripstone {
         false
     }
 
-    /// `placeBlocks`.
-    #[allow(clippy::cast_possible_truncation, reason = "Java's (int) casts")]
-    fn place_blocks(&self, level: &mut FeatureLevel<'_>, random: &mut Random, wind: Wind) {
-        let known = known();
-        for dx in -self.radius..=self.radius {
-            for dz in -self.radius..=self.radius {
+    /// The thinned height for one cell, or zero when the cell builds nothing.
+    /// Draw order matters: the thinning chance first, and the thinning factor
+    /// only under it.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the thinned height truncates"
+    )]
+    fn thinned_height_at(&self, distance: f32, random: &mut Random) -> i32 {
+        let mut cell_height = self.height_at_radius(distance);
+        if cell_height <= 0 {
+            return 0;
+        }
+        if f64::from(random.next_float()) < 0.2 {
+            let factor = random.next_float() * (1.0 - 0.8) + 0.8;
+            #[allow(clippy::cast_precision_loss, reason = "the height scales as a float")]
+            {
+                cell_height = (cell_height as f32 * factor) as i32;
+            }
+        }
+        cell_height
+    }
+
+    /// Walks one cell column from `start`, laying base blocks wherever the
+    /// wind-settled cell is open. The wind offset is recomputed per step, and
+    /// the walk breaks only after leaving stone onto base stone.
+    fn walk_cell_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        start: BlockPos,
+        cell_height: i32,
+        wind: Wind,
+    ) {
+        let known_blocks = known();
+        let top_y = if self.pointing_up {
+            level.height_at(HeightmapKind::WorldSurfaceWg, start.x, start.z)
+        } else {
+            i32::MAX
+        };
+        let mut cursor = start;
+        let mut left_stone = false;
+        let mut climbed = 0;
+        while climbed < cell_height && cursor.y < top_y {
+            let settled = wind.offset(cursor);
+            let there = level.block(settled);
+            if is_empty_or_water_or_lava(there) {
+                left_stone = true;
+                level.set_block(settled, self.base_state, 2);
+            } else if left_stone && known_blocks.base_stone_overworld.contains(there) {
+                break;
+            }
+            cursor = offset(cursor, 0, if self.pointing_up { 1 } else { -1 }, 0);
+            climbed += 1;
+        }
+    }
+
+    /// Lays the whole column cell by cell, east offsets outer and north
+    /// offsets inner. Cells past the radius and cells with no height are
+    /// skipped before any draw.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the cell distance truncates"
+    )]
+    fn lay_column_blocks(&self, level: &mut FeatureLevel<'_>, random: &mut Random, wind: Wind) {
+        for east in -self.radius..=self.radius {
+            for north in -self.radius..=self.radius {
                 #[allow(clippy::cast_precision_loss, reason = "small radius")]
-                let current = ((dx * dx + dz * dz) as f32).sqrt();
+                let distance = ((east * east + north * north) as f32).sqrt();
                 #[allow(clippy::cast_precision_loss, reason = "small radius")]
-                if current > self.radius as f32 {
+                if distance > self.radius as f32 {
                     continue;
                 }
-                let mut height = self.height_at_radius(current);
-                if height <= 0 {
+                let cell_height = self.thinned_height_at(distance, random);
+                if cell_height <= 0 {
                     continue;
                 }
-                if f64::from(random.next_float()) < 0.2 {
-                    let factor = random.next_float() * (1.0 - 0.8) + 0.8;
-                    #[allow(clippy::cast_precision_loss, reason = "Java's int * float")]
-                    {
-                        height = (height as f32 * factor) as i32;
-                    }
-                }
-                let mut pos = offset(self.root, dx, 0, dz);
-                let mut out_of_stone = false;
-                let max_y = if self.pointing_up {
-                    level.height_at(HeightmapKind::WorldSurfaceWg, pos.x, pos.z)
-                } else {
-                    i32::MAX
-                };
-                let mut i = 0;
-                while i < height && pos.y < max_y {
-                    let adjusted = wind.offset(pos);
-                    let state = level.block(adjusted);
-                    if is_empty_or_water_or_lava(state) {
-                        out_of_stone = true;
-                        level.set_block(adjusted, self.base_state, 2);
-                    } else if out_of_stone && known.base_stone_overworld.contains(state) {
-                        break;
-                    }
-                    pos = offset(pos, 0, if self.pointing_up { 1 } else { -1 }, 0);
-                    i += 1;
-                }
+                let start = offset(self.root, east, 0, north);
+                self.walk_cell_column(level, start, cell_height, wind);
             }
         }
     }
@@ -1302,10 +1337,10 @@ impl Placer for LargeDripstone {
         let stalactite_ok = stalactite.settle(level, wind);
         let stalagmite_ok = stalagmite.settle(level, wind);
         if stalactite_ok {
-            stalactite.place_blocks(level, random, wind);
+            stalactite.lay_column_blocks(level, random, wind);
         }
         if stalagmite_ok {
-            stalagmite.place_blocks(level, random, wind);
+            stalagmite.lay_column_blocks(level, random, wind);
         }
         true
     }
@@ -1890,7 +1925,7 @@ mod tests {
                 scale: 1.0,
             };
             let mut random = Random::legacy(5);
-            drip.place_blocks(&mut level, &mut random, wind);
+            drip.lay_column_blocks(&mut level, &mut random, wind);
             let base = state("minecraft:dripstone_block");
             let mut placed = Vec::new();
             for y in 8..=24 {
