@@ -387,6 +387,18 @@ pub fn kill(world: &mut dyn BlockWorld, id: i32, by: Option<EntityRef>) {
     super::kill_entity(world, id, by);
 }
 
+/// 26.4's `lastDamageSource` of a block-attached entity (and of an armor stand): kept by
+/// entity id after the record leaves the store, pruned past 600 ticks on insert.
+pub fn record_last_damage(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let now = world.game_time();
+    let map = &mut world.context().removed_last_damage;
+    map.retain(|_, (_, at)| now - *at <= 600);
+    map.insert(id, (source.clone(), now));
+}
+
 /// `spawnAtLocation(stack)` of a hanging entity: an item entity at its centre, moved 0.15
 /// along its facing, with the default pickup delay.
 fn spawn_at_location(world: &mut dyn BlockWorld, snapshot: &Entity, stack: ItemStack) {
@@ -544,6 +556,7 @@ fn block_attached_hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSourc
     }
     if entity.base.is_alive() {
         let snapshot = entity.clone();
+        record_last_damage(world, id, source);
         kill(world, id, source.causing);
         // `markHurt`: nothing to send for an entity that is gone.
         drop_item(world, &snapshot, source.causing);
