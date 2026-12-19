@@ -215,7 +215,14 @@ impl ServerState {
                         .connection_of(id)
                         .and_then(|victim| self.players.get(&victim))
                         .is_some_and(super::super::player::Player::on_ground),
-                    EntityRef::Stored(_) => false,
+                    // `MaceItem.hurtEnemy`: the sound reads the victim's own `onGround`,
+                    // a mob's as a player's.
+                    EntityRef::Stored(id) => self
+                        .block_changes
+                        .context
+                        .entities
+                        .get(id)
+                        .is_some_and(|entity| entity.base.on_ground),
                 };
                 let facts = self.player_facts();
                 let effects = {

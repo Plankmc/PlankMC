@@ -1024,3 +1024,54 @@ fn the_mace_smash_pushes_an_armor_stand() {
     );
     assert!(entity.base.needs_sync, "the motion goes to its viewers");
 }
+
+/// `MaceItem.hurtEnemy`: the smash sound reads the victim mob's own `onGround` — a
+/// grounded zombie smashed from a heavy fall plays `smash_ground_heavy`, not `smash_air`.
+#[test]
+fn the_mace_smash_sound_reads_the_mob_victim_on_ground() {
+    let mut arena = Arena::new(Some(stack("mace")), false);
+    let zombie = arena
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    arena.ticks(3);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap();
+    assert!(entity.base.on_ground, "the zombie settled on the floor");
+    arena.take_all();
+    let mut attacker = arena.attacker(1.0);
+    attacker.fall_distance = 6.0;
+    attacker.on_ground = false;
+    let (facts, _) = arena.state.mob_facts(zombie).unwrap();
+    let bounding_box = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap()
+        .base
+        .bounding_box();
+    let target = TargetSnapshot {
+        target: EntityRef::Stored(zombie),
+        bounding_box,
+        living: true,
+        attackable: true,
+        facts: Some(facts),
+    };
+    let effects = attack::attack(&attacker, &target, &mut JavaRandom::new(5));
+    arena.state.apply_attack(ATTACKER, effects);
+    let mut names = sound_names(&arena.take(ATTACKER));
+    names.extend(sound_names(&arena.take(OBSERVER)));
+    assert!(
+        names
+            .iter()
+            .any(|name| name == "item.mace.smash_ground_heavy"),
+        "{names:?}"
+    );
+}
