@@ -1621,6 +1621,9 @@ fn first_divergence(paper: &[(Seen, Seen)], plank: &[(Seen, Seen)]) -> Option<St
 #[test]
 #[ignore = "Docker: seeded Paper (plugin from spike X1) against plank-game's in-memory replay"]
 fn seeded_lockstep() {
+    // The in-memory Plank world reads registry data, and this integration test is not built as
+    // plank-game's own test build (where MemoryWorld installs it), so install it here first.
+    plank_mojang::testing::install_registries().expect("official server jar");
     let plank = plank_trace();
     let paper = paper_trace().unwrap();
     assert_eq!(paper.len(), plank.len());

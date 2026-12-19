@@ -685,6 +685,7 @@ impl std::io::Write for SaveLog {
 fn an_item_entity_that_cannot_be_saved_is_logged_once() {
     use plank_game::entity::item::{SpawnSpec, new_entity};
     use plank_items::ComponentPatch;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let stone = plank_items::ItemId::from_name("minecraft:stone").unwrap();
     let spec = SpawnSpec {

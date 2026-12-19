@@ -521,6 +521,9 @@ pub struct Rules {
     /// `send_command_feedback` (default on): a command block placed without block-entity
     /// data takes it as its `TrackOutput` (`CommandBlock.setPlacedBy`).
     pub send_command_feedback: bool,
+    /// `global_sound_events` (default on): a global level event reaches every player
+    /// (`ServerLevel.globalLevelEvent`).
+    pub global_sound_events: bool,
 }
 
 impl Default for Rules {
@@ -565,6 +568,7 @@ impl Default for Rules {
             spawn_wardens: true,
             show_advancement_messages: true,
             send_command_feedback: true,
+            global_sound_events: true,
         }
     }
 }

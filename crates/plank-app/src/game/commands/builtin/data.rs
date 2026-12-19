@@ -702,7 +702,7 @@ fn entity_data(
     }
 }
 
-fn player_data(
+pub(crate) fn player_data(
     state: &mut crate::game::ServerState,
     connection: plank_ports::ConnectionId,
 ) -> Compound {
@@ -1008,6 +1008,32 @@ mod tests {
                     "data merge entity @e[type=minecraft:pig,limit=1] {Health:10.0f}",
                 );
             });
+        }
+    }
+
+    /// A field that cannot be read is dropped like vanilla's reporter load (26.3 logs it
+    /// and keeps the defaults): the merge succeeds and the entity survives, it does not
+    /// fail with `commands.data.entity.invalid`.
+    #[test]
+    fn merge_unreadable_fields_are_dropped() {
+        let mut server = server();
+        server.run("summon minecraft:pig 0 -60 0 {Tags:[\"probe\"]}");
+        server.chats();
+        for merge in [
+            "{Health:\"bad\"}",
+            "{Brain:\"bad\"}",
+            "{Attributes:[{id:\"minecraft:nope\",base:1.0}]}",
+            "{UUID:\"bad\"}",
+            "{equipment:{mainhand:{id:\"minecraft:nope\",count:1}}}",
+        ] {
+            server.run(&format!("data merge entity @e[tag=probe,limit=1] {merge}"));
+            assert_eq!(
+                server.only_key(),
+                "commands.data.entity.modified",
+                "{merge}"
+            );
+            server.run("data get entity @e[tag=probe,limit=1] Health");
+            assert_eq!(server.only_key(), "commands.data.entity.query", "{merge}");
         }
     }
 

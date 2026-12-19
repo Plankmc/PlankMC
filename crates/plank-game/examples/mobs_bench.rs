@@ -287,6 +287,9 @@ fn run(name: &str, wanderers: usize, pathers: usize) {
 }
 
 fn main() {
+    // The in-memory worlds and the mob tick read dimension types and synchronized
+    // registries from the official server jars.
+    plank_mojang::testing::install_registries().expect("official server jar");
     run("empty", 0, 0);
     run("wander_2000", WANDERERS, 0);
     run("wander_2000_path_200", WANDERERS, PATHERS);

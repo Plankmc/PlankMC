@@ -31,6 +31,7 @@ fn stored(id: &str) -> Compound {
 }
 
 fn record(compound: &Compound) -> StaticEntity {
+    plank_mojang::testing::install_registries().expect("official server jar");
     decode(compound).expect("a static type")
 }
 
@@ -40,6 +41,7 @@ fn values(compound: &Compound) -> Vec<(u8, StaticValue)> {
 }
 
 fn item(name: &str, count: i32) -> Compound {
+    plank_mojang::testing::install_registries().expect("official server jar");
     Compound::new().with("id", name).with("count", count)
 }
 
@@ -431,6 +433,7 @@ fn static_saved_byte_for_byte() {
 #[test]
 fn painting_sizes_follow_both_version_data_sets() {
     use plank_data::{GameVersion, game_data};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let count = game_data::with_version(GameVersion::V26_3, || {
         plank_data::registry::registry_data("minecraft:painting_variant")

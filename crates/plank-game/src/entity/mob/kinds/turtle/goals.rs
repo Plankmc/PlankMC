@@ -244,7 +244,7 @@ impl MoveToBlock {
     }
 
     /// `nextStartTick`: half of 200 + nextInt(200).
-    fn next_start(cx: &mut AiCx<'_, '_>) -> i32 {
+    fn restart_delay(cx: &mut AiCx<'_, '_>) -> i32 {
         let draw = cx.mob.e().next_int(200);
         reduced_tick_delay(200 + draw)
     }
@@ -253,21 +253,26 @@ impl MoveToBlock {
     pub fn can_use(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        valid: impl Fn(&mut AiCx<'_, '_>, BlockPos) -> bool,
+        is_goal_block: impl Fn(&mut AiCx<'_, '_>, BlockPos) -> bool,
     ) -> bool {
-        if self.next_start_tick > 0 {
-            self.next_start_tick -= 1;
-            return false;
+        match self.next_start_tick {
+            // While the timer runs the goal refuses, without taking an interval draw.
+            ticks_left if ticks_left > 0 => {
+                self.next_start_tick = ticks_left - 1;
+                false
+            }
+            _ => {
+                self.next_start_tick = Self::restart_delay(cx);
+                self.search_for_target_block(cx, is_goal_block)
+            }
         }
-        self.next_start_tick = Self::next_start(cx);
-        self.find_nearest_block(cx, valid)
     }
 
     /// `findNearestBlock`: the rings and layers in vanilla's order.
-    fn find_nearest_block(
+    fn search_for_target_block(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        mut valid: impl FnMut(&mut AiCx<'_, '_>, BlockPos) -> bool,
+        mut is_goal_block: impl FnMut(&mut AiCx<'_, '_>, BlockPos) -> bool,
     ) -> bool {
         let origin = cx.mob.base().block_pos();
         let mut y = self.vertical_search_start;
@@ -279,7 +284,7 @@ impl MoveToBlock {
                     while z <= r {
                         let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
                         if crate::entity::ai::goal::target::within_home(cx.mob, pos)
-                            && valid(cx, pos)
+                            && is_goal_block(cx, pos)
                         {
                             self.block_pos = pos;
                             return true;
@@ -307,17 +312,31 @@ impl MoveToBlock {
 
     /// `MoveToBlockGoal.start`: walks to the block and rolls the stay cap.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let block = self.block_pos;
+        let goal_block = self.block_pos;
+        // The walk ends at the centre of the block's top face.
+        let above_block = BlockPos::new(goal_block.x, goal_block.y + 1, goal_block.z);
+        let destination = Vec3::new(
+            f64::from(above_block.x) + 0.5,
+            f64::from(above_block.y),
+            f64::from(above_block.z) + 0.5,
+        );
         cx.nav.move_to_pos(
             cx.mob,
-            f64::from(block.x) + 0.5,
-            f64::from(block.y) + 1.0,
-            f64::from(block.z) + 0.5,
+            destination.x,
+            destination.y,
+            destination.z,
             self.speed,
         );
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200);
-        self.max_stay_ticks = cx.mob.e().next_int(inner + 1200) + 1200;
+        self.max_stay_ticks = Self::roll_stay_cap(cx);
+    }
+
+    /// The stay cap roll: a first draw within 1200 widens the bound of the second,
+    /// and the result is raised by 1200. Draw order matters.
+    fn roll_stay_cap(cx: &mut AiCx<'_, '_>) -> i32 {
+        let first_roll = cx.mob.e().next_int(1200);
+        let widened_bound = first_roll + 1200;
+        cx.mob.e().next_int(widened_bound) + 1200
     }
 
     /// `MoveToBlockGoal.tick`: the walk and the reached-target bookkeeping.
@@ -945,24 +964,27 @@ impl Travel {
     /// `start`: draws the target offset and stores the travel position.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         let sea_level = cx.mob.environment().sea_level;
-        let pos = cx.mob.base().pos;
-        let xt = cx.mob.e().next_int(1025) - 512;
-        let mut yt = cx.mob.e().next_int(9) - 4;
-        let zt = cx.mob.e().next_int(1025) - 512;
+        let swimmer_pos = cx.mob.base().pos;
+        // Draw order matters: across, then up, then along, each centred on zero.
+        let across_offset = cx.mob.e().next_int(1025) - 512;
+        let drawn_vertical = cx.mob.e().next_int(9) - 4;
+        let along_offset = cx.mob.e().next_int(1025) - 512;
         #[allow(
             clippy::cast_possible_truncation,
             reason = "vanilla's int cast of a coordinate"
         )]
-        let y = pos.y as i32;
-        if yt + y > sea_level - 1 {
-            yt = 0;
-        }
-        let target = containing(Vec3::new(
-            pos.x + f64::from(xt),
-            pos.y + f64::from(yt),
-            pos.z + f64::from(zt),
+        let feet_block_y = swimmer_pos.y as i32;
+        // Above the surface the swimmer stays at its own level instead.
+        let vertical_offset = match (drawn_vertical + feet_block_y).cmp(&(sea_level - 1)) {
+            std::cmp::Ordering::Greater => 0,
+            _ => drawn_vertical,
+        };
+        let far_target = containing(Vec3::new(
+            swimmer_pos.x + f64::from(across_offset),
+            swimmer_pos.y + f64::from(vertical_offset),
+            swimmer_pos.z + f64::from(along_offset),
         ));
-        set(cx.mob, |turtle| turtle.travel_pos = Some(target));
+        set(cx.mob, |turtle| turtle.travel_pos = Some(far_target));
         self.stuck = false;
     }
 

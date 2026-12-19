@@ -1047,6 +1047,7 @@ mod tests {
 
     #[test]
     fn enchantment_support_follow_both_version_data_sets() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let frost = plank_items::registry::id_of("minecraft:enchantment", "minecraft:frost_walker")
             .unwrap();
         let boot = ItemId::from_name("minecraft:diamond_boots").unwrap();

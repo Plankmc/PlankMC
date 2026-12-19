@@ -56,8 +56,8 @@ pub use auth::{
 };
 pub use entities::{EntityLoadResult, EntitySave, StoredEntities};
 pub use player_data::{
-    PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, StoredAbilities,
-    StoredPlayer,
+    PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, SideFiles,
+    StoredAbilities, StoredPlayer,
 };
 pub use plugins::{ChannelHandler, ChannelMessage, NoPlugins, PluginHost};
 pub use proxy::{ForwardedPlayer, ForwardingError, ProxyForwarding};

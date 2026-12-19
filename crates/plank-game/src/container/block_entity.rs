@@ -344,11 +344,13 @@ mod tests {
     }
 
     fn stack(id: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(id).unwrap(), count)
     }
 
     #[test]
     fn items_round_trip_keeps_other_keys_and_locked_entries() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let bad = Tag::Compound(
             Compound::new()
                 .with("Slot", Tag::Byte(3))
@@ -385,6 +387,7 @@ mod tests {
 
     #[test]
     fn container_items_follow_the_running_version() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let ice_ball = entry(0, "minecraft:ice_ball", 1);
         let new_component = Tag::Compound(
             Compound::new()

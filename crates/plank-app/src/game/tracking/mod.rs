@@ -295,6 +295,28 @@ impl Tracking {
         send_waypoints(players, out);
     }
 
+    /// `MinecraftServer.onGameRuleChanged` for `locator_bar`: off, every waypoint connection
+    /// is broken (`breakAllConnections`, an untrack to each receiver); on, every player's
+    /// connections are remade (`updatePlayer`).
+    pub(in crate::game) fn set_locator_bar(
+        &mut self,
+        enabled: bool,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        if self.waypoints.locator_bar == enabled {
+            return;
+        }
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.set_locator_bar(&views, enabled, &mut out);
+        if enabled {
+            for receiver in views.keys().copied().collect::<Vec<_>>() {
+                self.waypoints.update_player(&views, receiver, &mut out);
+            }
+        }
+        send_waypoints(players, out);
+    }
+
     /// `ServerWaypointManager.remakeConnections` after a `/waypoint modify`:
     /// every receiver's link to `source` is dropped (an untrack each) and
     /// recreated with the source's new icon.
@@ -852,9 +874,9 @@ fn send_waypoints(
 }
 
 /// `ServerWaypointManager` for players (every player transmits and receives: both ranges are
-/// 6.0E7; the `locator_bar` gamerule is on, D3) and for mob transmitters
-/// (a stored living entity whose transmit range is positive, by entity id).
-#[derive(Debug, Default)]
+/// 6.0E7) and for mob transmitters (a stored living entity whose transmit range is positive,
+/// by entity id).
+#[derive(Debug)]
 struct Waypoints {
     /// Connections by (receiver, source).
     links: BTreeMap<(ConnectionId, ConnectionId), Link>,
@@ -862,6 +884,20 @@ struct Waypoints {
     mob_links: BTreeMap<(ConnectionId, i32), Link>,
     /// The UUID of each mob with links, for untracks after it leaves.
     mob_uuids: BTreeMap<i32, Uuid>,
+    /// Whether the receivers' locator bar is on (`isLocatorBarEnabledFor`, the `locator_bar`
+    /// game rule; D3). Off, no connection is made.
+    locator_bar: bool,
+}
+
+impl Default for Waypoints {
+    fn default() -> Self {
+        Self {
+            links: BTreeMap::new(),
+            mob_links: BTreeMap::new(),
+            mob_uuids: BTreeMap::new(),
+            locator_bar: true,
+        }
+    }
 }
 
 impl Waypoints {
@@ -887,6 +923,9 @@ impl Waypoints {
         source: ConnectionId,
         out: &mut Vec<(ConnectionId, Waypoint)>,
     ) {
+        if !self.locator_bar {
+            return;
+        }
         let (Some(source_view), Some(receiver_view)) = (views.get(&source), views.get(&receiver))
         else {
             return;
@@ -918,6 +957,9 @@ impl Waypoints {
         source: ConnectionId,
         out: &mut Vec<(ConnectionId, Waypoint)>,
     ) {
+        if !self.locator_bar {
+            return;
+        }
         let (Some(source_view), Some(receiver_view), Some(link)) = (
             views.get(&source),
             views.get(&receiver),
@@ -1038,6 +1080,34 @@ impl Waypoints {
         }
     }
 
+    /// `MinecraftServer.onGameRuleChanged` for `locator_bar`: off,
+    /// `breakAllConnections` (an untrack to each receiver of every link); on, nothing here
+    /// (the caller updates every player's connections).
+    fn set_locator_bar(
+        &mut self,
+        views: &BTreeMap<ConnectionId, WaypointView>,
+        enabled: bool,
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
+        if self.locator_bar == enabled {
+            return;
+        }
+        self.locator_bar = enabled;
+        if enabled {
+            return;
+        }
+        for ((receiver, source), _) in std::mem::take(&mut self.links) {
+            if let Some(view) = views.get(&source) {
+                out.push((receiver, Waypoint::untrack(view.uuid)));
+            }
+        }
+        for ((receiver, entity_id), _) in std::mem::take(&mut self.mob_links) {
+            if let Some(uuid) = self.mob_uuids.get(&entity_id) {
+                out.push((receiver, Waypoint::untrack(*uuid)));
+            }
+        }
+    }
+
     /// `untrackWaypoint` then `trackWaypoint` (`/waypoint modify`'s mutate):
     /// every link to `source` disconnects (an untrack each), then a fresh
     /// connection is created for every other player (a track with the new
@@ -1093,6 +1163,9 @@ impl Waypoints {
         receiver: ConnectionId,
         out: &mut Vec<(ConnectionId, Waypoint)>,
     ) {
+        if !self.locator_bar {
+            return;
+        }
         if let Some(link) = Self::make_link(source, receiver_view) {
             self.mob_links.insert((receiver, entity_id), link);
             out.push((
@@ -1118,6 +1191,9 @@ impl Waypoints {
         receiver: ConnectionId,
         out: &mut Vec<(ConnectionId, Waypoint)>,
     ) {
+        if !self.locator_bar {
+            return;
+        }
         let Some(link) = self.mob_links.get(&(receiver, entity_id)).copied() else {
             return;
         };

@@ -242,6 +242,25 @@ impl GameRules {
         name: &str,
         value: RuleValue,
     ) -> Result<&'static GameRule, GameRuleError> {
+        self.write(name, value, false)
+    }
+
+    /// Sets a rule from the game rules screen (`ServerboundSetGameRulePacket`): like
+    /// [`Self::set`] but an unchanged value is written (and its side effects run) again.
+    pub fn force_set(
+        &mut self,
+        name: &str,
+        value: RuleValue,
+    ) -> Result<&'static GameRule, GameRuleError> {
+        self.write(name, value, true)
+    }
+
+    fn write(
+        &mut self,
+        name: &str,
+        value: RuleValue,
+        keep_unchanged: bool,
+    ) -> Result<&'static GameRule, GameRuleError> {
         let path = name.strip_prefix("minecraft:").unwrap_or(name);
         let Some((rule, current)) = self.values.iter_mut().find(|(rule, _)| rule.name == path)
         else {
@@ -262,7 +281,7 @@ impl GameRules {
             _ if !value.fits(rule) => return Err(GameRuleError::WrongType { rule: rule.name }),
             _ => {}
         }
-        if *current == value {
+        if *current == value && !keep_unchanged {
             return Err(GameRuleError::NotSet {
                 rule: rule.name,
                 value,

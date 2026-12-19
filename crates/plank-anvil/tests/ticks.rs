@@ -25,6 +25,7 @@ use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, ScheduledTick};
 
 fn dimension(name: &str) -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type(name).unwrap()
 }
 

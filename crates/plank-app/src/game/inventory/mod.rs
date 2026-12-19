@@ -105,6 +105,7 @@ pub(crate) fn player_state(player: &Player) -> PlayerState {
         creative: player.game_mode() == GameMode::Creative,
         spectator: player.is_spectator(),
         present: !player.is_disconnected(),
+        immobile: player.is_dead() || player.sleeping().is_some() || player.is_disconnected(),
         levels: player.living().experience.level,
     }
 }
@@ -285,10 +286,11 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                 }
             }
             Effect::Drop(drop) => {
-                // `LivingEntity.drop`: the swing, then the item.
+                // `LivingEntity.drop`: the swing, then the item (to self unless predicted).
+                let send_to_self = !drop.predicted;
                 state
                     .tracking
-                    .swing_main_hand(connection, &mut state.players);
+                    .swing_drop(connection, send_to_self, &mut state.players);
                 let Some(player) = state.players.get_mut(&connection) else {
                     return;
                 };
@@ -551,24 +553,22 @@ pub(crate) fn after_quit_save(events: &mut WorldEvents, player: &mut Player) {
     deliver_to(player, events, out);
 }
 
-/// Shutdown: the world is not ticked again, so nothing dropped now would ever spawn. Menus
-/// close as if the player were still present (the carried stack and the grids go back into
-/// the inventory; only what does not fit is lost) before the shutdown save.
-pub(crate) fn before_shutdown_save(player: &mut Player) {
-    let mut state = player_state(player);
-    state.present = true;
-    let inv = player.inventory_mut();
+/// Shutdown, in Paper's stop order (players saved, then disconnected, then the chunks):
+/// the open menu closes as for a player who is gone, so its carried stack and inputs drop
+/// as item entities at the player's feet — spawned now, before the chunk save that follows
+/// in the shutdown sequence, so they survive in the world. Returning them to the inventory
+/// instead would lose whatever did not fit, which was only logged.
+pub(crate) fn before_shutdown_save(state: &mut ServerState, connection: ConnectionId) {
     let mut out = MenuOutput::default();
-    if inv.menus.open_menu().is_some() {
-        inv.menus.close(&mut inv.items, None, &state, &mut out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        let mut menu_state = player_state(player);
+        menu_state.present = false;
+        let inv = player.inventory_mut();
+        if inv.menus.open_menu().is_some() {
+            inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
+        }
+        // Window 0's carried stack and grid.
+        inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
     }
-    // Window 0's carried stack and grid.
-    inv.menus.close(&mut inv.items, None, &state, &mut out);
-    if !out.drops.is_empty() {
-        warn!(
-            "{} item stack(s) of {} did not fit back into the inventory at shutdown",
-            out.drops.len(),
-            player.name()
-        );
-    }
+    deliver_now(state, connection, out);
 }

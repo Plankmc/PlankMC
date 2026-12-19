@@ -224,6 +224,7 @@ mod tests {
 
     #[test]
     fn throws_on_the_first_tick_and_every_second_tick_after_ten() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let bundle = bundle_with(&[item("dirt", 1), item("stone", 1), item("oak_log", 1)]);
         // Nothing at 199, 190, 189 or 187; the first tick and the even ticks below 190 throw.
         for remaining in [199, 190, 189, 187] {
@@ -254,6 +255,7 @@ mod tests {
 
     #[test]
     fn a_throw_takes_the_selected_entry_with_both_sounds() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let bundle = bundle_with(&[item("dirt", 4), item("stone", 2)]);
         let mut bundle = bundle.clone();
         // Select the second entry.
@@ -316,6 +318,7 @@ mod tests {
 
     #[test]
     fn an_empty_bundle_throws_nothing() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let (_, events) = tick(bundle_with(&[]), USE_DURATION);
         assert!(events.is_empty());
     }

@@ -152,10 +152,18 @@ fn frame_use() {
                 .await?;
             lab.steps("settle", 2).await?;
             let from = lab.s.records().len();
+            // A tick step after each action: the tracker flushes that action before the
+            // next one is sent, on both servers however loaded the host is (without it,
+            // a lagging server batches the fill and the first rotate into one packet
+            // while the other sends them apart).
             interact_at(lab, "fill", &frame, [0.0, 0.0, 0.0]).await?;
+            lab.steps("tick", 1).await?;
             interact_at(lab, "rotate", &frame, [0.0, 0.0, 0.0]).await?;
+            lab.steps("tick", 1).await?;
             interact_at(lab, "rotate again", &frame, [0.0, 0.0, 0.0]).await?;
+            lab.steps("tick", 1).await?;
             hit(lab, "hit the item out", &frame).await?;
+            lab.steps("tick", 1).await?;
             hit(lab, "break the frame", &frame).await?;
             lab.steps("drops", 3).await?;
             // What a break drops reaches the trackers in the action or a tick later: a set.

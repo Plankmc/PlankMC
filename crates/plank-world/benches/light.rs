@@ -605,6 +605,9 @@ impl World {
 }
 
 fn main() {
+    // The worlds below are built for the overworld dimension type, which is read from
+    // the official server jar at start-up.
+    plank_mojang::testing::install_registries().expect("official server jar");
     // `cargo bench` passes `--bench`; other arguments are ignored.
     println!("plank-world light benchmarks (median / p90 of timed iterations)");
     let flat = World::flat(2);

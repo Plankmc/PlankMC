@@ -1,11 +1,11 @@
 //! Block interaction packets of the play state: digging, using items on blocks, signs, block
 //! changes, block entities, block events, level events and sounds.
 
-use plank_types::{BlockPos, Identifier, SectionPos};
+use plank_types::{BlockPos, ChunkPos, Identifier, SectionPos};
 
 use crate::codec::read_length;
 use crate::ids::play::{clientbound as cb, serverbound as sb};
-use crate::types::{BlockHitResult, BoundedString, Nbt, VarInt, VarLong, direction};
+use crate::types::{BlockHitResult, BoundedString, ByteArray, Nbt, VarInt, VarLong, direction};
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 // =============================================================================================
@@ -447,6 +447,51 @@ impl Decode for SectionBlocksUpdate {
             changes.push(SectionBlockChange::unpack(VarLong::decode(input)?.0));
         }
         Ok(Self { section, changes })
+    }
+}
+
+/// One chunk's biome data in [`ChunksBiomes`]: the chunk position (a packed long) and the
+/// serialized biome containers of its sections, bottom first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkBiomeData {
+    /// The chunk.
+    pub pos: ChunkPos,
+    /// The biome containers' bytes.
+    pub buffer: ByteArray,
+}
+
+/// `minecraft:chunks_biomes`: the biome containers of whole chunks, resent after
+/// `/fillbiome`.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = cb::CHUNKS_BIOMES)]
+pub struct ChunksBiomes {
+    /// The chunks, in the order given.
+    pub chunks: Vec<ChunkBiomeData>,
+}
+
+impl Encode for ChunksBiomes {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let len = i32::try_from(self.chunks.len())
+            .map_err(|_| EncodeError::CollectionTooLarge(self.chunks.len()))?;
+        VarInt(len).encode(out)?;
+        for chunk in &self.chunks {
+            chunk.pos.pack().encode(out)?;
+            chunk.buffer.encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for ChunksBiomes {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let count = read_length(input)?;
+        let mut chunks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let pos = ChunkPos::unpack(i64::decode(input)?);
+            let buffer = ByteArray::decode(input)?;
+            chunks.push(ChunkBiomeData { pos, buffer });
+        }
+        Ok(Self { chunks })
     }
 }
 
