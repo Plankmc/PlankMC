@@ -755,7 +755,9 @@ impl ServerState {
                 pos.z.floor() as i32
             },
         );
-        let state = self.level_blocks().state(block);
+        // One block at the feet, straight from the chunk manager: building a whole
+        // level snapshot for it would only re-read the same chunk.
+        let state = self.block_state_at(block);
         let in_water = plank_game::fluids::state::fluid_state(state).is_water();
         if !(falling || in_water || flying || sleeping || in_powder_snow) {
             return;

@@ -372,6 +372,69 @@ fn shoulder_release_reads_the_feet_block() {
     }
 }
 
+/// The direct one-block read answers exactly like the snapshot path's `state`, over
+/// loaded positions (with blocks written there), unloaded ones and positions outside
+/// the dimension's height.
+#[test]
+fn block_state_at_matches_the_snapshot_state() {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let _client = join(&mut state, &storage, &channel, "Alex");
+    for _ in 0..20 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    let home = state.players.get(&1).unwrap().pos();
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+    let feet = BlockPos::new(
+        home.x.floor() as i32,
+        home.y.floor() as i32,
+        home.z.floor() as i32,
+    );
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    state
+        .level_blocks()
+        .set_block_default(feet, water, UpdateFlags::ALL);
+    let above = BlockPos::new(feet.x, feet.y + 1, feet.z);
+    let below = BlockPos::new(feet.x, feet.y - 1, feet.z);
+    state
+        .level_blocks()
+        .set_block_default(above, stone, UpdateFlags::ALL);
+    let mut positions = vec![
+        feet,
+        above,
+        below,
+        BlockPos::new(feet.x, 400, feet.z),
+        BlockPos::new(feet.x, -1_000, feet.z),
+        BlockPos::new(10_000, 64, 10_000),
+        BlockPos::new(-10_000, -60, -10_000),
+    ];
+    // A deterministic spread across loaded, unloaded and out-of-height positions.
+    let mut next = 0x2545_F491_4F6C_DD1Du64;
+    let mut random = move || {
+        next ^= next << 13;
+        next ^= next >> 7;
+        next ^= next << 17;
+        next
+    };
+    for _ in 0..200 {
+        let x = (random() % 401) as i32 - 200;
+        let y = (random() % 701) as i32 - 200;
+        let z = (random() % 401) as i32 - 200;
+        positions.push(BlockPos::new(x, y, z));
+    }
+    for pos in positions {
+        assert_eq!(
+            state.block_state_at(pos),
+            state.level_blocks().state(pos),
+            "block state at {pos:?}"
+        );
+    }
+}
+
 /// The spawn protections a snapshot carries equal the fresh computation after an op, a
 /// deop, a world-spawn change and a player level change, in 26.4 (where brittle ice
 /// reads them) and in 26.3 (where there are none).

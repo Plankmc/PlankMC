@@ -128,6 +128,9 @@ pub struct AdminState {
     op_permission_level: u8,
     /// `enforce-whitelist`: unlisted players are kicked when the whitelist changes.
     enforce_whitelist: bool,
+    /// Bumped by every publish, so a reader can tell when the lists last changed
+    /// without comparing snapshots.
+    generation: u64,
 }
 
 impl std::fmt::Debug for AdminState {
@@ -153,7 +156,9 @@ impl AdminState {
             shared,
             op_permission_level: settings.op_permission_level.min(4),
             enforce_whitelist: settings.enforce_whitelist,
+            generation: 0,
         };
+        let mut state = state;
         state.publish();
         state
     }
@@ -161,6 +166,12 @@ impl AdminState {
     /// The current lists.
     pub fn snapshot(&self) -> &Arc<AdminSnapshot> {
         &self.current
+    }
+
+    /// How often the lists were published: changes whenever they change, so a cached
+    /// answer derived from them can tell whether it is still fresh.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// A player's command permission level (their operator level, else 0).
@@ -435,7 +446,8 @@ impl AdminState {
     }
 
     /// Makes the current lists the ones logins are checked against.
-    fn publish(&self) {
+    fn publish(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         let mut slot = self
             .shared
             .admin
