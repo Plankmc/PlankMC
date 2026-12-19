@@ -34,12 +34,11 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
         remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
-    // `requiresCustomPersistence`: a passenger (M11b design D11) or a converting mob. A custom
-    // name alone does not make a mob persistent: the name tag item sets `PersistenceRequired`,
-    // and only fish and axolotls read the name (in `removeWhenFarAway`).
-    let persistent = mob.mob.persistence_required
-        || entity.base.vehicle.is_some()
-        || requires_custom_persistence(&mob.species);
+    // `requiresCustomPersistence`: a passenger, a leashed mob, or a species rule (a bucket
+    // fish, a block-carrying enderman, a raider in a raid, ...). A custom name alone does not
+    // make a mob persistent: the name tag item sets `PersistenceRequired`, and only fish and
+    // axolotls read the name (in `removeWhenFarAway`).
+    let persistent = mob.mob.persistence_required || mob_requires_custom_persistence(entity);
     let idle = mob.mob.body.no_action_time;
     let species = mob.species.clone();
     let named = entity.base.custom_name.is_some();
@@ -150,21 +149,26 @@ fn raider_state(species: &Species) -> Option<crate::village::raid_raider::Raider
         })
 }
 
-/// Whether a raider species is in a raid (`Raider.getCurrentRaid() != null` as Plank stores
-/// it): such raiders never despawn and never count toward the caps.
-pub(super) fn raider_in_raid(species: &Species) -> bool {
-    raider_state(species).is_some_and(|state| state.requires_custom_persistence(false))
+/// `Mob.requiresCustomPersistence` of a stored mob: a passenger or a leashed mob
+/// (`Mob`'s own rule), or its species' rule. The spawn-cap pass skips mobs this holds
+/// for, exactly as `NaturalSpawner.createState` does.
+pub(super) fn mob_requires_custom_persistence(entity: &crate::entity::Entity) -> bool {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return false;
+    };
+    entity.base.vehicle.is_some()
+        || mob.mob.leash.is_some()
+        || requires_custom_persistence(&mob.species)
 }
 
 fn requires_custom_persistence(species: &Species) -> bool {
     // `Raider.requiresCustomPersistence`: `super`'s rule (a passenger or leash, handled by
-    // the caller) or being in a raid.
+    // the caller) or being in a raid. A mob converting to a drowned or a stray has no such
+    // override in the official code and despawns like any other mob.
     if let Some(state) = raider_state(species) {
         return state.requires_custom_persistence(false);
     }
     match species {
-        Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
-        Species::Skeleton(data) => data.freezing.converting,
         // ES: an enderman carrying a block.
         Species::Enderman(data) => data.carried.is_some(),
         // CU: a sulfur cube with a body item or from a bucket.

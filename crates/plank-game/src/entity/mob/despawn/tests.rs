@@ -106,8 +106,11 @@ fn peaceful_removal_precedes_persistence() {
     );
 }
 
+/// Persistence gates far removal (and its draw) entirely; a converting zombie is not
+/// persistent (only `Mob`, `Raider`, fish, nautilus, axolotl, sulfur cube and enderman
+/// override `requiresCustomPersistence`), so it despawns beyond the hard range mid-conversion.
 #[test]
-fn persistence_and_conversion_gate_far_removal_without_a_draw() {
+fn persistence_gates_far_removal_and_a_converting_zombie_despawns() {
     let mut world = MemoryWorld::new();
     player_at_origin(&mut world);
     let required = zombie(&mut world, Vec3::new(129.0, 64.0, 0.0));
@@ -116,13 +119,41 @@ fn persistence_and_conversion_gate_far_removal_without_a_draw() {
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(converting).unwrap().kind {
         mob.species.zombie_mut().unwrap().drowning.converting = true;
     }
+    let skeleton_type = crate::entity::types::type_id("minecraft:skeleton").unwrap();
+    let skeleton_entity = spawn::create(&mut world, skeleton_type, Vec3::new(129.0, 64.0, 4.0));
+    let freezing = crate::entity::add_fresh_entity(&mut world, skeleton_entity);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(freezing).unwrap().kind
+        && let Species::Skeleton(data) = &mut mob.species
+    {
+        data.freezing.converting = true;
+    }
     world.context().entity_random = JavaRandom::new(923);
-    for id in [required, converting] {
+    for id in [required, converting, freezing] {
         set_idle(&mut world, id, 601);
         check_despawn(&mut world, id);
-        assert!(exists(&world, id), "{id}");
     }
+    assert!(exists(&world, required), "persistent zombie stays");
+    assert!(!exists(&world, converting), "converting zombie despawns");
+    assert!(!exists(&world, freezing), "converting skeleton despawns");
     assert_eq!(world.context().entity_random.next_int(800), 0);
+}
+
+/// `Mob.requiresCustomPersistence` includes being leashed: a leashed mob never despawns.
+#[test]
+fn a_leashed_mob_never_despawns_far_away() {
+    let mut world = MemoryWorld::new();
+    player_at_origin(&mut world);
+    let leashed = zombie(&mut world, Vec3::new(129.0, 64.0, 0.0));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(leashed).unwrap().kind {
+        mob.mob.leash = Some(crate::entity::leash::LeashData::new(
+            crate::entity::leash::Holder::Entity(1000),
+        ));
+    }
+    set_idle(&mut world, leashed, 601);
+
+    check_despawn(&mut world, leashed);
+
+    assert!(exists(&world, leashed));
 }
 
 /// `Raider.removeWhenFarAway`/`requiresCustomPersistence`: a raider in a raid neither

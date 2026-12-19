@@ -162,6 +162,55 @@ fn spawn_state_skips_a_raider_in_an_active_raid() {
     assert_eq!(*nearby.existing.borrow(), vec![(0, MobCategory::Monster)]);
 }
 
+/// `requiresCustomPersistence` mobs do not count toward the caps even when naturally
+/// spawned: passengers, leashed mobs, bucket fish and block-carrying endermen.
+#[test]
+fn spawn_state_skips_custom_persistence_mobs() {
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    add_with_reason(&mut world, "zombie", 0.5, SpawnReason::Natural);
+    let rider = add_with_reason(&mut world, "zombie", 1.5, SpawnReason::Natural);
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(999);
+    let cow = add_with_reason(&mut world, "cow", 16.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(cow).unwrap().kind {
+        mob.mob.leash = Some(crate::entity::leash::LeashData::new(
+            crate::entity::leash::Holder::Entity(1000),
+        ));
+    }
+    let cod = add_with_reason(&mut world, "cod", 2.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(cod).unwrap().kind
+        && let crate::entity::mob::species::Species::Cod(data) = &mut mob.species
+    {
+        data.from_bucket = true;
+    }
+    let enderman = add_with_reason(&mut world, "enderman", 3.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(enderman).unwrap().kind
+        && let crate::entity::mob::species::Species::Enderman(data) = &mut mob.species
+    {
+        data.carried = Some(1);
+    }
+
+    let nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let state = SpawnState::build(&mut world, &[ChunkPos::new(0, 0)], &nearby);
+
+    assert_eq!(state.category_counts[0], 1, "only the plain zombie counts");
+    assert_eq!(
+        state.category_counts[1], 0,
+        "the leashed cow does not count"
+    );
+    assert_eq!(state.category_counts[6], 0, "the bucket cod does not count");
+    assert_eq!(*nearby.existing.borrow(), vec![(0, MobCategory::Monster)]);
+}
+
 #[test]
 fn m11b_spawn_state_build_does_not_seed_caps_for_unowned_chunks() {
     let mut world = MemoryWorld::new();

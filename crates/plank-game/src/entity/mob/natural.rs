@@ -92,17 +92,14 @@ impl SpawnState {
                 if matches!(info.category, MobCategory::Misc | MobCategory::Unset) {
                     return None;
                 }
-                if matches!(
-                    &entity.kind,
-                    crate::entity::EntityKind::Mob(mob) if mob.mob.persistence_required
-                ) {
-                    return None;
-                }
-                // `Raider.requiresCustomPersistence`: a raider in a raid does not count.
+                // `NaturalSpawner.createState` skips persistent mobs and mobs requiring
+                // custom persistence (passengers, leashed mobs, bucket fish, raiders in a
+                // raid, ...): none of them count toward the caps.
                 if matches!(
                     &entity.kind,
                     crate::entity::EntityKind::Mob(mob)
-                        if super::despawn::raider_in_raid(&mob.species)
+                        if mob.mob.persistence_required
+                            || super::despawn::mob_requires_custom_persistence(entity)
                 ) {
                     return None;
                 }
