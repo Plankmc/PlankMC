@@ -1018,6 +1018,9 @@ pub(crate) fn post_attack_effects(
         return;
     }
     let facts = facts_of(world.as_dyn(), victim);
+    // The direct attacker's real facts (its type and position): Channeling's requirements
+    // read the trident's entity type.
+    let direct_facts = source.direct.map(|entity| facts_of(world.as_dyn(), entity));
     // The requirements draw from the level random, the effects from the entity
     // random, applied as they are drawn: the stream goes back into the world
     // around each application, so a hurt's own draws land between effects.
@@ -1026,23 +1029,30 @@ pub(crate) fn post_attack_effects(
         crate::util::java_random::JavaRandom::new(0),
     );
     let mut level_random = world.context_ref().random.clone();
-    let mut apply_effect =
-        |effect: PostAttackEffect, random: &mut crate::util::java_random::JavaRandom| {
-            world.context().entity_random =
-                std::mem::replace(random, crate::util::java_random::JavaRandom::new(0));
-            apply_post_attack_effect(world, players, victim, source, effect);
-            *random = std::mem::replace(
-                &mut world.context().entity_random,
-                crate::util::java_random::JavaRandom::new(0),
-            );
+    let mut apply_effect = |effect: PostAttackEffect,
+                            random: &mut crate::util::java_random::JavaRandom,
+                            world: &mut Option<&mut dyn BlockWorld>| {
+        // The level is lent for one effect and given back (see `post_attack_streaming`).
+        let Some(level_world) = world.take() else {
+            return;
         };
+        level_world.context().entity_random =
+            std::mem::replace(random, crate::util::java_random::JavaRandom::new(0));
+        apply_post_attack_effect(level_world, players, victim, source, effect);
+        *random = std::mem::replace(
+            &mut level_world.context().entity_random,
+            crate::util::java_random::JavaRandom::new(0),
+        );
+        *world = Some(level_world);
+    };
     crate::enchant::post_attack_streaming(
         weapon.unwrap_or(&ItemStack::EMPTY),
         &victim_equipment,
         Some(&facts),
-        None,
+        direct_facts.as_ref(),
         source,
         &mut crate::enchant::value::SourceRandom(&mut level_random),
+        Some(world),
         &mut entity_random,
         &mut apply_effect,
     );

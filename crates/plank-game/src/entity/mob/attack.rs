@@ -238,66 +238,69 @@ pub(crate) fn post_attack(
     let mut entity_random =
         std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
     let mut level_random = cx.world.context().random.clone();
-    let mut apply_effect = |effect: PostAttackEffect, random: &mut JavaRandom| {
-        cx.world.context().entity_random = std::mem::replace(random, JavaRandom::new(0));
-        let resolve = |who: PostAttackTarget| match who {
-            PostAttackTarget::Victim => target,
-            PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
-        };
-        match effect {
-            PostAttackEffect::Ignite {
-                target: who,
-                seconds,
-            } => {
-                ignite(cx, resolve(who), seconds);
-            }
-            PostAttackEffect::DamageEntity {
-                target: who,
-                kind,
-                amount,
-                owner,
-            } => {
-                let owner = resolve(owner);
-                let mut thorns = DamageSource::of(&kind);
-                thorns.direct = Some(owner);
-                thorns.causing = Some(owner);
-                cx.hurt(resolve(who), &thorns, amount);
-            }
-            PostAttackEffect::MobEffect {
-                target: who,
-                effect,
-                duration,
-                amplifier,
-            } => {
-                let instance =
-                    crate::living::effects::MobEffectInstance::new(effect, duration, amplifier);
-                match resolve(who) {
-                    EntityRef::Player(player) => {
-                        cx.players.apply(
-                            &mut *cx.world,
-                            player,
-                            PlayerChange::AddEffect {
-                                effect: instance,
-                                source: None,
-                            },
-                        );
-                    }
-                    EntityRef::Stored(id) => {
-                        super::living::give_effect(&mut *cx.world, id, instance);
+    let mut apply_effect =
+        |effect: PostAttackEffect,
+         random: &mut JavaRandom,
+         _world: &mut Option<&mut dyn crate::world::BlockWorld>| {
+            cx.world.context().entity_random = std::mem::replace(random, JavaRandom::new(0));
+            let resolve = |who: PostAttackTarget| match who {
+                PostAttackTarget::Victim => target,
+                PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
+            };
+            match effect {
+                PostAttackEffect::Ignite {
+                    target: who,
+                    seconds,
+                } => {
+                    ignite(cx, resolve(who), seconds);
+                }
+                PostAttackEffect::DamageEntity {
+                    target: who,
+                    kind,
+                    amount,
+                    owner,
+                } => {
+                    let owner = resolve(owner);
+                    let mut thorns = DamageSource::of(&kind);
+                    thorns.direct = Some(owner);
+                    thorns.causing = Some(owner);
+                    cx.hurt(resolve(who), &thorns, amount);
+                }
+                PostAttackEffect::MobEffect {
+                    target: who,
+                    effect,
+                    duration,
+                    amplifier,
+                } => {
+                    let instance =
+                        crate::living::effects::MobEffectInstance::new(effect, duration, amplifier);
+                    match resolve(who) {
+                        EntityRef::Player(player) => {
+                            cx.players.apply(
+                                &mut *cx.world,
+                                player,
+                                PlayerChange::AddEffect {
+                                    effect: instance,
+                                    source: None,
+                                },
+                            );
+                        }
+                        EntityRef::Stored(id) => {
+                            super::living::give_effect(&mut *cx.world, id, instance);
+                        }
                     }
                 }
+                PostAttackEffect::ChangeItemDamage {
+                    amount,
+                    owner,
+                    slot,
+                } => {
+                    damage_equipment(cx, resolve(owner), slot, amount);
+                }
+                PostAttackEffect::Explode { .. } => {}
             }
-            PostAttackEffect::ChangeItemDamage {
-                amount,
-                owner,
-                slot,
-            } => {
-                damage_equipment(cx, resolve(owner), slot, amount);
-            }
-            PostAttackEffect::Explode { .. } => {}
-        }
-        *random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
-    };
+            *random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+        };
     crate::enchant::post_attack_streaming(
         weapon,
         &victim_equipment,
@@ -305,6 +308,7 @@ pub(crate) fn post_attack(
         attacker.as_ref(),
         source,
         &mut crate::enchant::value::SourceRandom(&mut level_random),
+        None,
         &mut entity_random,
         &mut apply_effect,
     );

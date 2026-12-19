@@ -936,7 +936,9 @@ impl ServerState {
         );
         let mut level_random = self.interaction.level_random().clone();
         let mut apply_effect =
-            |effect: PostAttackEffect, random: &mut plank_game::util::java_random::JavaRandom| {
+            |effect: PostAttackEffect,
+             random: &mut plank_game::util::java_random::JavaRandom,
+             _world: &mut Option<&mut dyn plank_game::world::BlockWorld>| {
                 self.block_changes.context.entity_random =
                     std::mem::replace(random, plank_game::util::java_random::JavaRandom::new(0));
                 let entity_of = |who: PostAttackTarget| match who {
@@ -1045,6 +1047,7 @@ impl ServerState {
             Some(&attacker_facts),
             source,
             &mut SourceRandom(&mut level_random),
+            None,
             &mut entity_random,
             &mut apply_effect,
         );

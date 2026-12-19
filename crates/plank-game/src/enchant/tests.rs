@@ -518,6 +518,104 @@ fn bane_of_arthropods_slows_its_victim() {
     );
 }
 
+/// Channeling's `summon_entity` and `play_sound` run inside the streaming loop when the
+/// level is lent: the bolt is spawned on the victim and the thunder queued; with no level
+/// lent nothing is summoned.
+#[test]
+fn channeling_summon_and_thunder_apply_inside_the_streaming_loop() {
+    use crate::entity::projectile::Projectile;
+    use crate::entity::{Entity, EntityBase, EntityKind, add_fresh_entity};
+    use crate::world::events::WorldEvent;
+
+    let mut world = MemoryWorld::new();
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    world.context().environment.thundering = true;
+    world.set_sky_light(BlockPos::new(0, 64, 0), 15);
+    world.add_player(crate::world::PlayerFacts::standing(
+        500,
+        Vec3::new(-8.5, 64.0, 0.5),
+    ));
+    // The direct attacker: a thrown trident in the store.
+    let type_id = crate::entity::types::type_id("minecraft:trident").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let trident_id = world.context().entity_ids.next();
+    add_fresh_entity(
+        &mut world,
+        Entity {
+            base: EntityBase::new(
+                trident_id,
+                0x7000,
+                type_id,
+                Vec3::new(1.5, 64.0, 0.5),
+                info.width,
+                info.height,
+            ),
+            kind: EntityKind::Projectile(Box::new(
+                Projectile::for_type("minecraft:trident").unwrap(),
+            )),
+        },
+    );
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    let victim = facts_from_world(world.as_dyn(), EntityRef::Stored(cow)).unwrap();
+    let direct = facts_from_world(world.as_dyn(), EntityRef::Stored(trident_id)).unwrap();
+    let source = DamageSource {
+        kind: "minecraft:trident".to_owned(),
+        direct: Some(EntityRef::Stored(trident_id)),
+        causing: Some(EntityRef::Player(500)),
+        position: None,
+    };
+    let weapon = tool("minecraft:trident", &[("minecraft:channeling", 1)]);
+    let mut level = JavaRandom::new(1);
+    let mut entity = JavaRandom::new(2);
+    let bolts = |world: &MemoryWorld| {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Lightning(_)))
+            .count()
+    };
+    let thunder = crate::entity::mob::sounds::sound_id("minecraft:item.trident.thunder").unwrap();
+    let thunders = |world: &mut MemoryWorld| {
+        world
+            .context()
+            .events
+            .drain()
+            .filter(|event| matches!(event, WorldEvent::Sound { sound, .. } if *sound == thunder))
+            .count()
+    };
+    // With no level lent, the effects needing one cannot apply.
+    post_attack_streaming(
+        &weapon,
+        &[],
+        Some(&victim),
+        Some(&direct),
+        &source,
+        &mut SourceRandom(&mut level),
+        None,
+        &mut entity,
+        &mut |_: PostAttackEffect, _: &mut JavaRandom, _: &mut Option<&mut dyn BlockWorld>| {},
+    );
+    assert_eq!(bolts(&world), 0, "no bolt without a level");
+    assert_eq!(thunders(&mut world), 0, "no thunder without a level");
+
+    // The level lent: the bolt on the victim and the thunder, inside the loop.
+    post_attack_streaming(
+        &weapon,
+        &[],
+        Some(&victim),
+        Some(&direct),
+        &source,
+        &mut SourceRandom(&mut level),
+        Some(&mut world),
+        &mut entity,
+        &mut |_: PostAttackEffect, _: &mut JavaRandom, _: &mut Option<&mut dyn BlockWorld>| {},
+    );
+    assert_eq!(bolts(&world), 1, "the bolt");
+    assert_eq!(thunders(&mut world), 1, "the thunder sound");
+}
+
 /// The pre-engine Unbreaking of `durability.rs`, as the reference rates.
 fn reference_unbreaking(stack: &ItemStack, amount: i32, random: &mut dyn RandomSource) -> i32 {
     let id = plank_items::registry::id_of("minecraft:enchantment", "minecraft:unbreaking").unwrap();
