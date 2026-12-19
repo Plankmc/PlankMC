@@ -569,6 +569,17 @@ fn activate_equipment_location(
 /// `EnchantmentHelper.runLocationChangedEffects` of the stored mob `id`, run when it
 /// enters a new block while alive (`LivingEntity.baseTick`'s `onChangedBlock`).
 fn location_changed_effects(world: &mut dyn BlockWorld, id: i32) {
+    run_location_changed_effects(world, id, false);
+}
+
+/// `LivingEntity.checkFallDamage`'s `onChangedBlock`: a landing reruns the location
+/// effects even inside the same block (and leaves `lastPos` alone, so the next base
+/// tick in a new block runs them again, as vanilla does).
+pub(crate) fn location_changed_on_landing(world: &mut dyn BlockWorld, id: i32) {
+    run_location_changed_effects(world, id, true);
+}
+
+fn run_location_changed_effects(world: &mut dyn BlockWorld, id: i32, on_landing: bool) {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -576,10 +587,10 @@ fn location_changed_effects(world: &mut dyn BlockWorld, id: i32) {
         return;
     }
     let block = containing(base.pos.x, base.pos.y, base.pos.z);
-    if mob.mob.last_block == Some(block) {
+    if !on_landing && mob.mob.last_block == Some(block) {
         return;
     }
-    if let Some((_, mob)) = mob_mut(world, id) {
+    if !on_landing && let Some((_, mob)) = mob_mut(world, id) {
         mob.mob.last_block = Some(block);
     }
     let Some(equipment) = mob_equipment(world.as_dyn(), id) else {

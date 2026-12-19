@@ -960,6 +960,18 @@ pub fn fall_step(
     } else {
         before_move_fall
     };
+    // `LivingEntity.checkFallDamage`'s first step: on the ground with a fall, the
+    // location-based enchantment effects rerun (`onChangedBlock`), before the dust
+    // and the block's `fallOn`. A no-op `checkFallDamage` class and a strider in lava
+    // (its own override) skip it.
+    if context.kind != FallKind::None
+        && !strider_in_lava
+        && context.on_ground
+        && dust_distance > 0.0
+        && let EntityRef::Stored(id) = entity
+    {
+        crate::entity::mob::tick::location_changed_on_landing(world, id);
+    }
     if context.kind != FallKind::None
         && !strider_in_lava
         && context.on_ground

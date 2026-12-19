@@ -1137,6 +1137,49 @@ fn detect_equipment_changes(
     }
 }
 
+/// `LivingEntity.checkFallDamage`'s `onChangedBlock` for a player landing: the
+/// location-based enchantment effects rerun in the landing block, even when the
+/// player never left it. Returns the item damage the effects asked for (the caller
+/// wears the equipment, as after a tick).
+pub fn landing_location_effects(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, i32)> {
+    let known_movement = ctx.known_movement();
+    let id = ctx.entity_id();
+    let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) else {
+        return Vec::new();
+    };
+    let mut location = std::mem::take(&mut body.location);
+    let outcomes = with_entity_random(ctx.world(), |world, random| {
+        with_level_random(world, |world, level_random| {
+            run_location_changed(
+                world,
+                &facts,
+                equipment,
+                &mut location,
+                level_random,
+                random,
+            )
+        })
+    });
+    body.location = location;
+    let mut report = TickReport::default();
+    apply_outcomes(state, ctx, outcomes, &mut report);
+    report.item_damage
+}
+
 /// The enchantment facts of the player: the world's facts with the body's values and
 /// the known movement the context carries (`getKnownMovement`: a player's last
 /// accepted move delta, which Soul Speed's tick effects read).
