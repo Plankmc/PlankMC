@@ -1116,6 +1116,7 @@ mod tests {
     /// goes through `from_values` or clones a block container unchanged.
     #[test]
     fn no_constructor_leaves_storage_past_the_palette() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for kind in [
             ContainerKind::Biomes,
             ContainerKind::BlockBiomes,

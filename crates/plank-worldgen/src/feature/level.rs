@@ -1263,6 +1263,7 @@ mod tests {
     /// write biomes).
     #[test]
     fn extend_chunk_biomes_reuses_the_first_scan_for_a_chunk() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let indices: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 2).unwrap()).collect();
         let container = PalettedContainer::from_disk(
             ContainerKind::BlockBiomes,
