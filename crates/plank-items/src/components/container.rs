@@ -3,8 +3,8 @@
 //! * `container` ([`ContainerContents`]): up to 256 slots, each empty or a template. On disk a
 //!   list of `{slot, item}` for the filled slots; on the wire the whole slot list with optional
 //!   entries (so trailing empty slots survive the wire, and compare, like vanilla's list).
-//! * `bundle_contents` and `charged_projectiles`: plain template lists (at most 1024
-//!   projectiles).
+//! * `bundle_contents` ([`BundleContents`]): template list plus the selected entry (in memory
+//!   only) and `charged_projectiles`: plain template lists (at most 1024 projectiles).
 //!
 //! [`validate_contents`] is the nested part of vanilla's `validateStrict`.
 
@@ -83,8 +83,112 @@ impl Wire for ContainerContents {
     }
 }
 
-/// `bundle_contents`: the stacks in a bundle, most recently added first.
-pub type BundleContents = Vec<ItemStackTemplate>;
+/// `bundle_contents`: the stacks in a bundle, most recently added first, and the selected
+/// entry (vanilla `BundleContents.items` and `selectedItem`).
+///
+/// The selected entry is in-memory server state: vanilla's codec, stream codec, `equals` and
+/// `hashCode` all leave it out (the client keeps its own selection and tells the server about
+/// it with `bundle_item_selected`), so two values with the same items are equal.
+#[derive(Debug, Clone)]
+pub struct BundleContents {
+    /// The stacks, most recently added first.
+    items: Vec<ItemStackTemplate>,
+    /// The selected entry index (−1 for none).
+    selected: i32,
+}
+
+impl BundleContents {
+    /// Empty contents with nothing selected (vanilla `EMPTY`).
+    pub const EMPTY: Self = Self {
+        items: Vec::new(),
+        selected: -1,
+    };
+
+    /// The contents of `items` with nothing selected (the codec's constructor).
+    pub fn new(items: Vec<ItemStackTemplate>) -> Self {
+        Self {
+            items,
+            selected: -1,
+        }
+    }
+
+    /// The stacks, most recently added first.
+    pub fn items(&self) -> &[ItemStackTemplate] {
+        &self.items
+    }
+
+    /// Takes the stacks out, leaving the selection as it is.
+    pub fn into_items(self) -> Vec<ItemStackTemplate> {
+        self.items
+    }
+
+    /// The selected entry index (−1 for none).
+    pub const fn selected(&self) -> i32 {
+        self.selected
+    }
+
+    /// The selected entry, when the index is in bounds (vanilla `getSelectedItem`).
+    pub fn selected_item(&self) -> Option<&ItemStackTemplate> {
+        usize::try_from(self.selected)
+            .ok()
+            .and_then(|index| self.items.get(index))
+    }
+
+    /// `toggleSelectedItem`: selects `selected` unless it is out of bounds or already
+    /// selected, in which case nothing stays selected.
+    pub fn toggle_selected(&mut self, selected: i32) {
+        let in_bounds = usize::try_from(selected).is_ok_and(|index| index < self.items.len());
+        self.selected = if self.selected != selected && in_bounds {
+            selected
+        } else {
+            -1
+        };
+    }
+
+    /// Whether the bundle holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Number of stacks.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+impl Default for BundleContents {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl PartialEq for BundleContents {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for BundleContents {}
+
+impl Codec for BundleContents {
+    fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        self.items.encode(ops)
+    }
+
+    fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        Ok(Self::new(Vec::decode(ops, value)?))
+    }
+}
+
+impl Wire for BundleContents {
+    fn write(&self, w: &mut Writer<'_>) -> Result<()> {
+        <BundleWire as WireAs<Vec<ItemStackTemplate>>>::write(&self.items, w)
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self::new(<BundleWire as WireAs<_>>::read(r)?))
+    }
+}
 
 /// `charged_projectiles`: the projectiles loaded in a crossbow (at most 1024).
 pub type ChargedProjectiles = Vec<ItemStackTemplate>;
@@ -203,10 +307,10 @@ impl Fraction {
 
 fn bundle_of(template: &ItemStackTemplate) -> Option<BundleContents> {
     match template.patch.entry(ComponentType::BUNDLE_CONTENTS) {
-        Some(Some(ComponentValue::BundleContents(items))) => Some((**items).clone()),
+        Some(Some(ComponentValue::BundleContents(contents))) => Some((**contents).clone()),
         Some(_) => None,
         None => match template.create().get(ComponentType::BUNDLE_CONTENTS) {
-            Some(ComponentValue::BundleContents(items)) => Some((**items).clone()),
+            Some(ComponentValue::BundleContents(contents)) => Some((**contents).clone()),
             _ => None,
         },
     }
@@ -223,7 +327,7 @@ fn item_weight(template: &ItemStackTemplate, depth: usize) -> Result<Fraction> {
         return Err(Error::invalid("bundles nested too deeply"));
     }
     if let Some(inner) = bundle_of(template) {
-        return content_weight(&inner, depth + 1)?.add(Fraction { num: 1, den: 16 });
+        return content_weight(inner.items(), depth + 1)?.add(Fraction { num: 1, den: 16 });
     }
     if has_bees(template) {
         return Ok(Fraction { num: 1, den: 1 });
@@ -247,9 +351,11 @@ pub fn validate_contents(stack: &ItemStack) -> Result<()> {
     if let Some(ComponentValue::Container(contents)) = stack.get(ComponentType::CONTAINER) {
         check_sizes(contents.non_empty())?;
     }
-    if let Some(ComponentValue::BundleContents(items)) = stack.get(ComponentType::BUNDLE_CONTENTS) {
-        check_sizes(items.iter())?;
-        content_weight(items, 0)?;
+    if let Some(ComponentValue::BundleContents(contents)) =
+        stack.get(ComponentType::BUNDLE_CONTENTS)
+    {
+        check_sizes(contents.items().iter())?;
+        content_weight(contents.items(), 0)?;
     }
     if let Some(ComponentValue::ChargedProjectiles(items)) =
         stack.get(ComponentType::CHARGED_PROJECTILES)
@@ -288,14 +394,18 @@ pub struct MutableBundle {
 }
 
 impl MutableBundle {
-    /// The mutable contents of `items`; empty when their weight cannot be computed (vanilla
-    /// `asMutable`).
-    pub fn from_contents(items: &[ItemStackTemplate]) -> Self {
-        match content_weight(items, 0) {
+    /// The mutable contents of `contents`; empty when their weight cannot be computed
+    /// (vanilla `asMutable`, which keeps the selection otherwise).
+    pub fn from_contents(contents: &BundleContents) -> Self {
+        match content_weight(contents.items(), 0) {
             Ok(weight) => Self {
-                items: items.iter().map(ItemStackTemplate::create).collect(),
+                items: contents
+                    .items()
+                    .iter()
+                    .map(ItemStackTemplate::create)
+                    .collect(),
                 weight,
-                selected: -1,
+                selected: contents.selected(),
             },
             Err(_) => Self {
                 items: Vec::new(),
@@ -407,8 +517,9 @@ impl MutableBundle {
         };
     }
 
-    /// `toImmutable` (merging identical stacks first): the contents as templates.
-    pub fn to_contents(&self) -> Vec<ItemStackTemplate> {
+    /// `toImmutable` (merging identical stacks first): the contents as templates, keeping
+    /// the selection.
+    pub fn to_contents(&self) -> BundleContents {
         let mut items = self.items.clone();
         let mut index = 0;
         while index < items.len() {
@@ -433,10 +544,14 @@ impl MutableBundle {
                 None => index += 1,
             }
         }
-        items
+        let items = items
             .iter()
             .filter_map(ItemStackTemplate::from_stack)
-            .collect()
+            .collect();
+        BundleContents {
+            items,
+            selected: self.selected,
+        }
     }
 }
 
@@ -475,6 +590,52 @@ mod tests {
     }
 
     #[test]
+    fn bundle_selection_is_neither_encoded_nor_compared() {
+        let stone = ItemStackTemplate::of(item("stone"));
+        let dirt = ItemStackTemplate::of(item("dirt"));
+        let mut contents = BundleContents::new(vec![stone.clone(), dirt.clone()]);
+        contents.toggle_selected(1);
+        assert_eq!(contents.selected(), 1);
+        assert_eq!(contents.selected_item(), Some(&dirt));
+        // The codec writes the items only (the client tracks its own selection).
+        assert_eq!(
+            contents.encode(&JsonOps).unwrap(),
+            vec![stone.clone(), dirt.clone()].encode(&JsonOps).unwrap()
+        );
+        // Equality ignores it (vanilla's equals).
+        assert_eq!(contents, BundleContents::new(vec![stone, dirt.clone()]));
+        // So does the wire form.
+        let mut bytes = Vec::new();
+        contents.write(&mut Writer::new(&mut bytes)).unwrap();
+        let read = BundleContents::read(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!(read.selected(), -1);
+        assert_eq!(read.items(), &[ItemStackTemplate::of(item("stone")), dirt]);
+    }
+
+    #[test]
+    fn mutable_bundle_takes_the_selected_entry() {
+        let mut contents = BundleContents::new(vec![
+            ItemStackTemplate::of(item("dirt")),
+            ItemStackTemplate::of(item("stone")),
+        ]);
+        contents.toggle_selected(1);
+        let mut mutable = MutableBundle::from_contents(&contents);
+        assert_eq!(mutable.selected(), 1);
+        let taken = mutable.remove_one().unwrap();
+        assert_eq!(taken.item(), item("stone"));
+        assert_eq!(mutable.selected(), -1);
+        // Selecting the same index again deselects; an out-of-bounds index selects nothing.
+        mutable.toggle_selected(0);
+        mutable.toggle_selected(0);
+        assert_eq!(mutable.selected(), -1);
+        mutable.toggle_selected(5);
+        assert_eq!(mutable.selected(), -1);
+        // toImmutable keeps the selection.
+        mutable.toggle_selected(0);
+        assert_eq!(mutable.to_contents().selected(), 0);
+    }
+
+    #[test]
     fn strict_validation_checks_nested_counts() {
         let mut patch = ComponentPatch::new();
         patch.set(
@@ -494,11 +655,13 @@ mod tests {
         let mut patch = ComponentPatch::new();
         patch.set(
             ComponentType::BUNDLE_CONTENTS,
-            ComponentValue::BundleContents(Arc::new(vec![ItemStackTemplate {
-                item: item("stone"),
-                count: 64,
-                patch: ComponentPatch::EMPTY,
-            }])),
+            ComponentValue::BundleContents(Arc::new(BundleContents::new(vec![
+                ItemStackTemplate {
+                    item: item("stone"),
+                    count: 64,
+                    patch: ComponentPatch::EMPTY,
+                },
+            ]))),
         );
         let bundle = ItemStack::new(item("bundle"), 1, patch);
         assert!(validate_contents(&bundle).is_ok());

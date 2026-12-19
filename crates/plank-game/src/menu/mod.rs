@@ -419,6 +419,27 @@ impl Access<'_> {
         }
     }
 
+    /// A stack modified in place without `Slot.set` or `setChanged` (vanilla's
+    /// `ItemStack.set` on the object a slot holds: the bundle's selected entry): the slot gets
+    /// the new value, nothing is notified.
+    pub fn put_silent(&mut self, slot: &Slot, stack: ItemStack) {
+        let value = ItemSlot::from_stack(stack);
+        match slot.source {
+            Source::Inventory => self.inventory.set(slot.index, value),
+            Source::Local => {
+                if let Some(target) = self.local.get_mut(slot.index) {
+                    *target = value;
+                }
+            }
+            Source::External => {
+                if let Some(storage) = self.external.as_deref_mut() {
+                    // The write without the `setChanged` a `Slot.set` would count.
+                    storage.set_in_place(slot.index, value);
+                }
+            }
+        }
+    }
+
     /// `Slot.setChanged` for a slot whose stack was modified in place.
     pub fn set_changed(&mut self, slot: &Slot) {
         if slot.source == Source::External

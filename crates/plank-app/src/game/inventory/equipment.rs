@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use plank_game::menu::same_stack;
-use plank_items::components::container::ContainerContents;
+use plank_items::components::container::{BundleContents, ContainerContents};
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::wire::Writer;
 use plank_items::{
@@ -235,11 +235,11 @@ fn sanitize_value(ty: ComponentType, value: &ComponentValue) -> Option<Component
                 ComponentValue::ChargedProjectiles(Arc::new(vec![ItemStackTemplate::of(item)]))
             })
         }
-        (ComponentType::BUNDLE_CONTENTS, ComponentValue::BundleContents(items))
-            if !items.is_empty() =>
+        (ComponentType::BUNDLE_CONTENTS, ComponentValue::BundleContents(contents))
+            if !contents.is_empty() =>
         {
             let paper = ItemId::from_name("minecraft:paper")?;
-            let mut size = bundle_fullness(items);
+            let mut size = bundle_fullness(contents.items());
             let mut shown = Vec::new();
             if size <= 64 {
                 shown.push(paper_stack(paper, size.max(1)));
@@ -250,7 +250,9 @@ fn sanitize_value(ty: ComponentType, value: &ComponentValue) -> Option<Component
                     size -= count;
                 }
             }
-            Some(ComponentValue::BundleContents(Arc::new(shown)))
+            Some(ComponentValue::BundleContents(Arc::new(
+                BundleContents::new(shown),
+            )))
         }
         _ => None,
     }
@@ -298,7 +300,7 @@ fn content_weight(items: &[ItemStackTemplate], depth: usize) -> Option<(u128, u1
 fn item_weight(template: &ItemStackTemplate, depth: usize) -> Option<(u128, u128)> {
     let stack = template.create();
     if let Some(ComponentValue::BundleContents(inner)) = stack.get(ComponentType::BUNDLE_CONTENTS) {
-        return add(content_weight(inner, depth + 1)?, (1, 16));
+        return add(content_weight(inner.items(), depth + 1)?, (1, 16));
     }
     if matches!(stack.get(ComponentType::BEES), Some(ComponentValue::Bees(bees)) if !bees.is_empty())
     {
@@ -347,16 +349,19 @@ mod tests {
         pearls.count = 8;
         bundle.set(
             ComponentType::BUNDLE_CONTENTS,
-            ComponentValue::BundleContents(Arc::new(vec![pearls])),
+            ComponentValue::BundleContents(Arc::new(BundleContents::new(vec![pearls]))),
         );
         // 8 of 16 ender pearls: half full, 32 paper.
         let sent = plank_items::wire::decode_optional_stack(sanitized(&bundle).as_bytes())
             .expect("decodes");
         match sent.get(ComponentType::BUNDLE_CONTENTS) {
-            Some(ComponentValue::BundleContents(items)) => {
-                assert_eq!(items.len(), 1);
-                assert_eq!(items[0].item, ItemId::from_name("minecraft:paper").unwrap());
-                assert_eq!(items[0].count, 32);
+            Some(ComponentValue::BundleContents(contents)) => {
+                assert_eq!(contents.len(), 1);
+                assert_eq!(
+                    contents.items()[0].item,
+                    ItemId::from_name("minecraft:paper").unwrap()
+                );
+                assert_eq!(contents.items()[0].count, 32);
             }
             other => panic!("{other:?}"),
         }
