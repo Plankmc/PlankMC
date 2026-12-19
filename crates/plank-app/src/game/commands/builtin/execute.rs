@@ -724,18 +724,24 @@ fn related_entity_ids(
                 .filter(|entity| entity.base.vehicle == Some(id))
                 .map(|entity| entity.base.id)
                 .collect(),
-            Relation::Attacker => state
-                .players
-                .get(&connection)
-                .and_then(|p| {
-                    p.living()
-                        .last_damage
-                        .as_ref()
-                        .and_then(|(source, _)| source.causing.or(source.direct))
-                })
-                .map(EntityRef::id)
-                .into_iter()
-                .collect(),
+            Relation::Attacker => {
+                // `getLastHurtByMob` expires 100 ticks after the hurt (the living tick
+                // clears it), so an older attacker is no relation at all.
+                let game_time = state.game_time();
+                state
+                    .players
+                    .get(&connection)
+                    .and_then(|p| {
+                        p.living().last_damage.as_ref().and_then(|(source, stamp)| {
+                            (game_time - *stamp <= 100)
+                                .then(|| source.causing.or(source.direct))
+                                .flatten()
+                        })
+                    })
+                    .map(EntityRef::id)
+                    .into_iter()
+                    .collect()
+            }
             _ => Vec::new(),
         };
     }
@@ -760,6 +766,7 @@ fn related_entity_ids(
                 EntityKind::Mob(mob) => mob
                     .mob
                     .last_hurt_by_mob
+                    .filter(|_| entity.base.tick_count - mob.mob.last_hurt_by_mob_stamp <= 100)
                     .map(|(target, _)| target.id())
                     .into_iter()
                     .collect(),
@@ -812,10 +819,26 @@ fn relation_node(
             return Ok(Vec::new());
         };
         let ids = related_entity_ids(exec.state(), id, relation, source.entity);
-        Ok(ids
+        let targets: Vec<SelectorTarget> = ids
             .into_iter()
             .filter_map(|id| target_by_entity_id(exec.state(), id))
-            .map(|target| with_entity(&source, &target))
+            .collect();
+        // Vanilla's unpackers drop removed entities (and the dead are cleared from the
+        // last-attacker memory by the tick): only living related entities continue.
+        let targets: Vec<SelectorTarget> = targets
+            .into_iter()
+            .filter(|target| match target {
+                SelectorTarget::Player(player) => exec
+                    .state()
+                    .players
+                    .get(&player.connection)
+                    .is_some_and(|p| !p.is_dead()),
+                SelectorTarget::Entity(entity) => entity.alive,
+            })
+            .collect();
+        Ok(targets
+            .iter()
+            .map(|target| with_entity(&source, target))
             .collect())
     })
 }
