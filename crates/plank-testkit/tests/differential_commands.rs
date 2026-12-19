@@ -2450,6 +2450,8 @@ async fn commands_1_script(server: &Server) -> Report {
     for command in [
         "gamemode spectator Alpha",
         "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "spectate",
         "spectate",
         "gamemode spectator Bravo",
         "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo",
