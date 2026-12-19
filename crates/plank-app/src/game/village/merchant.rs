@@ -12,9 +12,8 @@
 //! [`menu_removed`], [`menu_closed`], [`tick`] and [`player_left`] keep the session and the
 //! merchant's trading player in step with the menu.
 //!
-//! Known differences: the merchant stats and criteria trigger are not modelled (no stats
-//! system); the `ignoreDiscounts` offer field is not saved, so discounts always apply; the
-//! effect event of the level-up regeneration is not hooked.
+//! Known differences: the `ignoreDiscounts` offer field is not saved, so discounts always
+//! apply; the effect event of the level-up regeneration is not hooked.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

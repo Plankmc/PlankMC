@@ -1216,6 +1216,53 @@ fn m11e_vc_baby_refuses_the_trade() {
     assert_eq!(state_of(cx.world, id).unhappy_counter, 40);
 }
 
+/// T6: a main-hand interaction awards `talked_to_villager` (even with no offers);
+/// off hand, baby and sleeping interactions do not.
+#[test]
+fn m11e_vc_talked_to_villager_statistic() {
+    use crate::award::RecordingAwards;
+    use crate::interaction::place_context::Hand;
+    use crate::world::PlayerFacts;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let mut facts = PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 1.5));
+    facts.hands[0] = ItemId::from_name("minecraft:emerald").unwrap();
+    world.add_player(facts);
+    let awards = RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    let talked = "stat:7:minecraft:talked_to_villager:1".to_owned();
+    let log = |awards: &RecordingAwards| awards.log.lock().unwrap().clone();
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    // No offers, main hand: consumed, and the statistic counts.
+    let _ = super::interact(&mut cx, 7, Hand::Main);
+    assert!(
+        log(&awards).contains(&talked),
+        "main hand talked: {:?}",
+        log(&awards)
+    );
+    awards.log.lock().unwrap().clear();
+    // Off hand: no statistic.
+    let _ = super::interact(&mut cx, 7, Hand::Off);
+    assert!(!log(&awards).contains(&talked), "off hand stays silent");
+    // Sleeping: passes, no statistic.
+    store_mob_mut(cx.world, id).mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+    let _ = super::interact(&mut cx, 7, Hand::Main);
+    assert!(!log(&awards).contains(&talked), "sleeping stays silent");
+    store_mob_mut(cx.world, id).mob.sleeping_pos = None;
+    // Baby: refuses before the award.
+    if let Some(ageable) = store_mob_mut(cx.world, id).mob.ageable.as_mut() {
+        ageable.age = -100;
+    }
+    let _ = super::interact(&mut cx, 7, Hand::Main);
+    assert!(!log(&awards).contains(&talked), "baby stays silent");
+}
+
 #[test]
 fn m11e_vc_never_despawns() {
     let villager = Species::for_type(type_of("villager"));
