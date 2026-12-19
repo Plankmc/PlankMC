@@ -536,35 +536,64 @@ fn recursive_corridor(
     grid.set_if(x + ax * 2, y + ay * 2, CLEAR, ROOM);
 }
 
-/// `cleanEdges`: turns clear cells with three house neighbours, or two and at most one
-/// diagonal, into rooms; whether anything changed.
-fn clean_edges(grid: &mut SimpleGrid) -> bool {
-    let mut touched = false;
-    for y in 0..grid.height {
-        for x in 0..grid.width {
-            if grid.get(x, y) != CLEAR {
-                continue;
-            }
-            let direct = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                .into_iter()
-                .filter(|&(dx, dy)| is_house(grid, x + dx, y + dy))
-                .count();
-            if direct >= 3 {
-                grid.set(x, y, ROOM);
-                touched = true;
-            } else if direct == 2 {
-                let diagonal = [(1, 1), (-1, 1), (1, -1), (-1, -1)]
-                    .into_iter()
-                    .filter(|&(dx, dy)| is_house(grid, x + dx, y + dy))
-                    .count();
-                if diagonal <= 1 {
-                    grid.set(x, y, ROOM);
-                    touched = true;
-                }
-            }
+const SIDE_DIRS: [Direction; 4] = [
+    Direction::East,
+    Direction::West,
+    Direction::South,
+    Direction::North,
+];
+const DIAGONAL_PAIRS: [(Direction, Direction); 4] = [
+    (Direction::East, Direction::South),
+    (Direction::West, Direction::South),
+    (Direction::East, Direction::North),
+    (Direction::West, Direction::North),
+];
+
+fn side_house_count(grid: &SimpleGrid, x: i32, y: i32) -> usize {
+    SIDE_DIRS
+        .iter()
+        .filter(|&&d| is_house(grid, x + step_x(d), y + step_z(d)))
+        .count()
+}
+
+fn diagonal_house_count(grid: &SimpleGrid, x: i32, y: i32) -> usize {
+    DIAGONAL_PAIRS
+        .iter()
+        .filter(|&&(a, b)| is_house(grid, x + step_x(a) + step_x(b), y + step_z(a) + step_z(b)))
+        .count()
+}
+
+/// Whether a clear cell is pressed in on enough to become a room: house cells
+/// on at least three sides, or on exactly two sides with at most one house
+/// cell diagonally. The diagonal count is only consulted in the two-side case.
+fn pressed_in(grid: &SimpleGrid, x: i32, y: i32) -> bool {
+    let sides = side_house_count(grid, x, y);
+    sides >= 3 || (sides == 2 && diagonal_house_count(grid, x, y) <= 1)
+}
+
+/// Every cell of a `width` by `height` plan in row-major order.
+fn scan_positions(width: i32, height: i32) -> Vec<(i32, i32)> {
+    let mut positions = Vec::new();
+    for row in 0..height {
+        for col in 0..width {
+            positions.push((col, row));
         }
     }
-    touched
+    positions
+}
+
+/// Turns pressed-in clear cells into rooms; reports whether anything changed.
+/// The scan runs row by row and writes as it goes, so a cell turned room
+/// earlier in the pass already counts as a house neighbour for later cells.
+fn clean_edges(grid: &mut SimpleGrid) -> bool {
+    let mut altered = false;
+    for (col, row) in scan_positions(grid.width, grid.height) {
+        if grid.get(col, row) == CLEAR && pressed_in(grid, col, row) {
+            grid.set(col, row, ROOM);
+            altered = true;
+        }
+    }
+    altered
 }
 
 /// `identifyRooms`: groups the room cells of `from` (in a shuffled order) into 2 × 2, 1 × 2
