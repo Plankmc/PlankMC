@@ -407,16 +407,24 @@ pub fn dye(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
 
 /// `ate()` of a sheep: see the module documentation.
 pub fn ate(cx: &mut MobCtx<'_>) {
-    let event = SheepRegrowWool { entity: cx.id };
-    let hooks = cx.hooks();
-    let scope = cx.world.context_ref().hook_scope();
-    if hooks
-        .ask(|hooks| hooks.sheep_regrow_wool(scope, &event))
-        .is_cancelled()
-    {
-        return;
+    let regrow_event = SheepRegrowWool { entity: cx.id };
+    let hook_port = cx.hooks();
+    let world_scope = cx.world.context_ref().hook_scope();
+    // The hook is asked before anything mutates; a cancel leaves the sheep as it was.
+    match hook_port.ask(|port| port.sheep_regrow_wool(world_scope, &regrow_event)) {
+        Decision::Cancel => return,
+        Decision::Allow | Decision::Modify(()) => {}
     }
-    update(cx, |sheep| sheep.sheared = false);
+    let sheep_type_id = cx.type_id();
+    let regrown = if let Species::Sheep(record) = &mut cx.mob_mut().species {
+        record.sheared = false;
+        Some(*record)
+    } else {
+        None
+    };
+    if let Some(record) = regrown {
+        sync_wool(sheep_type_id, record, &mut cx.base_mut().data);
+    }
     if super::super::breeding::can_age_up(cx.mob()) {
         super::super::breeding::age_up(cx, 60, false);
     }
