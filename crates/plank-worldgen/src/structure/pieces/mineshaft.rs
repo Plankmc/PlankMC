@@ -631,7 +631,7 @@ fn create_random_shaft_piece(
 ) -> Option<MineshaftPiece> {
     let selection = random.next_int_bounded(100);
     if selection >= 80 {
-        let bbox = find_crossing(builder, random, foot, direction)?;
+        let bbox = plan_crossing_box(builder, random, foot, direction)?;
         Some(MineshaftPiece::new(
             CROSSING,
             gen_depth,
@@ -712,26 +712,37 @@ fn find_corridor_size(
     None
 }
 
-/// `findCrossing`: a 5×5 crossing, two floored one time in four.
-fn find_crossing(
-    builder: &PiecesBuilder,
-    random: &mut Random,
+/// Plans a 5 by 5 crossing at `foot`, two floored one time in four. Draw order matters:
+/// the height draw is spent before the collision test, collision or not.
+fn plan_crossing_box(
+    placed: &PiecesBuilder,
+    draws: &mut Random,
     foot: (i32, i32, i32),
-    direction: Direction,
+    facing: Direction,
 ) -> Option<BoundingBox> {
-    let y1 = if random.next_int_bounded(4) == 0 {
-        6
-    } else {
-        2
-    };
-    let relative = match direction {
-        Direction::South => (-1, 0, 0, 3, y1, 4),
-        Direction::West => (-4, 0, -1, 0, y1, 3),
-        Direction::East => (0, 0, -1, 4, y1, 3),
-        _ => (-1, 0, -4, 3, y1, 0),
-    };
-    let bbox = at_foot(relative, foot);
-    builder.find_collision(&bbox).is_none().then_some(bbox)
+    let height_draw = draws.next_int_bounded(4);
+    // Only a zero draw takes the tall form; every other draw takes the short one.
+    let top_offset = [6, 2, 2, 2]
+        .get(usize::try_from(height_draw).unwrap_or(0))
+        .copied()
+        .unwrap_or(2);
+    let candidate = at_foot(crossing_relative_span(facing, top_offset), foot);
+    (!builder_touches(placed, &candidate)).then_some(candidate)
+}
+
+/// The crossing's span relative to its foot, for the direction it is entered from.
+fn crossing_relative_span(facing: Direction, top_offset: i32) -> (i32, i32, i32, i32, i32, i32) {
+    match facing {
+        Direction::South => (-1, 0, 0, 3, top_offset, 4),
+        Direction::West => (-4, 0, -1, 0, top_offset, 3),
+        Direction::East => (0, 0, -1, 4, top_offset, 3),
+        _ => (-1, 0, -4, 3, top_offset, 0),
+    }
+}
+
+/// Whether any placed piece's box touches `candidate`.
+fn builder_touches(placed: &PiecesBuilder, candidate: &BoundingBox) -> bool {
+    placed.find_collision(candidate).is_some()
 }
 
 /// `findStairs`: a staircase going five blocks down over nine.
@@ -2017,7 +2028,7 @@ mod tests {
                 let builder = PiecesBuilder::new();
                 let mut draws = Random::legacy(seed);
                 assert_eq!(
-                    find_crossing(&builder, &mut draws, foot, direction),
+                    plan_crossing_box(&builder, &mut draws, foot, direction),
                     Some(want)
                 );
                 assert_eq!(
@@ -2036,7 +2047,7 @@ mod tests {
         probe.next_int_bounded(4);
         let mut draws = Random::legacy(0);
         assert_eq!(
-            find_crossing(&builder, &mut draws, foot, Direction::South),
+            plan_crossing_box(&builder, &mut draws, foot, Direction::South),
             None
         );
         assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
