@@ -13,6 +13,7 @@ use plank_game::loot::random::RandomSource;
 use plank_types::{BlockPos, ChunkPos};
 
 use super::StructureEnv;
+use super::StructureRegistry;
 use super::types::{BiomeSet, StructurePlacement, StructureSet};
 use crate::biome::BiomeSource;
 use crate::density::{DensityCompiler, NoiseRouter};
@@ -59,9 +60,72 @@ pub struct PrefetchedRings {
     inner: Arc<PrefetchedInner>,
 }
 
+/// What a prefetch was computed from: the ring seed, the biome source's possible
+/// biomes and every concentric set's ring parameters. A cache that installs a
+/// prefetch checks this against its own environment before joining it (see
+/// [`RingCache::positions`]): a mismatch falls back to computing on first use, so a
+/// wrongly installed prefetch can never change the positions. (The noise settings
+/// identity is the installer's guard: an environment carries no settings id.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RingFingerprint {
+    seed: i64,
+    possible_biomes: Vec<u32>,
+    sets: Vec<RingSetFingerprint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RingSetFingerprint {
+    index: usize,
+    distance: i32,
+    spread: i32,
+    count: i32,
+    preferred_biomes: Vec<u32>,
+}
+
+impl RingFingerprint {
+    /// Whether a computation from this fingerprint reads the same seed, biome source
+    /// and set table as `env` (with the cache's ring seed `rings_seed`).
+    fn matches(&self, env: &StructureEnv<'_>, rings_seed: i64) -> bool {
+        self.seed == rings_seed
+            && self.possible_biomes == env.biomes.possible_biomes()
+            && self.sets == registry_ring_sets(env.registry)
+    }
+}
+
+/// The concentric sets of `registry` as fingerprints, in registry order.
+fn registry_ring_sets(registry: &StructureRegistry) -> Vec<RingSetFingerprint> {
+    registry
+        .sets()
+        .iter()
+        .filter_map(|set| match &set.placement {
+            StructurePlacement::ConcentricRings {
+                distance,
+                spread,
+                count,
+                preferred_biomes,
+                ..
+            } => Some(RingSetFingerprint {
+                index: set.index,
+                distance: *distance,
+                spread: *spread,
+                count: *count,
+                preferred_biomes: preferred_biomes.ids().to_vec(),
+            }),
+            StructurePlacement::RandomSpread { .. } => None,
+        })
+        .collect()
+}
+
+/// A completed prefetch: what it was computed from and its positions by set index.
+#[derive(Debug, Clone)]
+struct PublishedRings {
+    fingerprint: RingFingerprint,
+    results: HashMap<usize, Option<Arc<RingPositions>>>,
+}
+
 #[derive(Debug)]
 struct PrefetchedInner {
-    results: Mutex<Option<HashMap<usize, Option<Arc<RingPositions>>>>>,
+    published: Mutex<Option<PublishedRings>>,
     ready: Condvar,
 }
 
@@ -70,30 +134,29 @@ impl PrefetchedRings {
     fn pending() -> Self {
         Self {
             inner: Arc::new(PrefetchedInner {
-                results: Mutex::new(None),
+                published: Mutex::new(None),
                 ready: Condvar::new(),
             }),
         }
     }
 
-    /// Publishes the computed positions (keyed by set index) and wakes the joiners.
-    fn complete(&self, results: HashMap<usize, Option<Arc<RingPositions>>>) {
+    /// Publishes the computed prefetch and wakes the joiners.
+    fn complete(&self, published: PublishedRings) {
         let mut held = self
             .inner
-            .results
+            .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *held = Some(results);
+        *held = Some(published);
         drop(held);
         self.inner.ready.notify_all();
     }
 
-    /// The computed positions by set index, waiting until the background computation
-    /// publishes them.
-    fn wait_results(&self) -> HashMap<usize, Option<Arc<RingPositions>>> {
-        let mut held: MutexGuard<'_, Option<HashMap<usize, Option<Arc<RingPositions>>>>> = self
+    /// The completed prefetch, waiting until the background computation publishes it.
+    fn wait_published(&self) -> PublishedRings {
+        let mut held: MutexGuard<'_, Option<PublishedRings>> = self
             .inner
-            .results
+            .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         while held.is_none() {
@@ -103,7 +166,14 @@ impl PrefetchedRings {
                 .wait(held)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        held.clone().unwrap_or_default()
+        held.clone().unwrap_or_else(|| PublishedRings {
+            fingerprint: RingFingerprint {
+                seed: 0,
+                possible_biomes: Vec::new(),
+                sets: Vec::new(),
+            },
+            results: HashMap::new(),
+        })
     }
 }
 
@@ -167,11 +237,18 @@ impl RingCache {
         };
         cell.get_or_init(|| {
             // Positions prefetched before this generator existed join here: the same
-            // result the computation below would produce for this set.
-            if let Some(prefetched) = &self.prefetched
-                && let Some(result) = prefetched.wait_results().get(&set.index)
-            {
-                return result.clone();
+            // result the computation below would produce for this set. A prefetch
+            // computed from another seed, biome source or set table never matches
+            // this environment and falls through to that computation.
+            if let Some(prefetched) = &self.prefetched {
+                let published = prefetched.wait_published();
+                if published
+                    .fingerprint
+                    .matches(env, self.seed.unwrap_or(env.seed))
+                    && let Some(result) = published.results.get(&set.index)
+                {
+                    return result.clone();
+                }
             }
             let possible = env.biomes.possible_biomes();
             let placeable = set.structures.iter().any(|entry| {
@@ -208,7 +285,12 @@ impl RingCache {
 /// [`RingCache::positions`]'s, so the positions are identical either way; a set with
 /// no structure the biome source can produce maps to `None`, as first use would
 /// cache. Returns `Err` only when the background thread cannot be started (the
-/// caller then simply computes on first use, as before).
+/// caller then simply computes on first use, as before). The installing cache checks
+/// the prefetch's fingerprint (seed, possible biomes, set table) against its own
+/// environment and falls back to computing whenever they differ, so installing a
+/// prefetch computed for another seed, biome source or set table cannot change the
+/// positions; matching the noise settings id remains the caller's guard (the server
+/// installs a prefetch only for the stored generator it was computed from).
 pub fn prefetch_rings(
     seed: i64,
     settings_id: &str,
@@ -231,23 +313,41 @@ pub fn prefetch_rings(
 
 /// The prefetched positions by set index: each concentric-ring set's positions under
 /// the same placeability rule first use applies. A set list or settings compilation
-/// that fails yields an empty map, so the join falls back to computing on first use.
-fn compute_prefetched_rings(
-    seed: i64,
-    settings_id: &str,
-    biomes: &BiomeSource,
-) -> HashMap<usize, Option<Arc<RingPositions>>> {
-    let Ok(specs) = super::registry::concentric_ring_specs() else {
-        return HashMap::new();
+/// that fails yields an empty map (and, for a failed set list, a fingerprint that
+/// matches no registry), so the join falls back to computing on first use.
+fn compute_prefetched_rings(seed: i64, settings_id: &str, biomes: &BiomeSource) -> PublishedRings {
+    let possible = biomes.possible_biomes();
+    let fingerprint = |sets: Vec<RingSetFingerprint>| RingFingerprint {
+        seed,
+        possible_biomes: possible.clone(),
+        sets,
     };
+    let Ok(specs) = super::registry::concentric_ring_specs() else {
+        return PublishedRings {
+            fingerprint: fingerprint(Vec::new()),
+            results: HashMap::new(),
+        };
+    };
+    let sets: Vec<RingSetFingerprint> = specs
+        .iter()
+        .map(|spec| RingSetFingerprint {
+            index: spec.set_index,
+            distance: spec.distance,
+            spread: spec.spread,
+            count: spec.count,
+            preferred_biomes: spec.preferred_biomes.ids().to_vec(),
+        })
+        .collect();
     let Ok(compiled) = DensityCompiler::new(seed).compile_settings(settings_id) else {
-        return HashMap::new();
+        return PublishedRings {
+            fingerprint: fingerprint(sets),
+            results: HashMap::new(),
+        };
     };
     // Owned for the searches only (no leak: the generator compiles its own settings
     // at open time and keeps them for its lifetime, as before).
     let settings = Arc::new(compiled);
     let router = settings.router();
-    let possible = biomes.possible_biomes();
     let mut results = HashMap::new();
     for spec in specs {
         let placeable = spec
@@ -269,7 +369,10 @@ fn compute_prefetched_rings(
         });
         results.insert(spec.set_index, result);
     }
-    results
+    PublishedRings {
+        fingerprint: fingerprint(sets),
+        results,
+    }
 }
 
 /// One initial ring position and the random its biome search uses.
@@ -351,6 +454,11 @@ pub(crate) fn ring_positions_with(
     if threads == 1 || candidates.len() < 2 {
         return candidates.iter_mut().map(search).collect();
     }
+    // The version this computation reads (the biome distance rule) is the calling
+    // thread's; scoped threads would otherwise read the process default, making the
+    // positions depend on whether they ran here or on a worker. A server process
+    // installs one version, so there this changes nothing.
+    let version = plank_data::game_data::current();
     let chunk_size = candidates.len().div_ceil(threads);
     let mut results = vec![ChunkPos::new(0, 0); candidates.len()];
     std::thread::scope(|scope| {
@@ -360,9 +468,11 @@ pub(crate) fn ring_positions_with(
         {
             let search = &search;
             scope.spawn(move || {
-                for (candidate, output) in inputs.iter_mut().zip(outputs.iter_mut()) {
-                    *output = search(candidate);
-                }
+                plank_data::game_data::with_version(version, || {
+                    for (candidate, output) in inputs.iter_mut().zip(outputs.iter_mut()) {
+                        *output = search(candidate);
+                    }
+                });
             });
         }
     });
@@ -621,7 +731,10 @@ mod tests {
     /// the hash of the positions in generation order, as the synchronous computation
     /// produces them today. Starting the computation in the background, on another thread
     /// or at another time, must not change them (each candidate keeps the random forked
-    /// for it in ring order).
+    /// for it in ring order). The 26.4 hashes are the ones computed with every thread
+    /// reading 26.4 (the computation propagates the caller's version to its scoped
+    /// threads); with the process default instead, the scoped searches read 26.3's
+    /// distance rule and three seeds differ.
     #[test]
     fn ring_positions_are_pinned_per_seed_and_version() {
         use plank_data::GameVersion;
@@ -632,9 +745,9 @@ mod tests {
             0x4ff8_a76f_8cab_f94e,
         ];
         const EXPECTED_26_4: [u64; 3] = [
-            0x110e_51ab_d02a_2ddd,
-            0x4f5f_5f01_68cd_f3d8,
-            0xcb42_a618_f79d_7dac,
+            0x25ee_c234_fd64_cfaa,
+            0x3814_f025_7f7c_5ab6,
+            0x174b_ad2d_6fe4_5961,
         ];
         plank_mojang::testing::install_templates().expect("official server jar");
         let mut actual = Vec::new();
@@ -684,8 +797,8 @@ mod tests {
         plank_mojang::testing::install_templates().expect("official server jar");
         // (seed, hash 26.3, hash 26.4) for the first two pinned seeds.
         let cases = [
-            (0, 0x96b6_488d_a452_29e0u64, 0x110e_51ab_d02a_2ddd),
-            (1_234_567_890, 0xcd17_e413_69ae_303a, 0x4f5f_5f01_68cd_f3d8),
+            (0, 0x96b6_488d_a452_29e0u64, 0x25ee_c234_fd64_cfaa),
+            (1_234_567_890, 0xcd17_e413_69ae_303a, 0x3814_f025_7f7c_5ab6),
         ];
         for (version, hashes) in [
             (GameVersion::V26_3, [cases[0].1, cases[1].1]),
@@ -748,7 +861,7 @@ mod tests {
         use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
         use plank_data::GameVersion;
         plank_mojang::testing::install_templates().expect("official server jar");
-        let cases = [(0, 0x96b6_488d_a452_29e0u64, 0x110e_51ab_d02a_2ddd)];
+        let cases = [(0, 0x96b6_488d_a452_29e0u64, 0x25ee_c234_fd64_cfaa)];
         for (version, want) in [
             (GameVersion::V26_3, cases[0].1),
             (GameVersion::V26_4, cases[0].2),
@@ -780,6 +893,260 @@ mod tests {
                     .positions()
                     .to_vec();
                 assert_eq!(positions_hash(&joined), want, "{version:?} seed {seed}");
+            });
+        }
+    }
+
+    /// A noise generator for a level preset's overworld stem (settings id and biome
+    /// source as the server derives them from the preset).
+    fn preset_generator(
+        seed: i64,
+        settings_id: &str,
+        biomes: BiomeSource,
+    ) -> crate::pipeline::NoiseChunkGenerator {
+        use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        NoiseChunkGenerator::new(
+            seed,
+            GeneratorSpec {
+                settings: settings_id.to_owned(),
+                biome_source: biomes,
+                dimension,
+            },
+        )
+        .unwrap()
+        .with_structures(true)
+    }
+
+    /// The synchronous positions of every concentric set of `env`'s registry, by set
+    /// index (`None` for a set first use judges not placeable).
+    fn synchronous_positions(
+        generator: &crate::pipeline::NoiseChunkGenerator,
+    ) -> std::collections::HashMap<usize, Option<Vec<ChunkPos>>> {
+        let env = generator.structure_env();
+        env.registry
+            .sets()
+            .iter()
+            .filter(|set| matches!(set.placement, StructurePlacement::ConcentricRings { .. }))
+            .map(|set| {
+                (
+                    set.index,
+                    generator
+                        .structure_starts()
+                        .rings()
+                        .positions(&env, set)
+                        .map(|arc| arc.positions().to_vec()),
+                )
+            })
+            .collect()
+    }
+
+    /// Prefetched positions equal the synchronous ones for every concentric set of
+    /// every noise preset's overworld, across seeds and both versions - and the
+    /// prefetch's key set and Some/None pattern are exactly the concentric sets in
+    /// the generator's possible sets (a set judged not placeable by the prefetch but
+    /// placeable by the generator, or the reverse, would silently add or remove
+    /// strongholds, so both directions are asserted).
+    #[test]
+    fn prefetched_positions_match_synchronous_for_every_preset() {
+        use crate::biome::BiomeSource;
+        use plank_data::GameVersion;
+        plank_mojang::testing::install_templates().expect("official server jar");
+        const SEEDS: [i64; 5] = [0, 1_234_567, -42, 1_234_567_890, -987_654_321];
+        // (preset name, settings id, fixed biome) - None biome: the overworld
+        // multi-noise preset, as normal / large_biomes / amplified use.
+        const PRESETS: [(&str, &str, Option<&str>); 4] = [
+            ("normal", "minecraft:overworld", None),
+            ("large_biomes", "minecraft:large_biomes", None),
+            ("amplified", "minecraft:amplified", None),
+            (
+                "single_biome_surface",
+                "minecraft:overworld",
+                Some("minecraft:plains"),
+            ),
+        ];
+        let mut mismatches = Vec::new();
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                for (preset, settings_id, fixed) in PRESETS {
+                    let biomes = match fixed {
+                        Some(name) => BiomeSource::fixed(name).unwrap(),
+                        None => BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+                    };
+                    for &seed in &SEEDS {
+                        let check = |what: &str, ok: bool, mismatches: &mut Vec<String>| {
+                            if !ok {
+                                mismatches
+                                    .push(format!("{version:?} {preset} seed {seed}: {what}"));
+                            }
+                        };
+                        let synchronous_gen = preset_generator(seed, settings_id, biomes.clone());
+                        let env = synchronous_gen.structure_env();
+                        let possible: Vec<usize> = synchronous_gen
+                            .structure_starts()
+                            .possible_sets(&env)
+                            .to_vec();
+                        let concentric: Vec<usize> = env
+                            .registry
+                            .sets()
+                            .iter()
+                            .filter(|set| {
+                                matches!(set.placement, StructurePlacement::ConcentricRings { .. })
+                            })
+                            .map(|set| set.index)
+                            .collect();
+                        let expected: std::collections::HashMap<usize, Option<Vec<ChunkPos>>> =
+                            synchronous_positions(&synchronous_gen);
+
+                        let prefetched = prefetch_rings(seed, settings_id, biomes.clone())
+                            .expect("prefetch starts");
+                        let published = prefetched.wait_published();
+                        check(
+                            "fingerprint does not match the generator",
+                            published.fingerprint.matches(&env, seed),
+                            &mut mismatches,
+                        );
+                        let mut keys: Vec<usize> = published.results.keys().copied().collect();
+                        keys.sort_unstable();
+                        let mut want_keys = concentric.clone();
+                        want_keys.sort_unstable();
+                        check(
+                            &format!("prefetch keys {keys:?} != concentric sets {want_keys:?}"),
+                            keys == want_keys,
+                            &mut mismatches,
+                        );
+                        let mut some_keys: Vec<usize> = published
+                            .results
+                            .iter()
+                            .filter(|(_, result)| result.is_some())
+                            .map(|(index, _)| *index)
+                            .collect();
+                        some_keys.sort_unstable();
+                        let mut want_some: Vec<usize> = concentric
+                            .iter()
+                            .copied()
+                            .filter(|index| possible.contains(index))
+                            .collect();
+                        want_some.sort_unstable();
+                        check(
+                            &format!(
+                                "prefetch Some keys {some_keys:?} != possible concentric {want_some:?}"
+                            ),
+                            some_keys == want_some,
+                            &mut mismatches,
+                        );
+                        // The installed prefetch joined through the cache equals the
+                        // synchronous computation set by set, None included.
+                        let installed = preset_generator(seed, settings_id, biomes.clone())
+                            .with_prefetched_rings(prefetched);
+                        let joined = synchronous_positions(&installed);
+                        check(
+                            "installed positions != synchronous positions",
+                            joined == expected,
+                            &mut mismatches,
+                        );
+                    }
+                }
+            });
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    /// The ring positions do not depend on the thread budget: budgets 1, 2 and the
+    /// full count give the synchronous positions (each candidate keeps its forked
+    /// random, so the partition of candidates over threads cannot matter).
+    #[test]
+    fn ring_positions_do_not_depend_on_the_thread_budget() {
+        use crate::pipeline::OverworldGenerator;
+        use plank_data::GameVersion;
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                for seed in [0, 1_234_567_890] {
+                    let generator = OverworldGenerator::new(seed).unwrap().with_structures(true);
+                    let env = generator.structure_env();
+                    for set in env.registry.sets().iter().filter(|set| {
+                        matches!(set.placement, StructurePlacement::ConcentricRings { .. })
+                    }) {
+                        let StructurePlacement::ConcentricRings {
+                            distance,
+                            spread,
+                            count,
+                            preferred_biomes,
+                            ..
+                        } = &set.placement
+                        else {
+                            unreachable!("filtered above");
+                        };
+                        let synchronous = ring_positions(
+                            &env,
+                            seed,
+                            *distance,
+                            *spread,
+                            *count,
+                            preferred_biomes,
+                        );
+                        for budget in [1usize, 2, available_threads()] {
+                            let got = ring_positions_with(
+                                env.biomes,
+                                env.router,
+                                seed,
+                                *distance,
+                                *spread,
+                                *count,
+                                preferred_biomes,
+                                budget,
+                            );
+                            assert_eq!(got, synchronous, "{version:?} seed {seed} budget {budget}");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// A prefetch computed for another seed or another biome source, installed into
+    /// the wrong generator, never matches its fingerprint and falls back to the
+    /// synchronous computation (the pinned positions of the installing generator).
+    #[test]
+    fn a_prefetch_for_another_seed_or_biome_falls_back() {
+        use crate::biome::BiomeSource;
+        use plank_data::GameVersion;
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (version, want) in [
+            (GameVersion::V26_3, 0xcd17_e413_69ae_303a),
+            (GameVersion::V26_4, 0x3814_f025_7f7c_5ab6),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let seed = 1_234_567_890;
+                let wrong_seed = prefetch_rings(
+                    0,
+                    "minecraft:overworld",
+                    BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+                )
+                .unwrap();
+                let wrong_biome = prefetch_rings(
+                    seed,
+                    "minecraft:overworld",
+                    BiomeSource::fixed("minecraft:plains").unwrap(),
+                )
+                .unwrap();
+                for prefetched in [wrong_seed, wrong_biome] {
+                    let generator = preset_generator(
+                        seed,
+                        "minecraft:overworld",
+                        BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+                    )
+                    .with_prefetched_rings(prefetched);
+                    let joined = synchronous_positions(&generator);
+                    let positions = joined.values().next().expect("one ring set");
+                    let positions = positions.as_ref().expect("placeable");
+                    assert_eq!(
+                        positions_hash(positions),
+                        want,
+                        "{version:?}: fallback must give the synchronous positions"
+                    );
+                }
             });
         }
     }
