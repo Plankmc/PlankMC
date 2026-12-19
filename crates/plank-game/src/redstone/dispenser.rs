@@ -1004,8 +1004,18 @@ fn execute(
         Behaviour::Brush => {
             if brush_armadillo_in_front(world, source.target()) {
                 hurt_and_break(&mut stack, 16, false, &mut world.context().random);
-                (stack, Outcome::Success)
+                // 26.3's brush behaviour never sets its shared success flag back to
+                // true: after any failed brush, later successes play the failed click.
+                let outcome = if !in_26_4() && !world.context_ref().optional_success.brush {
+                    Outcome::Failure
+                } else {
+                    Outcome::Success
+                };
+                (stack, outcome)
             } else {
+                if !in_26_4() {
+                    world.context().optional_success.brush = false;
+                }
                 // 26.3's optional behaviour fails; 26.4's one-behaviour chain runs
                 // out: both render the failed click before the smoke.
                 (stack, Outcome::Exhausted)
@@ -1237,10 +1247,23 @@ fn execute(
             // TNT even with `tnt_explodes` off, and a chain that ran out fails
             // click-first.
             if !in_26_4() && !world.context_ref().rules.tnt_explodes {
+                // 26.3's refusal also clears the shared success flag.
+                world.context().optional_success.tnt = false;
                 (stack, Outcome::Failure)
-            } else if equip_sulfur_in_front(world, source.target(), &stack)
-                || crate::entity::tnt::spawn_dispensed(world, source.target()).is_some()
-            {
+            } else if equip_sulfur_in_front(world, source.target(), &stack) {
+                // 26.3 returns here without setting success: a cleared flag stays
+                // cleared through cube-eaten TNT (Paper keeps this).
+                stack.shrink(1);
+                let outcome = if !in_26_4() && !world.context_ref().optional_success.tnt {
+                    Outcome::Failure
+                } else {
+                    Outcome::Success
+                };
+                (stack, outcome)
+            } else if crate::entity::tnt::spawn_dispensed(world, source.target()).is_some() {
+                if !in_26_4() {
+                    world.context().optional_success.tnt = true;
+                }
                 stack.shrink(1);
                 (stack, Outcome::Success)
             } else if in_26_4() {
@@ -3530,6 +3553,53 @@ mod tests {
             assert_eq!(summary(&mut world, P), vec![(0, "cow_spawn_egg".into(), 1)]);
             assert!(world.context_ref().entities.is_empty(), "nothing spawned");
         });
+    }
+
+    /// 26.3's stale optional-behaviour flags (Paper keeps the quirk): a failed brush
+    /// turns the shared brush instance's success off for good, so later successful
+    /// brushes still play the failed click; a refused TNT does the same to sulfur-eaten
+    /// TNT until a primed spawn turns it back on.
+    #[test]
+    fn v26_3_stale_optional_success_flags() {
+        // Brush: fail once (no armadillo), then brush the armadillo that arrives.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, -0.5));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(
+            events(&world),
+            vec![FAIL, SMOKE],
+            "the successful brush still plays the failed click"
+        );
+        assert_eq!(
+            slots(&mut world, P)[0].stack().unwrap().damage(),
+            16,
+            "the brush still wore its 16"
+        );
+
+        // TNT: refused while `tnt_explodes` is off, then eaten by a sulfur cube.
+        let mut world = MemoryWorld::new();
+        world.context().rules.tnt_explodes = false;
+        dispenser(&mut world, "north", &[(0, stack("tnt", 2))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        world.context().rules.tnt_explodes = true;
+        world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(
+            events(&world),
+            vec![FAIL, SMOKE],
+            "the cube-eaten TNT still plays the failed click"
+        );
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "tnt".into(), 1)],
+            "one TNT was eaten"
+        );
     }
 
     /// 26.4 honeycomb on copper: the block transformer posts `BLOCK_CHANGE` with the waxed
