@@ -839,9 +839,8 @@ impl ServerState {
             S::PlayerAction(action) if action.action == play::PlayerActionKind::CancelUseItem => {
                 self.stop_using_item(connection);
             }
-            // M10 (D35, D36, D38, D32): combat and respawn packets (W0 stubs until CI and DR).
             // M10 (D29, D32, D35, D36, D38): combat, respawn, releasing the used item and the
-            // spear stab (ignored until M10b).
+            // spear stab.
             ref packet if combat::is_combat_packet(packet) => {
                 self.handle_combat_packet(connection, packet);
             }

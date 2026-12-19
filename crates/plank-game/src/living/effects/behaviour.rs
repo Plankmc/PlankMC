@@ -1,8 +1,8 @@
 //! The server behaviour of each effect (M10 design D27): the `base >> amplifier` intervals of
 //! poison (25), wither (40) and regeneration (50), instant health and damage, absorption,
 //! health boost, saturation, hunger, the attribute modifiers from the data scaled by
-//! `amplifier + 1`, and the on-removal and on-hurt hooks (weaving, wind charged; oozing and
-//! infested spawn nothing until M11).
+//! `amplifier + 1`, and the on-removal and on-hurt hooks (weaving, wind charged, oozing and
+//! infested).
 //!
 //! Effects that only other rules read (resistance, fire resistance, water breathing, conduit
 //! power, breath of the nautilus, slow falling, levitation, blindness, night vision, nausea,

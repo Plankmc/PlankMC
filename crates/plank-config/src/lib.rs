@@ -188,6 +188,10 @@ pub struct ServerProperties {
     pub rcon_port: u16,
     /// `rcon.password` (empty disables RCON, with a warning, as in vanilla).
     pub rcon_password: String,
+    /// `rcon.ip`: the address the remote console listens on. When the key is absent this is
+    /// `server_ip` (vanilla before Paper's key); a present but empty value means all
+    /// interfaces, like an empty `server_ip`.
+    pub rcon_ip: String,
     /// `spawn-protection`: the square radius around the world spawn where only operators may
     /// break or place blocks (vanilla `isUnderSpawnProtection`). Zero or less disables it;
     /// it also applies only while the operator list is not empty. Kept raw, like vanilla.
@@ -423,6 +427,10 @@ impl ServerProperties {
             enable_rcon: parse_bool("enable-rcon")?,
             rcon_port: parse_num!("rcon.port"),
             rcon_password: get("rcon.password"),
+            // Paper reads the raw value: only an absent key falls back to `server-ip`.
+            rcon_ip: props
+                .get("rcon.ip")
+                .map_or_else(|| get("server-ip"), str::to_owned),
             spawn_protection: parse_num!("spawn-protection"),
             player_idle_timeout: parse_num!("player-idle-timeout"),
             max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
@@ -841,6 +849,30 @@ region-file-compression=lz4
         assert!(!props.white_list);
         assert!(parse("op-permission-level=owner\n").is_err());
         assert!(parse("white-list=yes\n").is_err());
+    }
+
+    #[test]
+    fn rcon_ip_falls_back_to_server_ip_only_when_absent() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // Neither key: all interfaces (an empty address).
+        assert_eq!(parse("").rcon_ip, "");
+        // Only `server-ip`: RCON follows it, as before Paper's key existed.
+        assert_eq!(parse("server-ip=127.0.0.1\n").rcon_ip, "127.0.0.1");
+        // `rcon.ip` wins over `server-ip`.
+        assert_eq!(
+            parse("server-ip=127.0.0.1\nrcon.ip=192.0.2.7\n").rcon_ip,
+            "192.0.2.7"
+        );
+        // A present but empty `rcon.ip` is all interfaces, not `server-ip` (Paper reads the
+        // raw value: only an absent key falls back).
+        assert_eq!(parse("server-ip=127.0.0.1\nrcon.ip=\n").rcon_ip, "");
+        // A fresh properties file does not gain the key: it is read, never written.
+        let dir = TempDir::new("rconip");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("rcon.ip"), "{text}");
     }
 
     #[test]

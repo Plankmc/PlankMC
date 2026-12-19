@@ -498,13 +498,17 @@ fn decode_base(stored: &Compound, type_id: i32, kind_keys: &[&str]) -> Option<En
         base.motion = Vec3::new(clamp(motion.x), clamp(motion.y), clamp(motion.z));
     }
     if let Some((yaw, pitch)) = rotation(stored) {
-        base.yaw = if yaw.is_finite() { yaw } else { 0.0 };
+        // `Entity.load` stores the rotation through the raw setters (the old rotation
+        // takes it), then `setRot` wraps the yaw by `% 360`: a yaw saved unwrapped on
+        // exactly 360.0 reloads as 0.0. The pitch keeps the setter's own form
+        // (`% 360`, clamped to ±90).
+        base.old_yaw = if yaw.is_finite() { yaw } else { 0.0 };
+        base.yaw = if yaw.is_finite() { yaw % 360.0 } else { 0.0 };
         base.pitch = if pitch.is_finite() {
             (pitch % 360.0).clamp(-90.0, 90.0)
         } else {
             0.0
         };
-        base.old_yaw = base.yaw;
         base.old_pitch = base.pitch;
     }
     base.fall_distance = stored.double("fall_distance").unwrap_or(0.0);
@@ -952,6 +956,43 @@ mod tests {
             panic!("not a falling block");
         };
         assert!(anvil.hurt_entities);
+    }
+
+    /// A yaw of exactly 360 saved and reloaded comes back as 0, as the official load does:
+    /// `saveWithoutId` writes the yaw unwrapped (movement control can leave it on exactly
+    /// 360.0), and `Entity.load` passes it through `setRot`, whose `% 360` wraps it. The
+    /// same wrap takes 370 to 10 and -370 to -10, and a yaw inside one turn is untouched.
+    #[test]
+    fn a_yaw_of_360_saved_and_reloaded_is_0() {
+        for (stored_yaw, loaded_yaw) in [
+            (360.0_f32, 0.0_f32),
+            (-360.0, 0.0),
+            (370.0, 10.0),
+            (-370.0, -10.0),
+            (45.0, 45.0),
+            (359.5, 359.5),
+        ] {
+            let stored = Compound::new()
+                .with("id", "minecraft:experience_orb")
+                .with(
+                    "Pos",
+                    Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+                )
+                .with(
+                    "Rotation",
+                    Tag::List(vec![Tag::Float(stored_yaw), Tag::Float(0.0)]),
+                );
+            let Decoded::Record(record) = decode(&stored) else {
+                panic!("expected a record for yaw {stored_yaw}");
+            };
+            assert_eq!(record.base.yaw, loaded_yaw, "yaw {stored_yaw} loaded");
+            let saved = encode(&record).expect("the record encodes");
+            assert_eq!(
+                saved.numbers("Rotation"),
+                Some(vec![f64::from(loaded_yaw), 0.0]),
+                "yaw {stored_yaw} saved and reloaded as {loaded_yaw}"
+            );
+        }
     }
 
     /// A state's name follows the running version: 26.4's extra jukebox property is read

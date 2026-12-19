@@ -229,7 +229,7 @@ mod tests;
 /// golden sword or, on `E.nextInt(20) == 0`, a golden spear, and persistence), with Paper's
 /// `PigZapEvent` ([`crate::hooks::GameHooks::entity_zap`]) in place of the transform event and
 /// the add's reason `LIGHTNING`. A cancelled zap leaves the pig unhurt; a conversion that made
-/// nothing (the type not simulated) and peaceful take the base hit.
+/// nothing (the hook cancelled it) and peaceful take the base hit.
 pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> crate::entity::lightning::ThunderOutcome {
     use crate::entity::lightning::ThunderOutcome;
     use crate::entity::mob::convert::{ConversionParams, convert_to_gated};

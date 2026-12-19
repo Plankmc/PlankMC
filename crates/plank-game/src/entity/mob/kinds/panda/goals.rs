@@ -2,7 +2,7 @@
 //! one variant per vanilla inner goal and the same method set as a `GoalKind` entry, so
 //! `GoalKind::Panda` is a thin wrapper.
 //!
-//! Ported here: `PandaPanicGoal`, `PandaBreedGoal`, `PandaAttackGoal`, `PandaAvoidGoal`,
+//! Implemented here: `PandaPanicGoal`, `PandaBreedGoal`, `PandaAttackGoal`, `PandaAvoidGoal`,
 //! `PandaSitGoal`, `PandaLieOnBackGoal`, `PandaSneezeGoal`, `PandaLookAtPlayerGoal`,
 //! `PandaRollGoal` and `PandaHurtByTargetGoal`.
 //!

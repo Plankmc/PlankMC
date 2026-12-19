@@ -183,7 +183,8 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
         false
     }
 
-    /// `handlePrecipitation`: rain or snow fell on `state` at `pos` (D11; M9b fills it).
+    /// `handlePrecipitation`: rain or snow fell on `state` at `pos` (D11). The default does
+    /// nothing; cauldrons and the redstone components override it.
     fn handle_precipitation(
         &self,
         world: &mut dyn BlockWorld,

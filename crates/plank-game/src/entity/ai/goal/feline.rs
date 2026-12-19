@@ -1,6 +1,6 @@
 //! The feline goals (M11d CT): the cat's and ocelot's own goals of the goal library.
 //!
-//! Ported here: `CatLieOnBlockGoal` and `CatSitOnBlockGoal` (both `MoveToBlockGoal`s),
+//! Implemented here: `CatLieOnBlockGoal` and `CatSitOnBlockGoal` (both `MoveToBlockGoal`s),
 //! `CatTemptGoal` / `OcelotTemptGoal`, the avoid-players goal gated on the tame/trust flag,
 //! `OcelotAttackGoal` and `CatRelaxOnOwnerGoal` (with the morning gift). The pets' shared
 //! `SitWhenOrderedToGoal` and `FollowOwnerGoal` are in [`super::tame`].

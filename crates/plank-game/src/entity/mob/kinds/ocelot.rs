@@ -12,7 +12,7 @@
 //! grass or leaves.
 //!
 //! The cat conversion of a trusted ocelot's offspring is not in 26.3 (a bred ocelot is an
-//! ocelot), so only the trusting flag and its goals are ported.
+//! ocelot), so only the trusting flag and its goals are implemented.
 
 use plank_items::ItemId;
 use plank_nbt::Compound;
