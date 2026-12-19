@@ -29,7 +29,278 @@ use anyhow::{Context, Result};
 use plank_protocol::packets::play::input_flags;
 use plank_testkit::tick_cases::RenderExtras;
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask, shape_only};
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup, shape_only,
+};
+
+/// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
+async fn vehicle_pos(lab: &mut Lab<'_>) -> Result<[f64; 3]> {
+    let answer = lab
+        .cmd("execute at @a[name=Alpha] run data get entity @e[tag=m,distance=..60,limit=1] Pos")
+        .await?;
+    answer_pos(&answer).with_context(|| format!("the vehicle position: {answer:?}"))
+}
+
+/// Rides the tagged vehicle `steps` packets of `step` blocks along +x, one packet per
+/// tick, and requires the vehicle to actually travel and no correction to be sent.
+async fn ride_long(
+    lab: &mut Lab<'_>,
+    label: &str,
+    at: [f64; 3],
+    nbt: &str,
+    step: f64,
+    steps: u32,
+    on_ground: bool,
+) -> Result<()> {
+    lab.cmd(&format!("tp Alpha {} {} {} 0 0", at[0] - 2.0, at[1], at[2]))
+        .await?;
+    let vehicle = lab.summon(label, label, at, nbt).await?;
+    lab.steps("settle vehicle", 6).await?;
+    let start = vehicle_pos(lab).await?;
+    lab.interact("mount vehicle", &vehicle).await?;
+    lab.steps("mounted vehicle", 2).await?;
+    let from = lab.s.records().len();
+    for i in 1..=steps {
+        move_vehicle(
+            lab,
+            &format!("ride {i}"),
+            [start[0] + step * f64::from(i), start[1], start[2]],
+            on_ground,
+        )
+        .await?;
+        lab.steps(&format!("ride tick {i}"), 1).await?;
+    }
+    let end = vehicle_pos(lab).await?;
+    anyhow::ensure!(
+        end[0] - start[0] > 30.0,
+        "{label}: travelled {} blocks, not 30+",
+        end[0] - start[0]
+    );
+    let corrections = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.contains("move_vehicle"))
+        .count();
+    anyhow::ensure!(
+        corrections == 0,
+        "{label}: {corrections} correction packets"
+    );
+    lab.window(
+        &format!("a long ride on a {label}"),
+        from,
+        Style::QUIET,
+        &vehicle_line,
+    );
+    lab.cmd("kill @e[tag=m]").await?;
+    lab.steps("vehicle cleared", 4).await?;
+    Ok(())
+}
+
+/// Boat on water, boat on blue ice, horse, strider and camel, each ridden more than
+/// 30 blocks in one-block packets: no correction packet on either server.
+async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill -5 -61 -5 48 -61 34 minecraft:stone",
+        "fill -4 -61 -4 46 -60 8 minecraft:water",
+        "fill 0 -61 12 46 -61 18 minecraft:blue_ice",
+    ])
+    .await?;
+    lab.steps("settle ground", 5).await?;
+    ride_long(
+        lab,
+        "oak_boat",
+        [4.5, -60.0, 4.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        1.0,
+        35,
+        false,
+    )
+    .await?;
+    ride_long(
+        lab,
+        "oak_boat",
+        [4.5, -60.0, 14.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        1.2,
+        30,
+        true,
+    )
+    .await?;
+    let owner = crate::differential_mobs::uuid_ints(plank_types::offline_uuid(ALPHA));
+    let horse_nbt = format!(
+        "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{owner},Variant:257,equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
+    );
+    ride_long(lab, "horse", [4.5, -60.0, 20.5], &horse_nbt, 1.0, 35, true).await?;
+    ride_long(
+        lab,
+        "strider",
+        [4.5, -60.0, 24.5],
+        "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        1.0,
+        35,
+        true,
+    )
+    .await?;
+    ride_long(
+        lab,
+        "camel",
+        [4.5, -60.0, 28.5],
+        "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        1.0,
+        35,
+        true,
+    )
+    .await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn long_ride() {
+    differential("vehicles_long_ride", |lab| Box::pin(long_ride_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn long_ride_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut ride_setup = setup();
+    ride_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&ride_setup, "vehicles_long_ride_26_4", |lab| {
+        Box::pin(long_ride_body(lab))
+    });
+}
+
+/// Alpha sends one `move_player_pos` packet (and the client tick end) to `at`.
+async fn move_player(lab: &mut Lab<'_>, label: &str, at: [f64; 3], on_ground: bool) -> Result<()> {
+    let marks = lab.s.begin();
+    let session = lab.s.session(ALPHA)?;
+    session
+        .send(&plank_protocol::packets::play::MovePlayerPos {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            flags: if on_ground {
+                plank_protocol::packets::play::move_flags::ON_GROUND
+            } else {
+                0
+            },
+        })
+        .await?;
+    session
+        .send(&plank_protocol::packets::play::ClientTickEnd)
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The world border stops the player's own moves: walking into a size-20 border sends
+/// the player back instead of crossing.
+async fn border_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "fill -5 -61 -5 16 -61 5 minecraft:stone",
+        "worldborder center 0 0",
+        "worldborder set 20",
+        "tp Alpha 0.5 -60 0.5",
+    ])
+    .await?;
+    lab.steps("settle border", 5).await?;
+    let from = lab.s.records().len();
+    for i in 1..=13 {
+        move_player(
+            lab,
+            &format!("walk {i}"),
+            [0.5 + f64::from(i), -60.0, 0.5],
+            true,
+        )
+        .await?;
+        lab.steps(&format!("walk tick {i}"), 1).await?;
+    }
+    let answer = lab.cmd("data get entity Alpha Pos").await?;
+    let pos = answer_pos(&answer).with_context(|| format!("Alpha's position: {answer:?}"))?;
+    anyhow::ensure!(
+        pos[0] > 8.0 && pos[0] <= 10.05,
+        "Alpha stopped at x {}, not at the border",
+        pos[0]
+    );
+    lab.require_lines(from, "a teleport back at the border", |l| {
+        l.starts_with("player_position")
+    })?;
+    lab.section("walking into the world border", from, Style::QUIET, &|l| {
+        l.starts_with("player_position")
+            .then(|| "player_position".to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn border_move() {
+    differential("vehicles_border_move", |lab| Box::pin(border_body(lab)));
+}
+
+/// Sneaking onto slime deals no fall damage (and counts no fall): the rider... the
+/// player lands at full health after a 10-block fall while sneaking.
+async fn slime_sneak_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "gamerule natural_health_regeneration false",
+        "fill -5 -61 -5 9 -61 9 minecraft:stone",
+        "setblock 2 -61 2 minecraft:slime_block",
+        "tp Alpha 2.5 -60 2.5",
+    ])
+    .await?;
+    lab.steps("settle slime", 4).await?;
+    lab.input(input_flags::SHIFT).await?;
+    lab.steps("sneaking", 3).await?;
+    // Climb ten blocks in one-block packets, then fall back onto the slime.
+    for i in 1..=10 {
+        move_player(
+            lab,
+            &format!("climb {i}"),
+            [2.5, -60.0 + f64::from(i), 2.5],
+            false,
+        )
+        .await?;
+        lab.steps(&format!("climb tick {i}"), 1).await?;
+    }
+    let from = lab.s.records().len();
+    for i in (0..10).rev() {
+        move_player(
+            lab,
+            &format!("fall {i}"),
+            [2.5, -60.0 + f64::from(i), 2.5],
+            i == 0,
+        )
+        .await?;
+        lab.steps(&format!("fall tick {i}"), 1).await?;
+    }
+    let health = lab.cmd("data get entity Alpha Health").await?;
+    let value = answer_number(&health)
+        .with_context(|| format!("Alpha's health after the slime landing: {health:?}"))?;
+    anyhow::ensure!(
+        (value - 20.0).abs() < f64::EPSILON,
+        "sneaking on slime: health {value}, not 20"
+    );
+    lab.window("a sneaking landing on slime", from, Style::QUIET, &|l| {
+        (l.starts_with("set_health") || l.contains("minecraft:fall")).then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn slime_sneak() {
+    differential("vehicles_slime_sneak", |lab| {
+        Box::pin(slime_sneak_body(lab))
+    });
+}
 
 /// The boat and minecart kinds, each with the data of its family.
 const KINDS: [(&str, &str, &str); 11] = [
