@@ -936,27 +936,17 @@ impl BlendedNoise {
 
     /// `createFbmSet(random)`: the three smeared perlin stacks (min limit, max limit, main).
     pub fn create_fbm_set(&self, random: &mut Random) -> FbmSet {
-        let limit_smear_scale_y = self.y_multiplier() * self.smear_scale_multiplier;
-        let main_smear_scale_y = limit_smear_scale_y / self.y_factor;
+        // The limit scale is multiplied out first; the main scale derives from it by
+        // dividing out the y factor.
+        let limit_y = self.y_multiplier() * self.smear_scale_multiplier;
+        let main_y = limit_y / self.y_factor;
+        // Stacks are built minimum limit, maximum limit, then main, so their random
+        // draws happen in that order.
+        let [low_limit, high_limit] = limit_stack_pair(random, limit_y);
         FbmSet {
-            min_limit: Arc::new(create_fbm(
-                random,
-                LIMIT_FIRST_OCTAVE,
-                limit_smear_scale_y,
-                LIMIT_FACTOR,
-            )),
-            max_limit: Arc::new(create_fbm(
-                random,
-                LIMIT_FIRST_OCTAVE,
-                limit_smear_scale_y,
-                LIMIT_FACTOR,
-            )),
-            main: Arc::new(create_fbm(
-                random,
-                MAIN_FIRST_OCTAVE,
-                main_smear_scale_y,
-                MAIN_FACTOR,
-            )),
+            min_limit: Arc::new(low_limit),
+            max_limit: Arc::new(high_limit),
+            main: Arc::new(create_fbm(random, MAIN_FIRST_OCTAVE, main_y, MAIN_FACTOR)),
         }
     }
 
@@ -1001,6 +991,15 @@ pub struct FbmSet {
     min_limit: Arc<NoiseStack>,
     max_limit: Arc<NoiseStack>,
     main: Arc<NoiseStack>,
+}
+
+/// The two limit stacks of a blended set: identical first octave, scale and factor,
+/// built in array order so the lower limit draws its random numbers first.
+fn limit_stack_pair(random: &mut Random, smear_scale_y: f64) -> [NoiseStack; 2] {
+    [
+        create_fbm(random, LIMIT_FIRST_OCTAVE, smear_scale_y, LIMIT_FACTOR),
+        create_fbm(random, LIMIT_FIRST_OCTAVE, smear_scale_y, LIMIT_FACTOR),
+    ]
 }
 
 /// `createFbm`: a stack of smeared perlin octaves from the highest frequency down.
