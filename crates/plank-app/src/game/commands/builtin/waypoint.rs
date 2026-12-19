@@ -652,7 +652,6 @@ mod tests {
                 .value("minecraft:waypoint_transmit_range"),
             0.0
         );
-        server.chats();
         nudge(&mut server, 2);
         let sent = decoded::<Waypoint>(&server.alex);
         assert!(

@@ -174,16 +174,35 @@ fn with_map<R>(
 ) -> Result<R, CommandSyntaxError> {
     match &target.target {
         SelectorTarget::Player(player) => {
-            let map = exec
-                .state()
-                .players
-                .get_mut(&player.connection)
-                .map(|player| &mut player.living_mut().attributes)
-                .filter(|map| map.has_attribute(&target.attribute));
-            match map {
-                Some(map) => Ok(act(map)),
-                None => Err(no_attribute(target)),
+            let connection = player.connection;
+            let outcome = {
+                let map = exec
+                    .state()
+                    .players
+                    .get_mut(&connection)
+                    .map(|player| &mut player.living_mut().attributes)
+                    .filter(|map| map.has_attribute(&target.attribute));
+                match map {
+                    Some(map) => {
+                        let before = map.value(&target.attribute);
+                        let result = act(map);
+                        (
+                            result,
+                            map.value(&target.attribute).to_bits() != before.to_bits(),
+                        )
+                    }
+                    None => return Err(no_attribute(target)),
+                }
+            };
+            // `LivingEntity.onAttributeUpdated` for the transmit range:
+            // track or untrack the player's waypoint at once.
+            if outcome.1 && target.attribute == "minecraft:waypoint_transmit_range" {
+                let state = exec.state();
+                state
+                    .tracking
+                    .refresh_waypoint(connection, &mut state.players);
             }
+            Ok(outcome.0)
         }
         SelectorTarget::Entity(entity) => {
             let (id, level) = (entity.id, entity.level);
