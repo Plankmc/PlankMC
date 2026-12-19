@@ -260,6 +260,7 @@ impl LaunchConfig {
                 .filter(|text| !text.is_empty()),
             max_world_size: props.max_world_size,
             log_ips: props.log_ips,
+            max_tick_time_ms: props.max_tick_time,
             resource_pack: props
                 .resource_pack
                 .as_ref()

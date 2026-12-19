@@ -59,6 +59,7 @@ mod tick_rate;
 mod tracking;
 mod update_tags;
 mod village;
+mod watchdog;
 mod workstations;
 mod world;
 #[allow(dead_code, reason = "the world commands (M6 W2) call this API")]
@@ -210,16 +211,33 @@ impl GameLoop {
     /// (`/tick sprint`) takes no time budget: the loop only handles the messages already
     /// waiting and ticks again at once (vanilla `MinecraftServer.runServer`).
     pub fn run(mut self) {
-        let mut next_tick = Instant::now() + self.state.tick_rate.period();
+        let origin = Instant::now();
+        let mut next_tick = origin + self.state.tick_rate.period();
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
+        // The watchdog (vanilla's `ServerWatchdog`): it watches the next scheduled tick
+        // published below and halts the process when a tick hangs past `max-tick-time`.
+        let watchdog = watchdog::Watchdog::new(origin);
+        let shared = Arc::clone(&self.state.shared);
+        let watchdog_handle = watchdog.spawn(
+            self.state.settings.max_tick_time_ms,
+            Arc::new(move || {
+                if !shared.watchdog_halt.call() {
+                    std::process::exit(1);
+                }
+            }),
+        );
         loop {
+            watchdog.publish(next_tick, self.state.tick_rate.period());
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
             // the tick is already due, only the messages waiting now.
             loop {
                 match self.inbox.recv_deadline(next_tick) {
                     Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
+                        if let Some(handle) = &watchdog_handle {
+                            handle.stop();
+                        }
                         self.state.shutdown();
                         return;
                     }
@@ -280,6 +298,9 @@ impl GameLoop {
                 self.state.tick(start);
             }));
             if let Err(payload) = ticked {
+                if let Some(handle) = &watchdog_handle {
+                    handle.stop();
+                }
                 self.state.stop_after_panic(payload.as_ref());
                 return;
             }

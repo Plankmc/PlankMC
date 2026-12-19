@@ -114,6 +114,9 @@ pub struct ServerSettings {
     pub max_world_size: i32,
     /// `log-ips` (default true): player addresses in log lines; false hides them.
     pub log_ips: bool,
+    /// `max-tick-time` in millis (default 60 000): past this overdue, the watchdog halts
+    /// the server; zero or negative disables it.
+    pub max_tick_time_ms: i64,
 }
 
 /// The server resource pack to offer in the configuration phase. The prompt is the raw
@@ -175,6 +178,7 @@ impl Default for ServerSettings {
             resource_pack: None,
             max_world_size: 29_999_984,
             log_ips: true,
+            max_tick_time_ms: 60_000,
         }
     }
 }

@@ -208,6 +208,9 @@ pub struct ServerProperties {
     pub max_world_size: i32,
     /// `log-ips`: log player addresses (false hides them as `IP hidden`, as vanilla does).
     pub log_ips: bool,
+    /// `max-tick-time`: millis a single tick may take before the watchdog stops the
+    /// server (60 000 by default; zero or negative disables the watchdog).
+    pub max_tick_time: i64,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -283,6 +286,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("log-ips", "true"),
     ("max-chained-neighbor-updates", "1000000"),
     ("max-players", "20"),
+    ("max-tick-time", "60000"),
     ("max-world-size", "29999984"),
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
@@ -568,6 +572,7 @@ impl ServerProperties {
             .unwrap_or(1_000_000),
             max_world_size: num("max-world-size").clamp(1, 29_999_984) as i32,
             log_ips: java_bool("log-ips"),
+            max_tick_time: num("max-tick-time"),
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
@@ -1170,6 +1175,17 @@ region-file-compression=lz4
             text.lines().any(|l| l == "max-world-size=29999984"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn max_tick_time_defaults_and_falls_back() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        assert_eq!(parse("").max_tick_time, 60_000);
+        assert_eq!(parse("max-tick-time=-1\n").max_tick_time, -1);
+        assert_eq!(parse("max-tick-time=5000\n").max_tick_time, 5000);
+        assert_eq!(parse("max-tick-time=\n").max_tick_time, 60_000);
+        assert_eq!(parse("max-tick-time=soon\n").max_tick_time, 60_000);
     }
 
     #[test]
