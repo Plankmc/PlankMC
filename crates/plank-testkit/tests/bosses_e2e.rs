@@ -280,3 +280,24 @@ fn dragon_fight_boss_bar() {
         })
     });
 }
+
+/// A 26.4 script steps one tick at a time after a dimension change: the `ticking_step`
+/// delimiter must arrive in the new dimension too.
+#[test]
+fn steps_after_a_dimension_change_26_4() {
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    run(&setup, |script| {
+        Box::pin(async move {
+            script.command("gamemode creative Alpha").await?;
+            script
+                .command("execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0")
+                .await?;
+            script
+                .settle_chunks(std::time::Duration::from_secs(1))
+                .await?;
+            script.step("after the dimension change").await?;
+            Ok(())
+        })
+    });
+}

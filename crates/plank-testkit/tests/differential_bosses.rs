@@ -984,3 +984,37 @@ async fn player_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
     });
     Ok(())
 }
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn dragon_fight_start_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_dragon_fight_start_26_4", |lab| {
+        Box::pin(dragon_body_26_4(lab))
+    });
+}
+
+/// [`dragon_body`] on 26.4, stepping one tick at a time after the dimension change: the
+/// `ticking_step` delimiter must arrive in the end too (the lookup matches it by name in the
+/// trace's version table; with the 26.3 wire id no 26.4 step ever saw it).
+async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_drops false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run gamerule respawn_radius 0",
+    ])
+    .await?;
+    let from = lab.s.records().len();
+    lab.s
+        .command("execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0")
+        .await?;
+    lab.steps("arrival", 20).await?;
+    lab.s.run_ticks("fight", 60).await?;
+    lab.window("dragon fight start", from, Style::QUIET, &dragon_line);
+    Ok(())
+}
