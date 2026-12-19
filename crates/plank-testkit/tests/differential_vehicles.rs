@@ -62,6 +62,15 @@ async fn ride_long(
         .summon(&format!("ride_{label}"), label, at, &nbt)
         .await?;
     lab.steps("settle vehicle", settle).await?;
+    if label == "strider" {
+        // Equip the saddle by hand (and clear the main hand again) so the mounting
+        // interact that follows runs with an empty main hand on both servers.
+        lab.cmd("give Alpha minecraft:saddle").await?;
+        lab.interact("saddle the strider", &vehicle).await?;
+        lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
+            .await?;
+        lab.steps("saddle hand cleared", 1).await?;
+    }
     let mount_from = lab.s.records().len();
     lab.interact("mount vehicle", &vehicle).await?;
     lab.steps("mounted vehicle", 2).await?;
