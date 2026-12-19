@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
-    LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
+    LoginAttempt, LoginDecision, Outbound, PacketLimiter, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{
@@ -49,13 +49,6 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
-/// Paper's default all-packets rate (`packet-limiter.all-packets`): at most 500 packets per
-/// 7 seconds per connection, then a kick. The play reader applies it before a packet can be
-/// queued to the game; the game applies the same limit again to packets that arrive without
-/// a network reader.
-const MAX_PACKETS_PER_WINDOW: u32 = 500;
-/// The packet limiter's window (7 seconds).
-const PACKET_WINDOW: Duration = Duration::from_secs(7);
 /// Packets one connection may have waiting between its reader and the game. When the queue
 /// is full the reader waits instead of reading more from the socket (backpressure), so one
 /// connection can never fill the game thread's inbox.
@@ -65,32 +58,6 @@ const INBOUND_QUEUE_CAPACITY: usize = 512;
 /// the socket while the client may still be writing its last replies, and the resulting
 /// reset can destroy the disconnect packet it has not read yet.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
-
-/// One connection's packet counter: a window opens at the first packet and lasts
-/// [`PACKET_WINDOW`]; the packets after [`MAX_PACKETS_PER_WINDOW`] in it are refused.
-#[derive(Debug, Default)]
-struct PacketLimiter {
-    window_start: Option<Instant>,
-    packets: u32,
-}
-
-impl PacketLimiter {
-    /// Counts a packet that arrived at `now`; `false` when the connection is over its rate
-    /// (the caller kicks it and stops reading).
-    fn allow(&mut self, now: Instant) -> bool {
-        match self.window_start {
-            Some(start) if now.duration_since(start) < PACKET_WINDOW => {
-                self.packets = self.packets.saturating_add(1);
-                self.packets <= MAX_PACKETS_PER_WINDOW
-            }
-            _ => {
-                self.window_start = Some(now);
-                self.packets = 1;
-                true
-            }
-        }
-    }
-}
 
 /// Tells a connection's reader that its writer closed (a kick reaches the writer as
 /// `Close`): the reader stops at once instead of delivering packets until EOF or its read
@@ -1237,7 +1204,7 @@ async fn configuration_loop(
     // The same packet rate limit as in play, applied to every configuration packet before
     // it is decoded, and the known-packs answer is accepted once (vanilla's registries
     // task finishes on the first answer).
-    let mut limiter = PacketLimiter::default();
+    let mut limiter = PacketLimiter::all_packets();
     let mut packs_answered = false;
 
     loop {
@@ -1438,7 +1405,7 @@ async fn play_phase(
 
     let session = adapter.session();
     let serverbound_ids = version_ids::table(session.name(), "play", "serverbound");
-    let mut limiter = PacketLimiter::default();
+    let mut limiter = PacketLimiter::all_packets();
     let mut read_cipher = read_cipher;
     let result = async {
         loop {
@@ -1764,21 +1731,6 @@ mod tests {
             "dropping a play packet 17 (minecraft:commands): no such packet"
         );
         assert!(dropped_packet_line(1, "unknown", "x").starts_with(DROPPED_PACKET_LOG));
-    }
-
-    #[test]
-    fn five_hundred_packets_per_seven_seconds_on_the_reader() {
-        let mut limiter = PacketLimiter::default();
-        let start = Instant::now();
-        // The first packet opens the window; 499 more pass.
-        for i in 0..MAX_PACKETS_PER_WINDOW {
-            let now = start + Duration::from_millis(u64::from(i));
-            assert!(limiter.allow(now), "packet {i}");
-        }
-        assert!(!limiter.allow(start + Duration::from_millis(1_500)));
-        // A new window starts 7 seconds after the first packet.
-        assert!(limiter.allow(start + PACKET_WINDOW));
-        assert!(limiter.allow(start + PACKET_WINDOW + Duration::from_millis(1)));
     }
 
     #[test]

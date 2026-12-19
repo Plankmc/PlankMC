@@ -37,7 +37,6 @@ mod levels;
 pub mod light;
 mod lockstep;
 mod map;
-mod packet_limiter;
 mod player;
 mod player_data;
 mod portal;
@@ -76,7 +75,6 @@ use plank_ports::{
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::TextComponent;
-use plank_types::text::{NamedColor, TextColor};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -741,23 +739,9 @@ impl ServerState {
         {
             return;
         }
-        // Paper's default packet limiter: 500 packets per 7 s, then a kick. The network
-        // reader applies the same limit before queueing, so this is the backstop for
-        // packets handed to the game without a reader.
-        let now = u64::try_from(now_ms()).unwrap_or(0);
-        let over = self
-            .players
-            .get_mut(&connection)
-            .is_some_and(|player| !player.packet_limiter_mut().allow(now));
-        if over {
-            if let Some(player) = self.players.get_mut(&connection) {
-                player.kick(
-                    TextComponent::translatable("disconnect.exceeded_packet_rate", vec![])
-                        .color(TextColor::Named(NamedColor::Red)),
-                );
-            }
-            return;
-        }
+        // Paper's all-packets limiter runs on the network readers (play and
+        // configuration), the only paths packets reach this loop by, so a packet
+        // handled here has already been counted there.
         // `ServerPlayer.resetLastActionTime`: the packet kinds vanilla counts as an
         // action for the idle kick (movement, unsigned chat and keep-alives do not).
         if matches!(

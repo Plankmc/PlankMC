@@ -37,6 +37,7 @@
 mod admin;
 mod auth;
 mod entities;
+mod packet_limiter;
 mod player_data;
 mod plugins;
 mod proxy;
@@ -55,6 +56,7 @@ pub use auth::{
     ProfileLookup, ResolvedProfile, SessionQuery, UserCache,
 };
 pub use entities::{EntityLoadResult, EntitySave, StoredEntities};
+pub use packet_limiter::{ALL_PACKETS_INTERVAL, ALL_PACKETS_MAX_RATE, PacketLimiter};
 pub use player_data::{
     PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, StoredAbilities,
     StoredPlayer,

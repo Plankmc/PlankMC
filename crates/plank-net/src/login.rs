@@ -1748,18 +1748,19 @@ mod tests {
         let _ = enter_play(&mut client, request, secret).await;
         let _ = client.read_packet().await;
 
-        // A flood well over the 500-packets-per-7-seconds rate, sent in one write.
+        // Well over Paper's rate limit (500 packets per second over a sliding 7 s
+        // window: the 3500th packet in the window is over), sent in one write.
         let punch = encode_packet(&play::Punch).expect("encode punch");
         let mut wire = Vec::new();
-        for _ in 0..600 {
+        for _ in 0..3600 {
             frame_play_packet(&mut client, &punch, &mut wire);
         }
         let _ = client.stream.write_all(&wire).await;
 
         let forwarded = settled_packet_count(&server).await;
         assert!(
-            forwarded <= 500,
-            "the game received {forwarded} flooded packets, over the 500 per 7 seconds rate"
+            forwarded <= 3499,
+            "the game received {forwarded} packets, over the sliding-window limit"
         );
         let kicks = server.kicks();
         assert_eq!(kicks.len(), 1, "expected one rate kick, got {kicks:?}");
@@ -1776,6 +1777,47 @@ mod tests {
             "no rate disconnect reached the client"
         );
         client.expect_eof().await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn packets_under_the_sliding_rate_limit_reach_the_game() {
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            TestGame::new(false),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+        let _ = client.read_packet().await;
+
+        // 2000 packets inside 7 seconds is a rate of about 286 per second, under the
+        // limit of 500 per second: every packet reaches the game, with no kick.
+        let punch = encode_packet(&play::Punch).expect("encode punch");
+        let mut wire = Vec::new();
+        for _ in 0..2000 {
+            frame_play_packet(&mut client, &punch, &mut wire);
+        }
+        client.stream.write_all(&wire).await.expect("write burst");
+
+        let forwarded = settled_packet_count(&server).await;
+        assert_eq!(
+            forwarded, 2000,
+            "under-limit packets were dropped or kicked"
+        );
+        assert!(
+            server.kicks().is_empty(),
+            "an under-limit client was kicked: {:?}",
+            server.kicks()
+        );
         server.stop();
     }
 
@@ -2006,7 +2048,7 @@ mod tests {
         }))
         .expect("encode client information");
         let mut wire = Vec::new();
-        for _ in 0..600 {
+        for _ in 0..3600 {
             frame_play_packet(&mut client, &info, &mut wire);
         }
         let _ = client.stream.write_all(&wire).await;
@@ -2019,6 +2061,51 @@ mod tests {
             "no rate disconnect reached the client"
         );
         client.expect_eof().await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn configuration_packets_under_the_sliding_rate_limit_pass() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        let info = encode_packet(&cfg::ClientInformationPacket(cfg::ClientInformation {
+            language: BoundedString::from("en_us"),
+            view_distance: 10,
+            chat_visibility: VarInt(0),
+            chat_colors: true,
+            skin_parts: 0,
+            main_hand: VarInt(1),
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: VarInt(0),
+        }))
+        .expect("encode client information");
+        let mut wire = Vec::new();
+        for _ in 0..2000 {
+            frame_play_packet(&mut client, &info, &mut wire);
+        }
+        client.stream.write_all(&wire).await.expect("write burst");
+        client.send(&cfg::FinishConfigurationAck).await;
+
+        let play_packet = client.read_packet().await;
+        let (id, body) = split_packet_id(&play_packet).expect("play packet");
+        assert_eq!(
+            (
+                id,
+                decode_exact::<play::KeepAlive>(body)
+                    .expect("play keep-alive")
+                    .id
+            ),
+            (plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE, 77),
+            "an under-limit configuration was rate-kicked"
+        );
         server.stop();
     }
 
