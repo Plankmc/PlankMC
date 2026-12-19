@@ -123,8 +123,8 @@ clients can no longer connect, exactly as in Paper.
 
 ## Worlds with data packs
 
-Plank v1.0 loads Minecraft's built-in data only; data packs are planned for v1.1. A world that uses data packs (anything in its
-`datapacks/` folder, or a non-built-in pack enabled in `level.dat`) would silently change or lose
+Plank v1.0 loads Minecraft's built-in data only; data packs are planned for v1.1. A world that
+uses data packs (anything in its `datapacks/` folder, or a non-built-in pack enabled in `level.dat`) would silently change or lose
 content, so Plank refuses to open it and offers to work on a numbered copy instead:
 
 ```
@@ -275,7 +275,8 @@ entity activation range: items glide, float, merge and are pulled by hoppers, or
 players and repair with Mending, sand, gravel, concrete powder, anvils and stalactites fall,
 and TNT is primed by power, fire, flint and steel, fire charges and dispensers and explodes with
 vanilla's rays and Paper's block order. Item frames, paintings and armor stands are placed,
-filled, posed and broken, minecarts and boats are ridden, and leashes hold mobs. Players have health, armor and attributes, take fall, fire, lava, contact,
+filled, posed and broken, minecarts and boats are ridden, and leashes hold mobs. Players have
+health, armor and attributes, take fall, fire, lava, contact,
 drowning, suffocation and void damage, get every status effect, eat and drink, gain
 experience, die with Paper's drops and messages and respawn at beds, respawn anchors or
 `/spawnpoint`; they fight with Paper's attack strength, crits, sweeps, knockback and enchantment
