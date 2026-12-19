@@ -919,6 +919,37 @@ fn if_score_reads_missing_scores_like_vanilla() {
     assert!(answer.contains("Test passed"), "{answer}");
     let answer = levels.rcon("execute if score Alex points matches 10..");
     assert!(answer.contains("Test failed"), "{answer}");
+    let answer = levels.rcon("execute unless score Nobody points matches 0..");
+    assert!(answer.contains("Test passed"), "{answer}");
+    let answer = levels.rcon("execute if score Alex points = Nobody points");
+    assert!(answer.contains("Test failed"), "{answer}");
+    // A failed forked condition never reaches the terminal command, so a store around it
+    // does not fire at all (the score keeps its old value).
+    levels.rcon(
+        "execute store success score Alex points if score Alex points matches 10.. run setblock 27 64 27 minecraft:stone",
+    );
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .map(|score| score.value),
+        Some(5)
+    );
+    // A bare failing condition stored as a result writes the failure's 0.
+    levels.rcon(
+        "execute store result score Alex points run execute if score Alex points matches 10..",
+    );
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .map(|score| score.value),
+        Some(0)
+    );
 }
 
 #[test]
