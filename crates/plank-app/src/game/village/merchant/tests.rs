@@ -927,6 +927,137 @@ fn m11e_me_trade_reputation_refreshes_prices_in_the_open_menu() {
     );
 }
 
+/// The registry ids of the sound packets in `packets`.
+fn sound_ids(packets: &[(i32, Bytes)]) -> Vec<i32> {
+    decode::<plank_protocol::packets::play::Sound>(packets, cb::SOUND)
+        .iter()
+        .filter_map(|sound| match sound.sound {
+            plank_protocol::packets::play::SoundEventRef::Registry(id) => Some(id),
+            plank_protocol::packets::play::SoundEventRef::Direct { .. } => None,
+        })
+        .collect()
+}
+
+/// The villager's `ambientSoundTime`.
+fn ambient_time(game: &Game, id: i32) -> i32 {
+    let entity = game.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    mob.mob.body.ambient_sound_time
+}
+
+/// The registry id of a sound event name.
+fn sound_id(name: &str) -> i32 {
+    i32::try_from(plank_game::entity::mob::sounds::sound_id(name).unwrap()).unwrap()
+}
+
+/// T5: placing matching payment plays the trade-updated yes once (and resets the ambient
+/// timer); the take that follows is silent because `notifyTrade` reset the timer, and
+/// the timer stays reset afterwards.
+#[test]
+fn m11e_me_trade_sounds_follow_the_ambient_timer() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.take();
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(
+        sound_ids(&game.take()),
+        vec![yes],
+        "placing matching payment plays yes once"
+    );
+    // A villager is no `Animal`: its interval is the Mob default 80.
+    assert_eq!(
+        ambient_time(&game, id),
+        -80,
+        "the placement reset the ambient timer"
+    );
+    game.click(2);
+    let after_take = sound_ids(&game.take());
+    assert!(
+        !after_take.contains(&yes),
+        "the trade itself is silent (notifyTrade reset the timer): {after_take:?}"
+    );
+    assert_eq!(ambient_time(&game, id), -80);
+}
+
+/// T5: a second placement inside the 20-tick window after a reset stays silent.
+#[test]
+fn m11e_me_repeated_placement_within_twenty_ticks_stays_silent() {
+    let mut game = Game::new();
+    open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.take();
+    game.set_item(9, stack("minecraft:emerald", 5));
+    // Menu slot 3 is inventory slot 9; slot 0 is the first payment slot.
+    game.click(3);
+    game.click(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(
+        sound_ids(&game.take()),
+        vec![yes],
+        "the first placement sounds"
+    );
+    game.click(0); // pick the payment back up
+    game.click(3); // put it in the inventory
+    game.take();
+    game.click(3);
+    game.click(0);
+    assert!(
+        sound_ids(&game.take()).is_empty(),
+        "the second placement inside the window is silent"
+    );
+}
+
+/// T5: a quick move plays the notify-trade yes per take (not gated), the trade-updated
+/// sound stays silent, and the ambient timer ends reset.
+#[test]
+fn m11e_me_quick_move_plays_notify_sound_once_per_take() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            12,
+            1,
+        )]),
+    );
+    game.take();
+    game.set_item(9, stack("minecraft:emerald", 4));
+    game.select(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(sound_ids(&game.take()), vec![yes], "the placement's yes");
+    game.quick_click(2);
+    assert_eq!(
+        sound_ids(&game.take()),
+        vec![yes, yes],
+        "one notify-trade yes per repeated take, no trade-updated extra"
+    );
+    assert_eq!(
+        ambient_time(&game, id),
+        -80,
+        "each take reset the ambient timer"
+    );
+}
+
 #[test]
 fn m11e_me_disconnect_returns_the_payment_and_stops_the_trade() {
     let mut game = Game::new();
