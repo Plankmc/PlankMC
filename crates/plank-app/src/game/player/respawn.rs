@@ -397,12 +397,15 @@ impl ServerState {
         let Some(sound) = synced_or_static_sound("minecraft:block.respawn_anchor.deplete") else {
             return;
         };
+        let Some(sound) = SoundEventRef::registry(sound) else {
+            return;
+        };
         let seed = self.block_changes.next_seed();
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
         player.send(&Sound {
-            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            sound,
             source: VarInt(SoundSource::Blocks as i32),
             x: sound_coord(f64::from(anchor.x)),
             y: sound_coord(f64::from(anchor.y)),

@@ -1295,8 +1295,13 @@ impl ServerState {
         volume: f32,
         pitch: f32,
     ) {
+        // An absent or out-of-range event plays nothing: the official takes a
+        // `Holder<SoundEvent>`, which always encodes.
+        let Some(sound) = SoundEventRef::registry(sound) else {
+            return;
+        };
         let packet = Sound {
-            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            sound,
             source: VarInt(source as i32),
             x: sound_coord(pos.x),
             y: sound_coord(pos.y),
