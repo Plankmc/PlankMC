@@ -492,47 +492,121 @@ impl Crevasse {
         }
         self.restore_the_column_top(level, random, column, carved_any);
     }
+
+    /// Rolls depth, heading and fill depth for both branches. Draw order
+    /// matters: the carve depth first, the floor guard, then the heading
+    /// float and the fill depth.
+    fn branch_setup(
+        &self,
+        level: &FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> Option<BranchSetup> {
+        let depth = self.carve_depth.sample(random);
+        if origin.y <= level.min_y() + depth {
+            return None;
+        }
+        let heading = random.next_float() * (std::f32::consts::PI * 2.0);
+        let fill_depth = self.fill_depth.sample(random);
+        Some(BranchSetup {
+            carve_depth: depth,
+            branch_span: self.max_length / 2,
+            heading,
+            fill_depth,
+        })
+    }
+
+    /// Grows the two opposite branches from the rolled heading and returns
+    /// every column they collected.
+    #[allow(clippy::cast_precision_loss, reason = "half-turn heading offset")]
+    fn grow_pair(
+        &self,
+        level: &FeatureLevel<'_>,
+        origin: BlockPos,
+        setup: &BranchSetup,
+        random: &mut Random,
+    ) -> HashMap<i64, CarveColumn> {
+        let mut columns: HashMap<i64, CarveColumn> = HashMap::with_capacity(50);
+        for half in 0..2 {
+            self.walk_a_branch_collecting_its_columns(
+                &mut columns,
+                level,
+                origin,
+                setup.branch_span,
+                setup.carve_depth,
+                setup.heading + half as f32 * std::f32::consts::PI,
+                random,
+            );
+        }
+        columns
+    }
+
+    /// Rolls a branch setup and grows both branches, returning the collected
+    /// columns with the fill depth they were rolled with.
+    fn prepare_branches(
+        &self,
+        level: &FeatureLevel<'_>,
+        origin: BlockPos,
+        random: &mut Random,
+    ) -> Option<BranchWork> {
+        let setup = self.branch_setup(level, random, origin)?;
+        let columns = self.grow_pair(level, origin, &setup, random);
+        Some(BranchWork {
+            columns,
+            fill_depth: setup.fill_depth,
+        })
+    }
+
+    /// Keeps the connected columns of a prepared branch pair and excavates
+    /// them in column order; too few connected columns place nothing.
+    fn excavate(
+        &self,
+        work: &mut BranchWork,
+        level: &mut FeatureLevel<'_>,
+        origin: BlockPos,
+        random: &mut Random,
+    ) -> bool {
+        self.keep_only_the_connected_columns(&mut work.columns, origin);
+        if i32::try_from(work.columns.len()).unwrap_or(i32::MAX) < self.min_footprint {
+            return false;
+        }
+        let waterline = self.fill_level(&work.columns, origin.y, work.fill_depth);
+        let mut digging_order: Vec<CarveColumn> = work.columns.values().copied().collect();
+        digging_order.sort_by(column_order);
+        for column in digging_order {
+            self.excavate_one_column(level, &work.columns, column, waterline, random);
+        }
+        true
+    }
+}
+
+/// One crevasse's rolled branch dimensions.
+#[derive(Debug, Clone, Copy)]
+struct BranchSetup {
+    carve_depth: i32,
+    branch_span: i32,
+    heading: f32,
+    fill_depth: i32,
+}
+
+/// The columns both branches collected, with the fill depth rolled for them.
+#[derive(Debug)]
+struct BranchWork {
+    columns: HashMap<i64, CarveColumn>,
+    fill_depth: i32,
 }
 
 impl Placer for Crevasse {
-    #[allow(clippy::cast_precision_loss, reason = "vanilla's float yaw arithmetic")]
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
         random: &mut Random,
         origin: BlockPos,
     ) -> bool {
-        let level: &mut FeatureLevel<'_> = context.level;
-        let carve_depth = self.carve_depth.sample(random);
-        if origin.y <= level.min_y() + carve_depth {
+        let Some(mut work) = self.prepare_branches(context.level, origin, random) else {
             return false;
-        }
-        let branch_length = self.max_length / 2;
-        let yaw = random.next_float() * (std::f32::consts::PI * 2.0);
-        let fill_depth = self.fill_depth.sample(random);
-        let mut columns: HashMap<i64, CarveColumn> = HashMap::with_capacity(50);
-        for direction in 0..2 {
-            self.walk_a_branch_collecting_its_columns(
-                &mut columns,
-                level,
-                origin,
-                branch_length,
-                carve_depth,
-                yaw + direction as f32 * std::f32::consts::PI,
-                random,
-            );
-        }
-        self.keep_only_the_connected_columns(&mut columns, origin);
-        if i32::try_from(columns.len()).unwrap_or(i32::MAX) < self.min_footprint {
-            return false;
-        }
-        let fill_level = self.fill_level(&columns, origin.y, fill_depth);
-        let mut order: Vec<CarveColumn> = columns.values().copied().collect();
-        order.sort_by(column_order);
-        for column in order {
-            self.excavate_one_column(level, &columns, column, fill_level, random);
-        }
-        true
+        };
+        self.excavate(&mut work, context.level, origin, random)
     }
 }
 
