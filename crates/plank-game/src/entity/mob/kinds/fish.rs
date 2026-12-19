@@ -365,21 +365,29 @@ impl FishSwimGoal {
         if !can_random_swim(cx.mob) {
             return false;
         }
-        if !self.force_trigger {
-            if cx.mob.mob().mob.body.no_action_time >= 100 {
-                return false;
-            }
-            if cx.mob.e().next_int(reduced_tick_delay(Self::INTERVAL)) != 0 {
-                return false;
-            }
+        // A forced stroll skips the timing gate entirely.
+        if !self.force_trigger && !stroll_timing_open(cx) {
+            return false;
         }
-        let Some(pos) = swimmable_pos(cx.mob, &*cx.nav, 10, 7) else {
+        let Some(destination) = swimmable_pos(cx.mob, &*cx.nav, 10, 7) else {
             return false;
         };
-        self.wanted = pos;
+        self.wanted = destination;
         self.force_trigger = false;
         true
     }
+}
+
+/// The stroll timing gate: the idle time is judged first, and the interval draw
+/// (a single `E` draw) is spent only by a fish idle for less than 100 ticks.
+fn stroll_timing_open(cx: &mut AiCx<'_, '_>) -> bool {
+    if cx.mob.mob().mob.body.no_action_time >= 100 {
+        return false;
+    }
+    cx.mob
+        .e()
+        .next_int(reduced_tick_delay(FishSwimGoal::INTERVAL))
+        == 0
 }
 
 /// `BehaviorUtils.getRandomSwimmablePos(mob, h, v)`: a default random position, drawn again
@@ -611,23 +619,38 @@ pub fn post_tick(world: &mut dyn BlockWorld, id: i32) {
 
 /// `AbstractFish.aiStep`'s flop, before the living `aiStep` (see the module documentation).
 pub fn flop(cx: &mut MobCtx<'_>) {
-    let base = cx.base();
-    if base.physics.in_water || !base.on_ground || !base.vertical_collision {
+    let Some(launch) = flop_impulse(cx) else {
         return;
-    }
-    let x = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
-    let z = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    };
     let base = cx.base_mut();
-    let m = base.motion;
+    let current = base.motion;
     base.motion = Vec3::new(
-        m.x + f64::from(x),
-        m.y + f64::from(0.4_f32),
-        m.z + f64::from(z),
+        current.x + launch.x,
+        current.y + launch.y,
+        current.z + launch.z,
     );
     base.on_ground = false;
     base.needs_sync = true;
     let sound = flop_sound(&cx.mob().species);
     make_sound(cx, sound);
+}
+
+/// The launch velocity of a stranded fish's flop, or `None` when the fish is not
+/// stranded (in the water, airborne, or without a vertical collision) and so
+/// keeps its motion and spends no draws. Draw order matters: the sideways drift
+/// is drawn before the forward one.
+fn flop_impulse(cx: &mut MobCtx<'_>) -> Option<Vec3> {
+    let base = cx.base();
+    if base.physics.in_water || !base.on_ground || !base.vertical_collision {
+        return None;
+    }
+    let sideways = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    let forward = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    Some(Vec3::new(
+        f64::from(sideways),
+        f64::from(0.4_f32),
+        f64::from(forward),
+    ))
 }
 
 /// `makeSound(sound)`: the voice pitch is drawn first, then the sound plays at volume 1
@@ -686,41 +709,58 @@ pub fn handle_air_supply(world: &mut dyn BlockWorld, id: i32, pre_air: i32) {
 /// `FishMoveControl.tick` (see the module documentation), with the navigation's
 /// `isDone()`.
 pub fn move_control_tick(moves: &mut MoveControl, cx: &mut MobCtx<'_>, nav_done: bool) {
-    let eyes = cx.eye_pos();
-    if crate::entity::physics::fluid::eyes_in_water_at(cx.world.as_dyn(), eyes) {
-        let base = cx.base_mut();
-        base.motion = Vec3::new(base.motion.x, base.motion.y + 0.005, base.motion.z);
-    }
+    buoyed_by_eye_water(cx);
     if moves.operation != MoveOperation::MoveTo || nav_done {
         set_speed(cx, 0.0);
         return;
     }
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let target = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
-    let current = cx.mob().mob.body.speed;
-    let speed = current + 0.125 * (target - current);
-    set_speed(cx, speed);
+    let aimed_speed = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
+    let held_speed = cx.mob().mob.body.speed;
+    let eased_speed = held_speed + 0.125 * (aimed_speed - held_speed);
+    set_speed(cx, eased_speed);
     let pos = cx.base().pos;
-    let (xd, yd, zd) = (
+    let (aside, rise, ahead) = (
         moves.wanted.x - pos.x,
         moves.wanted.y - pos.y,
         moves.wanted.z - pos.z,
     );
-    if yd != 0.0 {
-        let dd = (xd * xd + yd * yd + zd * zd).sqrt();
+    raise_toward_wanted(cx, aside, rise, ahead, eased_speed);
+    turn_toward_wanted(cx, aside, ahead);
+}
+
+/// The small upward drift while the eyes are in water, applied before the gates.
+fn buoyed_by_eye_water(cx: &mut MobCtx<'_>) {
+    let eyes = cx.eye_pos();
+    if crate::entity::physics::fluid::eyes_in_water_at(cx.world.as_dyn(), eyes) {
         let base = cx.base_mut();
-        let lift = f64::from(speed) * (yd / dd) * 0.1;
-        base.motion = Vec3::new(base.motion.x, base.motion.y + lift, base.motion.z);
+        base.motion = Vec3::new(base.motion.x, base.motion.y + 0.005, base.motion.z);
     }
-    if xd != 0.0 || zd != 0.0 {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let wanted = (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI))
-            as f32
-            - 90.0;
-        let yaw = rotlerp(cx.base().yaw, wanted, 90.0);
-        cx.base_mut().yaw = yaw;
-        cx.mob_mut().mob.body.body_yaw = yaw;
+}
+
+/// The vertical part of the chase: a tenth of the eased speed along the rise.
+fn raise_toward_wanted(cx: &mut MobCtx<'_>, aside: f64, rise: f64, ahead: f64, eased_speed: f32) {
+    if rise == 0.0 {
+        return;
     }
+    let distance = (aside * aside + rise * rise + ahead * ahead).sqrt();
+    let base = cx.base_mut();
+    let lift = f64::from(eased_speed) * (rise / distance) * 0.1;
+    base.motion = Vec3::new(base.motion.x, base.motion.y + lift, base.motion.z);
+}
+
+/// The heading part of the chase: turn toward the wanted bearing, rotlerp-clamped.
+fn turn_toward_wanted(cx: &mut MobCtx<'_>, aside: f64, ahead: f64) {
+    if aside == 0.0 && ahead == 0.0 {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+    let bearing = (crate::util::mth::atan2(ahead, aside) * 180.0 / f64::from(std::f32::consts::PI))
+        as f32
+        - 90.0;
+    let yaw = rotlerp(cx.base().yaw, bearing, 90.0);
+    cx.base_mut().yaw = yaw;
+    cx.mob_mut().mob.body.body_yaw = yaw;
 }
 
 /// `Mob.setSpeed`: the speed and the forward input.
