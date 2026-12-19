@@ -5154,3 +5154,29 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-19 - Bulk pregeneration margin rebuilds: retention candidates rejected
+
+Seed 1234567, server pinned to 4 CPUs on a 6-vCPU cloud VM, 4,225 chunks in bulk r32.
+A measurement-only counter on bulk w1 in 26.4 counted 4,831 asks: 4,489 fresh, 342
+top-level re-asks of margin chunks (none served from the 1,024-entry finished cache;
+first-to-re-ask distance 1,189-3,633 asks) and 201 decoration-window rebuilds. Two
+retention candidates were measured in one block each and neither was kept:
+
+- Dead-first eviction at the same 1,024-entry capacity (the oldest finished chunk
+  whose 5x5 neighbourhood is fully decorated leaves first): CPU ratios against the
+  base of 0.938 in bulk w1 26.4 (duplicate-base band 0.3 %), 0.986 in bulk w4, 1.008
+  in view and 0.951 in bulk w1 26.3. Peak RSS in bulk w1 rose from 399.0 to 404.6 MiB
+  (+1.4 %, past the 1 % allowance). Decompressed region payloads of region-border
+  chunks differed from the base, with changed block states in the saved payloads: a
+  kept copy is the chunk as first decorated through its neighbours' windows, a
+  rebuild is the chunk a fresh generator builds, and the two differ on border
+  chunks, so serving kept copies at the top level is not bit-identical. Dropped.
+- The same eviction with top-level re-asks always rebuilt (kept copies only answer
+  decoration windows), measured on the newer base: CPU ratios 0.996 in bulk w1 26.4
+  (band 0.3 %), 1.065 in bulk w4, 0.998 in view and 0.996 in bulk w1 26.3; peak RSS
+  in bulk w1 +1.2 %. No win beyond noise in w1 and a w4 regression. Dropped.
+
+Region files measured 40.4 MiB in every 26.4 arm and 36.3 MiB in 26.3 in both
+measurements. File sizes alone did not prove payload identity; the payloads above
+were compared decompressed, by chunk position.
