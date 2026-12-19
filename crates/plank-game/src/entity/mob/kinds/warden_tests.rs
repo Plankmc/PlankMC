@@ -558,7 +558,63 @@ fn m11c2_wd_summoner() {
         unreachable!()
     };
     assert_eq!(mob.warden_pose(), WardenPose::Emerging);
-    assert!(mob.mob.persistence_required);
+    assert!(
+        !mob.mob.persistence_required,
+        "a summoned warden is not persistent"
+    );
+}
+
+/// `SpawnUtil.trySpawnMob(WARDEN, TRIGGERED, pos, 20, 5, 6, ON_TOP_OF_COLLIDER, false)`:
+/// the column scan starts 6 above the shrieker and takes the first full-collider top
+/// (here a floor 6 below puts the warden at y 59, not mid-air), liquid in the box
+/// refuses every spot, and the summoned warden is not persistent.
+#[test]
+fn m11c2_wd_summoner_searches_the_official_area() {
+    use crate::world::game_event::ShriekWarden;
+    use crate::world::memory::MemoryWorld;
+
+    let stone = crate::entity::nbt::parse_state("minecraft:stone").unwrap();
+    let mut world = MemoryWorld::new();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(plank_types::BlockPos::new(x, 58, z), stone);
+        }
+    }
+    let summoner = super::WardenSummoner;
+    assert!(summoner.try_summon(&mut world, plank_types::BlockPos::new(0, 64, 0), 4));
+    let warden = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|e| matches!(&e.kind, EntityKind::Mob(mob) if matches!(mob.species, Species::Warden(_))))
+        .unwrap();
+    assert_eq!(warden.base.pos.y, 59.0, "standing on the floor six below");
+    let EntityKind::Mob(mob) = &warden.kind else {
+        unreachable!()
+    };
+    assert!(
+        !mob.mob.persistence_required,
+        "a summoned warden is not persistent"
+    );
+
+    // A floor under water: every candidate box holds liquid, so nothing summons.
+    let water = crate::entity::nbt::parse_state("minecraft:water").unwrap();
+    let mut world = MemoryWorld::new();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(plank_types::BlockPos::new(x, 63, z), stone);
+            world.put(plank_types::BlockPos::new(x, 64, z), water);
+            world.put(plank_types::BlockPos::new(x, 65, z), water);
+        }
+    }
+    assert!(!summoner.try_summon(&mut world, plank_types::BlockPos::new(0, 64, 0), 4));
+    assert!(
+        world.context_ref().entities.iter().all(|e| !matches!(
+            &e.kind,
+            EntityKind::Mob(mob) if matches!(mob.species, Species::Warden(_))
+        )),
+        "no warden under water"
+    );
 }
 
 /// The target filter: living mobs and players yes, armor stands and wardens no; a digging
