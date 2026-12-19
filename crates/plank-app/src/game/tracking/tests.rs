@@ -1326,6 +1326,31 @@ fn teleport_to_entity_is_for_spectators_only() {
 }
 
 #[test]
+fn play_ping_request_is_answered_with_the_same_time() {
+    use plank_protocol::packets::play::{PingRequest as PlayPingRequest, PongResponse};
+
+    let (mut game, alpha, bravo) = settled_pair();
+    let alpha_mark = packets(&alpha).len();
+    let bravo_mark = packets(&bravo).len();
+    game.send(
+        2,
+        Serverbound::PingRequest(PlayPingRequest { time: -0x1234_5678 }),
+    );
+    let pongs: Vec<PongResponse> = packets(&bravo)[bravo_mark..]
+        .iter()
+        .filter(|(id, _)| *id == cb::PONG_RESPONSE)
+        .map(|(_, body)| plank_protocol::decode_exact::<PongResponse>(body).unwrap())
+        .collect();
+    assert_eq!(pongs, vec![PongResponse { time: -0x1234_5678 }]);
+    assert!(
+        packets(&alpha)[alpha_mark..]
+            .iter()
+            .all(|(id, _)| *id != cb::PONG_RESPONSE),
+        "the pong went to another player"
+    );
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();

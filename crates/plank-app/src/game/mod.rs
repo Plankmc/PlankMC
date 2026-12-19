@@ -882,6 +882,9 @@ impl ServerState {
             S::LockDifficulty(packet) => {
                 self.on_lock_difficulty(connection, &packet);
             }
+            S::PingRequest(packet) => {
+                self.on_ping_request(connection, &packet);
+            }
             // Leaving a bed: the client's "Leave Bed" button.
             S::PlayerCommand(command)
                 if command.action.0 == play::player_command_action::STOP_SLEEPING =>

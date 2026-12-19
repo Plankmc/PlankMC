@@ -5,8 +5,9 @@
 use plank_game::advancement::AdvancementManager;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
-    ChangeGameMode, LockDifficulty, SeenAdvancements, SelectAdvancementsTab,
-    ServerboundChangeDifficulty, SetCamera, TeleportToEntity, seen_advancements_action,
+    ChangeGameMode, LockDifficulty, PingRequest, PongResponse, SeenAdvancements,
+    SelectAdvancementsTab, ServerboundChangeDifficulty, SetCamera, TeleportToEntity,
+    seen_advancements_action,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{GameMode, TextComponent};
@@ -21,6 +22,13 @@ use super::player::{LevelTransition, Player};
 const GAMEMASTER_LEVEL: u8 = 2;
 
 impl ServerState {
+    /// `handlePingRequest`: the play ping is echoed back at once.
+    pub(crate) fn on_ping_request(&mut self, connection: ConnectionId, packet: &PingRequest) {
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.send(&PongResponse { time: packet.time });
+        }
+    }
+
     /// `handleSeenAdvancements`: an opened tab selects it (when the server knows the
     /// advancement); anything else is ignored, as in vanilla.
     pub(crate) fn on_seen_advancements(

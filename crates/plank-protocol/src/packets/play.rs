@@ -1113,6 +1113,24 @@ pub struct TeleportToEntity {
     pub entity: Uuid,
 }
 
+/// `minecraft:ping_request` (serverbound, play): the client's ping
+/// (`ServerboundPingRequestPacket`); the server echoes it in `pong_response`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PING_REQUEST)]
+pub struct PingRequest {
+    /// The ping time echoed back.
+    pub time: i64,
+}
+
+/// `minecraft:pong_response` (clientbound, play): the answer to a play
+/// `ping_request` (`ClientboundPongResponsePacket`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::PONG_RESPONSE)]
+pub struct PongResponse {
+    /// The ping time of the request.
+    pub time: i64,
+}
+
 /// `minecraft:player_loaded` (empty): the client finished loading the world.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::PLAYER_LOADED)]
@@ -1237,6 +1255,7 @@ serverbound_enum! {
         PaddleBoat(PaddleBoat),
         PickItemFromBlock(PickItemFromBlock),
         PickItemFromEntity(PickItemFromEntity),
+        PingRequest(PingRequest),
         PlaceRecipe(PlaceRecipe),
         PlayerAbilities(ServerboundPlayerAbilities),
         PlayerAction(PlayerAction),
@@ -1373,6 +1392,33 @@ mod tests {
         .unwrap();
         assert_eq!(closed, [u8::try_from(sb::SEEN_ADVANCEMENTS).unwrap(), 1]);
         assert!(decode_exact::<SeenAdvancements>(&[2]).is_err());
+    }
+
+    #[test]
+    fn play_ping_pong_round_trip() {
+        let request = PingRequest {
+            time: 0x1234_5678_i64,
+        };
+        let bytes = encode_packet(&request).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::PING_REQUEST).unwrap());
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::PingRequest(request.clone())
+        );
+        // A 26.3 session uses 26.3's ids (request 38, response 63).
+        let old = crate::version::VersionAdapter::new(plank_data::GameVersion::V26_3);
+        assert_eq!(
+            old.clientbound(
+                crate::State::Play,
+                &encode_packet(&PongResponse { time: 5 }).unwrap()
+            )
+            .unwrap()[0],
+            63
+        );
+        let response = PongResponse { time: request.time };
+        let bytes = encode_packet(&response).unwrap();
+        assert_eq!(bytes[0], u8::try_from(cb::PONG_RESPONSE).unwrap());
+        assert_eq!(decode_exact::<PongResponse>(&bytes[1..]).unwrap(), response);
     }
 
     #[test]

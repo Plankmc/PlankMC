@@ -1339,6 +1339,7 @@ impl Player {
             | S::ChangeGameMode(_)
             | S::LockDifficulty(_)
             | S::SeenAdvancements(_)
+            | S::PingRequest(_)
             | S::TeleportToEntity(_) => {
                 trace!(
                     "{}: combat packet handled by the game loop",
