@@ -5,7 +5,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use plank_ports::{NameAndId, ServerPropertiesStore};
+use plank_ports::{IoCompletionSink, NameAndId, ProfileResolver, ServerPropertiesStore};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::command::{
     ChatCommand, CommandNodeKind, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
@@ -683,6 +683,109 @@ fn op_resends_the_level_and_tree_before_the_broadcast() {
     assert_eq!(
         rcon(&mut state, "deop @a"),
         "Nothing changed. The player is not an operator"
+    );
+}
+
+/// A resolver whose synchronous step knows nothing: `Ghost` is found only by the blocking
+/// step, every other name needs it and is not found there either.
+struct NetworkOnlyResolver;
+
+impl ProfileResolver for NetworkOnlyResolver {
+    fn resolve(&self, _name: &str) -> Option<GameProfile> {
+        None
+    }
+
+    fn needs_network(&self, _name: &str) -> bool {
+        true
+    }
+
+    fn lookup_network(&self, name: &str) -> Option<GameProfile> {
+        (name == "Ghost").then(|| GameProfile {
+            id: Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap(),
+            name: "Ghost".to_owned(),
+            properties: Vec::new(),
+        })
+    }
+}
+
+type RecordedFetches = Arc<Mutex<Vec<(u64, Option<plank_ports::ResolvedProfile>)>>>;
+
+/// Records the profile-fetch completions an async admin lookup produces.
+#[derive(Default)]
+struct FetchRecorder {
+    completions: RecordedFetches,
+}
+
+impl IoCompletionSink for FetchRecorder {
+    fn complete(&self, completion: plank_ports::IoCompletion) {
+        if let plank_ports::IoCompletion::ProfileFetched { token, result } = completion {
+            self.completions.lock().unwrap().push((token, result));
+        }
+    }
+}
+
+/// Delivers the first recorded fetch completion to the game.
+fn pump_fetch(state: &mut ServerState, sink: &FetchRecorder) {
+    for _ in 0..200 {
+        let mut done = sink.completions.lock().unwrap();
+        if !done.is_empty() {
+            let (token, result) = done.remove(0);
+            drop(done);
+            state.handle(
+                Inbound::Io(plank_ports::IoCompletion::ProfileFetched { token, result }),
+                Instant::now(),
+            );
+            return;
+        }
+        drop(done);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the lookup never completed");
+}
+
+/// `/op` of a name only the profile-service step finds: the command waits for the answer
+/// (no feedback yet), then ops that player; a name the step does not find stays unknown.
+#[test]
+fn op_waits_for_the_network_lookup_of_an_offline_name() {
+    let (mut state, storage, rx) = state(2);
+    let settings = ServerSettings {
+        white_list: false,
+        ..ServerSettings::default()
+    };
+    state.admin = AdminState::new(
+        &settings,
+        Arc::clone(&state.shared),
+        AdminSetup {
+            profiles: Arc::new(NetworkOnlyResolver),
+            ..AdminSetup::default()
+        },
+    );
+    let sink = Arc::new(FetchRecorder::default());
+    state.io_sink = Some(sink.clone());
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+
+    let answer = rcon_pending(&mut state, "op Ghost");
+    assert!(
+        answer.try_recv().is_err(),
+        "no answer while the lookup runs"
+    );
+    pump_fetch(&mut state, &sink);
+    assert_eq!(
+        answer.try_recv().expect("the op finished"),
+        "Made Ghost a server operator"
+    );
+    let ghost = Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap();
+    assert_eq!(Arc::clone(state.admin.snapshot()).op_level(ghost), 4);
+
+    let answer = rcon_pending(&mut state, "op Nobody");
+    assert!(
+        answer.try_recv().is_err(),
+        "no answer while the lookup runs"
+    );
+    pump_fetch(&mut state, &sink);
+    assert_eq!(
+        answer.try_recv().expect("the lookup finished"),
+        "That player does not exist"
     );
 }
 

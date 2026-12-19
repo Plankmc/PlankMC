@@ -63,12 +63,11 @@ use plank_net::{
 };
 use plank_ports::{
     AdminListStore, AdminLists, Authenticator, ChunkGenerator, IoCompletionSink, LevelId,
-    LevelSave, NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver,
-    ProfileKeyAuthority, ProfileLookup, ProfileResolver, ProxyForwarding, RconGateway,
-    ServerPropertiesStore, SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo,
-    WorldStorage,
+    LevelSave, NullAdminListStore, NullServerPropertiesStore, ProfileKeyAuthority, ProfileLookup,
+    ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore, SpawnPoint,
+    StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
-use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
@@ -690,10 +689,8 @@ pub fn launch_cancellable(
             return Err(e);
         }
     };
-    let admin = admin_setup(&config, lists, Arc::clone(&admin_store));
-    warn_velocity_with_online_mode(&config);
-
     // The M5 driven adapters: Mojang session checks, the services key set and the name cache.
+    // The admin name resolution needs the cache and the profile client, so both come first.
     let profile_keys: Arc<dyn ProfileKeyAuthority> =
         ServicesKeys::start(auth_settings(&config.plank));
     let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
@@ -701,6 +698,15 @@ pub fn launch_cancellable(
         AuthClient::new(auth_settings(&config.plank))
             .with_offline_fallback(!config.settings.online_mode),
     );
+    let admin = admin_setup(
+        &config,
+        lists,
+        Arc::clone(&admin_store),
+        Arc::clone(&user_cache),
+        Arc::clone(&auth_client),
+    );
+    warn_velocity_with_online_mode(&config);
+
     let authenticator: Arc<dyn Authenticator> = auth_client.clone();
     let profile_resolver: Arc<dyn ProfileLookup> = auth_client;
     let forwarding: Arc<dyn ProxyForwarding> =
@@ -770,28 +776,23 @@ pub fn launch_cancellable(
     }))
 }
 
-/// Name resolution in online mode until the profile API lookup exists (M5 integration): only
-/// online players resolve (the admin commands look at them first); other names are unknown.
-struct NoProfileLookup;
-
-impl ProfileResolver for NoProfileLookup {
-    fn resolve(&self, _name: &str) -> Option<GameProfile> {
-        None
-    }
-}
-
-/// The admin lists' runtime setup: name resolution (offline profiles in offline mode, online
-/// players only in online mode until profile lookups exist) and the `server.properties` writer.
+/// The admin lists' runtime setup: name resolution through the user cache and the profile
+/// lookup (`CachedUserNameToIdResolver` with Paper's policy) and the `server.properties`
+/// writer. Proxy online mode is online mode or an authenticating proxy, as the login
+/// pipeline computes it.
 fn admin_setup(
     config: &LaunchConfig,
     lists: AdminLists,
     store: Arc<dyn AdminListStore>,
+    user_cache: Arc<dyn UserCache>,
+    auth_client: Arc<AuthClient>,
 ) -> AdminSetup {
-    let profiles: Arc<dyn ProfileResolver> = if config.settings.online_mode {
-        Arc::new(NoProfileLookup)
-    } else {
-        Arc::new(OfflineProfileResolver)
-    };
+    let proxy_online = config.settings.online_mode || config.settings.proxy_online_mode;
+    let profiles: Arc<dyn ProfileResolver> = Arc::new(plank_auth::CachedProfileResolver::new(
+        user_cache,
+        auth_client,
+        proxy_online,
+    ));
     let properties: Arc<dyn ServerPropertiesStore> = match &config.admin_dir {
         Some(dir) => Arc::new(PropertiesWriter::new(dir.join("server.properties"))),
         None => Arc::new(NullServerPropertiesStore),

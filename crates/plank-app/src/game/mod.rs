@@ -446,6 +446,9 @@ pub(crate) struct ServerState {
     /// Respawns waiting for their chunks, with the world spawn walk's start once drawn
     /// (M12 SP, `player::respawn_hold`).
     held_respawns: FxHashMap<ConnectionId, Option<i32>>,
+    /// The last computed sleep counts (`SleepStatus`: active, sleeping) the level worked
+    /// on last announced from; the status is announced again only when they change.
+    sleep_status: (i32, i32),
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
     /// When the last panic-triggered full save ran (`None` before the first panic).
@@ -582,6 +585,7 @@ impl ServerState {
             pending_by_conn: FxHashMap::default(),
             outstanding_loads: FxHashMap::default(),
             held_respawns: FxHashMap::default(),
+            sleep_status: (0, 0),
             latency_timer: chat::LatencyTimer::default(),
             tracking: tracking::Tracking::default(),
             tick_count: 0,
@@ -1104,7 +1108,8 @@ impl ServerState {
             IoCompletion::Flushed { token } => {
                 self.complete_command(commands::PendingToken(token), Box::new(()));
             }
-            // `/fetchprofile` by name or id: the lookup finished off-thread.
+            // `/fetchprofile` by name or id and the admin commands' offline-name lookup:
+            // the lookup finished off-thread.
             IoCompletion::ProfileFetched { token, result } => {
                 self.complete_command(commands::PendingToken(token), Box::new(result));
             }
@@ -1459,6 +1464,8 @@ impl ServerState {
         self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
+        // `onTrackingStart`: the level's sleeping player list learns of the newcomer.
+        self.update_sleeping_player_list();
         // Custom boss bars the player's name belongs to show up (and send what they queued).
         self.show_custom_bossbars(connection);
         // M10 D27, D33: the saved effects reach the player.
@@ -1565,6 +1572,8 @@ impl ServerState {
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
+        // `onTrackingEnd`: the level's sleeping player list loses the player.
+        self.update_sleeping_player_list();
         info!("{} lost connection: {reason}", player.name());
         if let Some(count) = self
             .join_guard

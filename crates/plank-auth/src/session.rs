@@ -9,12 +9,13 @@
 //! the D16 limits (16 entries; name 64, value 32767, signature 1024 bytes): anything beyond
 //! them is `Unverified`, never silently truncated.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use plank_ports::{
-    AuthOutcome, AuthenticatedProfile, Authenticator, ProfileLookup, ResolvedProfile, SessionQuery,
+    AuthOutcome, AuthenticatedProfile, Authenticator, ProfileLookup, ProfileResolver,
+    ResolvedProfile, SessionQuery, UserCache,
 };
-use plank_types::{ProfileProperty, offline_uuid};
+use plank_types::{GameProfile, ProfileProperty, offline_uuid};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -204,25 +205,9 @@ impl AuthClient {
                 None => {}
             }
         }
-        let template = self
-            .settings
-            .profile_lookup_url
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .unwrap_or(PROFILE_LOOKUP_URL);
-        // The name goes in as one path segment: a greedy command argument
-        // may carry `/`, `?`, `#` or `%`, none of which may reshape the
-        // request (the official repository lookup encodes the segment too).
-        let url = template.replace("{name}", &encode_path_segment(&key));
-        let found = crate::http::get(&self.agent, &url)
-            .ok()
-            .and_then(|response| {
-                if !(200..300).contains(&response.status) {
-                    return None;
-                }
-                let document: LookupNameDocument = serde_json::from_slice(&response.body).ok()?;
-                document.id.as_deref().and_then(parse_profile_id)
-            });
+        let found = self
+            .lookup_document(&key)
+            .and_then(|document| document.id.as_deref().and_then(parse_profile_id));
         let id = found.or_else(|| self.offline_fallback.then(|| offline_uuid(&key)))?;
         self.locks()
             .name_to_id
@@ -247,6 +232,47 @@ impl AuthClient {
             return None;
         }
         resolved_profile_from_body(&response.body)
+    }
+
+    /// The name-lookup document of the lower-cased `key` from the configured
+    /// profile endpoint (`None` on any failure: the agent's timeouts bound the
+    /// wait). The name goes in as one path segment: a greedy command argument
+    /// may carry `/`, `?`, `#` or `%`, none of which may reshape the request
+    /// (the official repository lookup encodes the segment too).
+    fn lookup_document(&self, key: &str) -> Option<LookupNameDocument> {
+        let template = self
+            .settings
+            .profile_lookup_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .unwrap_or(PROFILE_LOOKUP_URL);
+        let url = template.replace("{name}", &encode_path_segment(key));
+        let response = crate::http::get(&self.agent, &url).ok()?;
+        if !(200..300).contains(&response.status) {
+            return None;
+        }
+        serde_json::from_slice(&response.body).ok()
+    }
+
+    /// The profile named `name` by the name-lookup endpoint alone (the profile
+    /// repository's `findProfileByName`): its id and the name as reported. An
+    /// invalid player name never asks.
+    pub fn lookup_by_name(&self, name: &str) -> Option<ResolvedProfile> {
+        if !valid_player_name(name) {
+            return None;
+        }
+        let key = name.to_lowercase();
+        let document = self.lookup_document(&key)?;
+        let id = document.id.as_deref().and_then(parse_profile_id)?;
+        let reported = document
+            .name
+            .filter(|reported| !reported.is_empty())
+            .unwrap_or(key);
+        Some(ResolvedProfile {
+            id,
+            name: reported,
+            properties: Vec::new(),
+        })
     }
 }
 
@@ -279,9 +305,69 @@ impl ProfileLookup for AuthClient {
     }
 }
 
+/// The admin commands' name resolution (vanilla's `CachedUserNameToIdResolver`, with
+/// Paper's policy): the user cache first, keyed by the lower-cased name and keeping the
+/// recorded case; on a miss, in online or proxy online mode the profile lookup by name,
+/// otherwise the offline profile of the name as typed. Every profile the lookup steps
+/// produce is recorded in the user cache, as the official resolver saves it.
+pub struct CachedProfileResolver {
+    cache: Arc<dyn UserCache>,
+    client: Arc<AuthClient>,
+    /// Online mode or an authenticating proxy (`proxy_online_mode`): only then does the
+    /// profile service get asked, and only then is there no offline fallback.
+    proxy_online: bool,
+}
+
+impl CachedProfileResolver {
+    /// A resolver over `cache` and the profile client, for the given mode.
+    pub fn new(cache: Arc<dyn UserCache>, client: Arc<AuthClient>, proxy_online: bool) -> Self {
+        Self {
+            cache,
+            client,
+            proxy_online,
+        }
+    }
+}
+
+impl ProfileResolver for CachedProfileResolver {
+    fn resolve(&self, name: &str) -> Option<GameProfile> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.cache.by_name(name) {
+            return Some(cached);
+        }
+        if self.proxy_online {
+            return None;
+        }
+        let offline = GameProfile::offline(name);
+        self.cache.record(&offline.name, offline.id);
+        Some(offline)
+    }
+
+    fn needs_network(&self, name: &str) -> bool {
+        self.proxy_online && valid_player_name(name) && self.cache.by_name(name).is_none()
+    }
+
+    fn lookup_network(&self, name: &str) -> Option<GameProfile> {
+        if !self.proxy_online {
+            return self.resolve(name);
+        }
+        let found = self.client.lookup_by_name(name)?;
+        let profile = GameProfile {
+            id: found.id,
+            name: found.name,
+            properties: found.properties,
+        };
+        self.cache.record(&profile.name, profile.id);
+        Some(profile)
+    }
+}
+
 #[derive(Deserialize)]
 struct LookupNameDocument {
     id: Option<String>,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1244,5 +1330,133 @@ mod tests {
         let client = AuthClient::new(resolver_settings(&discovery, &target));
         let id = Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid");
         assert_eq!(client.fetch_by_id(id), None);
+    }
+
+    // --- the cached name resolver (admin commands) ---------------------------
+
+    /// A fake profile endpoint: the canned document for every name lookup.
+    fn lookup_target() -> FakeServer {
+        FakeServer::start(|request| {
+            if request.path.starts_with("/lookup/name/") {
+                FakeResponse::json(r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch"}"#)
+            } else {
+                FakeResponse::new(404, Vec::new())
+            }
+        })
+    }
+
+    fn cached_resolver(
+        target: &FakeServer,
+        cache: Arc<dyn UserCache>,
+        proxy_online: bool,
+    ) -> (FakeServer, CachedProfileResolver) {
+        let discovery = discovery_for(target);
+        let client = Arc::new(AuthClient::new(resolver_settings(&discovery, target)));
+        (
+            discovery,
+            CachedProfileResolver::new(cache, client, proxy_online),
+        )
+    }
+
+    #[test]
+    fn the_cache_answers_first_with_the_recorded_case() {
+        let target = lookup_target();
+        let cache = crate::UserCacheFile::in_memory();
+        cache.record("Steve", Uuid::from_u128(7));
+        let (_discovery, resolver) = cached_resolver(&target, cache, true);
+        assert_eq!(
+            resolver.resolve("steve"),
+            Some(GameProfile {
+                id: Uuid::from_u128(7),
+                name: "Steve".to_owned(),
+                properties: Vec::new(),
+            })
+        );
+        assert!(!resolver.needs_network("STEVE"));
+        assert_eq!(target.requests().len(), 0, "the cache hit asks nothing");
+    }
+
+    #[test]
+    fn an_online_miss_looks_up_records_and_lowercases() {
+        let target = lookup_target();
+        let cache = crate::UserCacheFile::in_memory();
+        let (_discovery, resolver) = cached_resolver(&target, Arc::clone(&cache), true);
+        assert!(resolver.needs_network("NOTCH"));
+        let found = resolver.lookup_network("NOTCH").expect("profile");
+        assert_eq!(found.name, "Notch");
+        assert_eq!(
+            found.id,
+            Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap()
+        );
+        // Recorded: the synchronous step and the case-insensitive lookup agree now.
+        assert_eq!(resolver.resolve("notch"), Some(found.clone()));
+        assert_eq!(cache.by_name("NoTcH"), Some(found));
+        assert!(!resolver.needs_network("notch"));
+        assert_eq!(target.requests_for("/lookup/name/notch"), 1);
+    }
+
+    #[test]
+    fn the_lookup_name_is_one_escaped_path_segment() {
+        let target = lookup_target();
+        let cache = crate::UserCacheFile::in_memory();
+        let (_discovery, resolver) = cached_resolver(&target, cache, true);
+        assert!(resolver.lookup_network("a/b?x#%").is_some());
+        let requests = target.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].path, "/lookup/name/a%2Fb%3Fx%23%25");
+    }
+
+    #[test]
+    fn an_unknown_name_online_finds_nothing() {
+        let target = FakeServer::start(|_| FakeResponse::new(404, Vec::new()));
+        let cache = crate::UserCacheFile::in_memory();
+        let (_discovery, resolver) = cached_resolver(&target, Arc::clone(&cache), true);
+        assert_eq!(resolver.lookup_network("Nobody"), None);
+        assert_eq!(cache.by_name("nobody"), None);
+    }
+
+    #[test]
+    fn a_slow_lookup_times_out_to_nothing() {
+        let target = FakeServer::start(|_| {
+            FakeResponse::json(r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch"}"#)
+                .delayed(Duration::from_millis(250))
+        });
+        let discovery = discovery_for(&target);
+        let agent = ureq::Agent::config_builder()
+            .timeout_per_call(Some(Duration::from_millis(50)))
+            .timeout_per_read(Some(Duration::from_millis(50)))
+            .timeout_global(Some(Duration::from_millis(150)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let client = Arc::new(AuthClient::with_agent(
+            resolver_settings(&discovery, &target),
+            agent,
+        ));
+        let resolver = CachedProfileResolver::new(crate::UserCacheFile::in_memory(), client, true);
+        assert_eq!(resolver.lookup_network("Notch"), None);
+    }
+
+    #[test]
+    fn offline_mode_reads_the_cache_before_the_offline_uuid() {
+        let target = lookup_target();
+        let cache = crate::UserCacheFile::in_memory();
+        cache.record("Steve", Uuid::from_u128(7));
+        let (_discovery, resolver) = cached_resolver(&target, Arc::clone(&cache), false);
+        // The cached name wins over the offline UUID of the typed case.
+        assert_eq!(
+            resolver.resolve("steve").expect("cached").id,
+            Uuid::from_u128(7)
+        );
+        // A miss becomes the offline profile of the name as typed, and is recorded.
+        let offline = resolver.resolve("NewName").expect("offline profile");
+        assert_eq!(offline, GameProfile::offline("NewName"));
+        assert_eq!(cache.by_name("newname"), Some(offline));
+        assert!(!resolver.needs_network("AnyName"));
+        assert_eq!(
+            resolver.lookup_network("Other"),
+            Some(GameProfile::offline("Other"))
+        );
+        assert_eq!(target.requests().len(), 0, "offline mode never asks");
     }
 }

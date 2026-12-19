@@ -139,6 +139,8 @@ fn levels() -> Levels {
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
             maps: Vec::new(),
+            difficulty: world.difficulty,
+            difficulty_locked: world.difficulty_locked,
         });
     }
     let inbox = GameInbox::new();

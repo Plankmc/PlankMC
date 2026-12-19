@@ -30,6 +30,8 @@ pub(crate) fn three_levels() -> WorldInfo {
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
             maps: Vec::new(),
+            difficulty: world.difficulty,
+            difficulty_locked: world.difficulty_locked,
         });
     }
     world
