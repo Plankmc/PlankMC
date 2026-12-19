@@ -151,6 +151,18 @@ fn wake_sleeping_at(world: &mut dyn BlockWorld, bed: BlockPos) -> bool {
             id,
         };
         cx.stop_sleeping();
+        // `Villager.stopSleeping`: a woken villager stamps LAST_WOKEN with the game time.
+        let now = cx.game_time();
+        let _ = cx.with_other_ai(id, |ai, mob| {
+            if matches!(mob.species, Species::Villager(_))
+                && let Some(brain) = ai.brain.as_deref_mut()
+            {
+                brain.memories.set(
+                    crate::entity::ai::brain::memory::MemoryId::LastWoken,
+                    crate::entity::ai::brain::memory::MemoryValue::Long(now),
+                );
+            }
+        });
         woke = true;
     }
     woke
@@ -501,6 +513,7 @@ mod tests {
         };
         assert!(cx.start_sleeping(head));
         let near = Vec3::new(1.5, 0.0, 0.5);
+        world.set_game_time(4242);
         // The player takes the bed: the villager is woken and the sleep starts.
         let outcome = use_bed(&mut world, head, near);
         assert_eq!(
@@ -511,6 +524,21 @@ mod tests {
             EntityKind::Mob(mob) => assert_eq!(mob.mob.sleeping_pos, None),
             _ => panic!("not a mob"),
         }
+        // `Villager.stopSleeping`: the wake stamps LAST_WOKEN in the villager's brain.
+        let last_woken = match &world.context_ref().entities.get(id).unwrap().kind {
+            EntityKind::Mob(mob) => {
+                mob.ai
+                    .as_ref()
+                    .and_then(|ai| ai.brain.as_deref())
+                    .and_then(|brain| {
+                        brain
+                            .memories
+                            .long(crate::entity::ai::brain::memory::MemoryId::LastWoken)
+                    })
+            }
+            _ => panic!("not a mob"),
+        };
+        assert_eq!(last_woken, Some(4242), "the wake time is stamped");
         assert!(!get_bool(world.state(head), "occupied"));
         // An occupied bed with no sleeper in it is still refused (another player).
         world.put(
