@@ -83,9 +83,12 @@ impl Crevasse {
         })
     }
 
-    /// `wouldExposeSideLiquid`: a horizontal neighbour holds any fluid.
-    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
-    fn would_expose_side_liquid(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+    /// Whether any horizontal neighbour of a cell holds fluid.
+    #[allow(
+        clippy::unused_self,
+        reason = "kept as a method beside the other cell tests"
+    )]
+    fn a_side_neighbour_holds_liquid(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
         HORIZONTAL
             .into_iter()
             .any(|direction| !level.fluid(step(pos, direction)).is_empty())
@@ -424,41 +427,29 @@ impl Crevasse {
         }
     }
 
-    /// `carveColumn`: from the surface down to the column's bottom, fill below the fill level
-    /// and seal the sides; the surface block is restored on top afterwards.
-    fn carve_column(
+    /// The fill state for one descended cell. Draw order matters: the provider
+    /// is drawn for every cell before any liquid check, and the drawn state is
+    /// kept only at or below the fill level (above it the cell is air).
+    fn fill_state_for_cell(
         &self,
         level: &mut FeatureLevel<'_>,
-        columns: &HashMap<i64, CarveColumn>,
-        column: CarveColumn,
-        fill_level: i32,
         random: &mut Random,
+        cell: BlockPos,
+        fill_level: i32,
+    ) -> Option<u16> {
+        let drawn = self.fill_block.optional_state(level, random, cell);
+        if cell.y <= fill_level { drawn } else { None }
+    }
+
+    /// Puts the surface block back on a column nothing stopped, drawing it only
+    /// when at least one cell was actually carved.
+    fn restore_the_column_top(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        column: CarveColumn,
+        carved_any: bool,
     ) {
-        let air = known().air;
-        let carve_min_y = column.bottom_y();
-        let mut carved_any = false;
-        let mut carve_pos = column.surface;
-        while carve_pos.y >= carve_min_y {
-            let fill = self.fill_block.optional_state(level, random, carve_pos);
-            let should_fill = fill.is_some() && carve_pos.y <= fill_level;
-            if !should_fill && self.would_expose_side_liquid(level, carve_pos) {
-                break;
-            }
-            // Above the fill level the column is air, not the provider's block: the fill
-            // block (water) would otherwise reach the surface and stop the next columns.
-            let placed = if should_fill { fill } else { None };
-            // Vanilla passes the AIR block above the fill level: a neighbour that is
-            // already air must stay air, not become a wall.
-            let placement_block = plank_data::blocks::block_index(placed.unwrap_or(air))
-                .and_then(|index| u32::try_from(index).ok());
-            self.restore_the_exposed_wall_faces(level, columns, column, carve_pos, placement_block);
-            level.set_block(carve_pos, placed.unwrap_or(air), 2);
-            if should_fill && carve_pos.y == carve_min_y {
-                self.plug_below_the_fill(level, column, carve_pos, placement_block);
-            }
-            carved_any = true;
-            carve_pos = offset(carve_pos, 0, -1, 0);
-        }
         if carved_any
             && let Some(state) = self
                 .surface_block
@@ -466,6 +457,40 @@ impl Crevasse {
         {
             level.set_block(column.surface, state, 2);
         }
+    }
+
+    /// Excavates one column from its surface down to its bottom: fill at and
+    /// below the fill level, air above it, walls sealed as each cell is placed,
+    /// and the surface block restored on top afterwards.
+    fn excavate_one_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        columns: &HashMap<i64, CarveColumn>,
+        column: CarveColumn,
+        fill_level: i32,
+        random: &mut Random,
+    ) {
+        let resting_air = known().air;
+        let bottom_y = column.bottom_y();
+        let mut carved_any = false;
+        for steps_down in 0..=(column.surface.y - bottom_y) {
+            let cell = offset(column.surface, 0, -steps_down, 0);
+            let fill = self.fill_state_for_cell(level, random, cell, fill_level);
+            if fill.is_none() && self.a_side_neighbour_holds_liquid(level, cell) {
+                break;
+            }
+            // Above the fill level the placement block passed to the wall
+            // sealing is air: an open air neighbour must stay air, not a wall.
+            let placement_block = plank_data::blocks::block_index(fill.unwrap_or(resting_air))
+                .and_then(|index| u32::try_from(index).ok());
+            self.restore_the_exposed_wall_faces(level, columns, column, cell, placement_block);
+            level.set_block(cell, fill.unwrap_or(resting_air), 2);
+            if fill.is_some() && cell.y == bottom_y {
+                self.plug_below_the_fill(level, column, cell, placement_block);
+            }
+            carved_any = true;
+        }
+        self.restore_the_column_top(level, random, column, carved_any);
     }
 }
 
@@ -505,7 +530,7 @@ impl Placer for Crevasse {
         let mut order: Vec<CarveColumn> = columns.values().copied().collect();
         order.sort_by(column_order);
         for column in order {
-            self.carve_column(level, &columns, column, fill_level, random);
+            self.excavate_one_column(level, &columns, column, fill_level, random);
         }
         true
     }
@@ -550,7 +575,7 @@ mod tests {
             };
             let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
             let mut random = Random::legacy(7);
-            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+            crevasse.excavate_one_column(&mut level, &columns, column, 5, &mut random);
 
             let water = known().water_state;
             let brittle = self::known().air;
@@ -600,7 +625,7 @@ mod tests {
             };
             let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
             let mut random = Random::legacy(7);
-            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+            crevasse.excavate_one_column(&mut level, &columns, column, 5, &mut random);
             // East of the column, above the fill level: vanilla leaves the air alone.
             assert!(
                 is_air(level.block(BlockPos::new(9, 9, 8))),
@@ -905,7 +930,7 @@ mod tests {
             };
             let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
             let mut random = Random::legacy(7);
-            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+            crevasse.excavate_one_column(&mut level, &columns, column, 5, &mut random);
             for y in 5..=10 {
                 assert_eq!(
                     level.block(BlockPos::new(8, y, 8)),
