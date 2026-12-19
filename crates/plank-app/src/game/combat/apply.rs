@@ -150,6 +150,11 @@ impl ServerState {
                         None => Hurt::Refused,
                     },
                 };
+                // `Player.attack`: a hurt that went through sets the attacker's
+                // `lastHurtMob` (sweep victims do not).
+                if matches!(run.hit, Hurt::Through(_) | Hurt::ThroughMob(_)) {
+                    self.remember_last_hurt(connection, target);
+                }
             }
             AttackEffect::Sound { sound } => self.attack_sound(connection, sound),
             AttackEffect::Animate { target, action } => self.animate(connection, target, action),
@@ -251,6 +256,11 @@ impl ServerState {
             }
             AttackEffect::StabHit(stab) => {
                 let affected = self.apply_stab_hit(connection, &stab);
+                // `Player.stabAttack`: an affected target becomes the attacker's
+                // `lastHurtMob` (a non-living target clears it).
+                if affected {
+                    self.remember_last_hurt(connection, stab.target);
+                }
                 run.stabbed |= affected;
             }
             AttackEffect::StabHitSound { sound } => {
@@ -606,6 +616,21 @@ impl ServerState {
                 None,
                 &mut self.players,
             );
+        }
+    }
+
+    /// `setLastHurtMob(target)` on the attacker: a living target is remembered, anything
+    /// else clears the memory.
+    pub(super) fn remember_last_hurt(&mut self, connection: ConnectionId, target: EntityRef) {
+        let living = match target {
+            EntityRef::Player(id) => self.connection_of(id).is_some(),
+            EntityRef::Stored(id) => self.mob_health(id).is_some(),
+        };
+        let stamp = self.game_time();
+        if let Some(player) = self.players.get_mut(&connection) {
+            player
+                .living_mut()
+                .set_last_hurt_mob(living.then_some(target), stamp);
         }
     }
 

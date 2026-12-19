@@ -146,6 +146,11 @@ fn on_hit(
                 causing,
                 position: None,
             };
+            // `AbstractWindCharge.onHitEntity`: a living owner remembers the target
+            // before the hurt.
+            if let Some(EntityRef::Player(owner)) = causing {
+                players.set_last_hurt_mob(world, owner, entity.entity);
+            }
             let hurt = hurt_entity(world, players, id, entity.entity, source.clone(), DAMAGE);
             // `AbstractWindCharge.onHitEntity`: a hurt living victim runs the
             // post-attack effects, before the burst.

@@ -271,6 +271,72 @@ fn hit_on_a_cow() {
     assert!(matches!(mob.mob.last_hurt_by_player, Some((u, 1.., _)) if u == uuid));
 }
 
+/// `Player.attack`'s `setLastHurtMob`: a player who hits a zombie remembers it, and the
+/// owner's tamed wolf takes that zombie as its target (`OwnerHurtTargetGoal`).
+#[allow(clippy::cast_possible_truncation, reason = "a UUID's four ints")]
+#[test]
+fn owner_attacked_target_is_remembered_and_the_wolf_engages() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let uuid = state.players[&1].uuid().as_u128();
+    let mut owner_nbt = plank_nbt::Compound::new();
+    owner_nbt.insert(
+        "Owner",
+        plank_nbt::Tag::IntArray(vec![
+            (uuid >> 96) as i32,
+            (uuid >> 64) as i32,
+            (uuid >> 32) as i32,
+            uuid as i32,
+        ]),
+    );
+    owner_nbt.insert("Tame", plank_nbt::Tag::Byte(1));
+    owner_nbt.insert("PersistenceRequired", plank_nbt::Tag::Byte(1));
+    // A floor under the three of them (the test level has no ground).
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    #[allow(clippy::cast_possible_truncation, reason = "a test position")]
+    for dx in -2..=2 {
+        state.level_blocks().set_block_default(
+            BlockPos::new(
+                (at.x + f64::from(dx)).floor() as i32,
+                at.y.floor() as i32 - 1,
+                at.z.floor() as i32,
+            ),
+            stone,
+            UpdateFlags::CLIENTS,
+        );
+    }
+    let wolf = state
+        .summon_entity(
+            "minecraft:wolf",
+            Vec3::new(at.x - 1.5, at.y, at.z),
+            Some(&owner_nbt),
+        )
+        .unwrap();
+    let zombie = summon(
+        &mut state,
+        "minecraft:zombie",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    // Attack at once, while the zombie stands where it was summoned (it would
+    // otherwise walk out of the attack's reach during the settle ticks).
+    state.handle_attack(1, zombie);
+    assert_eq!(
+        state.players[&1]
+            .living()
+            .last_hurt_mob
+            .map(|(target, _)| target),
+        Some(EntityRef::Stored(zombie))
+    );
+    for _ in 0..20 {
+        state.tick(Instant::now());
+    }
+    let entity = state.block_changes.context.entities.get(wolf).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(mob.mob.target, Some(EntityRef::Stored(zombie)));
+}
+
 #[test]
 fn hurt_credit_retries_without_dirtying_records() {
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});

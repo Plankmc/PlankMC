@@ -151,8 +151,10 @@ impl PlayerPort for GamePlayers<'_> {
                     .or(source.direct)
                     .map(|entity| (entity, i32::try_from(*stamp).unwrap_or(i32::MAX)))
             }),
-            // The last mob the player attacked is not tracked by the application yet.
-            last_hurt: None,
+            // `lastHurtMob` and its stamp (`setLastHurtMob`).
+            last_hurt: living
+                .last_hurt_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX))),
             knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
             #[allow(
                 clippy::cast_possible_truncation,
@@ -359,6 +361,35 @@ impl PlayerPort for GamePlayers<'_> {
     ) {
         if let Some(p) = self.players.values_mut().find(|p| p.entity_id() == player) {
             p.set_warden_tracker(tracker);
+        }
+    }
+
+    fn set_last_hurt_mob(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        target: plank_game::entity::EntityRef,
+    ) {
+        use plank_game::entity::EntityRef;
+        let living = match target {
+            EntityRef::Player(id) => self
+                .players
+                .values()
+                .any(|p| p.entity_id() == id && !p.is_disconnected()),
+            EntityRef::Stored(id) => world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|e| matches!(e.kind, plank_game::entity::EntityKind::Mob(_))),
+        };
+        let stamp = world.game_time();
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.living_mut()
+                .set_last_hurt_mob(living.then_some(target), stamp);
         }
     }
 

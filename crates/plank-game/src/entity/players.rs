@@ -214,6 +214,11 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// `setLastHurtMob(target)` on `player` now (an arrow's or wind charge's owner):
+    /// a living target is remembered, anything else clears the memory. Does nothing by
+    /// default; a port that tracks the memory overrides it.
+    fn set_last_hurt_mob(&mut self, _world: &mut dyn BlockWorld, _player: i32, _target: EntityRef) {
+    }
     /// The player's `extinguishSoundCooldown` (26.4): ticks until the fire-extinguished
     /// sound may play again. Zero by default.
     fn extinguish_cooldown(&self, player: i32) -> i32 {

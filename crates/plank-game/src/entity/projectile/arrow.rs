@@ -1295,6 +1295,10 @@ fn on_hit_entity(
     if burning {
         ignite(world, players, target, IGNITE_SECONDS);
     }
+    // `AbstractArrow.onHitEntity`: a living owner remembers the target before the hurt.
+    if let Some(EntityRef::Player(owner)) = resolved {
+        players.set_last_hurt_mob(world, owner, target);
+    }
     #[allow(clippy::cast_precision_loss, reason = "vanilla's (float) damage")]
     let hurt = hurt_target(world, players, id, target, source.clone(), amount as f32);
     if hurt {
