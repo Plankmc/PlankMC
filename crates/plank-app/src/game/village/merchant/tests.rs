@@ -1058,6 +1058,52 @@ fn m11e_me_quick_move_plays_notify_sound_once_per_take() {
     );
 }
 
+/// The (registry id, pitch) of every sound packet in `packets`.
+fn sound_pitches(packets: &[(i32, Bytes)]) -> Vec<(i32, f32)> {
+    decode::<plank_protocol::packets::play::Sound>(packets, cb::SOUND)
+        .iter()
+        .filter_map(|sound| match sound.sound {
+            plank_protocol::packets::play::SoundEventRef::Registry(id) => Some((id, sound.pitch)),
+            plank_protocol::packets::play::SoundEventRef::Direct { .. } => None,
+        })
+        .collect()
+}
+
+/// Leftover 1: the trade-updated sound draws the voice pitch from the entity random at
+/// the official point (inside the gated `notifyTradeUpdated`), advancing it by exactly
+/// the two pitch floats — the placement's yes carries that pitch, not 1.0.
+#[test]
+fn m11e_me_trade_updated_sound_draws_the_voice_pitch() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.take();
+    let mut reference = game.state.block_changes.context.entity_random.clone();
+    let expected = plank_game::entity::mob::living::voice_pitch(&mut reference, false);
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(
+        sound_pitches(&game.take()),
+        vec![(yes, expected)],
+        "the placement's yes carries the drawn voice pitch"
+    );
+    let mut actual = game.state.block_changes.context.entity_random.clone();
+    assert_eq!(
+        actual.next_int(1000),
+        reference.next_int(1000),
+        "exactly the two pitch floats were drawn"
+    );
+    let _ = ambient_time(&game, id);
+}
+
 #[test]
 fn m11e_me_disconnect_returns_the_payment_and_stops_the_trade() {
     let mut game = Game::new();

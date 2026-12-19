@@ -879,8 +879,36 @@ fn spawn_trade_orb(state: &mut ServerState, merchant: i32, value: i32) {
     state.drain_entity_events();
 }
 
-/// Plays `sound` at the merchant for everyone nearby.
+/// The merchant's voice pitch (`getVoicePitch`): two floats drawn from the entity
+/// random, scaled by the type factor — drawn where the source draws it, inside the
+/// sound call, so the shared stream advances as officially.
+fn merchant_voice_pitch(state: &mut ServerState, merchant: i32) -> f32 {
+    let (baby, type_id) =
+        state
+            .block_changes
+            .context
+            .entities
+            .get(merchant)
+            .map_or((false, 0), |entity| {
+                let baby = match &entity.kind {
+                    EntityKind::Mob(mob) => mob.is_baby(),
+                    _ => false,
+                };
+                (baby, entity.base.type_id)
+            });
+    plank_game::entity::mob::living::voice_pitch(
+        &mut state.block_changes.context.entity_random,
+        baby,
+    ) * plank_game::entity::mob::living::pitch_factor(type_id)
+}
+
+/// Plays `sound` at the merchant for everyone nearby at pitch 1.0.
 fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
+    play_merchant_sound_at(state, merchant, sound, 1.0);
+}
+
+/// Plays `sound` at the merchant for everyone nearby at `pitch`.
+fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, pitch: f32) {
     let Some(sound) = sound_id(sound) else {
         return;
     };
@@ -903,7 +931,7 @@ fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
             source: SoundSource::Neutral,
             pos,
             volume: 1.0,
-            pitch: 1.0,
+            pitch,
             except: None,
         });
     state.drain_entity_events();
@@ -1081,7 +1109,9 @@ fn play_trade_updated_sound(state: &mut ServerState, connection: ConnectionId, m
     if time > -interval + 20 {
         set_merchant_ambient(state, merchant, -interval);
         let (yes, no) = trade_sound_names(state, merchant);
-        play_merchant_sound(state, merchant, if valid { yes } else { no });
+        // `makeSound`: the voice pitch is drawn here, at the official point.
+        let pitch = merchant_voice_pitch(state, merchant);
+        play_merchant_sound_at(state, merchant, if valid { yes } else { no }, pitch);
     }
 }
 
