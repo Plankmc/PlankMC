@@ -1132,9 +1132,9 @@ impl MineshaftPiece {
                 self.set_planks_block(level, chunk_box, wood.planks, (x, -1, z));
             }
         }
-        self.place_double_lower_or_upper_support(level, chunk_box, 0, -1, 2);
+        self.underpin_both_floor_edges(level, chunk_box, 0, -1, 2);
         if num_sections > 1 {
-            self.place_double_lower_or_upper_support(level, chunk_box, 0, -1, length - 2);
+            self.underpin_both_floor_edges(level, chunk_box, 0, -1, length - 2);
         }
         if has_rails {
             let rail = with_property(known.rail, "shape", "north_south");
@@ -1308,23 +1308,37 @@ impl MineshaftPiece {
         false
     }
 
-    /// `placeDoubleLowerOrUpperSupport`: a log pillar down (or a chain up) under each side of
-    /// the corridor floor that is a plank.
-    fn place_double_lower_or_upper_support(
+    /// Underpins both edges of a corridor floor, two blocks apart: an edge made of planks
+    /// gets a log pillar down to the ground below it, or a fence and chain up to a ceiling
+    /// when no ground is near. Each edge is read and finished in turn — the first edge's
+    /// fill completes before the second edge is read.
+    fn underpin_both_floor_edges(
         &self,
-        level: &mut FeatureLevel<'_>,
-        chunk_box: &BoundingBox,
-        x: i32,
-        y: i32,
-        z: i32,
+        world: &mut FeatureLevel<'_>,
+        writable: &BoundingBox,
+        sideways: i32,
+        base_height: i32,
+        along_run: i32,
     ) {
-        let wood = self.kind.wood();
-        if block_index(self.get_block(level, x, y, z, chunk_box)) == wood.planks_block {
-            self.brace_floor_below_or_hang_chain(level, wood.log, (x, y, z), chunk_box);
+        let timber = self.kind.wood();
+        for side_offset in [0, 2] {
+            let side_column = (sideways + side_offset, base_height, along_run);
+            if self.floor_side_is_planked(world, writable, side_column, timber.planks_block) {
+                self.brace_floor_below_or_hang_chain(world, timber.log, side_column, writable);
+            }
         }
-        if block_index(self.get_block(level, x + 2, y, z, chunk_box)) == wood.planks_block {
-            self.brace_floor_below_or_hang_chain(level, wood.log, (x + 2, y, z), chunk_box);
-        }
+    }
+
+    /// Whether the floor block at a local column is made of the given planks block.
+    fn floor_side_is_planked(
+        &self,
+        world: &mut FeatureLevel<'_>,
+        writable: &BoundingBox,
+        (sideways, base_height, along_run): (i32, i32, i32),
+        planks_block: u32,
+    ) -> bool {
+        block_index(self.get_block(world, sideways, base_height, along_run, writable))
+            == planks_block
     }
 
     /// Braces a floor from below with a pillar standing on the first sturdy top found under
@@ -2069,7 +2083,7 @@ mod tests {
         let run = |blocks: &[((i32, i32, i32), u16)]| {
             let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
             with_blocks(crate::plains_biome_id(), blocks, |level| {
-                piece.place_double_lower_or_upper_support(level, &chunk_box(), 5, 50, 5);
+                piece.underpin_both_floor_edges(level, &chunk_box(), 5, 50, 5);
             })
         };
         let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);
