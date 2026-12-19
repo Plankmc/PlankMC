@@ -15,8 +15,7 @@
 //! [`LivingEvent::Died`] (Paper plays the death sound inside the death) or the hurt
 //! [`LivingEvent::Sound`]. Armor that breaks raises its slot's break entity event.
 //!
-//! Not here: statistics and advancements (D4), the `onMobHurt` effect hooks (their effects
-//! spawn mobs, M11), mob kill credit (M11).
+//! Not here: statistics and advancements (D4), mob kill credit (M11).
 //!
 //! M10b: the knockback direction of a full hurt is the direct entity's
 //! [`SourceEntity::hurt_knockback`] when it has one (projectiles, B16), else the source's
@@ -455,6 +454,12 @@ pub fn hurt(
                 pitch: 1.0,
             });
         }
+    }
+    // `hurtServer`: a successful hurt (`success = !blocked || damage > 0`) runs every
+    // effect's `onMobHurt` (infested lets silverfish out), after the death and the hurt
+    // sound.
+    if !blocked || amount - shield_share > 0.0 {
+        effects::on_hurt(state, ctx, source, amount);
     }
     // Paper: `success = !blocked`; only a success is remembered as the last damage.
     if !blocked {
@@ -1838,6 +1843,40 @@ mod tests {
         ctx.world.context().rules.pvp = false;
         apply_instant_from(&mut other, &mut ctx, harm, 0, 1.0, None);
         assert_eq!(other.health, 14.0);
+    }
+
+    /// `LivingEntity.hurtServer` runs every effect's `onMobHurt` after a successful hurt:
+    /// an infested victim lets silverfish out on about one hurt in ten. The pipeline draws
+    /// some randoms before the roll, so the seed is searched.
+    #[test]
+    fn an_infested_victim_spawns_silverfish_through_the_pipeline() {
+        let silverfish = crate::entity::types::type_id("minecraft:silverfish").unwrap();
+        let mut spawned = false;
+        for seed in 0..2_000_i64 {
+            let mut ctx = TestCtx::new();
+            ctx.world.context().entity_random.set_seed(seed);
+            let mut state = LivingState::new_player();
+            with_effect(&mut state, "minecraft:infested", 0);
+            let outcome = hurt(
+                &mut state,
+                &mut ctx,
+                &DamageSource::of("minecraft:generic"),
+                1.0,
+            );
+            assert!(outcome.hurt, "seed {seed}");
+            let count = ctx
+                .world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|e| e.base.type_id == silverfish)
+                .count();
+            if count > 0 {
+                spawned = true;
+                break;
+            }
+        }
+        assert!(spawned, "some seed's hurt lets silverfish out");
     }
 
     /// D23: every gate refuses with no event and no state change, in vanilla's stages: the
