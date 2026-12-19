@@ -696,4 +696,122 @@ mod tests {
         assert_eq!(table_get(&table, "b"), Some("2"));
         assert_eq!(table_get(&table, "c"), None);
     }
+
+    /// SHA-1 hex of `bytes`.
+    fn sha1_hex(bytes: &[u8]) -> String {
+        use sha1::Digest as _;
+        let mut hex = String::with_capacity(40);
+        for byte in sha1::Sha1::digest(bytes) {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// SHA-1 of a template table in entry order.
+    fn table_hash(entries: &[(String, String)]) -> String {
+        use sha1::Digest as _;
+        let mut hasher = sha1::Sha1::new();
+        for (id, entry) in entries {
+            hasher.update(id.as_bytes());
+            hasher.update([0]);
+            hasher.update(entry.as_bytes());
+            hasher.update([0]);
+        }
+        let mut hex = String::with_capacity(40);
+        for byte in hasher.finalize() {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// The converted template table and the cache file written for it are pinned per
+    /// version: the conversion may be reorganized, but the table installed for world
+    /// generation and every byte of the cache file must stay identical, and a second
+    /// start reading the cache must give the same table.
+    #[test]
+    fn template_table_and_cache_are_pinned_for_both_versions() {
+        // (version id, table hash, cache file hash)
+        const PINNED: [(&str, &str, &str); 2] = [
+            (
+                "26.3",
+                "8d1a827a81a118afc944e9421dff012e76e528b4",
+                "dde146bf01849a4a0edb69e3fabe004d1299b4cc",
+            ),
+            (
+                "26.4",
+                "d851a0387ed980d3c682e2080a4cd8b297373b6e",
+                "e5aa501a30924f037c26d0ee1ce7647ece977305",
+            ),
+        ];
+        for (id, pinned_table, pinned_cache) in PINNED {
+            let release = crate::version::game_version(id).expect("a listed release");
+            let version = plank_data::game_version::ALL
+                .iter()
+                .find(|version| version.name() == id)
+                .copied()
+                .expect("a supported version");
+            let shared = crate::testing::assets_for(release).expect("official server jar");
+            let dir = tempfile::tempdir().expect("a tempdir");
+            let cache_dir = dir.path().join("cache");
+            fs::create_dir_all(&cache_dir).expect("cache dir");
+            fs::copy(
+                shared.outer_jar(),
+                cache_dir.join(format!("mojang_{id}.jar")),
+            )
+            .expect("copy the outer jar");
+            fs::copy(
+                shared.server_jar(),
+                cache_dir.join(format!("mojang_{id}.server.jar")),
+            )
+            .expect("copy the server jar");
+            let assets = Assets::cached(release, &cache_dir).expect("cached assets");
+            let tables = plank_data::worldgen::tables(version);
+            let selection = TemplateSelection {
+                features: tables.features,
+                template_pools: tables.template_pools,
+                structures: tables.structures,
+            };
+            let first =
+                plank_data::game_data::with_version(version, || assets.templates(&selection))
+                    .expect("converted templates");
+            let cache_path = assets.derived_templates_path();
+            let cache_bytes = fs::read(&cache_path).expect("the cache file written");
+            let cache_hash = sha1_hex(&cache_bytes);
+            let first_hash = table_hash(&first);
+            assert_eq!(first_hash, pinned_table, "{id} template table");
+            assert_eq!(cache_hash, pinned_cache, "{id} template cache file");
+            assert_eq!(first.len(), EXPECTED_TEMPLATES, "{id} template count");
+            // The installed table reads back identical.
+            plank_data::worldgen::install_structure_templates_for(version, first.clone());
+            let installed: Vec<(String, String)> =
+                plank_data::game_data::with_version(version, || {
+                    let mut ids: Vec<&str> =
+                        plank_data::worldgen::structure_template_ids().collect();
+                    ids.sort_unstable();
+                    ids.iter()
+                        .map(|id| {
+                            (
+                                (*id).to_owned(),
+                                plank_data::worldgen::structure_template_for(version, id)
+                                    .expect("an installed template")
+                                    .to_owned(),
+                            )
+                        })
+                        .collect()
+                });
+            assert_eq!(table_hash(&installed), first_hash, "{id} installed table");
+            // A second start reads the cache and gives the same table.
+            let second =
+                plank_data::game_data::with_version(version, || assets.templates(&selection))
+                    .expect("templates from the cache");
+            assert_eq!(second, first, "{id} cached table");
+            assert_eq!(
+                sha1_hex(&fs::read(&cache_path).expect("the cache file")),
+                cache_hash,
+                "{id} cache file after the second start"
+            );
+        }
+    }
 }
