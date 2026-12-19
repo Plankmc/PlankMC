@@ -857,44 +857,51 @@ fn execute(
         }
         Behaviour::Minecart => {
             // 26.4's chain (`PlaceMinecartDispenseBehavior`, then drop): the kind comes
-            // from the stack's `entity_data` type.
-            if let Some(kind) = crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack) {
-                let [sx, sy, sz] = step(source.facing);
-                let front = source.target();
-                let front_state = world.state(front);
-                let y_offset = if in_tag(front_state, "minecraft:rails") {
-                    if crate::rail::state::shape(front_state).is_slope() {
-                        0.6
+            // from the stack's `entity_data` type. The item is used only when a cart was
+            // created (Paper, 26.3: only when its add landed); with no cart, 26.4 drops
+            // and 26.3 keeps the item.
+            let spawned =
+                crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack).and_then(|kind| {
+                    let [sx, sy, sz] = step(source.facing);
+                    let front = source.target();
+                    let front_state = world.state(front);
+                    let y_offset = if in_tag(front_state, "minecraft:rails") {
+                        if crate::rail::state::shape(front_state).is_slope() {
+                            0.6
+                        } else {
+                            0.1
+                        }
                     } else {
-                        0.1
-                    }
-                } else {
-                    let below = world.state(relative(front, Direction::Down));
-                    if source.facing != Direction::Down
-                        && crate::rail::state::shape(below).is_slope()
-                    {
-                        -0.4
-                    } else {
-                        -0.9
-                    }
-                };
-                let spawn_pos = Vec3::new(
-                    f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
-                    f64::from(source.pos.y) + f64::from(sy) + y_offset,
-                    f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
-                );
-                crate::entity::vehicle::minecart::spawn_from_stack(
-                    world,
-                    kind,
-                    spawn_pos,
-                    Vec3::ZERO,
-                    &stack,
-                );
+                        let below = world.state(relative(front, Direction::Down));
+                        if source.facing != Direction::Down
+                            && crate::rail::state::shape(below).is_slope()
+                        {
+                            -0.4
+                        } else {
+                            -0.9
+                        }
+                    };
+                    let spawn_pos = Vec3::new(
+                        f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
+                        f64::from(source.pos.y) + f64::from(sy) + y_offset,
+                        f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
+                    );
+                    crate::entity::vehicle::minecart::spawn_from_stack(
+                        world,
+                        kind,
+                        spawn_pos,
+                        Vec3::ZERO,
+                        &stack,
+                    )
+                });
+            if spawned.is_some() {
                 stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                (default_execute(world, source, stack), Outcome::Success)
             } else {
-                stack = default_execute(world, source, stack);
+                (stack, Outcome::Success)
             }
-            (stack, Outcome::Success)
         }
         Behaviour::ArmorStand => {
             let direction = source.facing as i32;
@@ -3128,6 +3135,38 @@ mod tests {
                 assert!(world.context_ref().events.events().is_empty(), "{name}");
                 assert_eq!(summary(&mut world, P).len(), 1, "{name}");
             }
+        }
+    }
+
+    /// The minecart arm with no cart to create (`createMinecart` null in vanilla): 26.3
+    /// keeps the item (Paper shrinks only on a landed add), 26.4 falls through to the
+    /// drop. Driven through `execute` directly, as no minecart item reaches it in 26.3.
+    #[test]
+    fn minecart_arm_without_a_cart_by_version() {
+        use plank_data::GameVersion;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                dispenser(&mut world, "north", &[(0, stack("stone", 1))]);
+                let state = world.state(P);
+                let mut source = Source::open(&mut world, state, P).unwrap();
+                let (left, outcome) = execute(
+                    &mut world,
+                    &mut source,
+                    0,
+                    stack("stone", 1),
+                    Behaviour::Minecart,
+                );
+                assert_eq!(outcome, Outcome::Success, "{version:?}");
+                if version == GameVersion::V26_3 {
+                    assert_eq!(left.count(), 1, "26.3 keeps the item");
+                    assert!(spawned(&world).is_empty(), "26.3 drops nothing");
+                } else {
+                    assert_eq!(left.count(), 0, "26.4 falls through to the drop");
+                    assert_eq!(spawned(&world).len(), 1, "26.4 drops one stone");
+                }
+            });
         }
     }
 
