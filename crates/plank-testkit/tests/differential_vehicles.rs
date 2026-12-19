@@ -181,8 +181,9 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         false,
     )
     .await?;
-    // A strider's controlling passenger must hold a warped fungus on a stick.
-    lab.cmd("give Alpha minecraft:warped_fungus_on_a_stick")
+    // A strider's controlling passenger must hold a warped fungus on a stick; in the
+    // offhand, so the mount interact's main hand stays empty (food in hand feeds).
+    lab.cmd("item replace entity Alpha weapon.offhand with minecraft:warped_fungus_on_a_stick 1")
         .await?;
     lab.steps("stick given", 2).await?;
     ride_long(
