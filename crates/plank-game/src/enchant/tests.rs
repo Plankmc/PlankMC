@@ -902,6 +902,36 @@ fn soul_speed_spawns_soul_particles() {
     assert!(super::effects::EntityEffect::decode(&bad).is_err());
 }
 
+/// `MovementPredicate.matches(Entity, …)` scales the known movement by 20 (blocks per
+/// second) before the speed checks: Soul Speed's `horizontal_speed min 1e-5` passes
+/// at 6e-7 blocks per tick (1.2e-5 per second) and fails at 4e-7 (8e-6 per second).
+#[test]
+fn movement_predicate_scales_by_twenty() {
+    let mut world = MemoryWorld::new();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), state("minecraft:soul_sand"));
+        }
+    }
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("soul_speed", 3)]),
+    )]);
+    let mut run = |per_tick: f64| {
+        let mut facts = walker(true, Vec3::new(0.5, 63.875, 0.5));
+        facts.known_movement = Vec3::new(per_tick, 0.0, 0.0);
+        facts.tick_count = 5;
+        let mut random = JavaRandom::new(53);
+        let mut level = JavaRandom::new(54);
+        super::location::run_tick_effects(&mut world, &facts, &boots, &mut level, &mut random)
+            .iter()
+            .filter(|outcome| matches!(outcome, EnchantOutcome::Particles { .. }))
+            .count()
+    };
+    assert_eq!(run(6.0e-7), 1, "1.2e-5 per second clears the 1e-5 minimum");
+    assert_eq!(run(4.0e-7), 0, "8e-6 per second stays below it");
+}
+
 /// `replace_block` and `set_block_properties` (`EnchantmentEntityEffect.apply`): the
 /// block at the affected position plus the offset is replaced when the predicate passes
 /// (then the trigger game event is emitted at the block centre by the entity), and a
