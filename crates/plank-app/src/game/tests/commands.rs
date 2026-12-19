@@ -640,3 +640,171 @@ fn custom_stat_objective_adds_and_reads() {
         });
     }
 }
+
+/// The score of `holder` in `op`, when it exists.
+fn op_score(state: &ServerState, holder: &str) -> Option<i32> {
+    state
+        .scoreboard
+        .board
+        .score("op", holder)
+        .map(|score| score.value)
+}
+
+/// Sets `holder`'s `op` score.
+fn set_op_score(state: &mut ServerState, holder: &str, value: i32) {
+    console(
+        state,
+        &format!("scoreboard players set {holder} op {value}"),
+    );
+}
+
+/// `/scoreboard players operation` follows the official integer rules in both versions:
+/// floor division and positive modulo, wrapping arithmetic, the source score created at 0,
+/// every source applied in turn, and a refusal on division by zero.
+#[test]
+fn scoreboard_operation_arithmetic_follows_the_official_rules() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+            let _bea = join(&mut state, &storage, &rx, 2, "Bea");
+            console(&mut state, "scoreboard objectives add op dummy");
+
+            // `/=` floors and `%=` keeps the divisor's sign.
+            set_op_score(&mut state, "#a", -7);
+            set_op_score(&mut state, "#b", 2);
+            console(&mut state, "scoreboard players operation #a op /= #b op");
+            assert_eq!(op_score(&state, "#a"), Some(-4), "{version}: /= floors");
+            set_op_score(&mut state, "#a", -7);
+            set_op_score(&mut state, "#b", 3);
+            console(&mut state, "scoreboard players operation #a op %= #b op");
+            assert_eq!(op_score(&state, "#a"), Some(2), "{version}: %= is positive");
+
+            // The official edge values wrap instead of panicking.
+            set_op_score(&mut state, "#a", i32::MIN);
+            set_op_score(&mut state, "#b", -1);
+            console(&mut state, "scoreboard players operation #a op /= #b op");
+            assert_eq!(
+                op_score(&state, "#a"),
+                Some(i32::MIN),
+                "{version}: MIN / -1"
+            );
+            set_op_score(&mut state, "#a", i32::MIN);
+            console(&mut state, "scoreboard players operation #a op %= #b op");
+            assert_eq!(op_score(&state, "#a"), Some(0), "{version}: MIN % -1");
+
+            // A zero divisor is refused with the official message, and nothing changes.
+            set_op_score(&mut state, "#a", 7);
+            set_op_score(&mut state, "#b", 0);
+            let answer = console(&mut state, "scoreboard players operation #a op /= #b op");
+            assert_eq!(
+                answer,
+                plank_data::lang::get_or_key("arguments.operation.div0"),
+                "{version}"
+            );
+            assert_eq!(op_score(&state, "#a"), Some(7), "{version}: unchanged");
+
+            // `+=`, `-=` and `*=` wrap at 32 bits.
+            set_op_score(&mut state, "#a", i32::MAX);
+            set_op_score(&mut state, "#b", 1);
+            console(&mut state, "scoreboard players operation #a op += #b op");
+            assert_eq!(
+                op_score(&state, "#a"),
+                Some(i32::MIN),
+                "{version}: += wraps"
+            );
+            set_op_score(&mut state, "#a", i32::MIN);
+            console(&mut state, "scoreboard players operation #a op -= #b op");
+            assert_eq!(
+                op_score(&state, "#a"),
+                Some(i32::MAX),
+                "{version}: -= wraps"
+            );
+            set_op_score(&mut state, "#a", 65_536);
+            set_op_score(&mut state, "#b", 65_536);
+            console(&mut state, "scoreboard players operation #a op *= #b op");
+            assert_eq!(op_score(&state, "#a"), Some(0), "{version}: *= wraps");
+        });
+    }
+}
+
+/// `/scoreboard players operation` touches every source and wraps the counters in both
+/// versions: a missing source score is made at 0, each source of a selector is applied in
+/// turn (the max-over-entities idiom), `><` swaps, and `players add`/`remove` and
+/// `trigger ... add` wrap at 32 bits.
+#[test]
+fn scoreboard_operation_sources_and_counters_follow_the_official_rules() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+            let _bea = join(&mut state, &storage, &rx, 2, "Bea");
+            console(&mut state, "scoreboard objectives add op dummy");
+
+            // A missing source score is made at 0.
+            assert_eq!(op_score(&state, "#missing"), None);
+            set_op_score(&mut state, "#a", 5);
+            console(
+                &mut state,
+                "scoreboard players operation #a op = #missing op",
+            );
+            assert_eq!(op_score(&state, "#a"), Some(0));
+            assert_eq!(
+                op_score(&state, "#missing"),
+                Some(0),
+                "{version}: the source score is created"
+            );
+
+            // Every source is applied: the max over both players.
+            set_op_score(&mut state, "#max", 0);
+            set_op_score(&mut state, "Alex", 5);
+            set_op_score(&mut state, "Bea", 9);
+            console(&mut state, "scoreboard players operation #max op > @a op");
+            assert_eq!(op_score(&state, "#max"), Some(9), "{version}: every source");
+
+            // `><` swaps target and source.
+            set_op_score(&mut state, "#t", 3);
+            set_op_score(&mut state, "#s", 7);
+            console(&mut state, "scoreboard players operation #t op >< #s op");
+            assert_eq!(op_score(&state, "#t"), Some(7));
+            assert_eq!(op_score(&state, "#s"), Some(3));
+
+            // `players add` and `remove` wrap too.
+            set_op_score(&mut state, "#a", i32::MAX);
+            console(&mut state, "scoreboard players add #a op 1");
+            assert_eq!(
+                op_score(&state, "#a"),
+                Some(i32::MIN),
+                "{version}: add wraps"
+            );
+            set_op_score(&mut state, "#a", i32::MIN);
+            console(&mut state, "scoreboard players remove #a op 1");
+            assert_eq!(
+                op_score(&state, "#a"),
+                Some(i32::MAX),
+                "{version}: remove wraps"
+            );
+
+            // `trigger ... add` wraps as well.
+            console(&mut state, "scoreboard objectives add trig trigger");
+            console(&mut state, "scoreboard players set Alex trig 2147483647");
+            console(&mut state, "scoreboard players enable Alex trig");
+            command(&mut state, 1, "trigger trig add 1");
+            assert_eq!(
+                state
+                    .scoreboard
+                    .board
+                    .score("trig", "Alex")
+                    .map(|score| score.value),
+                Some(i32::MIN),
+                "{version}: trigger add wraps"
+            );
+        });
+    }
+}

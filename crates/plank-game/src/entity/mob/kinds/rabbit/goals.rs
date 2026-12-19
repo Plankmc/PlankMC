@@ -485,17 +485,8 @@ impl RaidGardenGoal {
                 let next = carrot_at(age - 1);
                 cx.mob
                     .set_block(crops, next, crate::world::flags::UpdateFlags::CLIENTS);
-                cx.mob
-                    .world
-                    .context()
-                    .events
-                    .push(crate::world::events::WorldEvent::LevelEvent {
-                        event: 2001,
-                        pos: crops,
-                        data: i32::from(state),
-                        global: false,
-                        except: None,
-                    });
+                let silent = cx.mob.base().silent;
+                crate::world::destroy_particles_event(cx.mob.world, silent, crops, state);
             }
             if let crate::entity::mob::species::Species::Rabbit(data) =
                 &mut cx.mob.mob_mut().species

@@ -99,6 +99,8 @@ pub struct PlayerBody {
     /// phase and Plank's after it, so the pass reads this one (and clears it); a mark set
     /// during the phase counts in the next pass.
     pub needs_sync_before_phase: bool,
+    /// `extinguishSoundCooldown` (26.4).
+    pub extinguish_sound_cooldown: i32,
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -127,6 +129,7 @@ impl PlayerBody {
             marks_after_travel: (false, false),
             needs_sync: false,
             needs_sync_before_phase: false,
+            extinguish_sound_cooldown: 0,
             location: LocationEffectState::default(),
             last_block: None,
         }
@@ -616,6 +619,7 @@ fn contact_body(
     contact.weaving = has("minecraft:weaving");
     contact.pushed_by_fluid = !input.flying;
     contact.burning_time = state.attributes.value("minecraft:burning_time");
+    contact.extinguish_sound_cooldown = body.extinguish_sound_cooldown;
     contact.tick_count = body.tick_count;
     contact
 }
@@ -630,6 +634,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;
     body.was_touching_water = contact.in_water;
+    body.extinguish_sound_cooldown = contact.extinguish_sound_cooldown;
 }
 
 /// Runs the damage pipeline for an environmental hurt and records it.

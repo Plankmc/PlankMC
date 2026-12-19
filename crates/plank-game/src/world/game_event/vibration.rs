@@ -629,6 +629,10 @@ fn adjacent_chunks_ticking(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     true
 }
 
+/// The ray-start nudge of the occlusion check, `Vec3.relative(direction, 1.0E-5F)`:
+/// the official float widened to double.
+const OCCLUSION_NUDGE: f64 = 1.0e-5_f32 as f64;
+
 /// `VibrationSystem.Listener.isOccluded`: the vibration is blocked when the line from the
 /// origin's block centre to the destination's, nudged in all six directions, meets an
 /// `#minecraft:occludes_vibration_signals` block every time.
@@ -637,12 +641,12 @@ pub fn is_occluded(world: &dyn BlockWorld, origin: Vec3, destination: Vec3) -> b
     let to = block_centre(destination);
     for direction in Direction::ALL {
         let nudge = match direction {
-            Direction::Down => Vec3::new(0.0, -1.0e-5, 0.0),
-            Direction::Up => Vec3::new(0.0, 1.0e-5, 0.0),
-            Direction::North => Vec3::new(0.0, 0.0, -1.0e-5),
-            Direction::South => Vec3::new(0.0, 0.0, 1.0e-5),
-            Direction::West => Vec3::new(-1.0e-5, 0.0, 0.0),
-            Direction::East => Vec3::new(1.0e-5, 0.0, 0.0),
+            Direction::Down => Vec3::new(0.0, -OCCLUSION_NUDGE, 0.0),
+            Direction::Up => Vec3::new(0.0, OCCLUSION_NUDGE, 0.0),
+            Direction::North => Vec3::new(0.0, 0.0, -OCCLUSION_NUDGE),
+            Direction::South => Vec3::new(0.0, 0.0, OCCLUSION_NUDGE),
+            Direction::West => Vec3::new(-OCCLUSION_NUDGE, 0.0, 0.0),
+            Direction::East => Vec3::new(OCCLUSION_NUDGE, 0.0, 0.0),
         };
         let nudged = Vec3::new(from.x + nudge.x, from.y + nudge.y, from.z + nudge.z);
         if !line_meets(world, nudged, to, |state| {
@@ -1293,5 +1297,12 @@ mod tests {
         assert_eq!(listener.user().received.len(), 0);
         assert!(listener.data().selector().current().is_some());
         assert!(format!("{listener:?}").contains("VibrationListener"));
+    }
+
+    /// The occlusion ray starts the official `1.0E-5F` off the block centre, a float
+    /// widened to double, not the plain double `1.0e-5`.
+    #[test]
+    fn the_occlusion_nudge_is_the_widened_single_precision_constant() {
+        assert_eq!(OCCLUSION_NUDGE, f64::from(1.0e-5_f32));
     }
 }

@@ -2258,8 +2258,8 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
         Decision::Allow
     }
 
-    /// `villager.replenish_trade` (cancellable): [`Decision::Cancel`] skips the restock;
-    /// [`Decision::Modify`] changes the bonus the offer's uses gain.
+    /// `villager.replenish_trade` (cancellable): [`Decision::Cancel`] skips the reset;
+    /// [`Decision::Modify`] counts as not cancelled (Paper never reads the bonus).
     fn villager_replenish_trade(
         &self,
         scope: Scope,

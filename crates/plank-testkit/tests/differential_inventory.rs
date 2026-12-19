@@ -697,7 +697,7 @@ const ENDER_X: BlockPos = BlockPos::new(2, FLOOR, -2);
 
 /// The container blocks, placed with `/setblock` on both servers.
 const CONTAINERS: &[&str] = &[
-    r#"setblock 2 -60 3 minecraft:chest[facing=north]{Items:[{Slot:0b,id:"minecraft:oak_log",count:7},{Slot:13b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":3}}]}"#,
+    r#"setblock 2 -60 3 minecraft:chest[facing=north]{Items:[{Slot:0b,id:"minecraft:oak_log",count:7},{Slot:13b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":3}},{Slot:20b,id:"minecraft:bundle",count:1,components:{"minecraft:bundle_contents":[{id:"minecraft:dirt",count:10},{id:"minecraft:stone",count:5}]}}]}"#,
     r#"setblock -1 -60 3 minecraft:chest[facing=north,type=right]{Items:[{Slot:0b,id:"minecraft:stone",count:10}]}"#,
     r#"setblock -2 -60 3 minecraft:chest[facing=north,type=left]{Items:[{Slot:0b,id:"minecraft:dirt",count:5}]}"#,
     r#"setblock 4 -60 3 minecraft:barrel[facing=up]{Items:[{Slot:4b,id:"minecraft:oak_planks",count:12}]}"#,
@@ -836,6 +836,46 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         0,
         40,
         ClickType::Swap,
+    )
+    .await?;
+    // A bundle (dirt 10, stone 5) in slot 20: selecting its second entry, taking it out and
+    // inserting it again (the client scrolls, then clicks).
+    step!(s, "chest: bundle select 1", "Alpha", |p| p
+        .select_bundle_item(20, 1));
+    click(
+        s,
+        "chest: bundle take the selected entry",
+        "Alpha",
+        20,
+        1,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "chest: bundle insert it back",
+        "Alpha",
+        20,
+        0,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "chest: bundle take the first entry",
+        "Alpha",
+        20,
+        1,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "chest: bundle put it into 21",
+        "Alpha",
+        21,
+        0,
+        ClickType::Pickup,
     )
     .await?;
     let window = s.open_menu("Alpha")?;

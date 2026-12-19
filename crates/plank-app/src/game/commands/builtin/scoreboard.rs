@@ -434,7 +434,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
         registry,
         "add",
         |score, value| {
-            score.value = score.value.saturating_add(value);
+            score.value = score.value.wrapping_add(value);
         },
         true,
     );
@@ -442,7 +442,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
         registry,
         "remove",
         |score, value| {
-            score.value = score.value.saturating_sub(value);
+            score.value = score.value.wrapping_sub(value);
         },
         true,
     );
@@ -782,79 +782,101 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let source_objective = context.argument::<String>("sourceObjective")?.clone();
     require_objective(exec.state(), &objective)?;
     require_objective(exec.state(), &source_objective)?;
-    let Some(source_holder) = source_targets.first() else {
-        return Ok(0.into());
-    };
-    let source = exec
-        .state()
-        .scoreboard
-        .board
-        .score(&source_objective, &source_holder.name)
-        .map_or(0, |score| score.value);
+    if !matches!(
+        operation.as_str(),
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<" | ">" | "><"
+    ) {
+        return Err(command_error_key_with(
+            "arguments.operation.invalid",
+            vec![TranslationArg::Component(TextComponent::text(operation))],
+        ));
+    }
+    // `ScoreboardCommand.performOperation`: for every target, the operation runs once
+    // per source (both scores created at 0 when missing); `/=` and `%=` use the
+    // official floor division and positive modulo, and every arithmetic wraps.
     for target in &targets {
-        let Some(score) = exec
-            .state()
-            .scoreboard_change()
-            .score_mut(&objective, &target.name)
-        else {
-            continue;
-        };
-        let previous = score.value;
-        score.value = match operation.as_str() {
-            "=" | "><" => source,
-            "+=" => score.value.saturating_add(source),
-            "-=" => score.value.saturating_sub(source),
-            "*=" => score.value.saturating_mul(source),
-            "/=" => {
-                if source == 0 {
-                    return Err(command_error_key_with(
-                        "commands.scoreboard.players.operation.divisionByZero",
-                        Vec::new(),
-                    ));
-                }
-                score.value / source
-            }
-            "%=" => {
-                if source == 0 {
-                    return Err(command_error_key_with(
-                        "commands.scoreboard.players.operation.divisionByZero",
-                        Vec::new(),
-                    ));
-                }
-                score.value % source
-            }
-            "<" => score.value.min(source),
-            ">" => score.value.max(source),
-            _ => {
-                return Err(command_error_key_with(
-                    "arguments.operation.invalid",
-                    vec![TranslationArg::Component(TextComponent::text(operation))],
-                ));
-            }
-        };
-        let value = score.value;
-        exec.state().broadcast_scoreboard(&SetScore {
-            owner: target.name.clone(),
-            objective: objective.clone(),
-            value: VarInt(value),
-            display_name: None,
-            number_format: None,
-        });
-        // `><` swaps: the source takes the target's old value.
-        if operation == "><"
-            && let Some(source_score) = exec
+        for source_holder in &source_targets {
+            let source = exec
                 .state()
                 .scoreboard_change()
                 .score_mut(&source_objective, &source_holder.name)
-        {
-            let old = std::mem::replace(&mut source_score.value, previous);
-            exec.state().broadcast_scoreboard(&SetScore {
-                owner: source_holder.name.clone(),
-                objective: source_objective.clone(),
-                value: VarInt(old),
-                display_name: None,
-                number_format: None,
-            });
+                .map_or(0, |score| score.value);
+            let existed = exec
+                .state()
+                .scoreboard
+                .board
+                .score(&objective, &target.name)
+                .is_some();
+            let Some(score) = exec
+                .state()
+                .scoreboard_change()
+                .score_mut(&objective, &target.name)
+            else {
+                continue;
+            };
+            let previous = score.value;
+            score.value = match operation.as_str() {
+                "=" | "><" => source,
+                "+=" => score.value.wrapping_add(source),
+                "-=" => score.value.wrapping_sub(source),
+                "*=" => score.value.wrapping_mul(source),
+                "/=" => {
+                    if source == 0 {
+                        return Err(command_error_key_with(
+                            "arguments.operation.div0",
+                            Vec::new(),
+                        ));
+                    }
+                    floor_div(score.value, source)
+                }
+                "%=" => {
+                    if source == 0 {
+                        return Err(command_error_key_with(
+                            "arguments.operation.div0",
+                            Vec::new(),
+                        ));
+                    }
+                    positive_modulo(score.value, source)
+                }
+                "<" => score.value.min(source),
+                ">" => score.value.max(source),
+                _ => unreachable!("the operation was checked above"),
+            };
+            let value = score.value;
+            if !existed || value != previous {
+                exec.state().broadcast_scoreboard(&SetScore {
+                    owner: target.name.clone(),
+                    objective: objective.clone(),
+                    value: VarInt(value),
+                    display_name: None,
+                    number_format: None,
+                });
+            }
+            // `><` swaps: the source takes the target's old value.
+            if operation == "><" {
+                let source_existed = exec
+                    .state()
+                    .scoreboard
+                    .board
+                    .score(&source_objective, &source_holder.name)
+                    .is_some();
+                if let Some(source_score) = exec
+                    .state()
+                    .scoreboard_change()
+                    .score_mut(&source_objective, &source_holder.name)
+                {
+                    let old = std::mem::replace(&mut source_score.value, previous);
+                    if !source_existed || old != previous {
+                        exec.state().broadcast_scoreboard(&SetScore {
+                            owner: source_holder.name.clone(),
+                            objective: source_objective.clone(),
+                            value: VarInt(old),
+                            display_name: None,
+                            number_format: None,
+                        });
+                    }
+                }
+            }
         }
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
@@ -879,6 +901,28 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     };
     exec.success(message, true);
     Ok(count.into())
+}
+
+/// `Mth.floorDiv(int, int)`: the quotient rounded toward negative infinity, wrapping at
+/// `i32::MIN / -1` like Java.
+fn floor_div(a: i32, b: i32) -> i32 {
+    let quotient = a.wrapping_div(b);
+    if (a ^ b) < 0 && quotient.wrapping_mul(b) != a {
+        quotient.wrapping_sub(1)
+    } else {
+        quotient
+    }
+}
+
+/// `Mth.positiveModulo(int, int)`: the remainder with the divisor's sign, 0 at
+/// `i32::MIN % -1` like Java.
+fn positive_modulo(a: i32, b: i32) -> i32 {
+    let remainder = a.wrapping_rem(b);
+    if (remainder < 0 && b > 0) || (remainder > 0 && b < 0) {
+        remainder.wrapping_add(b)
+    } else {
+        remainder
+    }
 }
 
 /// `scoreboard players display name`: sets (or clears) the display name of the holders'

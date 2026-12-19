@@ -301,6 +301,8 @@ pub mod stat {
     pub const ANIMALS_BRED: &str = "minecraft:animals_bred";
     /// `Stats.TRADED_WITH_VILLAGER`.
     pub const TRADED_WITH_VILLAGER: &str = "minecraft:traded_with_villager";
+    /// `Stats.TALKED_TO_VILLAGER`.
+    pub const TALKED_TO_VILLAGER: &str = "minecraft:talked_to_villager";
     /// `Stats.TARGET_HIT`.
     pub const TARGET_HIT: &str = "minecraft:target_hit";
     /// `Stats.ENCHANT_ITEM`.

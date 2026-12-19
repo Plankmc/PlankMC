@@ -31,7 +31,7 @@ use crate::entity::physics::inside::ContactBody;
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::loot::random::RandomSource;
 use crate::piston::entities::box_of;
-use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::events::SoundSource;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::{BlockWorld, destroy_block};
 
@@ -275,12 +275,12 @@ fn destroy_egg(
         return;
     }
     if world.context().random.next_int_bounded(chance) == 0 {
-        decrease_eggs(world, state, pos);
+        decrease_eggs(world, state, pos, body.silent);
     }
 }
 
 /// `decreaseEggs`: the break sound, then one egg less or the block destroyed (no drops).
-fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, silent: bool) {
     let pitch = 0.9 + world.context().random.next_float() * 0.2;
     crate::redstone::interact::play_sound(
         world,
@@ -296,13 +296,7 @@ fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         destroy_block(world, pos, false, None, UPDATE_LIMIT);
     } else {
         world.set_block_default(pos, with_int(state, "eggs", eggs - 1), UpdateFlags::CLIENTS);
-        world.context().events.push(WorldEvent::LevelEvent {
-            event: 2001,
-            pos,
-            data: i32::from(state),
-            global: false,
-            except: None,
-        });
+        crate::world::destroy_particles_event(world, silent, pos, state);
     }
 }
 
