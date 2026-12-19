@@ -1773,3 +1773,85 @@ Paper no longer shows the credits",
     ));
     assert!(problems.is_empty(), "Paper and Plank differ:{problems}");
 }
+
+/// The `Pos` a `data get` answered with, as three floats.
+fn pos_answer(answer: &str) -> Option<(f64, f64, f64)> {
+    let list = answer.split('[').nth(1)?.split(']').next()?;
+    let mut values = list
+        .split(',')
+        .filter_map(|v| v.trim().trim_end_matches(['d', 'f']).parse::<f64>().ok());
+    Some((values.next()?, values.next()?, values.next()?))
+}
+
+/// Tracking review 4, the cart: a minecart carrying a pig through a nether portal arrives
+/// in the nether with the pig still aboard (both servers must carry them together).
+#[test]
+fn nether_portal_minecart_carries_its_pig() {
+    fn pos_in(rcon: &mut Rcon, level: &str, kind: &str) -> Option<(f64, f64, f64)> {
+        let answer = rcon
+            .command(&format!(
+                "execute in {level} run data get entity @e[type=minecraft:{kind},limit=1] Pos"
+            ))
+            .unwrap();
+        pos_answer(&answer)
+    }
+    let run = |kind: Kind| -> [bool; 4] {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        runtime().block_on(async {
+            let mut rcon = server.connect();
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            for command in NETHER_PORTAL {
+                rcon.command(command).unwrap();
+            }
+            let answer = rcon
+                .command(
+                    "execute in minecraft:overworld run summon minecraft:minecart 1.5 101.0 0.5 \
+                     {Passengers:[{id:\"minecraft:pig\",PersistenceRequired:1b,Silent:1b}]}",
+                )
+                .unwrap();
+            assert!(
+                answer.contains("Summoned"),
+                "the cart was summoned: {answer}"
+            );
+            // The cart stands inside the portal; give its journey time to build the far
+            // side. It was summoned at y=101; the far portal stands near the nether
+            // floor, so only a low answered position means it has crossed.
+            let crossed = |pos: Option<(f64, f64, f64)>| pos.is_some_and(|p| p.1 < 50.0);
+            let mut arrived = (None, None);
+            for _ in 0..30 {
+                alpha.pump_for(Duration::from_secs(1)).await.unwrap();
+                let cart = pos_in(&mut rcon, NETHER, "minecart");
+                let pig = pos_in(&mut rcon, NETHER, "pig");
+                arrived = (cart, pig);
+                if crossed(arrived.0) && crossed(arrived.1) {
+                    break;
+                }
+            }
+            let (cart, pig) = arrived;
+            let together = match (cart, pig) {
+                (Some(c), Some(p)) => {
+                    (c.0 - p.0).abs() < 3.0 && (c.1 - p.1).abs() < 3.0 && (c.2 - p.2).abs() < 3.0
+                }
+                _ => false,
+            };
+            // (A same-name selector from the console answers across levels on Paper, so
+            // "no cart in the overworld" cannot be asked this way; the arrived low
+            // position is the evidence of the crossing.)
+            let facts = [crossed(cart), crossed(pig), together, crossed(cart)];
+            alpha.disconnect().await.unwrap();
+            facts
+        })
+    };
+    let (paper, plank) = on_both(run);
+    for (name, facts) in [("Paper", &paper), ("Plank", &plank)] {
+        assert!(
+            facts.iter().all(|f| *f),
+            "{name}: the cart and its pig did not cross together: {facts:?}"
+        );
+    }
+    assert_eq!(paper, plank, "Paper and Plank differ");
+}
