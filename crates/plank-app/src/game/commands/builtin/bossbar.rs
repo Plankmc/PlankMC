@@ -305,6 +305,29 @@ fn list(exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
+    // The viewers' display names (`ComponentUtils.formatList(players, Player::getDisplayName)`),
+    // read before the bar itself is borrowed for the answer.
+    let player_names = {
+        let ids: Vec<i32> = exec
+            .state()
+            .custom_bossbars
+            .get(id)
+            .map_or_else(Vec::new, |bar| bar.event.players().to_vec());
+        crate::game::commands::arguments::join_components(
+            ids.iter()
+                .filter_map(|id| {
+                    exec.state()
+                        .players
+                        .values()
+                        .find(|p| p.entity_id() == *id)
+                        .map(|p| crate::game::chat::display_name(p.name(), p.uuid()))
+                })
+                .collect(),
+            &TextComponent::text(", ").color(plank_types::text::TextColor::Named(
+                plank_types::text::NamedColor::Gray,
+            )),
+        )
+    };
     let (message, value) = {
         let Some(bar) = exec.state().custom_bossbars.get(id) else {
             return Err(unknown(id));
@@ -340,11 +363,7 @@ fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
                 } else {
                     TextComponent::translatable_with(
                         "commands.bossbar.get.players.some",
-                        vec![
-                            display.into(),
-                            count.into(),
-                            TextComponent::text(format!("{:?}", bar.event.players())).into(),
-                        ],
+                        vec![display.into(), count.into(), player_names.into()],
                     )
                 };
                 (message, count)

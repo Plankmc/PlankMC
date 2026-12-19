@@ -1441,6 +1441,32 @@ fn execute_on_relations_cover_every_entity_kind() {
 }
 
 #[test]
+fn data_get_counts_typed_arrays_and_bossbar_players_list_names() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    let modify_answer = levels.rcon("data merge storage test:x {a:[I;1,2,3],b:[L;4,5],c:[B;6]}");
+    for (path, expected) in [("a", 3), ("b", 2), ("c", 1)] {
+        levels.rcon(&format!(
+            "execute store result score #ret points run data get storage test:x {path}"
+        ));
+        assert_eq!(
+            levels
+                .state
+                .scoreboard
+                .board
+                .score("points", "#ret")
+                .map(|score| score.value),
+            Some(expected),
+            "data get {path} (merge: {modify_answer:?})"
+        );
+    }
+    levels.rcon("bossbar add test:bar Test");
+    levels.rcon("bossbar set test:bar players Alex");
+    let answer = levels.rcon("bossbar get test:bar players");
+    assert!(answer.contains("Alex"), "bossbar players list: {answer}");
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");
