@@ -576,4 +576,37 @@ mod tests {
         assert!(large.template.position.y < 90);
         let _ = loot_containers(&chunks, "minecraft:chests/underwater_ruin_big");
     }
+
+    /// The cluster's pieces in build order: the large ruin first, then the small ruins on
+    /// their drawn spots. The spots are drawn before the ruin count, and each ruin removes
+    /// its spot, draws its rotation and index in that order — any change moves them.
+    #[test]
+    fn cluster_pieces_keep_their_spot_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = OverworldGenerator::new(0).unwrap();
+        let env = generator.structure_env();
+        let start = start(&env, "minecraft:ocean_ruin_warm", (28, 21));
+        let order: Vec<String> = start
+            .pieces
+            .iter()
+            .map(|piece| {
+                let ruin = piece.downcast_ref::<OceanRuinPiece>().unwrap();
+                let at = ruin.template.position;
+                format!("{} {} {} {}", ruin.template_name(), at.x, at.y, at.z)
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "minecraft:underwater_ruin/big_warm_4 448 90 336",
+                "minecraft:underwater_ruin/warm_7 439 90 353",
+                "minecraft:underwater_ruin/warm_8 470 90 325",
+                "minecraft:underwater_ruin/warm_4 433 90 328",
+                "minecraft:underwater_ruin/warm_6 450 90 359",
+                "minecraft:underwater_ruin/warm_1 438 90 340",
+                "minecraft:underwater_ruin/warm_8 455 90 324",
+                "minecraft:underwater_ruin/warm_4 469 90 342",
+            ]
+        );
+    }
 }

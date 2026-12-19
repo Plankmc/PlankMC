@@ -823,6 +823,78 @@ mod tests {
         assert!(spread > 10, "{spread} netherrack columns");
         let _ = ChunkPos::new(0, 0);
     }
+
+    /// The infill roll is drawn only for a warm portal on a replaceable cell: a cold portal
+    /// never rolls (its random is untouched), a warm one rolls once, and air is left —
+    /// undrawn — alone.
+    #[test]
+    fn infill_rolls_only_for_warm_replaceable_cells() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let at = ChunkPos::new(0, 0);
+        let mut chunks = rustc_hash::FxHashMap::default();
+        chunks.insert(
+            at,
+            crate::feature::level::ProtoChunk::new(plank_world::Chunk::empty(at, dimension, 0)),
+        );
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, at, 1, 63, &fallback);
+        let cell = BlockPos::new(0, 64, 0);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let piece = |cold: bool| {
+            RuinedPortalPiece::new(
+                "minecraft:ruined_portal/portal_1",
+                &template("minecraft:ruined_portal/portal_1").unwrap(),
+                cell,
+                VerticalPlacement::OnLandSurface,
+                Properties {
+                    cold,
+                    mossiness: 0.0,
+                    air_pocket: false,
+                    overgrown: false,
+                    vines: false,
+                    replace_with_blackstone: false,
+                },
+                Rotation::None,
+                Mirror::None,
+                BlockPos::new(0, 0, 0),
+            )
+        };
+
+        // Cold: netherrack, and the random does not move.
+        level.set_block(cell, stone, UPDATE_ALL);
+        let mut draws = Random::legacy(42);
+        piece(true).place_netherrack_or_magma(&mut draws, &mut level, cell);
+        assert_eq!(
+            level.block(cell),
+            known().netherrack_state,
+            "a cold portal fills with netherrack"
+        );
+        assert_eq!(draws, Random::legacy(42), "a cold portal draws nothing");
+
+        // Warm, on a seed whose first roll lands on magma: magma, one draw spent.
+        let seed = (0..10_000)
+            .find(|seed| Random::legacy(*seed).next_float() < 0.07)
+            .expect("a magma seed");
+        let mut expected = Random::legacy(seed);
+        expected.next_float();
+        level.set_block(cell, stone, UPDATE_ALL);
+        let mut draws = Random::legacy(seed);
+        piece(false).place_netherrack_or_magma(&mut draws, &mut level, cell);
+        assert_eq!(
+            level.block(cell),
+            known().magma,
+            "the warm roll picks magma"
+        );
+        assert_eq!(draws, expected, "a warm portal spends exactly one roll");
+
+        // Air is not replaceable and spends no draw either.
+        level.set_block(cell, known().air, UPDATE_ALL);
+        let mut draws = Random::legacy(seed);
+        piece(false).place_netherrack_or_magma(&mut draws, &mut level, cell);
+        assert_eq!(level.block(cell), known().air, "air is left alone");
+        assert_eq!(draws, Random::legacy(seed), "no roll for air");
+    }
 }
 
 /// Oracle sweeps over every template legacy structure (igloo, shipwrecks, ocean ruins and
