@@ -376,7 +376,9 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
 /// lookup does: empty is every interface, an IP literal is itself, and any other text is a
-/// host name resolved through the system resolver (the first answer wins, as in Java). An
+/// host name resolved through the system resolver. Java's `InetAddress.getByName` prefers
+/// IPv4 addresses by default (`java.net.preferIPv6Addresses` is false), so when the name has
+/// both families the first IPv4 address wins, whatever order the resolver returns. An
 /// unresolvable name is an error; the caller decides whether that refuses the start
 /// (`server-ip`) or only disables RCON (`rcon.ip`).
 fn resolve_bind_ip(text: &str) -> Result<IpAddr> {
@@ -396,10 +398,17 @@ fn resolve_bind_ip_with(
         return Ok(ip);
     }
     match resolve(text, 0) {
-        Ok(mut addrs) => addrs
-            .next()
-            .map(|addr| addr.ip())
-            .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses")),
+        Ok(addrs) => {
+            let addrs: Vec<SocketAddr> = addrs.collect();
+            // Java's InetAddress.getByName prefers IPv4 by default
+            // (`java.net.preferIPv6Addresses=false`): a name with both families binds IPv4.
+            addrs
+                .iter()
+                .find(|addr| addr.is_ipv4())
+                .or_else(|| addrs.first())
+                .map(|addr| addr.ip())
+                .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses"))
+        }
         Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
     }
 }
@@ -1617,6 +1626,45 @@ mod tests {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         );
         assert!(resolve_bind_ip_with("256.256.256.256", no_dns).is_err());
+    }
+
+    #[test]
+    fn host_name_resolution_prefers_ipv4_like_java() {
+        use std::net::Ipv6Addr;
+        // Java's InetAddress.getByName prefers IPv4 by default
+        // (`java.net.preferIPv6Addresses=false`): when a name has both families, the first
+        // IPv4 address wins, not the resolver's first answer.
+        let both_v6_first = |_: &str, port: u16| {
+            Ok(vec![
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            ]
+            .into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", both_v6_first).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "a name with both families binds IPv4, as Java does by default"
+        );
+        let both_v4_first = |_: &str, port: u16| {
+            Ok(vec![
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ]
+            .into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", both_v4_first).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        let only_v6 = |_: &str, port: u16| {
+            Ok(vec![SocketAddr::from((Ipv6Addr::LOCALHOST, port))].into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", only_v6).unwrap(),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            "an IPv6-only name still resolves to its address"
+        );
     }
 
     #[test]
