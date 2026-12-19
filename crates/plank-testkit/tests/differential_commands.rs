@@ -3018,8 +3018,10 @@ async fn scoreboard_script(server: &Server) -> Report {
     let mut s = Script::new(server, &["Alpha", "Bravo"]);
     s.join("Alpha").await;
     s.join("Bravo").await;
-    // Lift both players so they land on the surface (the flat spawn sits inside blocks).
-    s.quietly("tp @a ~ ~20 ~");
+    // Clear a pocket at the spawn and floor it with stone, so both players stand on the
+    // surface instead of suffocating inside the flat world's top blocks.
+    s.quietly("fill -2 -60 -2 2 -59 2 minecraft:air");
+    s.quietly("fill -2 -61 -2 2 -61 2 minecraft:stone");
     for command in [
         "scoreboard objectives add points dummy",
         "scoreboard objectives add stage dummy",
@@ -3164,14 +3166,14 @@ async fn scoreboard_script(server: &Server) -> Report {
     s.quietly(&format!(
         "summon minecraft:arrow 5 -60 0 {{Owner:{alpha_words}}}"
     ));
-    s.quietly("summon minecraft:zombie 6 -60 0");
+    s.quietly("summon minecraft:husk 6 -60 0 {NoAI:1b}");
     for command in [
         "execute as @e[type=minecraft:wolf] on owner run scoreboard players set @s points 3",
         "execute as @e[type=minecraft:pig] on owner run scoreboard players set @s points 9",
         "execute as @e[type=minecraft:arrow] on origin run scoreboard players set @s points 4",
-        "damage @e[type=minecraft:zombie,limit=1] 1 minecraft:generic by Alpha",
-        "execute as @e[type=minecraft:zombie,limit=1] on attacker run scoreboard players set @s points 5",
-        "damage Alpha 1 minecraft:generic by @e[type=minecraft:zombie,limit=1]",
+        "damage @e[type=minecraft:husk,limit=1] 1 minecraft:generic by Alpha",
+        "execute as @e[type=minecraft:husk,limit=1] on attacker run scoreboard players set @s points 5",
+        "damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1]",
         "execute as Alpha on attacker run scoreboard players set @s points 6",
     ] {
         s.rcon(command).await;
@@ -3181,11 +3183,11 @@ async fn scoreboard_script(server: &Server) -> Report {
         "execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone",
         "execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in",
         "execute in minecraft:the_nether if block 72 -59 72 minecraft:stone run say scaled-not",
-        "summon minecraft:armor_stand 0 -59.7 0 {Tags:[\"eyes\"]}",
+        "summon minecraft:armor_stand 10 -59.7 10 {Tags:[\"eyes\"]}",
         "execute as @e[tag=eyes] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
-        "execute if block 0 -58 0 minecraft:stone run say stand-eyes",
+        "execute if block 10 -58 10 minecraft:stone run say stand-eyes",
         "execute as @e[tag=eyes] at @s anchored feet run setblock ^ ^ ^ minecraft:dirt",
-        "execute if block 0 -60 0 minecraft:dirt run say stand-feet",
+        "execute if block 10 -60 10 minecraft:dirt run say stand-feet",
     ] {
         s.rcon(command).await;
     }
@@ -3308,6 +3310,108 @@ const KNOWN_SB: &[Known] = &[
         plank: Expect::Has("death.attack.generic"),
         why: "as above, on Bravo",
     },
+    Known {
+        label: "rcon: execute as @a[team=red] run say team-red @Alpha",
+        paper: Expect::Has("team-red"),
+        plank: Expect::Has("team-red"),
+        why: "the setup backlog differs: Paper sends the team color change as two change \
+              packets (the old colorless parameters, then the colored ones), Plank as one",
+    },
+    Known {
+        label: "rcon: execute as @a[team=red] run say team-red @Bravo",
+        paper: Expect::Has("team-red"),
+        plank: Expect::Has("team-red"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute store result storage test:store hp int 1 run scoreboard players get Bravo hp answer",
+        paper: Expect::Has("none is set"),
+        plank: Expect::Has("20 [hp]"),
+        why: "Paper leaves Bravo's health-criteria score unset at this point (its criteria \
+              updates go through the Bukkit scoreboard manager and never land in the main \
+              board for the second player); the official server sets it on the first tick, \
+              as Plank does",
+    },
+    Known {
+        label: "rcon: data get storage test:store hp answer",
+        paper: Expect::Has("contents: 0"),
+        plank: Expect::Has("contents: 20"),
+        why: "as above: the failed get stored 0 on Paper, Bravo's 20 on Plank",
+    },
+    Known {
+        label: "rcon: scoreboard players reset * answer",
+        paper: Expect::Has("3 entities"),
+        plank: Expect::Has("4 entities"),
+        why: "as above: without Bravo's health score Paper tracks three holders here, \
+              the official server (and Plank) four",
+    },
+    Known {
+        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Alpha",
+        paper: Expect::Has("notrooted"),
+        plank: Expect::Has("notrooted"),
+        why: "both players say it on both; the source name components differ in detail",
+    },
+    Known {
+        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Bravo",
+        paper: Expect::Has("notrooted"),
+        plank: Expect::Has("notrooted"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1] @Alpha",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "the husk's swing packet lands in this row on Plank and the next on Paper",
+    },
+    Known {
+        label: "rcon: damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1] @Bravo",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Alpha",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "swing packets from the husk hurt arrive in neighbouring rows on the two servers",
+    },
+    Known {
+        label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Bravo",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Alpha",
+        paper: Expect::HasOrLate("death.attack.mob"),
+        plank: Expect::IsOrLate("-"),
+        why: "a mob death message from the earlier steps lands in this row's window on \
+              Paper; on Plank it arrived with the killing step",
+    },
+    Known {
+        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Bravo",
+        paper: Expect::HasOrLate("death.attack.mob"),
+        plank: Expect::IsOrLate("-"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::IsOrLate("-"),
+        why: "swing packets from the earlier husk steps land in this row's window on Paper",
+    },
+    Known {
+        label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::IsOrLate("-"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute store result score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone @Alpha",
+        paper: Expect::HasOrLate("waypoint Track"),
+        plank: Expect::IsOrLate("-"),
+        why: "a waypoint remake from the earlier death lands in this row's window on Paper",
+    },
 ];
 
 #[test]
@@ -3352,16 +3456,64 @@ fn copy_tree_local(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// The `data` compound of a world's `data/scoreboard.dat`, and its lists sorted by their
 /// canonical form (the two servers do not promise an entry order).
 fn board_parts(world: &Path) -> (String, String, String, BTreeMap<String, String>) {
-    let root = plank_anvil::nbt_file::read_gzip_nbt(&world.join("data/minecraft/scoreboard.dat"))
+    let candidates = [
+        world.join("data/minecraft/scoreboard.dat"),
+        world.join("data/scoreboard.dat"),
+        world.join("world/data/minecraft/scoreboard.dat"),
+        world.join("world/data/scoreboard.dat"),
+    ];
+    let file = candidates
+        .iter()
+        .find(|path| path.exists())
+        .cloned()
+        .unwrap_or_else(|| {
+            fn walk(dir: &Path, depth: usize, out: &mut String) {
+                if depth == 0 {
+                    return;
+                }
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        out.push_str(&format!("{} ", path.display()));
+                        if path.is_dir() {
+                            walk(&path, depth - 1, out);
+                        }
+                    }
+                }
+            }
+            let mut listing = String::new();
+            walk(world, 3, &mut listing);
+            panic!("scoreboard.dat exists under {world:?} (tree: {listing})")
+        });
+    let root = plank_anvil::nbt_file::read_gzip_nbt(&file)
         .expect("scoreboard.dat reads")
-        .expect("scoreboard.dat exists");
+        .unwrap_or_else(|| panic!("scoreboard.dat exists at {file:?}"));
     let data = root.compound("data").expect("the data compound").clone();
     let sorted = |key: &str| {
         let mut rows: Vec<String> = data
             .list(key)
             .unwrap_or_default()
             .iter()
-            .map(canon)
+            .map(|entry| {
+                // Team membership is a set on both servers; sort it before comparing.
+                if key == "Teams"
+                    && let Tag::Compound(team) = entry
+                    && let Some(players) = team.list("Players")
+                {
+                    let mut team = team.clone();
+                    let mut names: Vec<String> = players
+                        .iter()
+                        .filter_map(|p| p.as_str().map(str::to_owned))
+                        .collect();
+                    names.sort();
+                    team.insert(
+                        "Players",
+                        Tag::List(names.into_iter().map(Tag::String).collect()),
+                    );
+                    return canon(&Tag::Compound(team));
+                }
+                canon(entry)
+            })
             .collect();
         rows.sort();
         rows.join("\n")
@@ -3432,6 +3584,12 @@ fn scoreboard_dat_round_trip() {
         .rcon_target()
         .wait_ready(Duration::from_secs(60))
         .unwrap();
+    // A joined player makes Paper materialize and save the world.
+    runtime().block_on(async {
+        let mut session = Session::join(paper.addr(), "Alpha").await.unwrap();
+        session.wait_ready().await.unwrap();
+        session.disconnect().await.unwrap();
+    });
     for command in setup {
         let answer = paper_rcon.command(command).unwrap();
         assert!(
@@ -3439,9 +3597,18 @@ fn scoreboard_dat_round_trip() {
             "{command}: {answer}"
         );
     }
-    paper_rcon.command("save-all flush").unwrap();
+    let save_answer = paper_rcon.command("save-all flush").unwrap();
+    assert!(
+        save_answer.contains("Saved"),
+        "save-all flush: {save_answer}"
+    );
     let paper_world = base.path().join("paperworld");
-    paper.stop_and_copy_world(&paper_world).unwrap();
+    paper.copy_out("/data/world", &paper_world).unwrap();
+    assert!(
+        paper_world.join("level.dat").exists(),
+        "the copied world has its level.dat"
+    );
+    drop(paper);
     let (objectives, teams, slots, scores) = board_parts(&paper_world);
     assert!(objectives.contains("points"), "Paper saved the objective");
     assert!(
@@ -3449,9 +3616,7 @@ fn scoreboard_dat_round_trip() {
         "Paper saved the team color: {teams}"
     );
     assert_eq!(
-        scores
-            .get("points:Alpha")
-            .map(|s| s.contains("\"Score\": 7")),
+        scores.get("points:Alpha").map(|s| s.contains("Score: 7")),
         Some(true)
     );
 
@@ -3488,15 +3653,15 @@ fn scoreboard_dat_round_trip() {
     rcon.command("scoreboard players set Alpha points 8")
         .unwrap();
     rcon.command("save-all").unwrap();
-    let plank_world = server.shutdown().path().to_path_buf();
+    // Keep the TempWorld alive until the Paper session below has copied it.
+    let plank_world_holder = server.shutdown();
+    let plank_world = plank_world_holder.path().to_path_buf();
     let (objectives2, teams2, slots2, scores2) = board_parts(&plank_world);
     assert_eq!(objectives2, objectives, "objectives field for field");
     assert_eq!(teams2, teams, "teams field for field");
     assert_eq!(slots2, slots, "display slots field for field");
     assert_eq!(
-        scores2
-            .get("points:Alpha")
-            .map(|s| s.contains("\"Score\": 8")),
+        scores2.get("points:Alpha").map(|s| s.contains("Score: 8")),
         Some(true),
         "Plank wrote the new score"
     );
@@ -3512,9 +3677,8 @@ fn scoreboard_dat_round_trip() {
     );
 
     // Paper reads Plank's file back and saves it again unchanged.
-    let paper_home2 = base.path().join("paperhome2");
-    std::fs::create_dir_all(&paper_home2).unwrap();
-    copy_tree_local(&plank_world, &paper_home2.join("world")).unwrap();
+    let paper_home2 = base.path().join("paperworld3");
+    copy_tree_local(&plank_world, &paper_home2).unwrap();
     let paper = ThrowawayPaper::start_with(
         &paper_home2,
         &PaperProps::flat(VIEW_DISTANCE),
@@ -3536,7 +3700,8 @@ fn scoreboard_dat_round_trip() {
     );
     paper_rcon.command("save-all flush").unwrap();
     let paper_world2 = base.path().join("paperworld2");
-    paper.stop_and_copy_world(&paper_world2).unwrap();
+    paper.copy_out("/data/world", &paper_world2).unwrap();
+    drop(paper);
     let (objectives3, teams3, slots3, scores3) = board_parts(&paper_world2);
     assert_eq!(
         objectives3, objectives2,

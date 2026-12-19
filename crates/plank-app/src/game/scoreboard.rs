@@ -465,13 +465,25 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                 .objective_names()
                 .filter_map(|name| board.objective(name))
                 .map(|objective| {
+                    // The codec's optional fields are omitted at their defaults.
                     Tag::Compound(
                         Compound::new()
                             .with("Name", objective.name.clone())
-                            .with("CriteriaName", objective.criteria.clone())
+                            .with_optional(
+                                "CriteriaName",
+                                (objective.criteria != "dummy")
+                                    .then(|| Tag::String(objective.criteria.clone())),
+                            )
                             .with("DisplayName", to_nbt(&objective.display_name))
-                            .with("RenderType", objective.render_type.name())
-                            .with("display_auto_update", objective.display_auto_update)
+                            .with_optional(
+                                "RenderType",
+                                (objective.render_type != RenderType::Integer)
+                                    .then(|| Tag::String(objective.render_type.name().to_owned())),
+                            )
+                            .with_optional(
+                                "display_auto_update",
+                                objective.display_auto_update.then_some(Tag::Byte(1)),
+                            )
                             .with_optional(
                                 "format",
                                 objective.number_format.as_ref().map(write_format),
@@ -489,8 +501,8 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
             };
             scores.push(Tag::Compound(
                 Compound::new()
-                    .with("Score", score.value)
-                    .with("Locked", score.locked)
+                    .with_optional("Score", (score.value != 0).then(|| Tag::Int(score.value)))
+                    .with_optional("Locked", score.locked.then_some(Tag::Byte(1)))
                     .with("Name", holder.to_owned())
                     .with("Objective", objective.to_owned())
                     .with_optional("display", score.display_name.as_ref().map(to_nbt))
@@ -537,32 +549,56 @@ fn write_team(team: &Team) -> plank_nbt::Tag {
         }
     }
 
+    // The codec's optional fields are omitted at their defaults.
     Tag::Compound(
         Compound::new()
             .with("Name", team.name.clone())
             .with("DisplayName", to_nbt(&team.display_name))
-            .with("MemberNamePrefix", to_nbt(&team.prefix))
-            .with("MemberNameSuffix", to_nbt(&team.suffix))
             .with_optional(
                 "TeamColor",
                 team.color.map(|color| Tag::String(color.name().to_owned())),
             )
-            .with("AllowFriendlyFire", team.friendly_fire)
-            .with("SeeFriendlyInvisibles", team.see_friendly_invisibles)
-            .with("NameTagVisibility", team.nametag_visibility.name())
-            .with(
-                "DeathMessageVisibility",
-                team.death_message_visibility.name(),
+            .with_optional(
+                "AllowFriendlyFire",
+                (!team.friendly_fire).then_some(Tag::Byte(0)),
             )
-            .with("CollisionRule", team.collision_rule.name())
-            .with(
+            .with_optional(
+                "SeeFriendlyInvisibles",
+                (!team.see_friendly_invisibles).then_some(Tag::Byte(0)),
+            )
+            .with_optional(
+                "MemberNamePrefix",
+                (team.prefix != TextComponent::default()).then(|| to_nbt(&team.prefix)),
+            )
+            .with_optional(
+                "MemberNameSuffix",
+                (team.suffix != TextComponent::default()).then(|| to_nbt(&team.suffix)),
+            )
+            .with_optional(
+                "NameTagVisibility",
+                (team.nametag_visibility != Visibility::Always)
+                    .then(|| Tag::String(team.nametag_visibility.name().to_owned())),
+            )
+            .with_optional(
+                "DeathMessageVisibility",
+                (team.death_message_visibility != Visibility::Always)
+                    .then(|| Tag::String(team.death_message_visibility.name().to_owned())),
+            )
+            .with_optional(
+                "CollisionRule",
+                (team.collision_rule != CollisionRule::Always)
+                    .then(|| Tag::String(team.collision_rule.name().to_owned())),
+            )
+            .with_optional(
                 "Players",
-                Tag::List(
-                    team.players
-                        .iter()
-                        .map(|p| Tag::String(p.clone()))
-                        .collect(),
-                ),
+                (!team.players.is_empty()).then(|| {
+                    Tag::List(
+                        team.players
+                            .iter()
+                            .map(|p| Tag::String(p.clone()))
+                            .collect(),
+                    )
+                }),
             ),
     )
 }
@@ -590,7 +626,10 @@ fn component(tag: Option<&plank_nbt::Tag>) -> TextComponent {
 /// reads; the legacy undispatch­ed shapes of older Plank saves still read.
 fn read_format(tag: &plank_nbt::Tag) -> Option<NumberFormat> {
     match tag {
-        plank_nbt::Tag::Compound(compound) => match compound.string("type") {
+        plank_nbt::Tag::Compound(compound) => match compound
+            .string("type")
+            .map(|kind| kind.strip_prefix("minecraft:").unwrap_or(kind))
+        {
             Some("blank") => Some(NumberFormat::Blank),
             Some("styled") => plank_protocol::text::style_from_nbt(tag)
                 .ok()
@@ -616,17 +655,19 @@ fn read_format(tag: &plank_nbt::Tag) -> Option<NumberFormat> {
 fn write_format(format: &NumberFormat) -> plank_nbt::Tag {
     use plank_nbt::Tag;
     match format {
-        NumberFormat::Blank => Tag::Compound(plank_nbt::Compound::new().with("type", "blank")),
+        NumberFormat::Blank => {
+            Tag::Compound(plank_nbt::Compound::new().with("type", "minecraft:blank"))
+        }
         NumberFormat::Styled(style) => {
             let Tag::Compound(mut compound) = plank_protocol::text::style_to_nbt(style) else {
-                return Tag::Compound(plank_nbt::Compound::new().with("type", "styled"));
+                return Tag::Compound(plank_nbt::Compound::new().with("type", "minecraft:styled"));
             };
-            compound.insert("type", Tag::String("styled".to_owned()));
+            compound.insert("type", Tag::String("minecraft:styled".to_owned()));
             Tag::Compound(compound)
         }
         NumberFormat::Fixed(text) => Tag::Compound(
             plank_nbt::Compound::new()
-                .with("type", "fixed")
+                .with("type", "minecraft:fixed")
                 .with("value", to_nbt(text)),
         ),
     }
@@ -998,7 +1039,7 @@ mod tests {
                     "format",
                     Tag::Compound(
                         Compound::new()
-                            .with("type", "fixed")
+                            .with("type", "minecraft:fixed")
                             .with("value", component("pts")),
                     ),
                 ),
@@ -1013,7 +1054,11 @@ mod tests {
                     .with("display", component("Al"))
                     .with(
                         "format",
-                        Tag::Compound(Compound::new().with("type", "styled").with("color", "gold")),
+                        Tag::Compound(
+                            Compound::new()
+                                .with("type", "minecraft:styled")
+                                .with("color", "gold"),
+                        ),
                     ),
             ),
             Tag::Compound(
@@ -1105,7 +1150,10 @@ mod tests {
         let Tag::Compound(written_score) = &written_scores[0] else {
             panic!("score compound");
         };
-        assert!(written_score.contains_key("Locked"));
+        assert!(
+            !written_score.contains_key("Locked"),
+            "the codec omits Locked at its false default"
+        );
         assert!(written_score.contains_key("display"));
         assert!(written_score.contains_key("format"));
         assert_eq!(read_board(&written), board);
