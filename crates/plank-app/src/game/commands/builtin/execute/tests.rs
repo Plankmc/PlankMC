@@ -471,6 +471,112 @@ fn the_command_sequence_length_limits_executed_commands() {
     assert_eq!(moved(&mut levels), 2, "the default lets both run");
 }
 
+/// The players carrying `tag`.
+fn tagged(levels: &Levels, tag: &str) -> usize {
+    [1, 2]
+        .iter()
+        .filter(|&&connection| {
+            levels.state.players[&connection]
+                .tags()
+                .iter()
+                .any(|existing| existing == tag)
+        })
+        .count()
+}
+
+/// Sets `max_command_sequence_length` to `limit`, runs `command` (which tags what it runs
+/// for with `seq`), counts the tagged players and restores the world.
+fn with_sequence_limit(levels: &mut Levels, limit: i32, command: &str) -> usize {
+    levels.rcon(&format!("gamerule max_command_sequence_length {limit}"));
+    levels.rcon(command);
+    let count = tagged(levels, "seq");
+    levels.rcon("gamerule max_command_sequence_length 65536");
+    levels.rcon("tag @a remove seq");
+    count
+}
+
+/// `max_command_sequence_length` at the boundary of a plain chain: one redirect stage and
+/// one command cost two.
+#[test]
+fn the_command_sequence_length_boundary_of_a_plain_chain() {
+    let mut levels = levels();
+    let mut run = |limit: i32, block: i32| {
+        levels.rcon(&format!("gamerule max_command_sequence_length {limit}"));
+        levels.rcon(&format!(
+            "execute positioned 0 64 0 run setblock {block} 64 {block} minecraft:stone"
+        ));
+        let placed =
+            levels.block_in(LevelId::OVERWORLD, BlockPos::new(block, 64, block)) == stone();
+        levels.rcon("gamerule max_command_sequence_length 65536");
+        placed
+    };
+    assert!(!run(1, 10));
+    assert!(run(2, 11));
+    assert!(run(3, 12));
+}
+
+/// The same for a fork: `as @a` costs one and each of the two commands one, so the limit
+/// decides how many of them run.
+#[test]
+fn the_command_sequence_length_boundary_of_a_fork() {
+    let mut levels = levels();
+    let command = "execute as @a run tag @s add seq";
+    assert_eq!(with_sequence_limit(&mut levels, 2, command), 1);
+    assert_eq!(with_sequence_limit(&mut levels, 3, command), 2);
+    assert_eq!(with_sequence_limit(&mut levels, 4, command), 2);
+}
+
+/// The same for nested execute: two stages and two commands cost four.
+#[test]
+fn the_command_sequence_length_boundary_of_nested_execute() {
+    let mut levels = levels();
+    let command = "execute positioned 0 64 0 as @a run tag @s add seq";
+    assert_eq!(with_sequence_limit(&mut levels, 3, command), 1);
+    assert_eq!(with_sequence_limit(&mut levels, 4, command), 2);
+    assert_eq!(with_sequence_limit(&mut levels, 5, command), 2);
+}
+
+/// A redirect without a redirect modifier (`run`) costs nothing; only the command does.
+#[test]
+fn the_command_sequence_length_does_not_count_a_plain_redirect() {
+    let mut levels = levels();
+    levels.rcon("gamerule max_command_sequence_length 1");
+    levels.rcon("execute run setblock 13 64 13 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(13, 64, 13)),
+        stone()
+    );
+    levels.rcon("gamerule max_command_sequence_length 65536");
+}
+
+/// The quota stops commands, not stages: once it is used up the rest of the chain still
+/// runs (the summon happens), only the command does not.
+#[test]
+fn the_command_sequence_length_stops_commands_not_stages() {
+    let mut levels = levels();
+    let entities = |levels: &Levels| levels.state.block_changes.context.entities.iter().count();
+    let before = entities(&levels);
+    for (limit, block) in [(1, 4), (2, 5), (3, 6)] {
+        levels.rcon(&format!("gamerule max_command_sequence_length {limit}"));
+        levels.rcon(&format!(
+            "execute positioned 0 64 0 summon minecraft:pig run setblock {block} 64 {block} minecraft:stone"
+        ));
+        assert_eq!(
+            entities(&levels),
+            before + usize::try_from(limit).unwrap(),
+            "every stage runs, even past the quota (limit {limit})"
+        );
+        let placed =
+            levels.block_in(LevelId::OVERWORLD, BlockPos::new(block, 64, block)) == stone();
+        assert_eq!(
+            placed,
+            limit == 3,
+            "the command runs only with quota left (limit {limit})"
+        );
+    }
+    levels.rcon("gamerule max_command_sequence_length 65536");
+}
+
 #[test]
 fn world_spawn_commands_work_in_every_level() {
     let mut levels = levels();
