@@ -302,6 +302,157 @@ fn shoulder_release_reads_the_powder_snow_flag() {
     );
 }
 
+/// The one block the shoulders read is the block at the player's feet, loaded or not:
+/// water in the feet block of a loaded chunk drops the parrots after the grace, and air
+/// (a dry loaded chunk, an unloaded chunk, a position outside the dimension's height)
+/// keeps them.
+#[test]
+fn shoulder_release_reads_the_feet_block() {
+    use plank_types::Vec3;
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let _client = join(&mut state, &storage, &channel, "Alex");
+    // Let the spawn chunks finish loading, so the feet block is in a ready chunk.
+    for _ in 0..20 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    let feet = {
+        let pos = state.players.get(&1).unwrap().pos();
+        #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+        BlockPos::new(
+            pos.x.floor() as i32,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        )
+    };
+    let home = state.players.get(&1).unwrap().pos();
+    let arm = |state: &mut ServerState| {
+        let now = state.game_time();
+        let player = state.players.get_mut(&1).unwrap();
+        let tag = Compound::new().with("id", "minecraft:parrot");
+        player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData {
+            left: tag,
+            right: Compound::new(),
+        });
+        player.set_shoulder_time(now - 100);
+        player.vitals_mut().body.is_in_powder_snow = false;
+        player.living.fall_distance = 0.0;
+    };
+    let kept = |state: &ServerState| !state.players.get(&1).unwrap().shoulders().is_empty();
+    // Dry feet: the parrots stay.
+    arm(&mut state);
+    state.handle_player_shoulders(1);
+    assert!(kept(&state), "dry feet keep the shoulders");
+    // Water in the feet block of the loaded chunk: they drop.
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    state
+        .level_blocks()
+        .set_block_default(feet, water, plank_game::world::flags::UpdateFlags::ALL);
+    assert_eq!(
+        state.level_blocks().state(feet),
+        water,
+        "the feet chunk is loaded and holds the water"
+    );
+    arm(&mut state);
+    state.handle_player_shoulders(1);
+    assert!(!kept(&state), "water at the feet drops the shoulders");
+    // An unloaded chunk: no water there, the parrots stay.
+    state.players.get_mut(&1).unwrap().pos = Vec3::new(10_000.0, 64.0, 10_000.0);
+    arm(&mut state);
+    state.handle_player_shoulders(1);
+    assert!(kept(&state), "an unloaded feet chunk keeps the shoulders");
+    // Outside the dimension's height over a loaded chunk (above it and below it): the
+    // block above or below the world is air, the parrots stay.
+    for y in [400.0, -1_000.0] {
+        state.players.get_mut(&1).unwrap().pos = Vec3::new(home.x, y, home.z);
+        arm(&mut state);
+        state.handle_player_shoulders(1);
+        assert!(kept(&state), "feet at y={y} keep the shoulders");
+    }
+}
+
+/// The spawn protections a snapshot carries equal the fresh computation after an op, a
+/// deop, a world-spawn change and a player level change, in 26.4 (where brittle ice
+/// reads them) and in 26.3 (where there are none).
+#[test]
+fn spawn_protections_match_fresh_after_op_spawn_and_level_changes() {
+    use plank_data::{GameVersion, game_data};
+    use plank_game::interaction::rules::SpawnProtection;
+    use plank_ports::LevelId;
+    use plank_types::Vec3;
+
+    for version in [GameVersion::V26_4, GameVersion::V26_3] {
+        game_data::with_version(version, || {
+            let (mut state, storage, channel) = state_with(2, |_| {}, world());
+            let _client = join(&mut state, &storage, &channel, "Alex");
+            let uuid = state.players.get(&1).unwrap().uuid();
+            let fresh = |state: &ServerState| SpawnProtection {
+                spawn: state.world.level_state.spawn().pos,
+                radius: state.settings.spawn_protection,
+                any_ops: state.admin.snapshot().ops().next().is_some(),
+                is_op: state.is_op(uuid),
+                in_spawn_dimension: state.players.get(&1).unwrap().level()
+                    == state.world.level_state.spawn().level,
+            };
+            let check = |state: &mut ServerState, what: &str| {
+                if version == GameVersion::V26_4 {
+                    let expected = fresh(state);
+                    assert_eq!(
+                        state.spawn_protections().get(&1).copied(),
+                        Some(expected),
+                        "{what}, {version:?}"
+                    );
+                    let facts = state.player_facts();
+                    assert_eq!(
+                        facts
+                            .iter()
+                            .find(|f| f.uuid == uuid.as_u128())
+                            .unwrap()
+                            .spawn_protection,
+                        Some(expected),
+                        "{what} in the facts, {version:?}"
+                    );
+                } else {
+                    assert!(state.spawn_protections().is_empty(), "{what}, {version:?}");
+                    assert!(
+                        state
+                            .player_facts()
+                            .iter()
+                            .find(|f| f.uuid == uuid.as_u128())
+                            .unwrap()
+                            .spawn_protection
+                            .is_none(),
+                        "{what} in the facts, {version:?}"
+                    );
+                }
+            };
+            check(&mut state, "at join");
+            state.console_command("op Alex");
+            check(&mut state, "after op");
+            state.console_command("deop Alex");
+            check(&mut state, "after deop");
+            // The world spawn moves, first inside the player's level, then in another.
+            state.set_world_spawn(LevelId::OVERWORLD, BlockPos::new(16, -60, 16), 0.0, 0.0);
+            check(&mut state, "after the spawn moved");
+            state.set_world_spawn(LevelId::NETHER, BlockPos::new(-8, 64, -8), 0.0, 0.0);
+            check(&mut state, "after the spawn moved to the nether");
+            // The player changes level and changes back: the facts follow.
+            state.players.get_mut(&1).unwrap().level = LevelId::NETHER;
+            if version == GameVersion::V26_4 {
+                assert_eq!(
+                    state.spawn_protections().get(&1).copied(),
+                    Some(fresh(&state)),
+                    "after the player changed level, {version:?}"
+                );
+            }
+            state.players.get_mut(&1).unwrap().pos = Vec3::new(0.5, -60.0, 0.5);
+            state.players.get_mut(&1).unwrap().level = LevelId::OVERWORLD;
+            check(&mut state, "after the player changed back");
+        });
+    }
+}
+
 #[test]
 fn player_nbt_keys_owned_round_trip() {
     let (mut state, storage, channel) = state_with(2, |_| {}, world());

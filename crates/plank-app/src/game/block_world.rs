@@ -1560,4 +1560,116 @@ mod tests {
         assert_eq!(manager.get_type(bed), Some(PoiKind::Home));
         assert_eq!(manager.free_tickets(bed), Some(0));
     }
+
+    /// The cached game-rule snapshot equals a freshly built one after every kind of rule
+    /// write: loading stored values, `/gamerule` through `set_game_rule`, a direct write
+    /// to the rule store, and a level switch, for every rule and both data versions.
+    #[test]
+    fn cached_rules_match_fresh_after_every_rule_write() {
+        use plank_data::game_rules::GameRuleValue;
+        use plank_data::{GameVersion, game_data};
+        use plank_ports::{GameRuleSetting, LevelId, SpawnPoint, WorldInfo};
+        use plank_types::{BlockPos, Difficulty};
+
+        use super::super::tests::levels::{state_with_levels, three_levels};
+        use super::super::tests::state_with;
+        use super::super::world_state::game_rules::RuleValue;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let info = WorldInfo::transient(
+                    "world",
+                    5,
+                    SpawnPoint {
+                        pos: BlockPos::new(0, -60, 0),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        ..Default::default()
+                    },
+                    Difficulty::Easy,
+                    false,
+                );
+                let mut stored_info = info.clone();
+                stored_info.game_rules = vec![
+                    ("random_tick_speed".to_owned(), GameRuleSetting::Int(9)),
+                    ("minecraft:pvp".to_owned(), GameRuleSetting::Bool(false)),
+                ];
+                // Loading: a state built from stored values snapshots them at once.
+                let (mut state, _storage, _channel) = state_with(2, |_| {}, stored_info);
+                state.refresh_rules();
+                assert_eq!(state.block_changes.context.rules, rules(state.game_rules()));
+                let expected = rules(state.game_rules());
+                assert_eq!(
+                    state.level_blocks().context_ref().rules,
+                    expected,
+                    "loading, {version:?}"
+                );
+                // Every rule, both ways: through the command path and through a direct
+                // write to the rule store.
+                let table: Vec<(&'static str, RuleValue, RuleValue)> = state
+                    .game_rules()
+                    .iter()
+                    .map(|(rule, value)| {
+                        let other = match (rule.value, value) {
+                            (GameRuleValue::Bool(_), RuleValue::Bool(on)) => RuleValue::Bool(!on),
+                            (GameRuleValue::Int { min, max, .. }, RuleValue::Int(current)) => {
+                                RuleValue::Int(if current < max { current + 1 } else { min })
+                            }
+                            _ => value,
+                        };
+                        (rule.name, value, other)
+                    })
+                    .collect();
+                assert!(!table.is_empty(), "the rule table of {version:?}");
+                for (name, original, other) in table {
+                    state.set_game_rule(name, other).unwrap();
+                    assert_eq!(
+                        state.block_changes.context.rules,
+                        rules(state.game_rules()),
+                        "set_game_rule {name}, {version:?}"
+                    );
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "view after set_game_rule {name}, {version:?}"
+                    );
+                    state
+                        .world
+                        .level_state
+                        .rules_mut()
+                        .set(name, original)
+                        .unwrap();
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "direct store write {name}, {version:?}"
+                    );
+                }
+                // A level switch (the level state and the snapshot move together) keeps
+                // the snapshot equal to a fresh build.
+                let (mut state, _storage, _channel) =
+                    state_with_levels(three_levels(), &[LevelId::NETHER]);
+                state
+                    .set_game_rule("random_tick_speed", RuleValue::Int(11))
+                    .unwrap();
+                assert!(state.enter_level(LevelId::NETHER));
+                let expected = rules(state.game_rules());
+                assert_eq!(
+                    state.level_blocks().context_ref().rules,
+                    expected,
+                    "after entering the nether, {version:?}"
+                );
+                state.set_game_rule("pvp", RuleValue::Bool(false)).unwrap();
+                assert!(state.enter_level(LevelId::OVERWORLD));
+                let expected = rules(state.game_rules());
+                assert_eq!(
+                    state.level_blocks().context_ref().rules,
+                    expected,
+                    "after returning to the overworld, {version:?}"
+                );
+            });
+        }
+    }
 }
