@@ -841,6 +841,53 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
     );
 }
 
+/// With two player riders on one vehicle, the leaver just dismounts (vanilla's
+/// `hasExactlyOnePlayerPassenger` gate in `saveParentVehicle` and `PlayerList.remove` is
+/// not met): no `RootVehicle` is saved for them and the vehicle stays with the other rider.
+#[test]
+fn one_of_two_riders_logging_out_keeps_the_vehicle_with_the_other() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    join(&mut state, &storage, &rx, 2, "Steve");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    let (alex_id, steve_id) = (state.players[&1].entity_id(), state.players[&2].entity_id());
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            alex_id,
+            boat
+        ));
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            steve_id,
+            boat
+        ));
+    }
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    let store = &state.block_changes.context.entities;
+    let kept = store.get(boat).expect("the boat stays in the level");
+    assert_eq!(
+        kept.base.passenger_ids,
+        [steve_id],
+        "only the leaver detached"
+    );
+    assert_eq!(state.players[&2].vehicle(), Some(boat));
+    pump(&mut state, &storage, &rx);
+    let saved = storage.player(uuid_of("Alex")).unwrap();
+    let raw = saved.raw.as_ref().expect("the saved document");
+    assert!(
+        !raw.contains_key("RootVehicle"),
+        "no vehicle stack travels with a shared vehicle's leaver"
+    );
+}
+
 /// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
 /// pig's UUID: `Attach` is written unless `attach` is false (the oracle's `boat_missing`).
 fn paper_root_vehicle(attach: bool) -> (plank_nbt::Compound, u128) {

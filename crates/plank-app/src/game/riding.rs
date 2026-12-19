@@ -184,15 +184,36 @@ fn collect_stack(store: &EntityStore, id: i32, ids: &mut Vec<i32>) {
     }
 }
 
+/// The player passengers of the stack rooted at `id` (`Entity.countPlayerPassengers` over
+/// the indirect passengers): the passenger ids that belong to a player in `player_ids`.
+fn count_player_passengers(store: &EntityStore, id: i32, player_ids: &[i32]) -> usize {
+    let Some(entity) = store.get(id) else {
+        return 0;
+    };
+    entity
+        .base
+        .passenger_ids
+        .iter()
+        .map(|passenger| {
+            usize::from(player_ids.contains(passenger))
+                + count_player_passengers(store, *passenger, player_ids)
+        })
+        .sum()
+}
+
 /// `ServerPlayer.saveParentVehicle` at logout (M11d SK-R3): the root stack of a riding player
 /// is encoded into `RootVehicle` on the player data (`Attach` is the directly ridden UUID,
 /// `Entity` the root with its non-player passengers; players never serialize) and the stack
-/// leaves the level, so a rejoin cannot duplicate it.
+/// leaves the level, so a rejoin cannot duplicate it. Vanilla does this only when the root
+/// vehicle carries exactly one player (`hasExactlyOnePlayerPassenger`, in both
+/// `saveParentVehicle` and `PlayerList.remove`): with another player aboard the leaver just
+/// dismounts and the vehicle stays with them.
 pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
     let Some(ridden) = player.vehicle() else {
         return;
     };
     let mut ids = Vec::new();
+    let mut shared = false;
     let saved = {
         let store = &state.block_changes.context.entities;
         let Some(attached) = store.get(ridden) else {
@@ -206,16 +227,38 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
         let Some(root_entity) = store.get(root) else {
             return;
         };
-        let lookup = |id: i32| store.get(id);
-        let Some(entity) = nbt::encode_root(root_entity, &lookup) else {
-            return;
-        };
-        collect_stack(store, root, &mut ids);
-        let mut compound = Compound::new();
-        compound.insert("Attach", Tag::IntArray(uuid_ints(attach).to_vec()));
-        compound.insert("Entity", Tag::Compound(entity));
-        compound
+        // The leaver may already be out of the player map (the quit path removes them first).
+        let mut player_ids: Vec<i32> = state.players.values().map(Player::entity_id).collect();
+        if !player_ids.contains(&player.entity_id()) {
+            player_ids.push(player.entity_id());
+        }
+        if count_player_passengers(store, root, &player_ids) != 1 {
+            // Not the root's only player: nothing is saved with the leaver and the stack
+            // stays; the detach below gives up only the leaver's seat (vanilla's `unRide`).
+            shared = true;
+            Compound::new()
+        } else {
+            let lookup = |id: i32| store.get(id);
+            let Some(entity) = nbt::encode_root(root_entity, &lookup) else {
+                return;
+            };
+            collect_stack(store, root, &mut ids);
+            let mut compound = Compound::new();
+            compound.insert("Attach", Tag::IntArray(uuid_ints(attach).to_vec()));
+            compound.insert("Entity", Tag::Compound(entity));
+            compound
+        }
     };
+    if shared {
+        player.set_root_vehicle(None);
+        player.set_vehicle(None);
+        let leaver = player.entity_id();
+        if let Some(direct) = state.block_changes.context.entities.get_mut(ridden) {
+            direct.base.passenger_ids.retain(|id| *id != leaver);
+        }
+        state.refresh_store_records();
+        return;
+    }
     player.set_root_vehicle(Some(saved));
     player.set_vehicle(None);
     for id in ids {
