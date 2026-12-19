@@ -3166,6 +3166,11 @@ fn is_movement(id: i32, version: plank_data::GameVersion) -> bool {
 }
 
 impl TickScript<'_> {
+    /// The protocol version the players speak.
+    pub fn version(&self) -> plank_data::GameVersion {
+        self.version
+    }
+
     /// Whether entity movement packets keep a settle going (`true` by default). Paper's
     /// trackers run on the wall clock in frozen ticks (M10 design D8, amended after S1), so a
     /// scene with many moving entities paired at different times may never fall quiet while

@@ -52,6 +52,7 @@ async fn ride_long(
     settle: u32,
     track_y: bool,
 ) -> Result<()> {
+    let version = lab.s.version();
     let tag = format!("rt_{label}");
     let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
     lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
@@ -80,6 +81,7 @@ async fn ride_long(
         .collect();
     let mut start = vehicle_pos(lab, &tag).await?;
     let from = lab.s.records().len();
+    let mark = lab.s.session(ALPHA)?.mark();
     let mut first_pos: Option<[f64; 3]> = None;
     for i in 1..=steps {
         move_vehicle(
@@ -113,9 +115,19 @@ async fn ride_long(
         }
     }
     let end = vehicle_pos(lab, &tag).await?;
-    let corrections = (from..lab.s.records().len())
-        .flat_map(|index| lab.record_lines(index, Style::QUIET))
-        .filter(|l| l.contains("move_vehicle"))
+    let _ = from;
+    let move_vehicle_id = match version {
+        plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::MOVE_VEHICLE,
+        plank_data::GameVersion::V26_3 => plank_protocol::ids_26_3::play::clientbound::MOVE_VEHICLE,
+    };
+    let corrections = lab
+        .s
+        .session(ALPHA)?
+        .trace()
+        .packets
+        .iter()
+        .skip(mark)
+        .filter(|p| p.state == plank_protocol::State::Play && p.id == move_vehicle_id)
         .count();
     anyhow::ensure!(
         corrections == 0,
@@ -126,12 +138,17 @@ async fn ride_long(
         "{label}: travelled {} blocks, not 30+ (start {start:?}, after packet 1 {first_pos:?}, end {end:?}, {corrections} corrections)",
         end[0] - start[0]
     );
-    lab.window(
-        &format!("a long ride on a {label}"),
-        from,
-        Style::QUIET,
-        &vehicle_line,
-    );
+    // The lab's trace rendering follows the 26.3 packet table, so only the 26.3
+    // run compares rendered windows; the 26.4 run is carried by the explicit
+    // travel and raw correction-packet asserts above.
+    if version == plank_data::GameVersion::V26_3 {
+        lab.window(
+            &format!("a long ride on a {label}"),
+            from,
+            Style::QUIET,
+            &vehicle_line,
+        );
+    }
     lab.cmd(&format!("kill @e[tag={tag}]"))
         .await
         .with_context(|| format!("{label}: kill"))?;
