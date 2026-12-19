@@ -59,7 +59,7 @@ use plank_types::GameMode;
 use super::super::ServerState;
 use super::super::containers;
 use super::super::entities::spawn_egg_type;
-use super::super::inventory::deliver_to;
+use super::super::inventory::{deliver_now, deliver_to};
 
 /// The creative mode bonus to `block_interaction_range`.
 const CREATIVE_RANGE_BONUS: f64 = 0.5;
@@ -127,9 +127,14 @@ impl ServerState {
             // A consumable starts its use (D30): nothing goes out now, the living flags follow
             // with the tracker pass. Books are handled above, so a consumable component on a
             // book does nothing.
-            if self.start_consuming(connection, hand, &before)
-                || self.start_using(connection, hand, &before)
-            {
+            if self.start_consuming(connection, hand, &before) {
+                return;
+            }
+            // `Item.use`'s equippable branch comes before blocks_attacks and kinetic weapons.
+            if self.try_equip_from_use(connection, hand, &mut stack, &before, &placer) {
+                return;
+            }
+            if self.start_using(connection, hand, &before) {
                 return;
             }
             // M11d RD: `FoodOnAStickItem.use`, the carrot or warped fungus on a stick boosting
@@ -227,6 +232,90 @@ impl ServerState {
             };
             player.send(&OpenBook { hand: hand_packet });
         }
+        self.swing(connection, hand, SwingSource::Client);
+        true
+    }
+
+    /// `Item.use`'s equippable branch of a player: a swappable equippable is swapped with its
+    /// equipment slot (`Equippable.swapWithEquipmentSlot`): the item use is counted, the worn
+    /// stack goes back to the hand or the inventory (thrown when it does not fit), the equip
+    /// sound plays and the armor slot posts its game event. `true` when the branch answered
+    /// (also a refused swap: vanilla returns its FAIL), so the other item rules do not run.
+    fn try_equip_from_use(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        stack: &mut ItemStack,
+        before: &ItemStack,
+        placer: &Placer,
+    ) -> bool {
+        use plank_game::entity::EntityRef;
+        use plank_game::inventory::player::EquipSwap;
+        use plank_game::world::BlockWorld;
+        use plank_game::world::game_event::{GameEvent, GameEventContext};
+        use plank_items::components::equippable::EquipmentSlot;
+
+        let Some(equippable) = plank_game::menu::slot::equippable(stack) else {
+            return false;
+        };
+        if !equippable.swappable {
+            return false;
+        }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return true;
+        };
+        let creative = player.game_mode() == GameMode::Creative;
+        let worn = player
+            .inventory()
+            .items
+            .equipment_slot(equippable.slot)
+            .stack()
+            .cloned()
+            .unwrap_or_default();
+        let swap = player
+            .inventory_mut()
+            .items
+            .swap_with_equipment_slot(stack, creative);
+        let EquipSwap::Swapped {
+            slot,
+            equipped,
+            dropped,
+        } = swap
+        else {
+            return true;
+        };
+        // `Stats.ITEM_USED.get(inHand.getItem())`: the item that was used.
+        self.award_stat(
+            connection,
+            StatKey::new(StatKind::Used, before.item().name()),
+            1,
+        );
+        // `setItemSlot`: the equip sound, then the game event of a humanoid armor slot
+        // (`Player.doesEmitEquipEvent`).
+        let mut out = MenuOutput::default();
+        plank_game::menu::on_equip_item(slot, &worn, &equipped, &mut out);
+        if matches!(
+            slot,
+            EquipmentSlot::Feet | EquipmentSlot::Legs | EquipmentSlot::Chest | EquipmentSlot::Head
+        ) && let Some(player) = self.players.get(&connection)
+        {
+            let event = if plank_game::menu::slot::equippable(&equipped).is_some() {
+                GameEvent::EQUIP
+            } else {
+                GameEvent::UNEQUIP
+            };
+            let (pos, id) = (player.pos(), player.entity_id());
+            let mut world = self.level_blocks();
+            world.post_game_event(event, pos, &GameEventContext::of(EntityRef::Player(id)));
+        }
+        if let Some(dropped) = dropped {
+            self.drop_from_player(connection, dropped, false);
+        }
+        self.store_hand_stack(connection, hand, stack.clone());
+        self.sync_inventory_after_use(connection, placer, hand, before);
+        self.detect_equipment_updates(connection);
+        deliver_now(self, connection, out);
+        // `InteractionResult.SUCCESS`: the client predicted the swing.
         self.swing(connection, hand, SwingSource::Client);
         true
     }

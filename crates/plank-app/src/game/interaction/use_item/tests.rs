@@ -698,3 +698,173 @@ fn a_fishing_cast_counts_the_rod_not_a_custom_entry() {
         "no invalid custom entry"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Armor equip on use (`Equippable.swapWithEquipmentSlot`)
+// ---------------------------------------------------------------------------------------------
+
+/// The thrower's chest equipment.
+fn worn_chest(state: &ServerState) -> plank_items::ItemStack {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    state.players[&1]
+        .inventory()
+        .items
+        .equipment_slot(EquipmentSlot::Chest)
+        .stack()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Wears `stack` in the chest slot before the use.
+fn wear_chest(state: &mut ServerState, stack: plank_items::ItemStack) {
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(38, stack);
+}
+
+/// A stack carrying the binding curse.
+fn binding_curse(stack: plank_items::ItemStack) -> plank_items::ItemStack {
+    use plank_items::components::records::Enchantments;
+    use plank_items::{ComponentType, ComponentValue};
+
+    let mut stack = stack;
+    let mut levels = std::collections::BTreeMap::new();
+    levels.insert(
+        plank_items::registry::Ref::from_name("minecraft:binding_curse").unwrap(),
+        1,
+    );
+    stack.set(
+        ComponentType::ENCHANTMENTS,
+        ComponentValue::Enchantments(Arc::new(Enchantments { levels })),
+    );
+    stack
+}
+
+#[test]
+fn armor_use_equips_into_the_empty_slot() {
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:iron_chestplate", 1);
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    assert!(
+        state.players[&1].inventory().items.main_hand().is_empty(),
+        "the hand gave the armor away"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:iron_chestplate"), 1);
+    assert!(
+        packets(&thrower).iter().any(|(id, _)| *id == ids::SOUND),
+        "the equip sound"
+    );
+}
+
+#[test]
+fn armor_use_swaps_with_the_worn_stack() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 1);
+    wear_chest(&mut state, stack_of("minecraft:leather_chestplate", 1));
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:leather_chestplate", 1))
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:iron_chestplate"), 1);
+}
+
+#[test]
+fn armor_use_in_creative_keeps_the_item() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 1);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Creative);
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:iron_chestplate", 1)),
+        "creative keeps the used item"
+    );
+}
+
+#[test]
+fn armor_use_of_several_moves_one_and_stores_the_worn() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 2);
+    wear_chest(&mut state, stack_of("minecraft:leather_chestplate", 1));
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    let items = &state.players[&1].inventory().items;
+    assert_eq!(
+        items.main_hand().stack().cloned(),
+        Some(stack_of("minecraft:iron_chestplate", 1))
+    );
+    assert!(
+        (0..36)
+            .any(|slot| items.stack(slot).as_ref()
+                == Some(&stack_of("minecraft:leather_chestplate", 1))),
+        "the worn stack went to the inventory"
+    );
+}
+
+#[test]
+fn binding_curse_keeps_the_worn_armor() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 1);
+    let bound = binding_curse(stack_of("minecraft:leather_chestplate", 1));
+    wear_chest(&mut state, bound.clone());
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), bound);
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:iron_chestplate", 1))
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:iron_chestplate"), 0);
+}
+
+#[test]
+fn an_unswappable_head_item_is_not_equipped() {
+    // The carved pumpkin is equippable on the head but not swappable: right-clicking it in
+    // the air does nothing (its block use needs a block).
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:carved_pumpkin", 1);
+    use_item(&mut state, 1);
+    use plank_items::components::equippable::EquipmentSlot;
+    assert!(
+        state.players[&1]
+            .inventory()
+            .items
+            .equipment_slot(EquipmentSlot::Head)
+            .is_empty()
+    );
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:carved_pumpkin", 1))
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:carved_pumpkin"), 0);
+}

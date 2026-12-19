@@ -85,6 +85,25 @@ pub fn is_damaged(stack: &ItemStack) -> bool {
         && stack.damage() > 0
 }
 
+/// What a right-click swap with an equipment slot did
+/// (`Equippable.swapWithEquipmentSlot`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EquipSwap {
+    /// The stack is no swappable equippable the player can wear (vanilla `PASS`).
+    Pass,
+    /// The worn stack cannot change (a binding curse, or the same stack; vanilla `FAIL`).
+    Fail,
+    /// The equipment slot took the stack.
+    Swapped {
+        /// The slot that changed.
+        slot: EquipmentSlot,
+        /// The stack now worn.
+        equipped: ItemStack,
+        /// The old stack that did not fit the inventory (thrown from the player).
+        dropped: Option<ItemStack>,
+    },
+}
+
 /// A player's items.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerInventory {
@@ -408,6 +427,80 @@ impl PlayerInventory {
         }
         std::mem::swap(&mut self.items[index], &mut self.equipment[1]);
         true
+    }
+
+    /// `Equippable.swapWithEquipmentSlot`'s inventory part of a player's item use: the
+    /// swappable equippable in `stack` moves into its equipment slot and the worn stack comes
+    /// back to the hand (a stack of one) or the inventory. A creative player keeps the used
+    /// item. The caller counts the item use, plays the equip sound, posts the game event and
+    /// throws `dropped`; it writes `stack` back (it is the hand after the swap).
+    pub fn swap_with_equipment_slot(&mut self, stack: &mut ItemStack, creative: bool) -> EquipSwap {
+        use crate::menu::slot::{equippable, is_equippable_in};
+
+        let Some(item) = equippable(stack) else {
+            return EquipSwap::Pass;
+        };
+        let slot = item.slot;
+        if !item.swappable || !is_equippable_in(stack, slot) {
+            return EquipSwap::Pass;
+        }
+        if self.equipment_slot(slot).is_locked() {
+            return EquipSwap::Fail;
+        }
+        let worn = self
+            .equipment_slot(slot)
+            .stack()
+            .cloned()
+            .unwrap_or_default();
+        if (!creative && crate::enchant::prevents_armor_change(&worn))
+            || worn.is_same_item_same_components(stack)
+        {
+            return EquipSwap::Fail;
+        }
+        if stack.count() > 1 {
+            let equipped = stack.split(1);
+            self.set_equipment_stack(slot, equipped.clone());
+            let mut back = worn;
+            let dropped = if back.is_empty() || self.add(&mut back, creative) {
+                None
+            } else {
+                Some(back)
+            };
+            return EquipSwap::Swapped {
+                slot,
+                equipped,
+                dropped,
+            };
+        }
+        // A stack of one: the hand gets the worn stack (or stays, in creative with an empty
+        // slot) and the slot the used item (a copy in creative).
+        let held = if !worn.is_empty() {
+            worn
+        } else if creative {
+            stack.clone()
+        } else {
+            ItemStack::EMPTY
+        };
+        let equipped = if creative {
+            stack.clone()
+        } else {
+            std::mem::take(stack)
+        };
+        self.set_equipment_stack(slot, equipped.clone());
+        *stack = held;
+        EquipSwap::Swapped {
+            slot,
+            equipped,
+            dropped: None,
+        }
+    }
+
+    /// Writes an equipment slot (the main hand is the selected hotbar slot).
+    fn set_equipment_stack(&mut self, slot: EquipmentSlot, stack: ItemStack) {
+        match inventory_index(slot) {
+            Some(index) => self.set_stack(index, stack),
+            None => self.set_stack(usize::from(self.selected), stack),
+        }
     }
 
     /// `findSlotMatchingItem`: the first item slot holding the same item and components.
