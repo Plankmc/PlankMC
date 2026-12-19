@@ -745,3 +745,149 @@ fn surface_water_spawn_rule() {
         "stone below"
     );
 }
+
+/// The swim stroll's timing: the idle-time refusal precedes the interval draw (a
+/// refused stroll draws nothing), the draw fires only when unforced, and a forced
+/// stroll bypasses both gates yet still searches, assigns and clears the force.
+#[test]
+fn swim_stroll_timing_and_force_bypass() {
+    let mut world = tank();
+    let id = world.add_mob("minecraft:cod", Vec3::new(7.5, 2.5, 7.5));
+    let mut nav = crate::entity::ai::RecordingNavigator::new();
+    nav.stable = true;
+    let mut h = Harness {
+        world,
+        id,
+        nav,
+        moves: MoveControl::default(),
+        look: crate::entity::ai::control::LookControl::default(),
+        jump: crate::entity::ai::control::JumpControl::default(),
+        sensing: crate::entity::ai::sensing::Sensing::default(),
+    };
+    // A seed whose interval draw loses, so an unforced stroll is refused by the draw.
+    let losing = (0..100_000_i64)
+        .find(|&seed| JavaRandom::new(seed).next_int(reduced_tick_delay(40)) != 0)
+        .unwrap();
+
+    // Idle for 100 ticks: refused before any draw, wanted untouched.
+    mob_mut(&mut h.world, id).mob.body.no_action_time = 100;
+    h.world.seed_randoms(losing, 0, 0);
+    let mut goal = FishSwimGoal::default();
+    let mut expected = h.world.context().entity_random.clone();
+    assert!(!h.run(|cx| goal.can_use(cx)), "idle 100 refuses");
+    assert_eq!(goal.wanted, Vec3::ZERO, "no position search");
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long(),
+        "the idle refusal drew nothing"
+    );
+
+    // Idle 99 with a losing draw: exactly that one draw is spent, no search.
+    mob_mut(&mut h.world, id).mob.body.no_action_time = 99;
+    h.world.seed_randoms(losing, 0, 0);
+    let mut goal = FishSwimGoal::default();
+    let mut expected = h.world.context().entity_random.clone();
+    expected.next_int(reduced_tick_delay(40));
+    assert!(!h.run(|cx| goal.can_use(cx)), "a losing draw refuses");
+    assert_eq!(
+        goal.wanted,
+        Vec3::ZERO,
+        "no position search after a losing draw"
+    );
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        expected.next_long(),
+        "exactly the interval draw was spent"
+    );
+
+    // Forced: the same losing seed and a huge idle time no longer refuse; the
+    // position is searched and assigned, then the force flag clears.
+    mob_mut(&mut h.world, id).mob.body.no_action_time = 10_000;
+    h.world.seed_randoms(losing, 0, 0);
+    let mut goal = FishSwimGoal {
+        force_trigger: true,
+        ..FishSwimGoal::default()
+    };
+    assert!(h.run(|cx| goal.can_use(cx)), "forced bypasses both gates");
+    assert!(!goal.force_trigger, "the force flag cleared");
+    assert_ne!(goal.wanted, Vec3::ZERO, "a position was assigned");
+}
+
+/// No flop without ground contact: airborne or merely touching sideways, a fish
+/// keeps its motion and spends no draws.
+#[test]
+fn no_flop_without_ground_contact() {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, -1, 0), state("stone"));
+    let id = world.add_mob("minecraft:cod", Vec3::new(0.5, 0.0, 0.5));
+    world.seed_randoms(9, 0, 0);
+    for (on_ground, vertical_collision) in [(false, true), (true, false), (false, false)] {
+        let base = &mut world.context().entities.get_mut(id).unwrap().base;
+        base.on_ground = on_ground;
+        base.vertical_collision = vertical_collision;
+        base.physics.in_water = false;
+        base.motion = Vec3::new(1.0, 2.0, 3.0);
+        let mut expected = world.context().entity_random.clone();
+        flop(&mut MobCtx {
+            world: &mut world,
+            players: &mut NoPlayers,
+            id,
+        });
+        let base = &world.context_ref().entities.get(id).unwrap().base;
+        assert_eq!(
+            base.motion,
+            Vec3::new(1.0, 2.0, 3.0),
+            "on_ground={on_ground} vertical_collision={vertical_collision}"
+        );
+        assert_eq!(
+            world.context().entity_random.next_long(),
+            expected.next_long(),
+            "no draw without ground contact"
+        );
+    }
+}
+
+/// The move control's phase order: the eyes-in-water lift lands before the
+/// operation gate (so a waiting fish still rises), the speed easing keeps its
+/// exact arithmetic from a nonzero speed, and a target at the feet neither
+/// lifts vertically nor turns.
+#[test]
+fn fish_move_control_lifts_before_the_gate_and_eases_exactly() {
+    let mut world = tank();
+    let id = world.add_mob("minecraft:cod", Vec3::new(4.5, 2.0, 4.5));
+    world.context().entities.get_mut(id).unwrap().base.yaw = 30.0;
+    mob_mut(&mut world, id).mob.body.speed = 0.2;
+    let mut moves = MoveControl::default();
+    assert_eq!(moves.operation, MoveOperation::Wait);
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut NoPlayers,
+        id,
+    };
+    move_control_tick(&mut moves, &mut cx, false);
+    assert_eq!(cx.mob().mob.body.speed, 0.0, "the gate zeroes the speed");
+    assert_eq!(
+        cx.base().motion.y,
+        0.005,
+        "the water lift preceded the gate"
+    );
+
+    // From a nonzero speed the easing is current + 0.125 × (target − current), bit-exact.
+    cx.mob_mut().mob.body.speed = 0.2;
+    moves.set_wanted_position(4.5, 2.0, 4.5, 1.0);
+    move_control_tick(&mut moves, &mut cx, false);
+    #[allow(clippy::cast_possible_truncation, reason = "test mirror")]
+    let target = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
+    assert_eq!(
+        cx.mob().mob.body.speed.to_bits(),
+        (0.2 + 0.125 * (target - 0.2)).to_bits(),
+        "the eased speed"
+    );
+    // Target at the feet: no vertical phase beyond the water lift, no turn.
+    assert_eq!(
+        cx.base().motion.y,
+        0.005 + 0.005,
+        "only the two water lifts"
+    );
+    assert_eq!(cx.base().yaw, 30.0, "no turn toward the feet");
+}
