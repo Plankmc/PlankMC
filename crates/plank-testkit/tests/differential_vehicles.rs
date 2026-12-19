@@ -68,9 +68,20 @@ async fn ride_long(
         "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}"
     );
     if !flood.is_empty() {
+        let flood_from = lab.s.records().len();
         lab.cmds(flood).await?;
         lab.steps("flooded lane", 10).await?;
+        let flood_lines: Vec<String> = (flood_from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            .filter(|l| l.contains("passenger"))
+            .collect();
+        lab.interact("mount vehicle after flood", &vehicle).await?;
+        lab.steps("mounted after flood", 2).await?;
         start = vehicle_pos(lab).await?;
+        anyhow::ensure!(
+            flood_lines.iter().all(|l| !l.ends_with("[]")),
+            "{label}: rider lost during the flood: {flood_lines:?} (boat at {start:?})"
+        );
     }
     let from = lab.s.records().len();
     let mut first_pos: Option<[f64; 3]> = None;
