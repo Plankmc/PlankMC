@@ -266,31 +266,16 @@ impl PounceGoal {
         false
     }
 
-    /// Face the target's eyes, then push the motion along the normalised direction to
-    /// its feet, scaled, with the upward part added unchanged. A coincident target
-    /// adds nothing rather than dividing by a zero span.
-    fn launch_at_target(cx: &mut AiCx<'_, '_>, prey_feet: Vec3, prey_eyes: Vec3) {
-        cx.look
-            .set_look_at(prey_eyes.x, prey_eyes.y, prey_eyes.z, 60.0, 30.0);
-        let base = cx.mob.base();
-        let (east, rise, north) = (
-            prey_feet.x - base.pos.x,
-            prey_feet.y - base.pos.y,
-            prey_feet.z - base.pos.z,
-        );
+    /// The velocity a leap from `from` towards `to` adds: the normalised direction
+    /// scaled, with the fixed upward part. Nothing when both points coincide.
+    fn launch_velocity(from: Vec3, to: Vec3) -> Option<Vec3> {
+        let (east, rise, north) = (to.x - from.x, to.y - from.y, to.z - from.z);
         let span = (east * east + rise * rise + north * north).sqrt();
-        if span > 0.0 {
-            let motion = base.motion;
-            cx.mob.base_mut().motion = Vec3::new(
-                motion.x + east / span * 0.8,
-                motion.y + 0.9,
-                motion.z + north / span * 0.8,
-            );
-        }
+        (span > 0.0).then_some(Vec3::new(east / span * 0.8, 0.9, north / span * 0.8))
     }
 
-    /// Jump, mark the pounce, then launch at the target when there is one; the
-    /// navigator stops either way, after the motion change.
+    /// Jump and mark the pounce, face the prey, then add the launch velocity to the
+    /// motion component by component. The navigator stops last, target or not.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         cx.mob.mob_mut().mob.body.jumping = true;
         set(cx.mob, |data| {
@@ -298,7 +283,19 @@ impl PounceGoal {
             data.set_interested(false);
         });
         if let Some(facts) = cx.mob.target().and_then(|target| cx.mob.living(target)) {
-            Self::launch_at_target(cx, facts.pos, facts.eye_pos);
+            cx.look.set_look_at(
+                facts.eye_pos.x,
+                facts.eye_pos.y,
+                facts.eye_pos.z,
+                60.0,
+                30.0,
+            );
+            let base = cx.mob.base();
+            if let Some(push) = Self::launch_velocity(base.pos, facts.pos) {
+                let motion = base.motion;
+                cx.mob.base_mut().motion =
+                    Vec3::new(motion.x + push.x, motion.y + push.y, motion.z + push.z);
+            }
         }
         cx.nav.stop();
     }
