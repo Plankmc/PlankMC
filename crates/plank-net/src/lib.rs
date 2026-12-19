@@ -85,6 +85,20 @@ pub struct NetSettings {
     /// `allowed-connection-ids`: the raw comma list of connection ids (`_id` in the handshake
     /// host's query) that may connect; empty means everybody.
     pub allowed_connection_ids: String,
+    /// `log-ips`: player addresses may appear in log lines; false hides them.
+    pub log_ips: bool,
+}
+
+impl NetSettings {
+    /// An address as log lines may show it: itself, or `IP hidden` when `log-ips` is off,
+    /// as vanilla's loggable address does.
+    pub fn loggable_address(&self, address: SocketAddr) -> String {
+        if self.log_ips {
+            address.to_string()
+        } else {
+            "IP hidden".to_owned()
+        }
+    }
 }
 
 /// The application ports the network adapter drives.
@@ -179,8 +193,9 @@ impl NetServer {
                         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
                         let shared = Arc::clone(&self.shared);
                         tokio::spawn(async move {
+                            let shown = shared.settings.loggable_address(peer);
                             if let Err(e) = connection::handle(id, stream, peer, shared).await {
-                                debug!("connection {id} ({peer}) closed: {e}");
+                                debug!("connection {id} ({shown}) closed: {e}");
                             }
                         });
                     }
@@ -188,5 +203,29 @@ impl NetServer {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loggable_address_hides_the_ip_when_log_ips_is_off() {
+        let mut settings = NetSettings {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            compression_threshold: None,
+            prevent_proxy_connections: false,
+            accepts_transfers: false,
+            proxy_protocol: false,
+            login_timeout: Duration::from_secs(30),
+            game_version: GameVersion::V26_3,
+            allowed_connection_ids: String::new(),
+            log_ips: true,
+        };
+        let peer: SocketAddr = "192.0.2.7:25565".parse().unwrap();
+        assert_eq!(settings.loggable_address(peer), "192.0.2.7:25565");
+        settings.log_ips = false;
+        assert_eq!(settings.loggable_address(peer), "IP hidden");
     }
 }

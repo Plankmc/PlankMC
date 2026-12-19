@@ -206,6 +206,8 @@ pub struct ServerProperties {
     /// `max-world-size`: the world border's absolute maximum edge distance, clamped to
     /// 1..=29 999 984 like vanilla's validator (applied to the overworld, as Paper does).
     pub max_world_size: i32,
+    /// `log-ips`: log player addresses (false hides them as `IP hidden`, as vanilla does).
+    pub log_ips: bool,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -278,6 +280,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("level-name", "world"),
     ("level-seed", ""),
     ("level-type", "minecraft\\:normal"),
+    ("log-ips", "true"),
     ("max-chained-neighbor-updates", "1000000"),
     ("max-players", "20"),
     ("max-world-size", "29999984"),
@@ -564,6 +567,7 @@ impl ServerProperties {
             )
             .unwrap_or(1_000_000),
             max_world_size: num("max-world-size").clamp(1, 29_999_984) as i32,
+            log_ips: java_bool("log-ips"),
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
@@ -616,6 +620,13 @@ mod tests {
         assert!(!props.accepts_transfers);
         assert_eq!(props.spawn_protection, 16);
         assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
+        assert_eq!(props.max_world_size, 29_999_984);
+        assert!(props.log_ips);
+        assert!(
+            !ServerProperties::from_properties(&Properties::parse("log-ips=false\n"))
+                .unwrap()
+                .log_ips
+        );
         assert!(props.allowed_connection_ids.is_empty());
     }
 

@@ -259,6 +259,7 @@ impl LaunchConfig {
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
             max_world_size: props.max_world_size,
+            log_ips: props.log_ips,
             resource_pack: props
                 .resource_pack
                 .as_ref()
@@ -281,6 +282,7 @@ impl LaunchConfig {
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: plank.world.game_version,
             allowed_connection_ids: props.allowed_connection_ids.clone(),
+            log_ips: props.log_ips,
         };
         // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
         // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
@@ -1375,6 +1377,7 @@ mod tests {
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
+                log_ips: true,
             },
             plank,
             world: WorldConfig {

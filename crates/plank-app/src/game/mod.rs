@@ -357,10 +357,18 @@ impl Joiner {
         }
     }
 
-    /// The address for log lines.
-    fn address_text(&self) -> String {
-        self.address
-            .map_or_else(|| "local".to_owned(), |a| a.to_string())
+    /// The address for log lines: `local` without one, `IP hidden` when `log-ips` is off.
+    fn address_text(&self, log_ips: bool) -> String {
+        self.address.map_or_else(
+            || "local".to_owned(),
+            |address| {
+                if log_ips {
+                    address.to_string()
+                } else {
+                    "IP hidden".to_owned()
+                }
+            },
+        )
     }
 
     /// Disconnects the joiner: a play `Disconnect` once the client is in play, else the
@@ -1154,7 +1162,7 @@ impl ServerState {
             info!(
                 "Disconnecting {} ({}): {}",
                 pending.joiner.profile.name,
-                pending.joiner.address_text(),
+                pending.joiner.address_text(self.settings.log_ips),
                 reason.to_plain_string()
             );
             pending.joiner.kick(reason);
@@ -1194,7 +1202,7 @@ impl ServerState {
             info!(
                 "Disconnecting {} ({}): {}",
                 joiner.profile.name,
-                joiner.address_text(),
+                joiner.address_text(self.settings.log_ips),
                 reason.to_plain_string()
             );
             joiner.kick(reason);
@@ -1422,7 +1430,14 @@ impl ServerState {
 
         info!(
             "{}",
-            chat::spawn_log_line(&name, address, entity_id, self.world.name(), pos)
+            chat::spawn_log_line(
+                &name,
+                address,
+                entity_id,
+                self.world.name(),
+                pos,
+                self.settings.log_ips,
+            )
         );
         self.world
             .chunks

@@ -512,6 +512,7 @@ mod tests {
             login_timeout: timeout,
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
+            log_ips: true,
         }
     }
 

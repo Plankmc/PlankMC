@@ -224,15 +224,26 @@ pub(crate) fn java_socket_address(address: SocketAddr) -> String {
 
 /// Paper's spawn line: `Steve[/127.0.0.1:54321] logged in with entity id 1 at
 /// ([minecraft:overworld]0.5, -60.0, 0.5)`. A client without a socket address (in-memory
-/// tests) is shown as `local`.
+/// tests) is shown as `local`; with `log-ips` off a present address shows as `IP hidden`,
+/// as vanilla's loggable address does.
 pub(crate) fn spawn_log_line(
     name: &str,
     address: Option<SocketAddr>,
     entity_id: i32,
     dimension: &str,
     pos: Vec3,
+    log_ips: bool,
 ) -> String {
-    let address = address.map_or_else(|| "local".to_owned(), java_socket_address);
+    let address = address.map_or_else(
+        || "local".to_owned(),
+        |address| {
+            if log_ips {
+                java_socket_address(address)
+            } else {
+                "IP hidden".to_owned()
+            }
+        },
+    );
     format!(
         "{name}[{address}] logged in with entity id {entity_id} at ([{dimension}]{}, {}, {})",
         java_double(pos.x),
@@ -908,10 +919,29 @@ mod tests {
                 Some(address),
                 123,
                 "minecraft:overworld",
-                Vec3::new(0.5, 64.0, 0.5)
+                Vec3::new(0.5, 64.0, 0.5),
+                true
             ),
             "Steve[/127.0.0.1:54321] logged in with entity id 123 at \
              ([minecraft:overworld]0.5, 64.0, 0.5)"
+        );
+        // `log-ips=false`: vanilla's loggable address is "IP hidden" (a missing address
+        // still prints "local").
+        assert_eq!(
+            spawn_log_line(
+                "Steve",
+                Some(address),
+                123,
+                "minecraft:overworld",
+                Vec3::new(0.5, 64.0, 0.5),
+                false
+            ),
+            "Steve[IP hidden] logged in with entity id 123 at \
+             ([minecraft:overworld]0.5, 64.0, 0.5)"
+        );
+        assert_eq!(
+            spawn_log_line("Steve", None, 123, "minecraft:overworld", Vec3::ZERO, false),
+            "Steve[local] logged in with entity id 123 at ([minecraft:overworld]0.0, 0.0, 0.0)"
         );
     }
 

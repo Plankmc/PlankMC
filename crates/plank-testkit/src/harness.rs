@@ -247,6 +247,7 @@ pub fn launch_config_with(
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: plank.world.game_version,
             allowed_connection_ids: String::new(),
+            log_ips: true,
         },
         plank,
         world: WorldConfig {

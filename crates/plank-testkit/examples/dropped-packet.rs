@@ -139,6 +139,7 @@ async fn main() -> Result<()> {
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
+            log_ips: true,
         },
         NetPorts {
             status: control.clone(),

@@ -339,7 +339,9 @@ pub(crate) async fn handle(
         }
         match header {
             crate::proxy::Header::Forwarded(address) => {
-                debug!("connection {id}: PROXY protocol address {address} (socket {peer})");
+                let shown = shared.settings.loggable_address(address);
+                let socket = shared.settings.loggable_address(peer);
+                debug!("connection {id}: PROXY protocol address {shown} (socket {socket})");
                 address
             }
             crate::proxy::Header::Local => peer,
@@ -357,7 +359,8 @@ pub(crate) async fn handle(
     }
     let intention: Intention = decode_exact(body)?;
     trace!(
-        "connection {id} ({peer}): protocol={} intent={:?} host_len={}",
+        "connection {id} ({}): protocol={} intent={:?} host_len={}",
+        shared.settings.loggable_address(peer),
         intention.protocol_version.0,
         intention.intent,
         intention.host.0.len()
@@ -372,7 +375,10 @@ pub(crate) async fn handle(
                 } else {
                     "the connection id is not in allowed-connection-ids"
                 };
-                info!("connection {id} ({peer}): refused, {reason}");
+                info!(
+                    "connection {id} ({}): refused, {reason}",
+                    shared.settings.loggable_address(peer)
+                );
                 return Ok(());
             }
         }
@@ -590,8 +596,9 @@ async fn login_phase(
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
             info!(
-                "Disconnecting {} ({address}): {}",
+                "Disconnecting {} ({}): {}",
                 profile.name,
+                shared.settings.loggable_address(address),
                 reason.to_plain_string()
             );
             return login_disconnect(conn, reason).await;
@@ -758,8 +765,9 @@ async fn login_phase_26_4(
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
             info!(
-                "Disconnecting {} ({address}): {}",
+                "Disconnecting {} ({}): {}",
                 profile.name,
+                shared.settings.loggable_address(address),
                 reason.to_plain_string()
             );
             return login_disconnect(conn, reason).await;
