@@ -102,7 +102,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
         "fill -5 -61 -5 48 -61 34 minecraft:stone",
-        "fill -4 -61 -4 46 -60 8 minecraft:water",
+        "fill -4 -60 -4 46 -60 8 minecraft:water",
         "fill 0 -61 12 46 -61 18 minecraft:blue_ice",
     ])
     .await?;
