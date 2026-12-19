@@ -1238,41 +1238,41 @@ fn tnt_crystal_hurts_dragon() {
     });
 }
 
-/// The fight's hovering dragon heals from a crystal beside it; primed TNT next to the
-/// crystal destroys it in the blast. The dragon is hurt by the blast and by the crystal's
-/// head hit, told inside the crystal's hurt as officially: the total health loss is the
-/// same on both servers.
+/// The fight's hovering dragon heals from a crystal behind it; primed TNT beyond the
+/// crystal destroys it in the blast. The dragon is hurt by the blast (body) and by the
+/// crystal's head hit, told inside the crystal's hurt as officially: on both servers the
+/// loss exceeds the crystal's 10 alone.
 async fn tnt_crystal_dragon_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
         "execute in minecraft:the_end run gamerule spawn_monsters false",
         "execute in minecraft:the_end run gamerule spawn_mobs false",
         "execute in minecraft:the_end run gamerule mob_griefing false",
-        "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
-        "execute in minecraft:the_end run fill 8 79 8 14 79 12 minecraft:stone",
+        "execute in minecraft:the_end run tp Alpha 20.5 80.0 20.5 0 0",
+        "execute in minecraft:the_end run fill 8 79 0 14 79 12 minecraft:stone",
+        "execute in minecraft:the_end run fill 18 79 18 22 79 22 minecraft:stone",
         "gamemode survival Alpha",
     ])
     .await?;
     lab.steps("arrival", 20).await?;
+    // The dragon faces +z (yaw 180) with its head away from the crystal end, so the TNT
+    // blast reaches its body but not its head: the head takes only the crystal's hit.
     lab.cmds(&[
-        "execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 10.5 80 10.5",
+        "execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 10.5 80 5.5 180 0",
         "execute in minecraft:the_end run data merge entity @e[type=ender_dragon,limit=1] \
          {DragonPhase:10}",
         "execute in minecraft:the_end run tag @e[type=ender_dragon,limit=1] add d",
     ])
     .await?;
+    lab.steps("settle", 20).await?;
     lab.cmd(
-        "execute in minecraft:the_end run summon minecraft:end_crystal 11.5 80 10.5 {Tags:[\"c\"]}",
+        "execute in minecraft:the_end run summon minecraft:end_crystal 10.5 80 3.5 {Tags:[\"c\"]}",
     )
     .await?;
     lab.s.run_ticks("wait", 200).await?;
-    summon_in(
-        lab,
-        "tnt",
-        "minecraft:the_end",
-        "tnt",
-        [12.5, 80.0, 10.5],
-        "{fuse:8s,Motion:[0.0d,0.0d,0.0d]}",
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:tnt 10.5 80 1.5 \
+         {fuse:8s,Motion:[0.0d,0.0d,0.0d]}",
     )
     .await?;
     let before = health(lab, "d").await?;
@@ -1286,10 +1286,9 @@ async fn tnt_crystal_dragon_body(lab: &mut Lab<'_>) -> Result<()> {
         after < before,
         "the dragon took no damage: {before} -> {after}"
     );
-    // The blast's own damage to the parts and the crystal's 10 head damage land in one
-    // tick, so the exact total follows each server's victim order; what must hold on both
-    // is the head hit on top of the blast: more than the 10 head damage alone would be
-    // only the blast, and both sides lose more than 10.
+    // The blast reaches the body (a few health through the body rule) but not the head,
+    // so losing more than the crystal's 10 head damage proves the head hit landed on top
+    // of the blast damage, on both servers.
     lab.out.push("## TNT crystal blast".to_owned());
     lab.out.push(format!(
         "  dragon lost over 10 health: {}",
