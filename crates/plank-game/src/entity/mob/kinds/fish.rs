@@ -701,41 +701,58 @@ pub fn handle_air_supply(world: &mut dyn BlockWorld, id: i32, pre_air: i32) {
 /// `FishMoveControl.tick` (see the module documentation), with the navigation's
 /// `isDone()`.
 pub fn move_control_tick(moves: &mut MoveControl, cx: &mut MobCtx<'_>, nav_done: bool) {
-    let eyes = cx.eye_pos();
-    if crate::entity::physics::fluid::eyes_in_water_at(cx.world.as_dyn(), eyes) {
-        let base = cx.base_mut();
-        base.motion = Vec3::new(base.motion.x, base.motion.y + 0.005, base.motion.z);
-    }
+    buoyed_by_eye_water(cx);
     if moves.operation != MoveOperation::MoveTo || nav_done {
         set_speed(cx, 0.0);
         return;
     }
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let target = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
-    let current = cx.mob().mob.body.speed;
-    let speed = current + 0.125 * (target - current);
-    set_speed(cx, speed);
+    let aimed_speed = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
+    let held_speed = cx.mob().mob.body.speed;
+    let eased_speed = held_speed + 0.125 * (aimed_speed - held_speed);
+    set_speed(cx, eased_speed);
     let pos = cx.base().pos;
-    let (xd, yd, zd) = (
+    let (aside, rise, ahead) = (
         moves.wanted.x - pos.x,
         moves.wanted.y - pos.y,
         moves.wanted.z - pos.z,
     );
-    if yd != 0.0 {
-        let dd = (xd * xd + yd * yd + zd * zd).sqrt();
+    raise_toward_wanted(cx, aside, rise, ahead, eased_speed);
+    turn_toward_wanted(cx, aside, ahead);
+}
+
+/// The small upward drift while the eyes are in water, applied before the gates.
+fn buoyed_by_eye_water(cx: &mut MobCtx<'_>) {
+    let eyes = cx.eye_pos();
+    if crate::entity::physics::fluid::eyes_in_water_at(cx.world.as_dyn(), eyes) {
         let base = cx.base_mut();
-        let lift = f64::from(speed) * (yd / dd) * 0.1;
-        base.motion = Vec3::new(base.motion.x, base.motion.y + lift, base.motion.z);
+        base.motion = Vec3::new(base.motion.x, base.motion.y + 0.005, base.motion.z);
     }
-    if xd != 0.0 || zd != 0.0 {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let wanted = (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI))
-            as f32
-            - 90.0;
-        let yaw = rotlerp(cx.base().yaw, wanted, 90.0);
-        cx.base_mut().yaw = yaw;
-        cx.mob_mut().mob.body.body_yaw = yaw;
+}
+
+/// The vertical part of the chase: a tenth of the eased speed along the rise.
+fn raise_toward_wanted(cx: &mut MobCtx<'_>, aside: f64, rise: f64, ahead: f64, eased_speed: f32) {
+    if rise == 0.0 {
+        return;
     }
+    let distance = (aside * aside + rise * rise + ahead * ahead).sqrt();
+    let base = cx.base_mut();
+    let lift = f64::from(eased_speed) * (rise / distance) * 0.1;
+    base.motion = Vec3::new(base.motion.x, base.motion.y + lift, base.motion.z);
+}
+
+/// The heading part of the chase: turn toward the wanted bearing, rotlerp-clamped.
+fn turn_toward_wanted(cx: &mut MobCtx<'_>, aside: f64, ahead: f64) {
+    if aside == 0.0 && ahead == 0.0 {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+    let bearing = (crate::util::mth::atan2(ahead, aside) * 180.0 / f64::from(std::f32::consts::PI))
+        as f32
+        - 90.0;
+    let yaw = rotlerp(cx.base().yaw, bearing, 90.0);
+    cx.base_mut().yaw = yaw;
+    cx.mob_mut().mob.body.body_yaw = yaw;
 }
 
 /// `Mob.setSpeed`: the speed and the forward input.
