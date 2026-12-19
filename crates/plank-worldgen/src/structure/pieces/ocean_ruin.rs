@@ -255,40 +255,63 @@ impl OceanRuinGenerator {
         large: bool,
         integrity: f32,
     ) {
-        let mut add = |name: &str, integrity: f32| {
-            builder.add(Box::new(OceanRuinPiece::new(
-                name,
-                position,
-                rotation,
-                integrity,
-                self.temperature,
-                large,
-            )));
-        };
         match self.temperature {
             OceanRuinType::Warm => {
-                let name = if large {
-                    pick(&BIG_WARM_RUINS, random)
-                } else {
-                    pick(&WARM_RUINS, random)
-                };
-                add(name, integrity);
+                // One template, drawn from the size's list.
+                let choices: &[&str] = if large { &BIG_WARM_RUINS } else { &WARM_RUINS };
+                self.append_piece(
+                    builder,
+                    pick(choices, random),
+                    position,
+                    rotation,
+                    integrity,
+                    large,
+                );
             }
             OceanRuinType::Cold => {
-                let (bricks, cracked, mossy): (&[&str], &[&str], &[&str]) = if large {
-                    (&BIG_RUINS_BRICK, &BIG_RUINS_CRACKED, &BIG_RUINS_MOSSY)
+                // The same index in all three stacked lists, from a single shared draw.
+                let strata: [&[&str]; 3] = if large {
+                    [&BIG_RUINS_BRICK, &BIG_RUINS_CRACKED, &BIG_RUINS_MOSSY]
                 } else {
-                    (&RUINS_BRICK, &RUINS_CRACKED, &RUINS_MOSSY)
+                    [&RUINS_BRICK, &RUINS_CRACKED, &RUINS_MOSSY]
                 };
-                let index = usize::try_from(
-                    random.next_int_bounded(i32::try_from(bricks.len()).unwrap_or(1)),
+                let layer_index = usize::try_from(
+                    random.next_int_bounded(i32::try_from(strata[0].len()).unwrap_or(1)),
                 )
                 .unwrap_or(0);
-                add(bricks[index], integrity);
-                add(cracked[index], 0.7);
-                add(mossy[index], 0.5);
+                let layer_integrities = [integrity, 0.7, 0.5];
+                for (layer, layer_integrity) in strata.iter().zip(layer_integrities) {
+                    self.append_piece(
+                        builder,
+                        layer[layer_index],
+                        position,
+                        rotation,
+                        layer_integrity,
+                        large,
+                    );
+                }
             }
         }
+    }
+
+    /// Builds one ruin piece and hands it to the start's list.
+    fn append_piece(
+        &self,
+        builder: &mut PiecesBuilder,
+        template_name: &str,
+        position: BlockPos,
+        rotation: Rotation,
+        integrity: f32,
+        large: bool,
+    ) {
+        builder.add(Box::new(OceanRuinPiece::new(
+            template_name,
+            position,
+            rotation,
+            integrity,
+            self.temperature,
+            large,
+        )));
     }
 }
 
