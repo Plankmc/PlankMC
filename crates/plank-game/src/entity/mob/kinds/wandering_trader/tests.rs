@@ -397,6 +397,33 @@ fn m11e_wt_interact_opens_trade_only_with_offers() {
     assert_eq!(trader_of(&h.world, h.id).trading_player, None);
 }
 
+/// T6: the wandering trader awards `talked_to_villager` on a main-hand interaction
+/// (even with no offers), never on the off hand.
+#[test]
+fn m11e_wt_talked_to_villager_statistic() {
+    use crate::award::RecordingAwards;
+
+    let mut h = Harness::new("minecraft:wandering_trader", AT);
+    h.world
+        .add_player(crate::world::PlayerFacts::standing(1, AT));
+    let awards = RecordingAwards::default();
+    h.world.context().award = Box::new(awards.clone());
+    let talked = "stat:1:minecraft:talked_to_villager:1".to_owned();
+    let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, 1, Hand::Main));
+    assert_eq!(result, InteractionResult::Consume, "no offers yet");
+    assert!(
+        awards.log.lock().unwrap().contains(&talked),
+        "main hand talked: {:?}",
+        awards.log.lock().unwrap()
+    );
+    awards.log.lock().unwrap().clear();
+    let _result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, 1, Hand::Off));
+    assert!(
+        !awards.log.lock().unwrap().contains(&talked),
+        "off hand stays silent"
+    );
+}
+
 #[test]
 fn m11e_wt_sounds_switch_on_trading() {
     use crate::entity::mob::sounds::sound_id;
