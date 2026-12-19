@@ -203,6 +203,8 @@ impl ServerState {
         {
             return false;
         }
+        // `EmptyMapItem.use`: the item's use.
+        self.award_stat(connection, StatKey::new(StatKind::Used, "minecraft:map"), 1);
         self.sync_inventory_after_use(connection, placer, hand, before);
         self.swing(connection, hand, SwingSource::Server);
         true

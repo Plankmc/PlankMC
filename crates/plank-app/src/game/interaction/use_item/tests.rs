@@ -173,6 +173,16 @@ fn an_empty_map_becomes_a_filled_map() {
     let ids: Vec<i32> = packets(&thrower).into_iter().map(|(id, _)| id).collect();
     assert!(ids.contains(&ids::SOUND));
     assert!(ids.contains(&ids::CONTAINER_SET_SLOT));
+    // `EmptyMapItem.use` counts the item's use.
+    assert_eq!(
+        state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                "minecraft:map"
+            )),
+        1
+    );
 }
 
 /// A held map is scanned on the next tick and its data sent (`map_item_data`).
@@ -216,6 +226,16 @@ fn pearl_and_wind_cooldowns_20_10() {
     );
     assert_eq!(throw_ids(&observer), [ids::ADD_ENTITY, ids::SOUND]);
     assert_eq!(hotbar_count(&state), 2);
+    state.flush_awards();
+    let used = |state: &ServerState, name: &str| {
+        state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                name,
+            ))
+    };
+    assert_eq!(used(&state, "minecraft:ender_pearl"), 1, "the pearl's use");
 
     let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:wind_charge", 3);
     use_item(&mut state, 1);
@@ -231,6 +251,9 @@ fn pearl_and_wind_cooldowns_20_10() {
         throw_ids(&thrower),
         [ids::ADD_ENTITY, ids::SOUND, ids::CONTAINER_SET_SLOT]
     );
+    // The throwers count the item's use.
+    state.flush_awards();
+    assert_eq!(used(&state, "minecraft:snowball"), 1);
 }
 
 /// B35 (M10 D29): a second throw during the cooldown is refused silently: no entity, no
@@ -651,5 +674,27 @@ fn written_book_with_consumable_component_opens_and_is_not_eaten() {
             .stack(0)
             .as_ref(),
         Some(&book)
+    );
+}
+
+/// Casting a fishing rod counts the rod's own use, not an invalid `minecraft:custom` entry
+/// named `minecraft:used`.
+#[test]
+fn a_fishing_cast_counts_the_rod_not_a_custom_entry() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:fishing_rod", 1);
+    use_item(&mut state, 1);
+    state.flush_awards();
+    let stats = state.players[&1].stats();
+    assert_eq!(
+        stats.get(&StatKey::new(StatKind::Used, "minecraft:fishing_rod")),
+        1,
+        "the rod's use"
+    );
+    assert_eq!(
+        stats.get(&StatKey::custom("minecraft:used")),
+        0,
+        "no invalid custom entry"
     );
 }
