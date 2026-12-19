@@ -1108,6 +1108,40 @@ fn scale_attribute_scales_a_mobs_box_and_eyes() {
     assert!((facts.eye_pos.y - entity.base.pos.y - 1.53).abs() < 1.0e-9);
 }
 
+/// A scale modifier from equipment refreshes the box at once: `detectEquipmentUpdates`
+/// applies the item's modifiers and `onAttributeUpdated` refreshes the dimensions before
+/// anything moves or hits in the same tick.
+#[test]
+fn equipment_scale_modifier_refreshes_the_box_at_once() {
+    use plank_items::components::attribute::{
+        AttributeDisplay, AttributeEntry, AttributeOperation, EquipmentSlotGroup,
+    };
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    use plank_types::Identifier;
+
+    let mut world = MemoryWorld::new();
+    let pig = world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, 0.5));
+    let mut helmet = ItemStack::of(ItemId::from_name("minecraft:diamond_helmet").unwrap(), 1);
+    helmet.set(
+        ComponentType::ATTRIBUTE_MODIFIERS,
+        ComponentValue::AttributeModifiers(Arc::new(vec![AttributeEntry {
+            attribute: plank_items::registry::Ref::from_name("minecraft:scale").unwrap(),
+            id: Identifier::parse("test:scale").unwrap(),
+            amount: 1.0,
+            operation: AttributeOperation::AddValue,
+            slot: EquipmentSlotGroup::Any,
+            display: AttributeDisplay::Default,
+        }])),
+    );
+    let entity = world.context().entities.get_mut(pig).unwrap();
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.equipment.set(EquipmentSlot::Head, helmet);
+    }
+    super::equipment::apply_attribute_changes(entity);
+    assert_eq!((entity.base.width, entity.base.height), (1.8, 1.8));
+}
+
 /// A mob loaded from saved NBT with a scale base and modifier keeps the scaled box
 /// (the summon path loads `Attributes` the same way).
 #[test]

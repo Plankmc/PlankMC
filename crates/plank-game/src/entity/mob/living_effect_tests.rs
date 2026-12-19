@@ -29,6 +29,11 @@ fn add_mob(world: &mut MemoryWorld, name: &str) -> i32 {
     add_fresh_entity(world, entity)
 }
 
+fn box_of(world: &MemoryWorld, id: i32) -> (f32, f32) {
+    let entity = world.context_ref().entities.get(id).unwrap();
+    (entity.base.width, entity.base.height)
+}
+
 fn has_effect(world: &MemoryWorld, id: i32, name: &str) -> bool {
     let effect = u32::from(plank_data::effects::mob_effect_id(name).unwrap());
     match &world.context_ref().entities.get(id).unwrap().kind {
@@ -63,4 +68,18 @@ fn the_effect_command_functions_give_and_clear_on_mobs_with_immunity() {
     assert!(!clear_all_effects(&mut world, zombie));
     // Not a mob.
     assert!(!clear_all_effects(&mut world, 9999));
+}
+
+/// A scale change from an attribute modifier (the generic `onAttributeUpdated` path effects
+/// use) refreshes the box at once, before any tick.
+#[test]
+fn a_scale_change_refreshes_the_box_at_once() {
+    let mut world = world();
+    let pig = add_mob(&mut world, "pig");
+    assert_eq!(box_of(&world, pig), (0.9, 0.9));
+    super::with_living(&mut world, pig, |state, ctx| {
+        state.attributes.set_base("minecraft:scale", 2.0);
+        crate::living::effects::refresh_dirty_attributes(state, ctx);
+    });
+    assert_eq!(box_of(&world, pig), (1.8, 1.8));
 }
