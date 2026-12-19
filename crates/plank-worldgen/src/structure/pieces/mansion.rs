@@ -656,104 +656,131 @@ fn clean_edges(grid: &mut SimpleGrid) -> bool {
     altered
 }
 
-/// `identifyRooms`: groups the room cells of `from` (in a shuffled order) into 2 × 2, 1 × 2
-/// and 1 × 1 rooms written into `rooms`, each with its door cell (or none: a secret room).
+/// The offsets of the three extra cells of a 2x2 room, by the quadrant they
+/// reach into from the seed cell: east-south, west-south, west-north. The
+/// east-north quadrant is never tried.
+const SQUARE_QUADRANTS: [[(i32, i32); 3]; 3] = [
+    [(1, 0), (0, 1), (1, 1)],
+    [(-1, 0), (0, 1), (-1, 1)],
+    [(-1, 0), (0, -1), (-1, -1)],
+];
+const PAIR_STEPS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+
+/// A cell the room builder may still claim: untouched on the room grid and a
+/// room cell on the plan grid.
+fn claimable(from: &SimpleGrid, rooms: &SimpleGrid, x: i32, y: i32) -> bool {
+    rooms.get(x, y) == CLEAR && from.get(x, y) == ROOM
+}
+
+/// The span (x0, y0, x1, y1) and kind of the room seeded at (`x`, `y`): a 2x2
+/// room when a whole quadrant is claimable, else a 1x2 room when a single
+/// neighbour in east, south, west, north order is, else the cell alone.
+fn room_span(from: &SimpleGrid, rooms: &SimpleGrid, x: i32, y: i32) -> (i32, i32, i32, i32, i32) {
+    for quadrant in SQUARE_QUADRANTS {
+        if quadrant
+            .iter()
+            .all(|&(dx, dy)| claimable(from, rooms, x + dx, y + dy))
+        {
+            let mut span = (x, y, x, y);
+            for (dx, dy) in quadrant {
+                span.0 = span.0.min(x + dx);
+                span.1 = span.1.min(y + dy);
+                span.2 = span.2.max(x + dx);
+                span.3 = span.3.max(y + dy);
+            }
+            return (span.0, span.1, span.2, span.3, ROOM_2X2);
+        }
+    }
+    for (dx, dy) in PAIR_STEPS {
+        if claimable(from, rooms, x + dx, y + dy) {
+            return (
+                x + dx.min(0),
+                y + dy.min(0),
+                x + dx.max(0),
+                y + dy.max(0),
+                ROOM_1X2,
+            );
+        }
+    }
+    (x, y, x, y, ROOM_1X1)
+}
+
+/// Picks the door corner of a room span by drawing the x corner then the y
+/// corner, then walking the remaining corners to the first corner touching a
+/// corridor. A room with no corridor corner is secret: the flag is cleared and
+/// the span's first corner is used.
+fn door_corner(
+    from: &SimpleGrid,
+    span: (i32, i32, i32, i32),
+    random: &mut Random,
+) -> (i32, i32, i32) {
+    let (x0, y0, x1, y1) = span;
+    let first_x = if random.next_boolean() { x0 } else { x1 };
+    let first_y = if random.next_boolean() { y0 } else { y1 };
+    let other_x = |v: i32| if v == x0 { x1 } else { x0 };
+    let other_y = |v: i32| if v == y0 { y1 } else { y0 };
+    // Fallback order: flip both corners, then flip y back, then both again.
+    let corners = [
+        (first_x, first_y),
+        (other_x(first_x), other_y(first_y)),
+        (other_x(first_x), first_y),
+        (first_x, other_y(first_y)),
+    ];
+    for (cx, cy) in corners {
+        if from.edges_to(cx, cy, CORRIDOR) {
+            return (cx, cy, ROOM_DOOR_FLAG);
+        }
+    }
+    (x0, y0, 0)
+}
+
+/// Writes one identified room into the room grid: the door corner carries the
+/// origin and door flags (the door flag is zero for a secret room), every cell
+/// carries the kind and the room's identifier.
+fn stamp_room(
+    rooms: &mut SimpleGrid,
+    span: (i32, i32, i32, i32),
+    kind: i32,
+    door: (i32, i32, i32),
+    room_id: i32,
+) {
+    let (x0, y0, x1, y1) = span;
+    for row in y0..=y1 {
+        for col in x0..=x1 {
+            let value = if (col, row) == (door.0, door.1) {
+                ROOM_ORIGIN_FLAG | door.2 | kind | room_id
+            } else {
+                kind | room_id
+            };
+            rooms.set(col, row, value);
+        }
+    }
+}
+
+/// Groups the room cells of `from` (in a shuffled order) into 2x2, 1x2 and 1x1
+/// rooms written into `rooms`, each with its door cell (or none: a secret room).
+/// Identifiers start at ten and rise after each room.
 fn identify_rooms(random: &mut Random, from: &SimpleGrid, rooms: &mut SimpleGrid) {
-    let mut cells = Vec::new();
-    for y in 0..from.height {
-        for x in 0..from.width {
-            if from.get(x, y) == ROOM {
-                cells.push((x, y));
+    let mut pool: Vec<(i32, i32)> = Vec::new();
+    for row in 0..from.height {
+        for col in 0..from.width {
+            if from.get(col, row) == ROOM {
+                pool.push((col, row));
             }
         }
     }
-    crate::structure::shuffle(&mut cells, random);
-    let mut room_id = 10;
-    for (x, y) in cells {
-        if rooms.get(x, y) != CLEAR {
+    // The shuffle spends its draws before any room is processed, and the
+    // processing order decides which seed cell claims shared neighbours.
+    crate::structure::shuffle(&mut pool, random);
+    let mut next_id = 10;
+    for (sx, sy) in pool {
+        if rooms.get(sx, sy) != CLEAR {
             continue;
         }
-        let free = |dx: i32, dy: i32| {
-            rooms.get(x + dx, y + dy) == CLEAR && from.get(x + dx, y + dy) == ROOM
-        };
-        let free_rooms = |dx: i32, dy: i32| rooms.get(x + dx, y + dy) == CLEAR;
-        let is_room = |dx: i32, dy: i32| from.get(x + dx, y + dy) == ROOM;
-        let (mut x0, mut x1, mut y0, mut y1) = (x, x, y, y);
-        let mut kind = ROOM_1X1;
-        if free_rooms(1, 0)
-            && free_rooms(0, 1)
-            && free_rooms(1, 1)
-            && is_room(1, 0)
-            && is_room(0, 1)
-            && is_room(1, 1)
-        {
-            x1 += 1;
-            y1 += 1;
-            kind = ROOM_2X2;
-        } else if free_rooms(-1, 0)
-            && free_rooms(0, 1)
-            && free_rooms(-1, 1)
-            && is_room(-1, 0)
-            && is_room(0, 1)
-            && is_room(-1, 1)
-        {
-            x0 -= 1;
-            y1 += 1;
-            kind = ROOM_2X2;
-        } else if free_rooms(-1, 0)
-            && free_rooms(0, -1)
-            && free_rooms(-1, -1)
-            && is_room(-1, 0)
-            && is_room(0, -1)
-            && is_room(-1, -1)
-        {
-            x0 -= 1;
-            y0 -= 1;
-            kind = ROOM_2X2;
-        } else if free(1, 0) {
-            x1 += 1;
-            kind = ROOM_1X2;
-        } else if free(0, 1) {
-            y1 += 1;
-            kind = ROOM_1X2;
-        } else if free(-1, 0) {
-            x0 -= 1;
-            kind = ROOM_1X2;
-        } else if free(0, -1) {
-            y0 -= 1;
-            kind = ROOM_1X2;
-        }
-        let mut door_x = if random.next_boolean() { x0 } else { x1 };
-        let mut door_y = if random.next_boolean() { y0 } else { y1 };
-        let mut door_flag = ROOM_DOOR_FLAG;
-        let other_x = |v: i32| if v == x0 { x1 } else { x0 };
-        let other_y = |v: i32| if v == y0 { y1 } else { y0 };
-        if !from.edges_to(door_x, door_y, CORRIDOR) {
-            door_x = other_x(door_x);
-            door_y = other_y(door_y);
-            if !from.edges_to(door_x, door_y, CORRIDOR) {
-                door_y = other_y(door_y);
-                if !from.edges_to(door_x, door_y, CORRIDOR) {
-                    door_x = other_x(door_x);
-                    door_y = other_y(door_y);
-                    if !from.edges_to(door_x, door_y, CORRIDOR) {
-                        door_flag = 0;
-                        door_x = x0;
-                        door_y = y0;
-                    }
-                }
-            }
-        }
-        for ry in y0..=y1 {
-            for rx in x0..=x1 {
-                if rx == door_x && ry == door_y {
-                    rooms.set(rx, ry, ROOM_ORIGIN_FLAG | door_flag | kind | room_id);
-                } else {
-                    rooms.set(rx, ry, kind | room_id);
-                }
-            }
-        }
-        room_id += 1;
+        let (x0, y0, x1, y1, kind) = room_span(from, rooms, sx, sy);
+        let door = door_corner(from, (x0, y0, x1, y1), random);
+        stamp_room(rooms, (x0, y0, x1, y1), kind, door, next_id);
+        next_id += 1;
     }
 }
 
