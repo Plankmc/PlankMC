@@ -32,7 +32,8 @@
 //! sound ([`hurt_server`]).
 //!
 //! Not modelled: the redirect of a redirectable projectile it hits (`MOMENTUM_DEFLECT`),
-//! `doPostAttackEffects`, the particles, the game events, portals.
+//! the particles, the game events, portals. A hurt runs the victim's post-attack
+//! enchantment effects before the levitation.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -536,9 +537,16 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, fou
                 position: None,
             };
             let hurt = match hit.entity {
-                EntityRef::Player(_) => hurt_entity(world, players, id, hit.entity, source, DAMAGE),
+                EntityRef::Player(_) => {
+                    hurt_entity(world, players, id, hit.entity, source.clone(), DAMAGE)
+                }
                 EntityRef::Stored(record) => inside::hurt_stored(world, record, &source, DAMAGE),
             };
+            if hurt {
+                // `ShulkerBullet.onHitEntity`: the victim's post-attack effects,
+                // before the levitation.
+                super::arrow::post_attack_effects(world, players, None, hit.entity, &source);
+            }
             if hurt && is_living(world.as_dyn(), hit.entity) {
                 levitate(
                     world,

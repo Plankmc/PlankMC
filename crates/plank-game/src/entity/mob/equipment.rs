@@ -21,33 +21,64 @@ pub const PRESERVED_DROP_CHANCE: f32 = 1.0;
 /// pairing and sync) like vanilla's first tick after an equip. A `minecraft:scale` change
 /// refreshes the box at once (`LivingEntity.onAttributeUpdated`); `true` when it did.
 pub fn apply_attribute_changes(entity: &mut crate::entity::Entity) -> bool {
+    apply_attribute_changes_with(entity).0
+}
+
+/// [`apply_attribute_changes`] with the changed slots (`collectEquipmentChanges`' first
+/// loop) returned as `(slot, new stack)` pairs, for the tick's location activation: the
+/// old stack's active location-based effects are stopped here (their modifiers leave,
+/// `stopLocationBasedEffects`), and the caller runs the new stacks' location effects.
+pub fn apply_attribute_changes_with(
+    entity: &mut crate::entity::Entity,
+) -> (bool, Vec<(EquipmentSlot, ItemStack)>) {
     let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-        return false;
+        return (false, Vec::new());
     };
     let type_id = entity.base.type_id;
     let before = mob
         .living
         .attributes
         .value(crate::attribute::definitions::names::SCALE);
+    let mut changed = Vec::new();
     for (index, current) in mob.mob.equipment.0.iter().enumerate() {
         let applied = &mut mob.mob.applied_equipment.0[index];
         if current == applied {
             continue;
         }
+        let slot = SLOT_ORDER[index];
+        if !applied.is_empty() {
+            let stopped = crate::enchant::location::stop_location_based_effects(
+                slot,
+                applied,
+                &mut mob.mob.location,
+            );
+            for outcome in stopped {
+                if let crate::enchant::location::EnchantOutcome::RemoveModifier {
+                    attribute,
+                    modifier,
+                } = outcome
+                {
+                    mob.living
+                        .attributes
+                        .remove_modifier(&attribute, &modifier.id);
+                }
+            }
+        }
         crate::attribute::equipment::apply_change(
             &mut mob.living.attributes,
-            SLOT_ORDER[index],
+            slot,
             applied,
             current,
         );
         *applied = current.clone();
+        changed.push((slot, current.clone()));
     }
     let scale = mob
         .living
         .attributes
         .value(crate::attribute::definitions::names::SCALE);
     if scale.to_bits() == before.to_bits() {
-        return false;
+        return (false, changed);
     }
     #[allow(
         clippy::cast_possible_truncation,
@@ -56,7 +87,7 @@ pub fn apply_attribute_changes(entity: &mut crate::entity::Entity) -> bool {
     let (width, height) = super::box_dimensions_at(mob, type_id, scale as f32);
     entity.base.width = width;
     entity.base.height = height;
-    true
+    (true, changed)
 }
 
 /// `EquipmentSlot` in declaration order (the index of [`Equipment`]).

@@ -1144,7 +1144,6 @@ impl Finalize<'_, '_> {
     /// a hit, the spawn equipment provider enchants it (`enchantItemFromProvider`), whose
     /// selection draws from the same entity random right there.
     pub(crate) fn enchantment_rolls(&mut self) {
-        let multiplier = self.difficulty.special_multiplier();
         let rolls = [
             (EquipmentSlot::Mainhand, 0.25),
             (EquipmentSlot::Feet, 0.5),
@@ -1153,19 +1152,27 @@ impl Finalize<'_, '_> {
             (EquipmentSlot::Head, 0.5),
         ];
         for (slot, chance) in rolls {
-            if self.mob.mob.equipment.get(slot).is_empty() {
-                continue;
-            }
-            if self.l().next_float() < chance * multiplier {
-                let mut stack = self.mob.mob.equipment.get(slot).clone();
-                crate::enchant::provider::apply_with_difficulty(
-                    &mut stack,
-                    "minecraft:mob_spawn_equipment",
-                    self.l(),
-                    multiplier,
-                );
-                self.mob.mob.equipment.set(slot, stack);
-            }
+            self.enchant_spawned_equipment(slot, chance);
+        }
+    }
+
+    /// `Mob.enchantSpawnedEquipment(slot, chance, …)`: a non-empty stack rolls
+    /// `nextFloat < chance × multiplier` and, on a hit, the spawn equipment provider
+    /// enchants it, drawing from the same level random right there.
+    pub(crate) fn enchant_spawned_equipment(&mut self, slot: EquipmentSlot, chance: f32) {
+        if self.mob.mob.equipment.get(slot).is_empty() {
+            return;
+        }
+        let multiplier = self.difficulty.special_multiplier();
+        if self.l().next_float() < chance * multiplier {
+            let mut stack = self.mob.mob.equipment.get(slot).clone();
+            crate::enchant::provider::apply_with_difficulty(
+                &mut stack,
+                "minecraft:mob_spawn_equipment",
+                self.l(),
+                multiplier,
+            );
+            self.mob.mob.equipment.set(slot, stack);
         }
     }
 

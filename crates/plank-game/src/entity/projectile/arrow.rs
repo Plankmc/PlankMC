@@ -995,7 +995,7 @@ fn add_arrow(world: &mut dyn BlockWorld, id: i32) {
 /// victim's equipment first (Thorns: damage to the attacker, the armor's durability),
 /// then the weapon's effects (Fire Aspect). A player's equipment comes through the
 /// port, a mob's from its record; with no weapon only the victim's side runs.
-pub(super) fn post_attack_effects(
+pub(crate) fn post_attack_effects(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     weapon: Option<&ItemStack>,
@@ -1018,87 +1018,113 @@ pub(super) fn post_attack_effects(
         return;
     }
     let facts = facts_of(world.as_dyn(), victim);
-    // The requirements draw from the level random, the effects from the entity random.
-    let mut entity_random = world.context_ref().entity_random.clone();
+    // The requirements draw from the level random, the effects from the entity
+    // random, applied as they are drawn: the stream goes back into the world
+    // around each application, so a hurt's own draws land between effects.
+    let mut entity_random = std::mem::replace(
+        &mut world.context().entity_random,
+        crate::util::java_random::JavaRandom::new(0),
+    );
     let mut level_random = world.context_ref().random.clone();
-    let effects = crate::enchant::post_attack_for(
+    let mut apply_effect =
+        |effect: PostAttackEffect, random: &mut crate::util::java_random::JavaRandom| {
+            world.context().entity_random =
+                std::mem::replace(random, crate::util::java_random::JavaRandom::new(0));
+            apply_post_attack_effect(world, players, victim, source, effect);
+            *random = std::mem::replace(
+                &mut world.context().entity_random,
+                crate::util::java_random::JavaRandom::new(0),
+            );
+        };
+    crate::enchant::post_attack_streaming(
         weapon.unwrap_or(&ItemStack::EMPTY),
         &victim_equipment,
         Some(&facts),
+        None,
         source,
         &mut crate::enchant::value::SourceRandom(&mut level_random),
         &mut entity_random,
+        &mut apply_effect,
     );
     world.context().random = level_random;
     world.context().entity_random = entity_random;
+}
+
+/// One projectile post-attack effect applied: whom it names is resolved
+/// through the source (the victim, its causing or its direct entity).
+fn apply_post_attack_effect(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    victim: EntityRef,
+    source: &DamageSource,
+    effect: PostAttackEffect,
+) {
     let resolve = |who: PostAttackTarget| match who {
         PostAttackTarget::Victim => Some(victim),
         PostAttackTarget::Attacker => source.causing,
         PostAttackTarget::DamagingEntity => source.direct,
     };
-    for effect in effects {
-        match effect {
-            PostAttackEffect::Ignite { target, seconds } => {
-                if let Some(entity) = resolve(target) {
-                    ignite(world, players, entity, seconds);
-                }
+    match effect {
+        PostAttackEffect::Ignite { target, seconds } => {
+            if let Some(entity) = resolve(target) {
+                ignite(world, players, entity, seconds);
             }
-            PostAttackEffect::DamageEntity {
-                target,
-                kind,
-                amount,
-                owner,
-            } => {
-                if let (Some(hurt), Some(owner_entity)) = (resolve(target), resolve(owner)) {
-                    let mut thorns = DamageSource::of(&kind);
-                    thorns.direct = Some(owner_entity);
-                    thorns.causing = Some(owner_entity);
-                    match hurt {
-                        EntityRef::Player(player) => {
-                            players.hurt(
-                                world,
-                                player,
-                                &PlayerHit {
-                                    source: thorns,
-                                    amount,
-                                    knockback: HitKnockback::FromSource,
-                                },
-                            );
-                        }
-                        EntityRef::Stored(record) => {
-                            hurt_stored(world, record, &thorns, amount);
-                        }
+        }
+        PostAttackEffect::DamageEntity {
+            target,
+            kind,
+            amount,
+            owner,
+        } => {
+            if let (Some(hurt), Some(owner_entity)) = (resolve(target), resolve(owner)) {
+                let mut thorns = DamageSource::of(&kind);
+                thorns.direct = Some(owner_entity);
+                thorns.causing = Some(owner_entity);
+                match hurt {
+                    EntityRef::Player(player) => {
+                        players.hurt(
+                            world,
+                            player,
+                            &PlayerHit {
+                                source: thorns,
+                                amount,
+                                knockback: HitKnockback::FromSource,
+                            },
+                        );
+                    }
+                    EntityRef::Stored(record) => {
+                        hurt_stored(world, record, &thorns, amount);
                     }
                 }
             }
-            PostAttackEffect::ChangeItemDamage {
-                amount,
-                owner,
-                slot,
-            } => {
-                if let Some(entity) = resolve(owner) {
-                    damage_equipment(world, players, entity, slot, amount);
-                }
-            }
-            PostAttackEffect::MobEffect {
-                target,
-                effect,
-                duration,
-                amplifier,
-            } => {
-                if let Some(entity) = resolve(target) {
-                    apply_mob_effect(
-                        world,
-                        players,
-                        entity,
-                        source.causing,
-                        MobEffectInstance::new(effect, duration, amplifier),
-                    );
-                }
-            }
-            // Wind Burst's burst belongs to the melee smash, never to a projectile.
-            PostAttackEffect::Explode { .. } => {}
         }
+        PostAttackEffect::ChangeItemDamage {
+            amount,
+            owner,
+            slot,
+        } => {
+            if let Some(entity) = resolve(owner) {
+                damage_equipment(world, players, entity, slot, amount);
+            }
+        }
+        PostAttackEffect::MobEffect {
+            target,
+            effect,
+            duration,
+            amplifier,
+        } => {
+            if let Some(entity) = resolve(target) {
+                apply_mob_effect(
+                    world,
+                    players,
+                    entity,
+                    source.causing,
+                    MobEffectInstance::new(effect, duration, amplifier),
+                );
+            }
+        }
+        // Wind Burst's burst belongs to the melee smash, never to a projectile.
+        PostAttackEffect::Explode { .. } => {}
     }
 }
 

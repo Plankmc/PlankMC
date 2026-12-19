@@ -23,8 +23,8 @@ pub fn slot_group_matches(group: EquipmentSlotGroup, slot: EquipmentSlot) -> boo
         G::Legs => slot == S::Legs,
         G::Chest => slot == S::Chest,
         G::Head => slot == S::Head,
-        // The humanoid armor slots (`EquipmentSlot.Type.HUMANOID_ARMOR`).
-        G::Armor => matches!(slot, S::Feet | S::Legs | S::Chest | S::Head),
+        // `EquipmentSlot.isArmor`: the humanoid armor slots and the animal BODY slot.
+        G::Armor => matches!(slot, S::Feet | S::Legs | S::Chest | S::Head | S::Body),
         G::Body => slot == S::Body,
         G::Saddle => slot == S::Saddle,
     }
@@ -145,7 +145,8 @@ mod tests {
         assert_eq!(ids(EquipmentSlot::Offhand), ["t:any", "t:hand"]);
         assert_eq!(ids(EquipmentSlot::Head), ["t:armor", "t:any"]);
         assert_eq!(ids(EquipmentSlot::Feet), ["t:armor", "t:any"]);
-        assert_eq!(ids(EquipmentSlot::Body), ["t:any", "t:body"]);
+        // `armor` is `EquipmentSlot.isArmor`: humanoid armor and the animal BODY slot.
+        assert_eq!(ids(EquipmentSlot::Body), ["t:armor", "t:any", "t:body"]);
         assert_eq!(ids(EquipmentSlot::Saddle), ["t:any"]);
         assert!(modifiers(&ItemStack::EMPTY, EquipmentSlot::Mainhand).is_empty());
     }
