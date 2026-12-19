@@ -2755,6 +2755,39 @@ async fn commands_2_script(server: &Server) -> Report {
         s.run("Alpha", command).await;
     }
 
+    // `/scoreboard players operation`: the official integer arithmetic - `/=` floors
+    // and `%=` keeps the divisor's sign on negatives, and one source after another is
+    // applied (the max over both players). The operation's own feedback differs in
+    // formatting (a known scoreboard-command difference), so its result is read back
+    // with `execute if score`.
+    s.quietly("scoreboard objectives add op dummy");
+    s.quietly("scoreboard players set #f op -7");
+    s.quietly("scoreboard players set #b op 2");
+    s.quietly("scoreboard players operation #f op /= #b op");
+    s.quietly("scoreboard players set #m op -7");
+    s.quietly("scoreboard players set #b op 3");
+    s.quietly("scoreboard players operation #m op %= #b op");
+    s.quietly("scoreboard players set #t op 0");
+    s.quietly("scoreboard players set Alpha op 5");
+    s.quietly("scoreboard players set Bravo op 9");
+    s.quietly("scoreboard players operation #t op > @a op");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute if score #f op matches -4 run say floor-division",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #m op matches 2 run say positive-modulo",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #t op matches 9 run say max-over-sources",
+    )
+    .await;
+
     // `/dialog`.
     for command in [
         "dialog show @s minecraft:custom_options",
