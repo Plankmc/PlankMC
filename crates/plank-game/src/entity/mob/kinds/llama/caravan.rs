@@ -351,18 +351,24 @@ fn is_leashed(world: &dyn BlockWorld, id: i32) -> bool {
         })
 }
 
-/// `firstIsLeashed`: the chain from `id` reaches a leashed llama within the limit.
-fn first_is_leashed(world: &dyn BlockWorld, id: i32, counter: i32) -> bool {
-    if counter > CARAVAN_LIMIT {
-        return false;
+/// `firstIsLeashed`: the chain from `start_id` reaches a leashed llama within the limit.
+fn first_is_leashed(world: &dyn BlockWorld, start_id: i32, hops_taken: i32) -> bool {
+    let mut walked = start_id;
+    let mut hops = hops_taken;
+    loop {
+        // The limit is checked before each hop is taken, as the count grows.
+        if hops > CARAVAN_LIMIT {
+            return false;
+        }
+        let Some(head) = read_llama(world, walked, LlamaData::caravan_head).flatten() else {
+            return false;
+        };
+        if is_leashed(world, head) {
+            return true;
+        }
+        walked = head;
+        hops += 1;
     }
-    let Some(head) = read_llama(world, id, LlamaData::caravan_head).flatten() else {
-        return false;
-    };
-    if is_leashed(world, head) {
-        return true;
-    }
-    first_is_leashed(world, head, counter + 1)
 }
 
 /// `joinCaravan`: `this.caravanHead = tail; tail.caravanTail = this`.
