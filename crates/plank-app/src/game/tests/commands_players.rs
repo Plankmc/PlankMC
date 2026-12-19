@@ -459,6 +459,65 @@ fn gamemode_of_others_tells_the_target() {
     assert_eq!(state.players[&2].game_mode(), GameMode::Adventure);
 }
 
+/// Switching to spectator stops riding and stops using the item (`ServerPlayer.setGameMode`).
+#[test]
+fn switching_to_spectator_dismounts_and_stops_using_an_item() {
+    use plank_game::interaction::place_context::Hand;
+    use plank_items::{ItemId, ItemStack};
+
+    let (mut state, _alpha, _bravo) = two_ops();
+    let at = state.players[&1].pos();
+    let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player_id);
+    state.players.get_mut(&1).unwrap().set_vehicle(Some(horse));
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .use_state
+        .start(
+            Hand::Main,
+            ItemStack::of(ItemId::from_name("minecraft:bow").unwrap(), 1),
+            100,
+        );
+    assert_eq!(state.players[&1].vehicle(), Some(horse));
+    assert!(state.players[&1].living().use_state.is_using());
+
+    command(&mut state, 1, "gamemode spectator");
+    assert_eq!(state.players[&1].game_mode(), GameMode::Spectator);
+    assert_eq!(
+        state.players[&1].vehicle(),
+        None,
+        "a spectator does not stay mounted"
+    );
+    assert!(
+        !state.players[&1].living().use_state.is_using(),
+        "a spectator stops using the item"
+    );
+    assert!(
+        !state
+            .block_changes
+            .context
+            .entities
+            .get(horse)
+            .unwrap()
+            .base
+            .passenger_ids
+            .contains(&player_id),
+        "the horse no longer carries the player"
+    );
+}
+
 #[test]
 fn gamemode_from_the_console_needs_a_target() {
     let (mut state, _alpha, bravo) = two_ops();

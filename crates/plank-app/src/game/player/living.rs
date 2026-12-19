@@ -713,6 +713,30 @@ impl ServerState {
         }
     }
 
+    /// `ServerPlayer.removeEntitiesOnShoulder` at once (a switch to spectator): every
+    /// shoulder entity respawns at the player's feet + 0.7 with the player as its owner,
+    /// no grace period.
+    pub(in crate::game) fn drop_shoulders_now(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.shoulders().is_empty() {
+            return;
+        }
+        let (owner, pos) = (player.uuid().as_u128(), player.pos());
+        let shoulders = player.shoulders().clone();
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
+        }
+        self.tracking.sync_shoulder_parrots(
+            connection,
+            &plank_game::entity::mob::shoulder::ShoulderData::default(),
+        );
+        for tag in [shoulders.left, shoulders.right] {
+            self.respawn_shoulder_entity(&tag, pos, owner);
+        }
+    }
+
     /// M11d PR: `ServerPlayer.handleShoulderEntities` and the drop of the shoulder entities
     /// (after the 20-tick grace) when the player falls, is in water, flies, sleeps or stands in
     /// powder snow: each saved entity respawns at the player's feet + 0.7 with the player as

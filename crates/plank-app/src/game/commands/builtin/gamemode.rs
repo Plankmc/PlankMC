@@ -93,7 +93,9 @@ impl ServerState {
     /// `ServerPlayer.setGameMode(mode)`: `false` when the player is gone or already in `mode`.
     /// Otherwise the abilities are sent, the tab list game mode goes to every player
     /// (`broadcastAll`), then the player gets `game_event` `CHANGE_GAME_MODE` and the abilities
-    /// again. Entity tracking picks up the spectator change at its next tick.
+    /// again; a switch to spectator also drops the shoulder entities, dismounts the player
+    /// and stops the item in use (`removeEntitiesOnShoulder`, `stopRiding`, `stopUsingItem`).
+    /// Entity tracking picks up the spectator change at its next tick.
     pub(crate) fn set_player_game_mode(
         &mut self,
         connection: ConnectionId,
@@ -122,6 +124,13 @@ impl ServerState {
         }
         if let Some(player) = self.players.get_mut(&connection) {
             player.finish_game_mode_change();
+        }
+        // `ServerPlayer.setGameMode` to spectator: the shoulder entities come off, the
+        // player stops riding and stops using its item.
+        if mode == GameMode::Spectator {
+            self.drop_shoulders_now(connection);
+            crate::game::riding::dismount_now(self, connection);
+            self.stop_using_item(connection);
         }
         true
     }
