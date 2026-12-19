@@ -29,6 +29,7 @@ struct Ctx<'a> {
     abilities: Abilities,
     events: LivingEvents,
     silent: bool,
+    kind: &'static str,
 }
 
 impl LivingCtx for Ctx<'_> {
@@ -54,6 +55,10 @@ impl LivingCtx for Ctx<'_> {
 
     fn is_silent(&self) -> bool {
         self.silent
+    }
+
+    fn entity_type(&self) -> &'static str {
+        self.kind
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -123,6 +128,7 @@ impl Eating {
             abilities: self.abilities,
             events: LivingEvents::new(),
             silent: false,
+            kind: "minecraft:player",
         };
         use_state::updating_using_item(&mut self.state, &mut ctx);
         self.main = ctx.main;
@@ -526,21 +532,37 @@ fn a_missing_sound_draws_no_random_numbers() {
         abilities: Abilities::default(),
         events: LivingEvents::new(),
         silent: false,
+        kind: "minecraft:player",
     };
 
-    // The use-tick sound.
-    let before = ctx.world.context().entity_random.state();
-    emit_sound(&mut ctx, &no_sound);
+    // The use-tick sound: 26.4 draws nothing for an absent sound; 26.3 draws the eat
+    // volume, eat pitch and drink pitch before resolving the sound.
+    let apple_stack = stack("apple", 1);
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let before = ctx.world.context().entity_random.state();
+        emit_sound(&mut ctx, &no_sound, &apple_stack);
+        assert_eq!(
+            ctx.world.context().entity_random.state(),
+            before,
+            "no sound on the use tick draws nothing in 26.4"
+        );
+        emit_sound(&mut ctx, &with_sound, &apple_stack);
+        assert_ne!(
+            ctx.world.context().entity_random.state(),
+            before,
+            "a present sound draws in 26.4"
+        );
+    });
+    let before = ctx.world.context().entity_random.clone();
+    emit_sound(&mut ctx, &no_sound, &apple_stack);
+    let mut expected = before;
+    let _ = expected.next_int(2);
+    let _ = triangle(&mut expected, 1.0, 0.2);
+    let _ = expected.next_float();
     assert_eq!(
         ctx.world.context().entity_random.state(),
-        before,
-        "no sound on the use tick draws nothing"
-    );
-    emit_sound(&mut ctx, &with_sound);
-    assert_ne!(
-        ctx.world.context().entity_random.state(),
-        before,
-        "a present sound draws"
+        expected.state(),
+        "26.3 draws all three before resolving"
     );
 
     // The consume sound of eating (the burp below it is always drawn in this player Ctx).
@@ -590,6 +612,7 @@ fn food_sounds_follow_the_users_silence_only_in_26_4() {
                 abilities: Abilities::default(),
                 events: LivingEvents::new(),
                 silent,
+                kind: "minecraft:player",
             };
             let mut state = hungry();
             let before = ctx.world.context().entity_random.clone();
@@ -635,5 +658,117 @@ fn food_sounds_follow_the_users_silence_only_in_26_4() {
             LivingEvent::Sound { sound, .. } | LivingEvent::LevelSound { sound, .. }
                 if *sound == burp)),
         "silent 26.4 burp: {events:?}"
+    );
+}
+
+/// `Consumable.emitParticlesAndSounds`: the wandering trader's drink sounds override the
+/// consumable's (milk and any other drink alike, both versions); 26.3 draws the eat volume,
+/// eat pitch and drink pitch before choosing, 26.4 draws only the chosen branch and nothing
+/// when the resolved sound is absent.
+#[test]
+fn consume_sound_override_and_draws_by_version() {
+    use plank_data::{GameVersion, game_data};
+
+    let milk = stack("milk_bucket", 1);
+    let milk_consumable = consumable(&milk).unwrap().as_ref().clone();
+    assert_eq!(milk_consumable.animation, ItemUseAnimation::Drink);
+    let apple = stack("apple", 1);
+    let apple_consumable = consumable(&apple).unwrap().as_ref().clone();
+
+    let run =
+        |version: GameVersion, kind: &'static str, consumable: &Consumable, item: &ItemStack| {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                world.context().entity_random = JavaRandom::new(11);
+                let mut ctx = Ctx {
+                    world: &mut world,
+                    main: item.clone(),
+                    off: ItemStack::EMPTY,
+                    empty: ItemStack::EMPTY,
+                    abilities: Abilities::default(),
+                    events: LivingEvents::new(),
+                    silent: false,
+                    kind,
+                };
+                let before = ctx.world.context().entity_random.clone();
+                emit_sound(&mut ctx, consumable, item);
+                let events = ctx.events.take();
+                let after = ctx.world.context().entity_random.clone();
+                (before, after, events)
+            })
+        };
+    let sound_of = |events: &[LivingEvent]| {
+        events.iter().find_map(|event| match event {
+            LivingEvent::Sound { sound, volume, .. } => Some((*sound, *volume)),
+            _ => None,
+        })
+    };
+    let drink_milk = named_sound("minecraft:entity.wandering_trader.drink_milk").unwrap();
+    let drink_potion = named_sound("minecraft:entity.wandering_trader.drink_potion").unwrap();
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        // The trader drinking milk: its own sound, the drink volume 0.5.
+        let (_, _, events) = run(
+            version,
+            "minecraft:wandering_trader",
+            &milk_consumable,
+            &milk,
+        );
+        assert_eq!(
+            sound_of(&events),
+            Some((drink_milk, 0.5)),
+            "{version:?} milk"
+        );
+        // The trader drinking anything else: the potion sound.
+        let (_, _, events) = run(
+            version,
+            "minecraft:wandering_trader",
+            &apple_consumable,
+            &apple,
+        );
+        assert_eq!(
+            sound_of(&events).map(|(sound, _)| sound),
+            Some(drink_potion),
+            "{version:?} other"
+        );
+        // A player drinking milk: the consumable's own sound.
+        let (_, _, events) = run(version, "minecraft:player", &milk_consumable, &milk);
+        let generic_drink = named_sound("minecraft:entity.generic.drink").unwrap();
+        assert_eq!(
+            sound_of(&events),
+            Some((generic_drink, 0.5)),
+            "{version:?} player milk"
+        );
+    }
+
+    // Draws: 26.4 drink draws only the pitch; 26.3 drink draws the eat volume, the eat
+    // pitch and the drink pitch.
+    let (before, after, _) = run(
+        GameVersion::V26_4,
+        "minecraft:player",
+        &milk_consumable,
+        &milk,
+    );
+    let mut expected = before.clone();
+    let _ = expected.next_float();
+    assert_eq!(
+        after.state(),
+        expected.state(),
+        "26.4 drink draws one float"
+    );
+    let (before, after, _) = run(
+        GameVersion::V26_3,
+        "minecraft:player",
+        &milk_consumable,
+        &milk,
+    );
+    let mut expected = before.clone();
+    let _ = expected.next_int(2);
+    let _ = triangle(&mut expected, 1.0, 0.2);
+    let _ = expected.next_float();
+    assert_eq!(
+        after.state(),
+        expected.state(),
+        "26.3 drink draws all three"
     );
 }

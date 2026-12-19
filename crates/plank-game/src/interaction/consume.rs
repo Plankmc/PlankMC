@@ -152,28 +152,59 @@ pub fn on_use_tick(state: &mut LivingState, ctx: &mut dyn LivingCtx, stack: &Ite
         return;
     };
     if should_emit(&consumable, state.use_state.remaining) {
-        emit_sound(ctx, &consumable);
+        emit_sound(ctx, &consumable, stack);
     }
 }
 
-/// The sound of `emitParticlesAndSounds` (`entity.playSound`): player source, volume 0.5 or
-/// 1.0 at random, a random pitch, to the others only.
-fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable) {
-    let Some(holder) = consumable.sound.as_ref() else {
-        return;
+/// The sound of `emitParticlesAndSounds` (`entity.playSound`): player source, to the others
+/// only. The wandering trader's drink sounds override the consumable's in both versions.
+/// 26.3 draws the eat volume, eat pitch and drink pitch before choosing; 26.4 draws only
+/// the chosen branch, and nothing when the resolved sound is absent.
+fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable, stack: &ItemStack) {
+    let override_id = (ctx.entity_type() == "minecraft:wandering_trader").then(|| {
+        named_sound(if stack.item().name() == "minecraft:milk_bucket" {
+            "minecraft:entity.wandering_trader.drink_milk"
+        } else {
+            "minecraft:entity.wandering_trader.drink_potion"
+        })
+    });
+    let holder_id = consumable.sound.as_ref().and_then(sound_id);
+    let drink = consumable.animation == ItemUseAnimation::Drink;
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let (volume, pitch, sound) = if in_26_4 {
+        let Some(sound) = override_id.flatten().or(holder_id) else {
+            return;
+        };
+        let random = &mut ctx.world().context().entity_random;
+        if drink {
+            (0.5, random.next_float() * 0.1 + 0.9, sound)
+        } else {
+            #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
+            let volume = 0.5 + 0.5 * random.next_int(2) as f32;
+            let pitch = triangle(random, 1.0, 0.2);
+            (volume, pitch, sound)
+        }
+    } else {
+        let random = &mut ctx.world().context().entity_random;
+        #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
+        let eat_volume = 0.5 + 0.5 * random.next_int(2) as f32;
+        let eat_pitch = triangle(random, 1.0, 0.2);
+        let drink_pitch = random.next_float() * 0.1 + 0.9;
+        let Some(sound) = override_id.flatten().or(holder_id) else {
+            return;
+        };
+        if drink {
+            (0.5, drink_pitch, sound)
+        } else {
+            (eat_volume, eat_pitch, sound)
+        }
     };
-    let random = &mut ctx.world().context().entity_random;
-    #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
-    let volume = 0.5 + 0.5 * random.next_int(2) as f32;
-    let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-    if let Some(sound) = sound_id(holder) {
-        ctx.events().push(LivingEvent::Sound {
-            sound,
-            volume,
-            pitch,
-            exclude_self: true,
-        });
-    }
+    ctx.events().push(LivingEvent::Sound {
+        sound,
+        volume,
+        pitch,
+        exclude_self: true,
+    });
 }
 
 /// `Consumable.onConsume`: the effects, then the shrunk stack and its remainder (bowls,
@@ -187,7 +218,7 @@ pub fn finish_consuming(
         return stack;
     };
     let before = stack.clone();
-    emit_sound(ctx, &consumable);
+    emit_sound(ctx, &consumable, &before);
     // The listeners in the component order: potion contents, stew effects, food.
     if let Some(ComponentValue::PotionContents(contents)) =
         before.get(ComponentType::POTION_CONTENTS)
