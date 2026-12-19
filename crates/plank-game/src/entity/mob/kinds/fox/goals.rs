@@ -85,8 +85,7 @@ fn can_be_replaced(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         .is_none_or(|physics| physics.collision_shape().is_empty())
 }
 
-/// One sample point along the line to the target, at the fox's own height. The
-/// north offset is formed first because the east one divides by it.
+/// One sample point along the line to the target, at fox height; north offset first.
 fn sample_point_along_line(
     step: i32,
     origin: Vec3,
@@ -104,8 +103,7 @@ fn sample_point_along_line(
     Vec3::new(origin.x + east, origin.y, origin.z + north)
 }
 
-/// Whether the three cells above one sample point can all be replaced, lowest first;
-/// the search stops at the first cell that cannot.
+/// Whether the three cells above a sample point are all replaceable, lowest first.
 fn sample_column_open(cx: &MobCtx<'_>, base_point: Vec3) -> bool {
     (1..4).all(|height| {
         let cell = block_of(Vec3::new(
@@ -218,9 +216,7 @@ impl PounceGoal {
         "FoxPounceGoal"
     }
 
-    /// Crouched over living prey: fully crouched, with a target that resolves to a
-    /// living entity still alive. Gap: the target's motion direction against the
-    /// fox's facing is not checked; the living facts carry neither.
+    /// Fully crouched, with a target resolving to living prey still alive.
     fn crouched_over_living_prey(mob: &mut MobCtx<'_>) -> Option<(EntityRef, Vec3)> {
         if !fox(mob).is_some_and(|data| data.crouch_amount == MAX_CROUCH_AMOUNT) {
             return None;
@@ -232,6 +228,7 @@ impl PounceGoal {
 
     /// A clear way to the prey leaps; a blocked way reroutes the fox towards its
     /// path and drops the crouch and interest built for the leap, refusing it.
+    /// Gap: the prey's motion direction against the facing is not checked.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match Self::crouched_over_living_prey(cx.mob) {
             Some((_, prey_pos)) if is_path_clear(cx.mob, prey_pos) => true,
@@ -266,8 +263,7 @@ impl PounceGoal {
         false
     }
 
-    /// The velocity a leap from `from` towards `to` adds: the normalised direction
-    /// scaled, with the fixed upward part. Nothing when both points coincide.
+    /// The velocity a leap adds between two points, scaled with its fixed rise.
     fn launch_velocity(from: Vec3, to: Vec3) -> Option<Vec3> {
         let (east, rise, north) = (to.x - from.x, to.y - from.y, to.z - from.z);
         let span = (east * east + rise * rise + north * north).sqrt();
@@ -311,9 +307,7 @@ impl PounceGoal {
         });
     }
 
-    /// The nose angle for the current motion. Nearly level vertical drift eases the
-    /// existing angle back towards level; anything else follows the travel direction,
-    /// with the rise weighted while jumping. The grouping of each product is fixed.
+    /// The nose angle for the current motion, eased to level or aimed along travel.
     fn pitch_along_leap(mob: &MobCtx<'_>) -> f32 {
         let velocity = mob.base().motion;
         let mut nose_angle = mob.base().pitch;
@@ -395,8 +389,7 @@ fn stalk_posture(mob: &mut MobCtx<'_>, engaged: bool) {
     });
 }
 
-/// The prey with an open way to it, when the stalk ends: the target exists, is
-/// living, and the sampled line to its feet is unblocked.
+/// The stalk's prey when the target resolves and the line to it stands open.
 fn reachable_prey(mob: &mut MobCtx<'_>) -> Option<EntityRef> {
     let target = mob.target()?;
     let facts = mob.living(target)?;
@@ -462,15 +455,16 @@ impl StalkGoal {
         });
     }
 
-    /// Ending the stalk: a prey with an open way crouches the fox interested at a
-    /// halt, gaze on the prey; anything else clears both poses.
+    /// Ending the stalk, by what the prey amounts to: with an open way, crouch
+    /// interested at a halt, gaze on the prey; without one, clear both poses.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        if let Some(target) = reachable_prey(cx.mob) {
-            stalk_posture(cx.mob, true);
-            cx.nav.stop();
-            look_at_target(cx, target);
-        } else {
-            stalk_posture(cx.mob, false);
+        match reachable_prey(cx.mob) {
+            Some(target) => {
+                stalk_posture(cx.mob, true);
+                cx.nav.stop();
+                look_at_target(cx, target);
+            }
+            None => stalk_posture(cx.mob, false),
         }
     }
 
