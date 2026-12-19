@@ -141,7 +141,7 @@ impl Mob {
 }
 
 /// `Pose.STANDING` and `Pose.SLEEPING`'s enum ids.
-const POSE_STANDING: i32 = 0;
+pub(crate) const POSE_STANDING: i32 = 0;
 const POSE_SLEEPING: i32 = 2;
 
 /// `LivingEntity.setPosToBed`'s extra height above the bed's sleep height.

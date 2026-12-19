@@ -401,7 +401,7 @@ fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiv
         return found;
     }
     if is_boat(entity)
-        && let Some(found) = boat_dismount(
+        && let Some((found, _pose)) = boat_dismount(
             world,
             pos,
             top,
@@ -411,6 +411,9 @@ fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiv
             &[(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)],
         )
     {
+        // Vanilla also `setPose`s the chosen pose; a player's pose is
+        // recomputed from its state on the next tick (`refresh_pose`), so
+        // only the fit check carries over here.
         return found;
     }
     Vec3::new(pos.x, top, pos.z)
@@ -438,7 +441,7 @@ fn boat_dismount(
     passenger_width: f64,
     passenger_yaw: f32,
     poses: &[(f64, f64)],
-) -> Option<Vec3> {
+) -> Option<(Vec3, usize)> {
     let distance = (boat_width * core::f64::consts::SQRT_2 + passenger_width + 1e-5) / 2.0;
     let rad = f64::from(passenger_yaw) * (core::f64::consts::PI / 180.0);
     let (dir_x, dir_z) = (-rad.sin(), rad.cos());
@@ -452,7 +455,9 @@ fn boat_dismount(
         target_z.floor() as i32,
     );
     let below_block = BlockPos::new(target_block.x, target_block.y - 1, target_block.z);
-    if !crate::fluids::state::fluid_state(world.state(below_block)).is_empty() {
+    // `level.isWaterAt(below)`: only water (by the fluid tag) stops the
+    // beside-the-boat spots; lava below still offers its candidates.
+    if crate::blocks::families::state::is_water(world.state(below_block)) {
         return None;
     }
     let mut targets = Vec::new();
@@ -474,10 +479,10 @@ fn boat_dismount(
             target_z,
         ));
     }
-    for &(width, height) in poses {
+    for (pose, &(width, height)) in poses.iter().enumerate() {
         for target in &targets {
             if crate::living::respawn::can_dismount_to(world, *target, width, height) {
-                return Some(*target);
+                return Some((*target, pose));
             }
         }
     }
@@ -670,11 +675,24 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     // (without force) for 60 ticks, so a dismounted mob standing on the
     // boat does not climb straight back in.
     rider.base.boarding_cooldown = BOARDING_COOLDOWN;
+    // `passenger.setPose(dismountPose)`: the stored rider's poses list here
+    // holds only its standing dims, so the pose is standing.
+    if boat_target.is_some()
+        && let Some(slot) = crate::entity::data::index(rider.base.type_id, "DATA_POSE")
+        && rider.base.data.get(slot).is_some()
+    {
+        rider.base.data.set(
+            slot,
+            crate::entity::data::DataValue::Int(crate::entity::mob::POSE_STANDING),
+        );
+    }
     if !living || rider_removed {
         return true;
     }
     let target = match ridden {
-        Some((true, pos, max_y)) => boat_target.unwrap_or_else(|| Vec3::new(pos.x, max_y, pos.z)),
+        Some((true, pos, max_y)) => {
+            boat_target.map_or_else(|| Vec3::new(pos.x, max_y, pos.z), |(target, _pose)| target)
+        }
         Some((false, pos, _)) => Vec3::new(rider_pos.x, rider_pos.y.max(pos.y), rider_pos.z),
         None => rider_pos,
     };
