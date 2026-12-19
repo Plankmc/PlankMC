@@ -527,7 +527,35 @@ pub fn transform_block(
     other_hand: &ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
-    let transforms = transformers().get(transformer_of(stack)?)?;
+    transform_block_named(
+        world,
+        placer,
+        random,
+        hand,
+        stack,
+        other_hand,
+        hit,
+        transformer_of(stack)?,
+    )
+}
+
+/// [`transform_block`] with the registry entry named directly (26.4's dispenser honeycomb
+/// behaviour carries the `honeycomb` transformer, not a component on the item).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "vanilla's transformBlock reads the same context"
+)]
+pub fn transform_block_named(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    random: &mut dyn RandomSource,
+    hand: Hand,
+    stack: &mut ItemStack,
+    other_hand: &ItemStack,
+    hit: Hit,
+    transformer: &str,
+) -> Option<UseOutcome> {
+    let transforms = transformers().get(transformer)?;
     let blocking_intent = hand == Hand::Main
         && other_hand.has(ComponentType::BLOCKS_ATTACKS)
         && !placer.secondary_use;
