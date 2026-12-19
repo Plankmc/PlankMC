@@ -142,22 +142,23 @@ pub fn neighbor_changed(
 
 /// `getNeighborSignal`: whether the piston at `pos` facing `facing` is powered, with
 /// quasi-connectivity; see the module documentation.
-pub fn neighbor_signal(world: &dyn BlockWorld, pos: BlockPos, facing: Direction) -> bool {
-    let powered_from =
-        |direction: Direction| has_signal(world, relative(pos, direction), direction);
-    if Direction::ALL
-        .into_iter()
-        .any(|direction| direction != facing && powered_from(direction))
-    {
+pub fn neighbor_signal(world: &dyn BlockWorld, piston_pos: BlockPos, front: Direction) -> bool {
+    // One scan serves both rounds below: from a cell, every side except `excluded` is
+    // asked for a signal into that cell, in `Direction::ALL` order, stopping at the
+    // first side that answers.
+    let any_live_side = |cell: BlockPos, excluded: Direction| {
+        Direction::ALL
+            .into_iter()
+            .any(|side| side != excluded && has_signal(world, relative(cell, side), side))
+    };
+    if any_live_side(piston_pos, front) {
         return true;
     }
-    if has_signal(world, pos, Direction::Down) {
+    // Between the two rounds, the piston's own cell is asked from below.
+    if has_signal(world, piston_pos, Direction::Down) {
         return true;
     }
-    let above = relative(pos, Direction::Up);
-    Direction::ALL.into_iter().any(|direction| {
-        direction != Direction::Down && has_signal(world, relative(above, direction), direction)
-    })
+    any_live_side(relative(piston_pos, Direction::Up), Direction::Down)
 }
 
 /// `checkIfExtend`: queues event 0, 1 or 2; see the module documentation.
