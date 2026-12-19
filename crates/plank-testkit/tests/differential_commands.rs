@@ -2881,6 +2881,15 @@ async fn commands_2_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
+    // A player at transmit range 0 leaves the list too, and returns with it.
+    for command in [
+        "attribute @s minecraft:waypoint_transmit_range base set 0",
+        "waypoint list",
+        "attribute @s minecraft:waypoint_transmit_range base set 60000000",
+        "waypoint list",
+    ] {
+        s.run("Alpha", command).await;
+    }
 
     // `/scoreboard players operation`: the official integer arithmetic - `/=` floors
     // and `%=` keeps the divisor's sign on negatives, and one source after another is

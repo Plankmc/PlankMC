@@ -303,7 +303,15 @@ fn list_waypoints(context: &Context, exec: &mut Exec<'_>) -> crate::game::comman
             .collect();
         connections.sort_unstable();
         for connection in connections {
-            if let Some(player) = state.players.get(&connection) {
+            if let Some(player) = state.players.get(&connection)
+                // `WaypointManager.transmitters` holds only entities whose
+                // transmit range is positive, players included.
+                && player
+                    .living()
+                    .attributes
+                    .value("minecraft:waypoint_transmit_range")
+                    > 0.0
+            {
                 entries.push(list_entry(
                     crate::game::chat::display_name(player.name(), player.uuid()),
                     player.pos(),
@@ -508,9 +516,15 @@ mod tests {
         assert_eq!(listed[0], "1");
         assert!(listed[2].contains("Alex"), "{listed:?}");
 
-        // The empty form (a level without transmitters) is covered by the
-        // Docker differential, which lists from the console before anyone
-        // joins; this single-level harness has no second level to list in.
+        // A player whose transmit range is set to 0 leaves the transmitters
+        // (`WaypointManager.transmitters` tracks only positive ranges), so
+        // the list takes its empty form.
+        server.run("attribute @s minecraft:waypoint_transmit_range base set 0");
+        server.chats();
+        server.run("waypoint list");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.waypoint.list.empty", "{chats:?}");
+        assert_eq!(args(&chats[0]), ["minecraft:overworld"]);
     }
 
     /// A modify re-sends the waypoint with the new icon: the other player
