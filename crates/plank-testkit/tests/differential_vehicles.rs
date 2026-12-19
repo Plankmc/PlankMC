@@ -440,7 +440,7 @@ fn summons() {
             lab.steps("nbt tick", 3).await?;
             lab.window("vehicle nbt summons", from, Style::QUIET, &vehicle_line);
 
-            lab.cmd(&format!("kill @e[tag={tag}]")).await?;
+            lab.cmd("kill @e[tag=m]").await?;
             lab.steps("clear", 22).await?;
             let from_bare = lab.s.records().len();
             for (i, (label, kind, _)) in KINDS.iter().enumerate() {
