@@ -213,8 +213,16 @@ impl ServerState {
                     uuid,
                     pos,
                     player,
+                    dragon_told,
                 } => {
-                    self.crystal_destroyed(fight, id, pos, Uuid::from_u128(uuid), player);
+                    self.crystal_destroyed(
+                        fight,
+                        id,
+                        pos,
+                        Uuid::from_u128(uuid),
+                        player,
+                        dragon_told,
+                    );
                 }
             }
         }
@@ -790,12 +798,14 @@ impl ServerState {
         let Some(mut fight) = self.world.end_fight.take() else {
             return;
         };
-        self.crystal_destroyed(&mut fight, id, pos, uuid, player);
+        self.crystal_destroyed(&mut fight, id, pos, uuid, player, false);
         self.world.end_fight = Some(fight);
     }
 
     /// The fight's reaction to a destroyed crystal, shared by the direct call and the queued
-    /// [`EndFightEvent::CrystalDestroyed`] of the entity rules (an explosion).
+    /// [`EndFightEvent::CrystalDestroyed`] of the entity rules (an explosion). `dragon_told`
+    /// marks the queued events whose dragon part already ran inside the hurt, synchronously
+    /// as officially; the direct calls (a player's hit, `/kill`) tell the dragon here.
     fn crystal_destroyed(
         &mut self,
         fight: &mut EndFight,
@@ -803,12 +813,13 @@ impl ServerState {
         pos: Vec3,
         uuid: Uuid,
         player: Option<i32>,
+        dragon_told: bool,
     ) {
         if fight.state.respawn_stage.is_some() && fight.state.respawn_crystals.contains(&uuid) {
             self.abort_respawn(fight);
         } else {
             self.update_crystal_count(fight);
-            if let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
+            if !dragon_told && let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
                 let mut world = self.level_blocks();
                 ender_dragon::on_crystal_destroyed(&mut world, dragon, id, pos, player);
             }

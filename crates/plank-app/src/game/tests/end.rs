@@ -629,6 +629,7 @@ fn a_ritual_crystal_destroyed_by_an_explosion_aborts_the_respawn() {
                 uuid,
                 pos,
                 player: None,
+                dragon_told: false,
             });
     });
     run_frozen(&mut state, &storage, &rx, 1);

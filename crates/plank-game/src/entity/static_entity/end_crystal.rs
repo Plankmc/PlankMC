@@ -154,8 +154,10 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> Op
 }
 
 /// `EndCrystal.hurtServer` in the entity pipeline: [`destroy`]'s rules, then the end fight's
-/// `onDestroyedBy` (a queued [`EndFightEvent::CrystalDestroyed`], read by the application's
-/// fight). Whether the hurt counted.
+/// `onDestroyedBy`. The dragon part runs here, inside the hurt, as officially (the fight
+/// manager's own reactions — the ritual abort and the crystal count — still reach the
+/// application through the queued [`EndFightEvent::CrystalDestroyed`]). Whether the hurt
+/// counted.
 pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return false;
@@ -173,6 +175,37 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
             Some(EntityRef::Player(id)) => Some(id),
             _ => None,
         };
+        // The dragon the fight owns is told now, while its healing link still points at
+        // this crystal: its next tick would clear the link (the crystal is gone) and the
+        // 10 head damage would never land. The fight-linked dragons are the fight's own
+        // (the application attaches the link); normally there is one.
+        let dragons: Vec<i32> = {
+            let entities = &world.context_ref().entities;
+            entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && crate::entity::mob::kinds::ender_dragon::record::is_dragon(entity)
+                        && crate::entity::mob::kinds::ender_dragon::record::of(
+                            world.as_dyn(),
+                            entity.base.id,
+                        )
+                        .is_some_and(|data| data.fight.is_some())
+                })
+                .map(|entity| entity.base.id)
+                .collect()
+        };
+        let mut dragon_told = false;
+        for dragon in dragons {
+            crate::entity::mob::kinds::ender_dragon::on_crystal_destroyed(
+                &mut *world,
+                dragon,
+                id,
+                pos,
+                player,
+            );
+            dragon_told = true;
+        }
         world
             .context()
             .end_fight_events
@@ -181,6 +214,7 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
                 uuid,
                 pos,
                 player,
+                dragon_told,
             });
     }
     true
@@ -430,6 +464,60 @@ mod tests {
             .expect("the explosion hurt the victim");
         assert_eq!(hurt.kind, "minecraft:player_explosion");
         assert_eq!(hurt.position, Some(Vec3::new(0.5, 64.0, 0.5)));
+    }
+
+    /// `EndCrystal.hurtServer` tells the fight synchronously, inside the hurt: the dragon
+    /// that heals from this crystal takes its 10 head damage now, before its next tick
+    /// can clear the healing link because the crystal is gone.
+    #[test]
+    fn a_crystal_hurt_tells_the_dragon_in_the_same_tick() {
+        use crate::entity::mob::kinds::ender_dragon::{parts, phases::DragonFightLink, record};
+
+        let mut world = MemoryWorld::new();
+        world.context().environment.dimension = "minecraft:the_end";
+        let dragon = world.add_mob("minecraft:ender_dragon", Vec3::new(20.5, 64.0, 0.5));
+        assert!(parts::ensure(&mut world, dragon));
+        let list = match &world.context_ref().entities.get(dragon).unwrap().kind {
+            EntityKind::Mob(mob) => mob.mob.parts.clone().unwrap(),
+            _ => panic!("not a mob"),
+        };
+        world.context().entities.sync_parts(dragon, &list);
+        let id = crystal(&mut world, Vec3::new(5.5, 64.0, 0.5), None);
+        {
+            let data = record::of_mut(&mut world, dragon).unwrap();
+            data.nearest_crystal = Some(id);
+            data.fight = Some(DragonFightLink {
+                alive_crystals: 1,
+                previously_killed: false,
+            });
+        }
+        let health =
+            |world: &MemoryWorld| match &world.context_ref().entities.get(dragon).unwrap().kind {
+                EntityKind::Mob(mob) => mob.living.health,
+                _ => panic!("not a mob"),
+            };
+        let before = health(&world);
+        assert!(hurt(
+            &mut world,
+            id,
+            &DamageSource::of("minecraft:explosion")
+        ));
+        assert_eq!(
+            health(&world),
+            before - 10.0,
+            "the head takes the 10 damage inside the hurt"
+        );
+        let events = &world.context_ref().end_fight_events;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [EndFightEvent::CrystalDestroyed {
+                    dragon_told: true,
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
     }
 
     /// `EndCrystal.tick`: in the end the crystal's own block becomes fire while it is air;
