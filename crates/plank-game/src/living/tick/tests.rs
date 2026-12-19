@@ -479,6 +479,7 @@ fn fall_on_multipliers() {
         distance,
         multiplier,
         kind: "minecraft:fall",
+        called: true,
     };
     // Hay and honey: × 0.2 damage (10 → 1, 23.5 → 4).
     assert_eq!(fall_damage(&at(10.0, 0.2), 3.0, 1.0), 1);

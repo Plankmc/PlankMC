@@ -1150,6 +1150,9 @@ pub fn check_fall(
 /// `LivingEntity.calculateFallDamage`: `floor((distance + 1e-6 − safe_fall_distance) × multiplier ×
 /// fall_damage_multiplier)` (S13: 23.5 onto stone is 20), 0 at or below the safe distance.
 pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multiplier: f64) -> i32 {
+    if !fall.called {
+        return 0;
+    }
     // `calculateFallPower`: a 1e-6 epsilon, so a 4-block fall that sums to 3.9999999 still hurts.
     let over = fall.distance + 1.0E-6 - safe_fall_distance;
     if over <= 0.0 {
@@ -1178,6 +1181,11 @@ pub fn cause_player_fall(
     fall: &mut FallDamage,
     feet_y: f64,
 ) -> (i32, bool) {
+    // A `fallOn` that called nothing (sneaking on slime, powder snow): no statistic,
+    // no impulse cap or reset, no hurt.
+    if !fall.called {
+        return (0, false);
+    }
     if ctx.abilities().may_fly {
         return (0, false);
     }

@@ -275,6 +275,51 @@ fn a_fast_fall_through_lava_keeps_the_fall() {
     }
 }
 
+/// Sneaking onto slime calls no fall damage at all (26.3 and 26.4 `SlimeBlock.fallOn` only
+/// calls `causeFallDamage` when not suppressing bounce): no damage, no fall statistic and
+/// the impulse context untouched. Powder snow's `fallOn` likewise calls nothing (only its
+/// landing sound), so neither counts the statistic nor touches the impulse cap.
+#[test]
+fn sneaking_on_slime_and_powder_snow_do_not_count_the_fall() {
+    for (block, sneak) in [
+        ("minecraft:slime_block", true),
+        ("minecraft:powder_snow", false),
+    ] {
+        let (mut state, spawn) = joined();
+        state.handle(
+            Inbound::Console {
+                line: format!(
+                    "setblock {} {} {} {block}",
+                    spawn.x.floor() as i32,
+                    spawn.y.floor() as i32 - 1,
+                    spawn.z.floor() as i32
+                ),
+            },
+            Instant::now(),
+        );
+        if sneak {
+            state.tracking.set_shift_key(1, true);
+            state.tick(Instant::now());
+        }
+        // The grace is live, so the on-ground try-reset after the move cannot clear
+        // the context either: only a `causeFallDamage` call could touch it here.
+        fall_ten(&mut state, spawn, |state| {
+            set_impulse(state, spawn, IMPACT_GRACE);
+        });
+        assert_eq!(
+            state.players[&1].living().health,
+            20.0,
+            "{block}: no fall damage"
+        );
+        assert_eq!(fall_stat(&state), 0, "{block}: no fall statistic");
+        assert_eq!(
+            state.players[&1].living().impulse.impact,
+            Some(spawn),
+            "{block}: the impulse context is untouched"
+        );
+    }
+}
+
 /// 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move whose path crosses a
 /// `#fall_damage_resetting` block resets the fall distance; 26.3 keeps the whole fall.
 #[test]

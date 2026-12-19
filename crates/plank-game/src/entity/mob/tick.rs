@@ -1362,6 +1362,11 @@ pub fn cause_fall_damage(
     id: i32,
     fall: &crate::entity::physics::movement::FallDamage,
 ) {
+    // A `fallOn` that called nothing (sneaking on slime, powder snow) never reaches
+    // the entity's `causeFallDamage`: no hurt and nothing passed to passengers.
+    if !fall.called {
+        return;
+    }
     let Some((class, immune)) = fall_class(world, id) else {
         return;
     };
