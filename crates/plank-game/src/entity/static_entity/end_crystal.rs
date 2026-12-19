@@ -5,8 +5,9 @@
 //! the base entity. The dragon fight (in the application) owns when a crystal explodes and
 //! what the fight does about it; this module has the crystal's own rules:
 //!
-//! * [`destroy`] is `EndCrystal.hurtServer`'s entity rules: an invulnerable crystal, or one
-//!   hit by the ender dragon, refuses; any other is removed and, when the source is not an
+//! * [`destroy`] is `EndCrystal.hurtServer`'s entity rules: an invulnerable crystal (unless
+//!   the hit bypasses invulnerability or comes from a creative player), a fire-tagged hit,
+//!   or one hit by the ender dragon, refuses; any other is removed and, when the source is not an
 //!   explosion, explodes with power 6, no fire and the block interaction (the explosion drops
 //!   what it breaks, as vanilla's `Level.ExplosionInteraction.BLOCK` does), its damage source
 //!   naming the crystal and the source's cause. An explosion only removes it (the fight hears
@@ -100,7 +101,16 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> Op
         }
         (entity.base.pos, entity.base.invulnerable)
     };
-    if invulnerable {
+    // `Entity.isInvulnerableToBase` for this fire-immune type: permanent invulnerability
+    // is bypassed by `#bypasses_invulnerability` and by a creative player's hit, and a
+    // `#is_fire` source never hurts.
+    if invulnerable
+        && !source.is_tagged("minecraft:bypasses_invulnerability")
+        && !super::is_creative_player(world.as_dyn(), source.causing)
+    {
+        return None;
+    }
+    if source.is_tagged("minecraft:is_fire") {
         return None;
     }
     if source
@@ -345,6 +355,48 @@ mod tests {
             destroy(&mut world, id, &DamageSource::of("minecraft:player_attack")),
             None
         );
+    }
+
+    /// `EndCrystal.hurtServer`'s `isInvulnerableToBase`: an invulnerable crystal still
+    /// falls to a creative player and to `#bypasses_invulnerability`, and a fire-tagged
+    /// source never hurts it (the type is fire immune).
+    #[test]
+    fn invulnerable_crystal_exceptions_and_fire_immunity() {
+        let mut world = MemoryWorld::new();
+        let mut creative = crate::world::PlayerFacts::standing(9, Vec3::new(9.5, 64.0, 0.5));
+        creative.game_mode = plank_types::GameMode::Creative;
+        world.add_player(creative);
+        let guarded = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        set_invulnerable(&mut world, guarded, true);
+        // A creative player's hit destroys it.
+        let mut hit = DamageSource::of("minecraft:player_attack");
+        hit.direct = Some(EntityRef::Player(9));
+        hit.causing = Some(EntityRef::Player(9));
+        assert_eq!(
+            destroy(&mut world, guarded, &hit),
+            Some(Vec3::new(0.5, 64.0, 0.5)),
+            "creative player"
+        );
+        // A bypasses-invulnerability type destroys it.
+        let guarded = crystal(&mut world, Vec3::new(2.5, 64.0, 0.5), None);
+        set_invulnerable(&mut world, guarded, true);
+        assert_eq!(
+            destroy(
+                &mut world,
+                guarded,
+                &DamageSource::of("minecraft:generic_kill")
+            ),
+            Some(Vec3::new(2.5, 64.0, 0.5)),
+            "bypasses_invulnerability"
+        );
+        // Fire never hurts it, vulnerable or not.
+        let plain = crystal(&mut world, Vec3::new(4.5, 64.0, 0.5), None);
+        assert_eq!(
+            destroy(&mut world, plain, &DamageSource::of("minecraft:in_fire")),
+            None,
+            "fire"
+        );
+        assert!(world.context_ref().entities.get(plain).is_some());
     }
 
     /// The crystal explosion's damage source carries the crystal's position, as the
