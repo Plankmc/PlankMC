@@ -176,20 +176,77 @@ fn mutate(state: &mut ServerState, target: &SelectorTarget, name: &str, add: boo
     }
 }
 
-/// `TagCommand.listTags`: the union of the targets' tags (sorted, green), counted per
-/// target; the empty form follows the tracker's non-zero dispatch like vanilla's.
+/// The iteration order of a Java `HashSet<String>` built by inserting
+/// `tags` in the given order: bins by the spread hash (`h ^ (h >>> 16)`
+/// under the capacity mask), insertion order within a bin, growing from
+/// capacity 16 at load factor 0.75 (a resize splits each bin into its
+/// low/high halves in place, as Java 8 does). Duplicates insert nothing,
+/// like `HashSet.add` on a present element.
+fn java_hash_set_order(tags: &[String]) -> Vec<String> {
+    fn spread(hash: u32) -> u32 {
+        hash ^ (hash >> 16)
+    }
+    let mut capacity = 16usize;
+    let mut bins: Vec<Vec<String>> = vec![Vec::new(); capacity];
+    let mut size = 0usize;
+    for tag in tags {
+        if bins.iter().any(|bin| bin.contains(tag)) {
+            continue;
+        }
+        let index = (spread(java_string_hash(tag)) as usize) & (capacity - 1);
+        bins[index].push(tag.clone());
+        size += 1;
+        if size > capacity * 3 / 4 {
+            let mut grown: Vec<Vec<String>> = vec![Vec::new(); capacity * 2];
+            for (index, bin) in bins.into_iter().enumerate() {
+                for tag in bin {
+                    let spread = spread(java_string_hash(&tag)) as usize;
+                    let target = if spread & capacity == 0 {
+                        index
+                    } else {
+                        index + capacity
+                    };
+                    grown[target].push(tag);
+                }
+            }
+            capacity *= 2;
+            bins = grown;
+        }
+    }
+    bins.into_iter().flatten().collect()
+}
+
+/// Java `String.hashCode` over UTF-16 code units.
+fn java_string_hash(text: &str) -> u32 {
+    let mut hash: u32 = 0;
+    for unit in text.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(u32::from(unit));
+    }
+    hash
+}
+
+/// `TagCommand.listTags`: the union of the targets' tags in Java `HashSet`
+/// order (each target contributes its own set's order, as `addAll` walks
+/// it), counted per target; the empty form follows the tracker's non-zero
+/// dispatch like vanilla's.
 fn list_tags(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let targets = targets(context, exec)?;
     let mut tracker: ResponseTracker<SelectorTarget> = ResponseTracker::new();
-    let mut union: BTreeSet<String> = BTreeSet::new();
+    let mut insertion: Vec<String> = Vec::new();
     for target in &targets {
         let tags = target_tags(target);
         tracker.track(
             target.clone(),
             i32::try_from(tags.len()).unwrap_or(i32::MAX),
         );
-        union.extend(tags.into_iter().map(str::to_owned));
+        let owned: Vec<String> = tags.into_iter().map(str::to_owned).collect();
+        for tag in java_hash_set_order(&owned) {
+            if !insertion.contains(&tag) {
+                insertion.push(tag);
+            }
+        }
     }
+    let union: Vec<String> = java_hash_set_order(&insertion);
     let message = if union.is_empty() {
         match tracker.only_changed() {
             Some(only) => TextComponent::translatable(
@@ -319,6 +376,25 @@ mod tests {
                 assert!(key(&chats[0]).contains("empty"), "{version}: {chats:?}");
             });
         }
+    }
+
+    /// The list comes from a Java `HashSet`: its order is the hash-bucket
+    /// order, not sorted order. Tags inserted `zz` then `ab` list as
+    /// `zz, ab` (sorted order would print `ab, zz`).
+    #[test]
+    fn list_uses_java_hash_order() {
+        let mut server = server();
+        server.run("tag @s add zz");
+        server.run("tag @s add ab");
+        server.chats();
+        server.run("tag @s list");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.tag.list.single.success",
+            "{chats:?}"
+        );
+        assert_eq!(args(&chats[0]), ["Alex", "2", "zz, ab"], "{chats:?}");
     }
 
     /// Several targets: the multiple forms count the changed ones, and a mixed remove
