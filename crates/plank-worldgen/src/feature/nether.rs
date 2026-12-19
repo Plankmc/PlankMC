@@ -623,44 +623,70 @@ impl SteppedColumnCluster {
         None
     }
 
-    fn place_column(
+    /// Where one square cell's stack starts: from its surface when the cell
+    /// itself is replaceable, otherwise from the open air above it.
+    fn stack_start_for_cell(
+        &self,
+        level: &FeatureLevel<'_>,
+        cell: BlockPos,
+        step_limit: i32,
+    ) -> Option<BlockPos> {
+        if self.can_replace.test(level, cell) {
+            self.descend_to_a_placeable_cell(level, cell, step_limit)
+        } else {
+            self.ascend_to_open_air(level, cell, step_limit)
+        }
+    }
+
+    /// Grows one stack upward from its start. The block state is drawn only
+    /// for replaceable cells, the stack steps up through both replaceable and
+    /// continuable cells, and stops at the first cell that is neither.
+    fn grow_one_stack(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        start: BlockPos,
+        allowance: i32,
+    ) -> bool {
+        let mut cursor = start;
+        let mut placed_any = false;
+        for _ in 0..=allowance {
+            if self.can_replace.test(level, cursor) {
+                let state = self.block.state(level, random, cursor);
+                level.set_block(cursor, state, UPDATE_ALL);
+                cursor = offset(cursor, 0, 1, 0);
+                placed_any = true;
+            } else if !self.continue_through.test(level, cursor) {
+                break;
+            } else {
+                cursor = offset(cursor, 0, 1, 0);
+            }
+        }
+        placed_any
+    }
+
+    /// Raises every stack of one square in scan order, each shorter by half
+    /// its Manhattan step from the square origin.
+    fn raise_a_stack_square(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         origin: BlockPos,
-        column_height: i32,
+        stack_height: i32,
         reach: i32,
     ) -> bool {
-        let mut placed = false;
-        let min = offset(origin, -reach, 0, -reach);
-        let max = offset(origin, reach, 0, reach);
-        for pos in between_closed(min, max) {
-            let step_limit = manhattan(pos, origin);
-            let start = if self.can_replace.test(level, pos) {
-                self.descend_to_a_placeable_cell(level, pos, step_limit)
-            } else {
-                self.ascend_to_open_air(level, pos, step_limit)
-            };
-            let Some(mut cursor) = start else {
+        let mut placed_any = false;
+        let low_corner = offset(origin, -reach, 0, -reach);
+        let high_corner = offset(origin, reach, 0, reach);
+        for cell in between_closed(low_corner, high_corner) {
+            let step_limit = manhattan(cell, origin);
+            let Some(start) = self.stack_start_for_cell(level, cell, step_limit) else {
                 continue;
             };
-            let mut remaining = column_height - step_limit / 2;
-            while remaining >= 0 {
-                if self.can_replace.test(level, cursor) {
-                    let state = self.block.state(level, random, cursor);
-                    level.set_block(cursor, state, UPDATE_ALL);
-                    cursor = offset(cursor, 0, 1, 0);
-                    placed = true;
-                } else {
-                    if !self.continue_through.test(level, cursor) {
-                        break;
-                    }
-                    cursor = offset(cursor, 0, 1, 0);
-                }
-                remaining -= 1;
-            }
+            let allowance = stack_height - step_limit / 2;
+            placed_any |= self.grow_one_stack(level, random, start, allowance);
         }
-        placed
+        placed_any
     }
 }
 
@@ -689,7 +715,7 @@ impl Placer for SteppedColumnCluster {
             let blocks_y = column_height - manhattan(pos, origin);
             if blocks_y >= 0 {
                 let reach = self.column_reach.sample(random);
-                placed |= self.place_column(level, random, pos, blocks_y, reach);
+                placed |= self.raise_a_stack_square(level, random, pos, blocks_y, reach);
             }
         }
         placed
