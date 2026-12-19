@@ -2441,6 +2441,7 @@ async fn commands_1_script(server: &Server) -> Report {
         "rotate Bravo facing entity Alpha eyes",
         "rotate Bravo facing 0 -60 0",
         "rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10",
+        "rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 0 400",
     ] {
         s.run("Alpha", command).await;
     }
