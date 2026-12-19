@@ -263,24 +263,7 @@ impl LaunchConfig {
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
-        let net = NetSettings {
-            bind: SocketAddr::new(ip, props.server_port),
-            compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
-            prevent_proxy_connections: props.prevent_proxy_connections,
-            accepts_transfers: props.accepts_transfers,
-            proxy_protocol: plank.proxies.proxy_protocol,
-            login_timeout: DEFAULT_LOGIN_TIMEOUT,
-            // `connection-throttle` in milliseconds (Paper's bukkit.yml semantics):
-            // zero or negative disables the throttle.
-            connection_throttle: Duration::from_millis(
-                u64::try_from(plank.network.connection_throttle).unwrap_or(0),
-            ),
-            max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
-            max_connections_per_ip: usize::try_from(props.max_connections_per_ip)
-                .unwrap_or(usize::MAX),
-            game_version: plank.world.game_version,
-            allowed_connection_ids: props.allowed_connection_ids.clone(),
-        };
+        let net = net_settings(props, ip, &plank);
         // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
         // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
         // password is refused when the listener starts.
@@ -523,6 +506,27 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.game_version = config.plank.world.game_version;
     config.net.game_version = config.plank.world.game_version;
     config
+}
+
+/// The network settings from `server.properties` and `plank.toml`: the compression
+/// threshold, the connection caps, and the login throttle in milliseconds (Paper's
+/// `bukkit.yml` semantics: zero or negative disables it).
+fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> NetSettings {
+    NetSettings {
+        bind: SocketAddr::new(ip, props.server_port),
+        compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
+        prevent_proxy_connections: props.prevent_proxy_connections,
+        accepts_transfers: props.accepts_transfers,
+        proxy_protocol: plank.proxies.proxy_protocol,
+        login_timeout: DEFAULT_LOGIN_TIMEOUT,
+        connection_throttle: Duration::from_millis(
+            u64::try_from(plank.network.connection_throttle).unwrap_or(0),
+        ),
+        max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
+        max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
+        game_version: plank.world.game_version,
+        allowed_connection_ids: props.allowed_connection_ids.clone(),
+    }
 }
 
 /// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).
