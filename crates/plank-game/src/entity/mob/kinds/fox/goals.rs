@@ -499,29 +499,33 @@ impl StalkGoal {
         }
     }
 
-    /// `tick`: looks at the target and switches to the crouch within six blocks.
+    /// Gaze on the prey first, then close in: inside six blocks the fox drops into
+    /// the stalk posture at a halt, outside them it keeps walking.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let Some(target) = cx.mob.target() else {
             return;
         };
         look_at_target(cx, target);
-        let Some(facts) = cx.mob.living(target) else {
-            return;
-        };
-        if dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0 {
-            set(cx.mob, |data| {
-                data.set_interested(true);
-                data.set_crouching(true);
-            });
-            cx.nav.stop();
-        } else {
-            cx.nav.move_to_entity(cx.mob, target, 1.5);
-        }
+        advance_on_prey(cx, target);
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+/// Close on the prey after the gaze: crouch at a halt inside six blocks, walk on
+/// outside them. Nothing happens for a target that no longer resolves.
+fn advance_on_prey(cx: &mut AiCx<'_, '_>, target: EntityRef) {
+    let Some(facts) = cx.mob.living(target) else {
+        return;
+    };
+    if dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0 {
+        stalk_posture(cx.mob, true);
+        cx.nav.stop();
+    } else {
+        cx.nav.move_to_entity(cx.mob, target, 1.5);
     }
 }
 
