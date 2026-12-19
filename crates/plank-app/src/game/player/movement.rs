@@ -1510,6 +1510,7 @@ impl Player {
             eyes: Vec3::new(pos.x, pos.y + self.box_pose().eye_height(scale), pos.z),
             game_mode: self.game_mode,
             alive: !self.living.is_dead_or_dying(),
+            invulnerable_time: self.living.invulnerable_time,
             sneaking: crouching,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,

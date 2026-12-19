@@ -940,6 +940,43 @@ fn mv_c_sitting_refuses_a_trident_in_26_3() {
     );
 }
 
+/// MV-C: 26.3's sitting rule checks `instanceof WindCharge`, the player's charge; the breeze's
+/// is a sibling class (`BreezeWindCharge extends AbstractWindCharge`), so it neither burns nor
+/// refuses. 26.4 refuses by damage type, and both charges deal `minecraft:wind_charge`, so
+/// there both burn.
+#[test]
+fn mv_c_sitting_breeze_charge_only_burns_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |type_name: &str| {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+        record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+        let charge = stored_projectile(&mut world, type_name, Vec3::new(2.0, 64.0, 0.5));
+        let mut source = crate::living::damage::DamageSource::of("minecraft:wind_charge");
+        source.direct = Some(EntityRef::Stored(charge));
+        let before = mob(&world, id).living.health;
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+        let after = mob(&world, id).living.health;
+        let fire = world
+            .context_ref()
+            .entities
+            .get(charge)
+            .unwrap()
+            .base
+            .remaining_fire_ticks;
+        (outcome.hurt, before - after, fire)
+    };
+    // 26.3: the player's charge burns and is refused; the breeze's is neither.
+    assert_eq!(run("minecraft:wind_charge"), (false, 0.0, 20));
+    assert_eq!(run("minecraft:breeze_wind_charge"), (false, 0.0, 0));
+    game_data::with_version(GameVersion::V26_4, || {
+        // 26.4: `minecraft:wind_charge` is in `#cannot_hurt_perching_ender_dragon`.
+        assert_eq!(run("minecraft:wind_charge"), (false, 0.0, 20));
+        assert_eq!(run("minecraft:breeze_wind_charge"), (false, 0.0, 20));
+    });
+}
+
 /// `igniteForSeconds` only raises the fire timer (and clears freezing): a sitting dragon's
 /// refused hit leaves a longer-running projectile burning its full time; Paper's combust
 /// event may cancel the ignite or change its duration.
