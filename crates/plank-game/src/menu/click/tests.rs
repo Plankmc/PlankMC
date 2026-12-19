@@ -5,7 +5,6 @@
 //! "Blind" clicks report no changed slots and an empty cursor, so the server answers with
 //! every slot it changed (in slot order, one state id each) and the cursor.
 
-use plank_items::components::equippable::EquipmentSlot;
 use plank_items::hash::{HashedStackRef, hash_stack};
 use plank_items::slot::RawStack;
 use plank_items::{Error, ItemId, ItemSlot, ItemStack};
@@ -13,7 +12,8 @@ use plank_nbt::{Compound, Tag};
 
 use super::super::slot::{Slot, SlotKind, Source};
 use super::super::{
-    Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerMenus, PlayerState, Storage,
+    Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, MenuSoundPos, PlayerMenus,
+    PlayerState, Storage,
 };
 use super::{Click, ClickInput, SLOT_CLICKED_OUTSIDE};
 use crate::inventory::player::{ItemDrop, PlayerInventory, SLOT_HEAD, SLOT_OFFHAND};
@@ -455,8 +455,9 @@ fn armor_slot_pickup_resends_slot_and_result() {
         ]
     );
     assert_eq!(h.inv.stack(SLOT_HEAD).unwrap(), item("iron_helmet", 1));
-    assert_eq!(out.equip_sounds.len(), 1);
-    assert_eq!(out.equip_sounds[0].slot, EquipmentSlot::Head);
+    assert_eq!(out.sounds.len(), 1);
+    assert_eq!(out.sounds[0].pos, MenuSoundPos::Player);
+    assert_eq!(out.sounds[0].volume, 1.0);
 }
 
 #[test]
@@ -744,7 +745,7 @@ fn quick_move_armor_goes_to_its_slot() {
     let mut h = Harness::new().with(9, item("iron_helmet", 1));
     let out = h.blind(9, 0, ClickInput::QuickMove);
     assert_eq!(h.inv.stack(SLOT_HEAD).unwrap(), item("iron_helmet", 1));
-    assert_eq!(out.equip_sounds.len(), 1);
+    assert_eq!(out.sounds.len(), 1);
     // With the head slot taken, it moves to the hotbar instead.
     h.inv.set_stack(9, item("iron_helmet", 1));
     h.blind(9, 0, ClickInput::QuickMove);
@@ -1241,6 +1242,62 @@ fn bundle_weight_limits_what_goes_in() {
         panic!("the bundle stays");
     };
     assert_eq!(bundle_items(contents), [item("stone", 64)]);
+}
+
+/// The bundle sounds of an operation, in order: their registry names.
+fn bundle_sounds(out: &MenuOutput) -> Vec<&'static str> {
+    out.sounds
+        .iter()
+        .filter_map(|sound| match &sound.sound {
+            plank_items::registry::Holder::Reference(sound) => Some(sound.name()),
+            plank_items::registry::Holder::Direct(_) => None,
+        })
+        .collect()
+}
+
+/// The sound of a named registry entry, as the menu records it.
+fn sound(name: &str) -> plank_items::components::records::SoundHolder {
+    plank_items::registry::Holder::Reference(
+        plank_items::registry::Ref::<plank_items::registry::SoundEvents>::from_name(name).unwrap(),
+    )
+}
+
+#[test]
+fn bundle_insert_and_remove_play_their_sounds() {
+    // Inserting into the slot's bundle: the insert sound at the player, not to them.
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    let out = h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.insert"]);
+    assert_eq!(out.sounds[0].sound, sound("minecraft:item.bundle.insert"));
+    assert_eq!(out.sounds[0].volume, 0.8);
+    assert_eq!(out.sounds[0].pos, MenuSoundPos::Player);
+    assert!(out.sounds[0].except_player);
+    assert!(matches!(
+        out.sounds[0].pitch,
+        super::super::MenuPitch::Random { base: 0.8, .. }
+    ));
+
+    // A full bundle refuses the rest: the insert-fail sound at 1.0, fixed.
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("stone", 64)]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    let out = h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.insert_fail"]);
+    assert_eq!(out.sounds[0].volume, 1.0);
+    assert_eq!(out.sounds[0].pitch, super::super::MenuPitch::Fixed(1.0));
+
+    // Taking one out with an empty cursor: the remove sound.
+    let mut h = Harness::new();
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("dirt", 10)]));
+    let out = h.blind(0, 1, ClickInput::Pickup);
+    assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.remove_one"]);
+    assert_eq!(out.sounds[0].volume, 0.8);
+    assert!(out.sounds[0].except_player);
 }
 
 #[test]
