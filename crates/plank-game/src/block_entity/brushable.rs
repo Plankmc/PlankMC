@@ -184,7 +184,8 @@ fn complete(
             pos: at,
             stack: dropped,
             motion: Some([0.0, 0.0, 0.0]),
-            pickup_delay: 10,
+            // `dropContent` never calls `setDefaultPickUpDelay`: the field default 0.
+            pickup_delay: 0,
             thrower: None,
             owner: None,
         });
@@ -572,12 +573,21 @@ mod tests {
         );
         assert!(level_event, "brush-complete level event: {events:?}");
         let dropped = events.iter().filter_map(|event| match event {
-            WorldEvent::SpawnItem { pos, stack, .. } => Some((*pos, stack.clone())),
+            WorldEvent::SpawnItem {
+                pos,
+                stack,
+                pickup_delay,
+                ..
+            } => Some((*pos, stack.clone(), *pickup_delay)),
             _ => None,
         });
         let mut dropped: Vec<_> = dropped.collect();
         assert_eq!(dropped.len(), 1, "one drop: {events:?}");
-        let (at, dropped_stack) = dropped.pop().unwrap();
+        let (at, dropped_stack, pickup_delay) = dropped.pop().unwrap();
+        assert_eq!(
+            pickup_delay, 0,
+            "the dropContent item keeps the default delay"
+        );
         assert_eq!(dropped_stack.item(), shown_stack.item());
         assert_eq!(dropped_stack.count(), 1);
         // South of the block, centred, at the item's centre height (64 + 0.625).
