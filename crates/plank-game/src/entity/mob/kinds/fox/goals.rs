@@ -229,7 +229,7 @@ impl PounceGoal {
         }
         let target = mob.target()?;
         let facts = mob.living(target)?;
-        facts.alive.then(|| (target, facts.pos))
+        facts.alive.then_some((target, facts.pos))
     }
 
     /// A blocked leap: route towards the target instead, and drop the crouch and the
