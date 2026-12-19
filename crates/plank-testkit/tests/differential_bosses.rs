@@ -1005,11 +1005,11 @@ fn strafe_needs_sight() {
     });
 }
 
-/// The fight's dragon links a crystal beside it while hovering; Alpha seals himself in a
-/// stone box (his eye can never be seen from outside it — the dragon's eye rides 6.8 above
-/// its feet, above the pocket) and the crystal is killed, which turns the holding dragon
-/// to strafing Alpha. Officially the fireball charge only rises with line of sight, so no
-/// dragon fireball is ever shot at the sealed player.
+/// The fight's dragon (in its spawn holding pattern) links a crystal beside it; Alpha
+/// seals himself in a stone box (his eye can never be seen from outside it — the dragon's
+/// eye rides 6.8 above its feet, above the pocket) and the crystal is killed, which turns
+/// the dragon to strafing Alpha. Officially the fireball charge only rises with line of
+/// sight, so no dragon fireball is ever shot at the sealed player.
 async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
@@ -1023,8 +1023,6 @@ async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("arrival", 20).await?;
     lab.cmds(&[
         "execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 30.5 80 10.5",
-        "execute in minecraft:the_end run data merge entity @e[type=ender_dragon,limit=1] \
-         {DragonPhase:10}",
         "execute in minecraft:the_end run fill 8 86 8 13 92 13 minecraft:stone",
         "execute in minecraft:the_end run fill 10 88 10 11 89 11 minecraft:air",
         "execute in minecraft:the_end run tp Alpha 10.5 88 10.5 0 0",
@@ -1036,14 +1034,14 @@ async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.cmd("execute in minecraft:the_end run tag @e[type=ender_dragon,limit=1] add d")
         .await?;
-    lab.s.run_ticks("wait", 300).await?;
-    // Back to the holding pattern, then the crystal breaks: the dragon strafes at Alpha.
-    lab.cmd(
-        "execute in minecraft:the_end run data merge entity @e[type=ender_dragon,limit=1] \
-         {DragonPhase:0}",
-    )
-    .await?;
-    lab.steps("holding", 2).await?;
+    // The dragon stays in its spawn holding pattern; keep teleporting it beside the
+    // crystal so the healing link forms and stays (a /data merge would reset it), then
+    // the crystal breaks: the dragon strafes at Alpha.
+    for _ in 0..30 {
+        lab.cmd("execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 30.5 80 10.5")
+            .await?;
+        lab.s.run_ticks("wait", 10).await?;
+    }
     let before = health(lab, "d").await?;
     let from = lab.s.records().len();
     lab.s
