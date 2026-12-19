@@ -814,24 +814,20 @@ fn estimate_deviation(octaves: &[OctaveInfo]) -> f64 {
 
 /// `computeParityBaseAmplitude`.
 fn compute_parity_base_amplitude(base_octave: i32, amplitudes: &[f64]) -> f64 {
-    let octaves = build_octaves(
-        base_octave,
-        1.0,
-        i32::try_from(amplitudes.len()).unwrap_or_default(),
-        true,
-        amplitudes,
-    );
-    let target_amplitude: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
-    let new_factor = compute_normalization_factor(target_amplitude, &octaves);
-    if new_factor == 0.0 {
+    let step_count = i32::try_from(amplitudes.len()).unwrap_or_default();
+    let fitted = build_octaves(base_octave, 1.0, step_count, true, amplitudes);
+    // The amplitudes add up in list order; the fitted factor comes from that sum.
+    let mut summed = 0.0;
+    for octave in &fitted {
+        summed += octave.amplitude.abs();
+    }
+    let fitted_factor = compute_normalization_factor(summed, &fitted);
+    if fitted_factor == 0.0 {
         return 1.0;
     }
-    let old_factor = compute_parity_normalization_factor(
-        1.0,
-        i32::try_from(amplitudes.len()).unwrap_or_default(),
-        amplitudes,
-    );
-    old_factor / new_factor
+    // The guard runs first: with no fitted factor there is no old factor to ask for.
+    let legacy_factor = compute_parity_normalization_factor(1.0, step_count, amplitudes);
+    legacy_factor / fitted_factor
 }
 
 /// `computeParityNormalizationFactor`.
