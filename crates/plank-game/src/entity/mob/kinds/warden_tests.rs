@@ -703,6 +703,13 @@ fn m11c2_wd_shrieker_wiring() {
 
     let mut world = MemoryWorld::new();
     let pos = BlockPos::new(0, 0, 0);
+    // A floor under the shrieker (the official spawn search needs a collider top).
+    let stone = crate::entity::nbt::parse_state("minecraft:stone").unwrap();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(BlockPos::new(x, -1, z), stone);
+        }
+    }
     let state = crate::blocks::families::state::with_bool(
         crate::blocks::families::state::default_of(shrieker::BLOCK).unwrap(),
         "can_summon",

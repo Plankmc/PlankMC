@@ -632,6 +632,7 @@ mod tests {
     /// the main-hand roll missing so only the 1-in-300 provider can enchant.
     #[test]
     fn spawn_crossbow_piercing_roll_follows_the_spawn_roll() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let piercing =
             plank_items::registry::id_of("minecraft:enchantment", "minecraft:piercing").unwrap();
         let mut seed = None;
