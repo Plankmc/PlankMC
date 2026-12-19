@@ -2570,6 +2570,13 @@ async fn commands_1_script(server: &Server) -> Report {
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
+        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha",
+        paper: Expect::Has("commands.enchant.failed.incompatible"),
+        plank: Expect::Has("commands.enchant.failed.incompatible"),
+        why: "the enchant refusal agrees; a waypoint remake from the earlier teleport \
+              lands in this row on Paper only",
+    },
+    Known {
         label: "Alpha: /team add red @Alpha",
         paper: Expect::Has("commands.team.add.success"),
         plank: Expect::Has("commands.team.add.success"),
