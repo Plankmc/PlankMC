@@ -9,12 +9,51 @@ use plank_game::world::PlayerFacts;
 use plank_types::ChunkPos;
 
 /// Sorted player indices by chunk, with each player's category counts and cancellation backoff.
+///
+/// The buckets persist between ticks: a tick updates only the buckets of players whose
+/// chunk or eligibility changed, so a steady tick (the same players, nobody crossing a
+/// chunk edge) touches no bucket. Backoff still decays exactly once per rebuild for every
+/// player, following the player id when the player list changes.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NearbyPlayers {
     by_chunk: BTreeMap<ChunkPos, Vec<usize>>,
     player_ids: Vec<i32>,
+    player_chunks: Vec<Option<ChunkPos>>,
+    eligible_count: usize,
     counts: RefCell<Vec<[i32; 8]>>,
     backoff: Vec<[i32; 8]>,
+    scratch_backoff: Vec<[i32; 8]>,
+}
+
+/// The chunk owning `player`, or `None` when the player is dead or a spectator.
+fn eligible_chunk(player: &PlayerFacts) -> Option<ChunkPos> {
+    if player.alive && !player.spectator {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "world coordinates use the same saturating float-to-int cast"
+        )]
+        let chunk = ChunkPos::new(
+            (player.feet.x.floor() as i32) >> 4,
+            (player.feet.z.floor() as i32) >> 4,
+        );
+        Some(chunk)
+    } else {
+        None
+    }
+}
+
+/// Whether `chunk` lies in the 17x17 area around `center`.
+fn in_area(center: ChunkPos, chunk: ChunkPos) -> bool {
+    chunk.x >= center.x - 8
+        && chunk.x <= center.x + 8
+        && chunk.z >= center.z - 8
+        && chunk.z <= center.z + 8
+}
+
+fn decay(value: &mut [i32; 8]) {
+    for count in value {
+        *count = count.saturating_sub(1).max(0);
+    }
 }
 
 impl NearbyPlayers {
@@ -25,51 +64,144 @@ impl NearbyPlayers {
         nearby
     }
 
-    /// Rebuilds the buckets and counts, preserving each player's backoff after a one-step decay.
+    /// Refreshes the buckets and counts for this tick, preserving each player's backoff
+    /// after a one-step decay. When the player ids are unchanged only players whose chunk
+    /// or eligibility changed have their buckets updated; a changed player list (join,
+    /// leave, reorder) rebuilds the buckets and carries the backoff over by player id,
+    /// the last previous entry for an id winning, as a by-id collection did.
     pub(crate) fn rebuild(&mut self, players: &[PlayerFacts]) {
-        let old_backoff: BTreeMap<i32, [i32; 8]> = self
-            .player_ids
-            .iter()
-            .copied()
-            .zip(self.backoff.iter().copied())
-            .collect();
-        let mut by_chunk: BTreeMap<ChunkPos, Vec<usize>> = BTreeMap::new();
+        // The in-place decay below is per index, which matches the by-id carry-over only
+        // when no id repeats: with a repeated id the by-id collection keeps the last
+        // previous entry for every slot carrying that id, so those ticks take the slow path.
+        let ids_unique = players.iter().enumerate().all(|(index, player)| {
+            !players[..index]
+                .iter()
+                .any(|other| other.entity_id == player.entity_id)
+        });
+        let ids_unchanged = ids_unique
+            && self.player_ids.len() == players.len()
+            && self
+                .player_ids
+                .iter()
+                .zip(players.iter())
+                .all(|(id, player)| *id == player.entity_id);
+        if ids_unchanged {
+            for value in &mut self.backoff {
+                decay(value);
+            }
+            self.reset_counts(players.len());
+            self.update_buckets(players);
+        } else {
+            self.rebuild_all(players);
+        }
+    }
+
+    /// Zeroes the per-player counts for a tick of `len` players, reusing the storage.
+    fn reset_counts(&mut self, len: usize) {
+        let mut counts = self.counts.borrow_mut();
+        counts.resize(len, [0; 8]);
+        counts.fill([0; 8]);
+    }
+
+    /// Fast path: move, add or drop the buckets of the players whose owning chunk changed.
+    fn update_buckets(&mut self, players: &[PlayerFacts]) {
         for (index, player) in players.iter().enumerate() {
-            if player.alive && !player.spectator {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "world coordinates use the same saturating float-to-int cast"
-                )]
-                let chunk = ChunkPos::new(
-                    (player.feet.x.floor() as i32) >> 4,
-                    (player.feet.z.floor() as i32) >> 4,
-                );
+            let new_chunk = eligible_chunk(player);
+            let old_chunk = self.player_chunks[index];
+            if old_chunk == new_chunk {
+                continue;
+            }
+            if let Some(old) = old_chunk {
+                for x in old.x - 8..=old.x + 8 {
+                    for z in old.z - 8..=old.z + 8 {
+                        let pos = ChunkPos::new(x, z);
+                        if new_chunk.is_none_or(|center| !in_area(center, pos)) {
+                            self.remove_from_bucket(pos, index);
+                        }
+                    }
+                }
+                self.eligible_count -= 1;
+            }
+            if let Some(new) = new_chunk {
+                for x in new.x - 8..=new.x + 8 {
+                    for z in new.z - 8..=new.z + 8 {
+                        let pos = ChunkPos::new(x, z);
+                        if old_chunk.is_none_or(|center| !in_area(center, pos)) {
+                            self.insert_into_bucket(pos, index);
+                        }
+                    }
+                }
+                self.eligible_count += 1;
+            }
+            self.player_chunks[index] = new_chunk;
+        }
+    }
+
+    /// Slow path: the player list changed, so rebuild every bucket and carry the decayed
+    /// backoff over by player id.
+    fn rebuild_all(&mut self, players: &[PlayerFacts]) {
+        self.scratch_backoff.clear();
+        for player in players {
+            let mut value = self
+                .player_ids
+                .iter()
+                .rposition(|id| *id == player.entity_id)
+                .map_or([0; 8], |at| self.backoff[at]);
+            decay(&mut value);
+            self.scratch_backoff.push(value);
+        }
+        std::mem::swap(&mut self.backoff, &mut self.scratch_backoff);
+        self.by_chunk.clear();
+        self.player_chunks.clear();
+        self.eligible_count = 0;
+        for (index, player) in players.iter().enumerate() {
+            let chunk = eligible_chunk(player);
+            if let Some(chunk) = chunk {
+                self.eligible_count += 1;
                 for x in chunk.x - 8..=chunk.x + 8 {
                     for z in chunk.z - 8..=chunk.z + 8 {
-                        by_chunk.entry(ChunkPos::new(x, z)).or_default().push(index);
+                        self.by_chunk
+                            .entry(ChunkPos::new(x, z))
+                            .or_default()
+                            .push(index);
                     }
                 }
             }
+            self.player_chunks.push(chunk);
         }
-        self.by_chunk = by_chunk;
-        self.player_ids = players.iter().map(|player| player.entity_id).collect();
-        self.counts = RefCell::new(vec![[0; 8]; players.len()]);
-        self.backoff = self
-            .player_ids
-            .iter()
-            .map(|id| {
-                let mut value = old_backoff.get(id).copied().unwrap_or([0; 8]);
-                for count in &mut value {
-                    *count = count.saturating_sub(1).max(0);
+        self.player_ids.clear();
+        self.player_ids
+            .extend(players.iter().map(|player| player.entity_id));
+        self.reset_counts(players.len());
+    }
+
+    /// Inserts `index` into the bucket for `pos`, keeping the bucket in player order.
+    fn insert_into_bucket(&mut self, pos: ChunkPos, index: usize) {
+        let bucket = self.by_chunk.entry(pos).or_default();
+        if let Err(at) = bucket.binary_search(&index) {
+            bucket.insert(at, index);
+        }
+    }
+
+    /// Removes `index` from the bucket for `pos`, dropping the bucket once it is empty.
+    fn remove_from_bucket(&mut self, pos: ChunkPos, index: usize) {
+        let now_empty = match self.by_chunk.get_mut(&pos) {
+            Some(bucket) => {
+                if let Ok(at) = bucket.binary_search(&index) {
+                    bucket.remove(at);
                 }
-                value
-            })
-            .collect();
+                bucket.is_empty()
+            }
+            None => false,
+        };
+        if now_empty {
+            self.by_chunk.remove(&pos);
+        }
     }
 
     /// Whether there are no eligible player buckets.
     pub(crate) fn is_empty(&self) -> bool {
-        self.by_chunk.is_empty()
+        self.eligible_count == 0
     }
 
     /// Counts one existing mob against `owner`.
@@ -149,9 +281,11 @@ impl NearbyPlayerAccess for NearbyPlayers {
         let Some(category) = category_index(category) else {
             return;
         };
-        let owners = self.by_chunk.get(&chunk).cloned().unwrap_or_default();
+        let Some(owners) = self.by_chunk.get(&chunk) else {
+            return;
+        };
         let counts = self.counts.get_mut();
-        for owner in owners {
+        for &owner in owners {
             counts[owner][category] = counts[owner][category].saturating_add(1);
         }
     }
@@ -160,8 +294,10 @@ impl NearbyPlayerAccess for NearbyPlayers {
         let Some(category) = category_index(category) else {
             return;
         };
-        let owners = self.by_chunk.get(&chunk).cloned().unwrap_or_default();
-        for owner in owners {
+        let Some(owners) = self.by_chunk.get(&chunk) else {
+            return;
+        };
+        for &owner in owners {
             self.backoff[owner][category] = self.backoff[owner][category].saturating_add(1);
         }
     }
@@ -370,7 +506,7 @@ mod tests {
                     }
                 }
                 // Move within or across chunks, near the old spot or anywhere.
-                3 | 4 | 5 => {
+                3..=5 => {
                     if !players.is_empty() {
                         let index = rng.index(players.len());
                         let base = chunk_of(&players[index]);
