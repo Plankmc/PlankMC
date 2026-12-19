@@ -84,10 +84,13 @@ async fn ride_long(
         }
         if track_y {
             // The boat sinks slowly toward its floating depth; aim each packet at
-            // the depth it has now so the replay residual stays small.
+            // the depth it has now so the replay residual stays small. The read's
+            // own tick is the tick between packets (an extra step would let the
+            // submerged-boat ejection counter reach its limit mid-ride).
             start[1] = vehicle_pos(lab).await?[1];
+        } else {
+            lab.steps(&format!("ride tick {i}"), 1).await?;
         }
-        lab.steps(&format!("ride tick {i}"), 1).await?;
     }
     let end = vehicle_pos(lab).await?;
     let corrections = (from..lab.s.records().len())
@@ -122,7 +125,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode survival Alpha",
         "fill -5 -63 -5 48 -61 9 minecraft:stone",
-        "fill -4 -60 -1 47 -60 2 minecraft:water",
+        "fill -4 -61 -1 47 -60 2 minecraft:water",
     ])
     .await?;
     lab.steps("settle ground", 5).await?;
@@ -131,13 +134,13 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     ride_long(
         lab,
         "oak_boat",
-        [2.5, -60.0, 0.5],
+        [2.5, -59.0, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.0,
         35,
         false,
-        3,
-        false,
+        1,
+        true,
     )
     .await?;
     lab.cmds(&[
