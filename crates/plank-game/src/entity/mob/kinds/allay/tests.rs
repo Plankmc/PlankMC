@@ -968,3 +968,76 @@ fn m11d_al_brain_trace_prefix_matches_the_oracle() {
         "first divergence at tick {matched}, expected the {MATCHED_PREFIX}-tick prefix\n  plank:  {plank}\n  oracle: {oracle}"
     );
 }
+
+/// The step heals every tenth tick, stops dancing only on a twentieth tick with no
+/// jukebox in reach, and counts the duplication cooldown down last.
+#[test]
+fn m11d_al_ai_step_heals_stops_dancing_and_cools_down_in_order() {
+    let mut h = harness();
+    let set_state = |h: &mut Harness, tick: i32, dancing: bool, cooldown: i64| {
+        h.world
+            .context()
+            .entities
+            .get_mut(h.id)
+            .unwrap()
+            .base
+            .tick_count = tick;
+        let entity = h.world.context().entities.get_mut(h.id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.living.health = 5.0;
+        let Species::Allay(data) = &mut mob.species else {
+            panic!("an allay");
+        };
+        data.dancing = dancing;
+        data.jukebox_pos = None;
+        data.set_duplication_cooldown(cooldown);
+    };
+    let health = |h: &Harness| {
+        let entity = h.world.context_ref().entities.get(h.id).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("a mob");
+        };
+        mob.living.health
+    };
+
+    // Tick 20: heal, dance stop (no jukebox), cooldown 3 to 2.
+    set_state(&mut h, 20, true, 3);
+    h.mob(ai_step);
+    assert_eq!(health(&h), 6.0);
+    let data = allay_data(&h.world, h.id);
+    assert!(!data.dancing);
+    assert_eq!(data.jukebox_pos, None);
+    assert_eq!(data.duplication_cooldown, 2);
+
+    // Tick 30 heals but cannot stop the dance; the cooldown still falls.
+    set_state(&mut h, 30, true, 2);
+    h.mob(ai_step);
+    assert_eq!(health(&h), 6.0);
+    let data = allay_data(&h.world, h.id);
+    assert!(data.dancing, "the dance check runs every twenty ticks");
+    assert_eq!(data.duplication_cooldown, 1);
+
+    // Tick 31: no heal, no dance check, cooldown down to zero.
+    set_state(&mut h, 31, true, 1);
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .tick_count = 31;
+    {
+        let entity = h.world.context().entities.get_mut(h.id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.living.health = 5.0;
+    }
+    h.mob(ai_step);
+    assert_eq!(health(&h), 5.0);
+    let data = allay_data(&h.world, h.id);
+    assert!(data.dancing);
+    assert_eq!((data.duplication_cooldown, data.can_duplicate), (0, true));
+}
