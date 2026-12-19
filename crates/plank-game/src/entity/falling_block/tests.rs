@@ -885,7 +885,7 @@ fn fall_damage_hurts_mobs_in_the_box() {
         events.iter().any(|e| matches!(
             e,
             EntityEvent::PlayerHurt { target: 1000, amount, source }
-            if *amount == 8.0 && source.kind == "minecraft:falling_anvil"
+            if (*amount - 8.0).abs() < f32::EPSILON && source.kind == "minecraft:falling_anvil"
         )),
         "{events:?}"
     );

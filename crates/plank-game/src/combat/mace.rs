@@ -192,6 +192,15 @@ pub fn hurt_enemy(
         pos: on_pos(center),
         data: SMASH_LEVEL_EVENT_DATA,
     });
+    out.extend(area_pushes(world, smash, center));
+    out
+}
+
+/// The area pushes of [`hurt_enemy`]: every living entity of `knockbackPredicate` in the
+/// victim's box inflated by 3.5, in query order (facts-only players follow, as in
+/// [`super::sweep::victims`]).
+fn area_pushes(world: &dyn BlockWorld, smash: &Smash, center: Vec3) -> Vec<AttackEffect> {
+    let mut out = Vec::new();
     let b = smash.target_box;
     let area = [
         b[0] - AREA_RADIUS,
@@ -227,62 +236,8 @@ pub fn hurt_enemy(
         }
     }
     for entry in entries {
-        use crate::entity::index::IndexEntry;
-        let (entity, nearby_feet) = match entry {
-            IndexEntry::Player(id) => {
-                if id == smash.attacker || EntityRef::Player(id) == smash.target {
-                    continue;
-                }
-                let Some(player) = world.players().iter().find(|p| p.entity_id == id) else {
-                    continue;
-                };
-                if player.spectator
-                    || !player.alive
-                    || player.creative_flying
-                    || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
-                {
-                    continue;
-                }
-                (EntityRef::Player(id), player.feet)
-            }
-            IndexEntry::Entity(id) => {
-                if EntityRef::Stored(id) == smash.target {
-                    continue;
-                }
-                let Some(record) = store.get(id) else {
-                    continue;
-                };
-                if !record.base.is_alive() {
-                    continue;
-                }
-                let is_stand = crate::entity::static_entity::armor_stand::is_armor_stand(record);
-                let marker = match &record.kind {
-                    crate::entity::EntityKind::Static(stored) => {
-                        crate::entity::static_entity::armor_stand::is_marker(&stored.raw)
-                    }
-                    _ => false,
-                };
-                if marker
-                    || !(matches!(record.kind, crate::entity::EntityKind::Mob(_)) || is_stand)
-                    || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
-                {
-                    continue;
-                }
-                // `animal.isTame() && animal.isOwnedBy(livingAttacker)` with the victim as
-                // the owner it tests.
-                let tamed_by_victim = match &record.kind {
-                    crate::entity::EntityKind::Mob(mob) => {
-                        crate::entity::ai::goal::tame::tame_data(mob).is_some_and(|tame| {
-                            tame.tame && victim_uuid.is_some() && tame.owner == victim_uuid
-                        })
-                    }
-                    _ => false,
-                };
-                if tamed_by_victim {
-                    continue;
-                }
-                (EntityRef::Stored(id), record.base.pos)
-            }
+        let Some((entity, nearby_feet)) = nearby(world, smash, victim_uuid, entry) else {
+            continue;
         };
         let direction = Vec3::new(
             nearby_feet.x - center.x,
@@ -309,6 +264,70 @@ pub fn hurt_enemy(
         });
     }
     out
+}
+
+/// `knockbackPredicate(attacker, victim)` of one query entry: the entity and its feet when
+/// the push reaches it (a player known only by facts has no record to test beyond its
+/// facts; a stored entity must be living, unallied and not the victim's tamed animal).
+fn nearby(
+    world: &dyn BlockWorld,
+    smash: &Smash,
+    victim_uuid: Option<u128>,
+    entry: crate::entity::index::IndexEntry,
+) -> Option<(EntityRef, Vec3)> {
+    use crate::entity::index::IndexEntry;
+    match entry {
+        IndexEntry::Player(id) => {
+            if id == smash.attacker || EntityRef::Player(id) == smash.target {
+                return None;
+            }
+            let player = world.players().iter().find(|p| p.entity_id == id)?;
+            if player.spectator
+                || !player.alive
+                || player.creative_flying
+                || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
+            {
+                return None;
+            }
+            Some((EntityRef::Player(id), player.feet))
+        }
+        IndexEntry::Entity(id) => {
+            if EntityRef::Stored(id) == smash.target {
+                return None;
+            }
+            let record = world.context_ref().entities.get(id)?;
+            if !record.base.is_alive() {
+                return None;
+            }
+            let is_stand = crate::entity::static_entity::armor_stand::is_armor_stand(record);
+            let marker = match &record.kind {
+                crate::entity::EntityKind::Static(stored) => {
+                    crate::entity::static_entity::armor_stand::is_marker(&stored.raw)
+                }
+                _ => false,
+            };
+            if marker
+                || !(matches!(record.kind, crate::entity::EntityKind::Mob(_)) || is_stand)
+                || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
+            {
+                return None;
+            }
+            // `animal.isTame() && animal.isOwnedBy(livingAttacker)` with the victim as the
+            // owner it tests.
+            let tamed_by_victim = match &record.kind {
+                crate::entity::EntityKind::Mob(mob) => {
+                    crate::entity::ai::goal::tame::tame_data(mob).is_some_and(|tame| {
+                        tame.tame && victim_uuid.is_some() && tame.owner == victim_uuid
+                    })
+                }
+                _ => false,
+            };
+            if tamed_by_victim {
+                return None;
+            }
+            Some((EntityRef::Stored(id), record.base.pos))
+        }
+    }
 }
 
 /// The push of an [`AttackEffect::AreaPush`] on an entity with `knockback_resistance`: `None`
