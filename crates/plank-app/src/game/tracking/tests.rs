@@ -2290,3 +2290,116 @@ fn a_gliding_player_sends_his_motion_to_the_viewers() {
         "the gliding player's motion reaches the viewers ({motions} packets)"
     );
 }
+
+#[test]
+fn a_riding_player_sends_rotation_only_and_a_sync_after_dismounting() {
+    // Vanilla's passenger branch: a riding player's updates carry rotation only (its
+    // position comes from the vehicle), and the first update after dismounting is a full
+    // position sync (`wasRiding`).
+    let (mut game, alpha, _bravo) = settled_pair();
+    let at = game.player(1).pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 3.0, at.y, at.z),
+            None,
+        )
+        .unwrap();
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+    }
+    game.ticks(3);
+    // The boat (and with it Bravo) moves ten blocks; the viewers must see no position of
+    // Bravo's own, only the boat's.
+    {
+        let store = &mut game.state.block_changes.context.entities;
+        let record = store.get_mut(boat).unwrap();
+        record.base.pos = Vec3::new(
+            record.base.pos.x + 10.0,
+            record.base.pos.y,
+            record.base.pos.z,
+        );
+    }
+    let mark = packets(&alpha).len();
+    game.ticks(3);
+    game.send(
+        2,
+        Serverbound::MovePlayerRot(MovePlayerRot {
+            yaw: 90.0,
+            pitch: 0.0,
+            flags: move_flags::ON_GROUND,
+        }),
+    );
+    game.ticks(2);
+    let position_packets = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| {
+            [
+                cb::MOVE_ENTITY_POS,
+                cb::MOVE_ENTITY_POS_ROT,
+                cb::ENTITY_POSITION_SYNC,
+            ]
+            .contains(id)
+        })
+        .filter(|(id, body)| {
+            let owner = match id {
+                x if *x == cb::MOVE_ENTITY_POS => {
+                    plank_protocol::decode_exact::<MoveEntityPos>(body).map(|p| p.entity_id.0)
+                }
+                x if *x == cb::MOVE_ENTITY_POS_ROT => {
+                    plank_protocol::decode_exact::<MoveEntityPosRot>(body).map(|p| p.entity_id.0)
+                }
+                _ => {
+                    plank_protocol::decode_exact::<EntityPositionSync>(body).map(|p| p.entity_id.0)
+                }
+            };
+            owner == Ok(bravo_id)
+        })
+        .count();
+    assert_eq!(
+        position_packets, 0,
+        "a riding player sends no position of its own"
+    );
+    let rotations = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::MOVE_ENTITY_ROT)
+        .map(|(_, body)| plank_protocol::decode_exact::<MoveEntityRot>(&body).unwrap())
+        .filter(|p| p.entity_id.0 == bravo_id)
+        .count();
+    assert!(
+        rotations >= 1,
+        "the rider's turn still reaches the viewers ({rotations} rotation packets)"
+    );
+    // Dismount: the next update is a full sync.
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::dismount_player(
+            &mut world,
+            &mut players,
+            bravo_id
+        ));
+    }
+    let mark = packets(&alpha).len();
+    game.ticks(3);
+    let syncs = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::ENTITY_POSITION_SYNC)
+        .map(|(_, body)| plank_protocol::decode_exact::<EntityPositionSync>(&body).unwrap())
+        .filter(|p| p.entity_id.0 == bravo_id)
+        .count();
+    assert!(
+        syncs >= 1,
+        "the first update after dismounting is a full position sync ({syncs})"
+    );
+}
