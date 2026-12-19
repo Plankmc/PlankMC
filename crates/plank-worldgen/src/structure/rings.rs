@@ -15,7 +15,7 @@ use plank_types::{BlockPos, ChunkPos};
 use super::StructureEnv;
 use super::types::{BiomeSet, StructurePlacement, StructureSet};
 use crate::biome::BiomeSource;
-use crate::density::{CompiledNoiseSettings, DensityCompiler, NoiseRouter};
+use crate::density::{DensityCompiler, NoiseRouter};
 use crate::random::Random;
 
 /// The radius in blocks of the biome search around each initial ring position.
@@ -243,7 +243,9 @@ fn compute_prefetched_rings(
     let Ok(compiled) = DensityCompiler::new(seed).compile_settings(settings_id) else {
         return HashMap::new();
     };
-    let settings: &'static CompiledNoiseSettings = Box::leak(Box::new(compiled));
+    // Owned for the searches only (no leak: the generator compiles its own settings
+    // at open time and keeps them for its lifetime, as before).
+    let settings = Arc::new(compiled);
     let router = settings.router();
     let possible = biomes.possible_biomes();
     let mut results = HashMap::new();
