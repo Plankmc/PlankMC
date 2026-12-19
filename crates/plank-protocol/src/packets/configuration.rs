@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::ids::configuration::{clientbound as cb, serverbound as sb};
 use crate::packets::serverbound_enum;
-use crate::types::{BoundedString, Nbt, RawBytes, VarInt};
+use crate::types::{BoundedRawBytes, BoundedString, Nbt, RawBytes, VarInt};
 use crate::{Decode, Encode, Packet};
 
 // --- shared payloads ------------------------------------------------------------------------
@@ -145,14 +145,15 @@ pub struct ClientInformation {
 #[packet(id = sb::CLIENT_INFORMATION)]
 pub struct ClientInformationPacket(pub ClientInformation);
 
-/// `minecraft:custom_payload` (serverbound).
+/// `minecraft:custom_payload` (serverbound): the same packet as in play, with the same
+/// 32767-byte data bound from vanilla's codec.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::CUSTOM_PAYLOAD)]
 pub struct ServerboundCustomPayload {
     /// Channel identifier.
     pub channel: Identifier,
-    /// Channel data (rest of the packet).
-    pub data: RawBytes,
+    /// Channel data (rest of the packet, at most 32767 bytes).
+    pub data: BoundedRawBytes<32767>,
 }
 
 /// `minecraft:finish_configuration` (serverbound, empty): acknowledges the switch to play.
@@ -232,6 +233,19 @@ mod tests {
         let decoded: RegistryData = decode_exact(&bytes[1..]).unwrap();
         assert_eq!(decoded, packet);
         assert_eq!(*bytes.last().unwrap(), 0); // `has data` = false
+    }
+
+    /// The configuration-state custom payload goes through the same vanilla codec as the
+    /// play-state one: at most 32767 data bytes.
+    #[test]
+    fn serverbound_custom_payload_data_is_limited_to_32767_bytes() {
+        let mut body = Vec::new();
+        Identifier::parse("minecraft:brand")
+            .unwrap()
+            .encode(&mut body)
+            .unwrap();
+        body.extend_from_slice(&vec![7u8; 32768]);
+        assert!(decode_exact::<ServerboundCustomPayload>(&body).is_err());
     }
 
     #[test]

@@ -17,8 +17,8 @@ use crate::ids::play::{clientbound as cb, serverbound as sb};
 use crate::packets::configuration::ClientInformation;
 use crate::packets::serverbound_enum;
 use crate::types::{
-    BitSet, ByteArray, Nbt, RawBytes, VarInt, VarLong, read_profile_name_and_properties,
-    write_profile_name_and_properties,
+    BitSet, BoundedRawBytes, ByteArray, Nbt, RawBytes, VarInt, VarLong,
+    read_profile_name_and_properties, write_profile_name_and_properties,
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
@@ -916,14 +916,15 @@ pub struct ClientTickEnd;
 #[packet(id = sb::CLIENT_INFORMATION)]
 pub struct ClientInformationPacket(pub ClientInformation);
 
-/// `minecraft:custom_payload` (play, serverbound).
+/// `minecraft:custom_payload` (play, serverbound). Vanilla's codec bounds the data to
+/// 32767 bytes (`ServerboundCustomPayloadPacket`, both versions).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::CUSTOM_PAYLOAD)]
 pub struct ServerboundCustomPayload {
     /// Channel identifier.
     pub channel: Identifier,
-    /// Channel data (rest of the packet).
-    pub data: RawBytes,
+    /// Channel data (rest of the packet, at most 32767 bytes).
+    pub data: BoundedRawBytes<32767>,
 }
 
 /// `minecraft:keep_alive` (serverbound).
@@ -1173,7 +1174,22 @@ mod tests {
         assert_eq!(decode_exact::<CustomPayload>(&bytes[1..]).unwrap(), packet);
         let incoming = decode_exact::<ServerboundCustomPayload>(&bytes[1..]).unwrap();
         assert_eq!(incoming.channel, packet.channel);
-        assert_eq!(incoming.data, packet.data);
+        assert_eq!(incoming.data.0, packet.data.0);
+    }
+
+    /// Vanilla's serverbound custom payload codec allows at most 32767 data bytes
+    /// (`ServerboundCustomPayloadPacket`, both versions); more is a decode error.
+    #[test]
+    fn serverbound_custom_payload_data_is_limited_to_32767_bytes() {
+        let mut body = Vec::new();
+        Identifier::parse("minecraft:brand")
+            .unwrap()
+            .encode(&mut body)
+            .unwrap();
+        body.extend_from_slice(&vec![7u8; 32767]);
+        assert!(decode_exact::<ServerboundCustomPayload>(&body).is_ok());
+        body.push(7);
+        assert!(decode_exact::<ServerboundCustomPayload>(&body).is_err());
     }
 
     #[test]
