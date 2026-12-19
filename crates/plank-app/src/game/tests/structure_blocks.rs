@@ -488,6 +488,65 @@ fn scan_area_detects_size() {
     assert_eq!(fields.size, (2, 1, 2));
 }
 
+/// A template in the world's generated folder wins over the game's jar template of the
+/// same id: `minecraft:igloo/bottom` exists in the jar (much larger), but the folder's
+/// 1x1x1 stone loads.
+#[test]
+fn world_folder_template_wins_over_jar() {
+    let (mut state, storage, _channel, recorder) = ready();
+    rcon(&mut state, "op Alex");
+    rcon(&mut state, "gamemode creative Alex");
+    let file = Compound::new()
+        .with(
+            "blocks",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with(
+                        "pos",
+                        Tag::List(vec![Tag::Int(0), Tag::Int(0), Tag::Int(0)]),
+                    )
+                    .with("state", 0),
+            )]),
+        )
+        .with(
+            "palette",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:stone"),
+            )]),
+        )
+        .with("entities", Tag::List(Vec::new()))
+        .with(
+            "size",
+            Tag::List(vec![Tag::Int(1), Tag::Int(1), Tag::Int(1)]),
+        )
+        .with("DataVersion", 5023);
+    assert!(storage.save_structure_template("minecraft:igloo/bottom", &file));
+
+    let loader = BlockPos::new(0, -60, 0);
+    place_structure_block(&mut state, loader, "load");
+    let mut load = packet(
+        loader,
+        StructureUpdateType::LoadArea,
+        StructureModeKind::Load,
+        "minecraft:igloo/bottom",
+    );
+    load.offset = (1, 0, 0);
+    load.size = (1, 1, 1);
+    clear(&recorder);
+    send(&mut state, load);
+    assert_eq!(
+        chats(&recorder),
+        [(
+            "structure_block.load_success".to_owned(),
+            "minecraft:igloo/bottom".to_owned()
+        )]
+    );
+    assert_eq!(
+        block_at(&mut state, BlockPos::new(1, -60, 0)),
+        default_state("minecraft:stone").unwrap()
+    );
+}
+
 /// A saved compound is in storage: the template of a save round-trips through the memory
 /// storage double (the file it stands for).
 #[test]

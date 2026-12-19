@@ -419,6 +419,93 @@ pub(crate) fn typed(value: &Value) -> Result<Tag, FeatureError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structure::template::BlockInfo;
+
+    fn ints(values: [i32; 3]) -> Tag {
+        Tag::List(values.iter().map(|v| Tag::Int(*v)).collect())
+    }
+
+    #[test]
+    fn decode_nbt_reads_a_template_file() {
+        // The file format: size, one palette, blocks against it, entities. The placement
+        // order is full blocks, then the others, then the ones with NBT (each y, x, z);
+        // a state index past the palette is air.
+        let stairs = Compound::new().with("id", "minecraft:oak_stairs").with(
+            "properties",
+            Compound::new()
+                .with("facing", "east")
+                .with("half", "bottom")
+                .with("shape", "straight")
+                .with("waterlogged", "false"),
+        );
+        let chest = Compound::new().with("id", "minecraft:chest");
+        let tag = Compound::new()
+            .with("size", ints([3, 1, 1]))
+            .with(
+                "palette",
+                Tag::List(vec![
+                    Tag::Compound(Compound::new().with("id", "minecraft:stone")),
+                    Tag::Compound(stairs),
+                    Tag::Compound(chest),
+                ]),
+            )
+            .with(
+                "blocks",
+                Tag::List(vec![
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([2, 0, 0]))
+                            .with("state", 2)
+                            .with("nbt", Compound::new().with("id", "minecraft:chest")),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([0, 0, 0]))
+                            .with("state", 0),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([1, 0, 0]))
+                            .with("state", 1),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([9, 9, 9]))
+                            .with("state", 9),
+                    ),
+                ]),
+            )
+            .with(
+                "entities",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with(
+                            "pos",
+                            Tag::List(vec![Tag::Double(0.5), Tag::Double(0.0), Tag::Double(0.5)]),
+                        )
+                        .with("blockPos", ints([0, 0, 0]))
+                        .with("nbt", Compound::new().with("id", "minecraft:armor_stand")),
+                )]),
+            )
+            .with("DataVersion", 5023);
+        let template = decode_nbt(&tag);
+        assert_eq!(template.raw_size(), (3, 1, 1));
+        assert_eq!(template.palette_count(), 1);
+        let blocks: Vec<BlockInfo> = template.palettes[0].clone();
+        assert_eq!(blocks.len(), 4);
+        let positions: Vec<(i32, i32, i32)> =
+            blocks.iter().map(|b| (b.pos.x, b.pos.y, b.pos.z)).collect();
+        // Stone (full) first, then stairs and the out-of-range air by position, chest
+        // (with NBT) last.
+        assert_eq!(positions, [(0, 0, 0), (1, 0, 0), (9, 9, 9), (2, 0, 0)]);
+        assert_eq!(
+            blocks[3].nbt.as_ref().unwrap().string("id"),
+            Some("minecraft:chest")
+        );
+        assert_eq!(blocks[2].state, 0, "an out-of-range index is air");
+        assert_eq!(template.entities.len(), 1);
+        assert_eq!(template.entities[0].pos, (0.5, 0.0, 0.5));
+    }
 
     #[test]
     fn typed_nbt_keeps_the_wrapped_types() {
