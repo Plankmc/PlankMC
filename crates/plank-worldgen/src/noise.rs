@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use crate::density::DensityVolume;
-use crate::random::{Random, RandomSource};
+use crate::random::{PositionalRandomFactory, Random, RandomSource};
 
 /// `Mth.floor(double)`: Java's saturating `(int)` narrowing, then one down for a negative
 /// fraction.
@@ -648,24 +648,17 @@ impl NormalNoise {
     /// `create(random)`: the two perlin stacks (each octave sampled twice, the second at
     /// `frequency × INPUT_FACTOR`) that this noise samples.
     pub fn create(&self, random: &mut Random) -> NoiseStack {
-        let first = random.fork_positional();
-        let second = random.fork_positional();
+        // Draw order matters: the plain fork is drawn before the stretched fork, and
+        // both are drawn before any octave is built.
+        let plain_fork = random.fork_positional();
+        let stretched_fork = random.fork_positional();
         let mut layers = Vec::with_capacity(self.octaves.len() * 2);
         for octave in &self.octaves {
-            let seed = octave.seed();
-            let first_noise = PerlinNoise::new(&mut first.from_hash_of(&seed));
-            let second_noise = PerlinNoise::new(&mut second.from_hash_of(&seed));
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let value_factor = (self.normalization_factor * octave.amplitude) as f32;
-            layers.push((
-                Box::new(first_noise) as Box<dyn Noise>,
-                octave.frequency,
-                value_factor,
-            ));
-            layers.push((
-                Box::new(second_noise) as Box<dyn Noise>,
-                octave.frequency * INPUT_FACTOR,
-                value_factor,
+            layers.extend(octave_layer_pair(
+                self.normalization_factor,
+                &plain_fork,
+                &stretched_fork,
+                octave,
             ));
         }
         NoiseStack::new(layers)
@@ -699,6 +692,34 @@ impl NormalNoise {
         }
         NoiseStack::new(layers)
     }
+}
+
+/// The two layers one octave contributes: a plain perlin built first, then its partner
+/// at the stretched frequency, both from the same seed hash and sharing the single
+/// narrowed value factor of the octave. The plain layer always precedes its partner.
+fn octave_layer_pair(
+    normalization_factor: f64,
+    plain_fork: &PositionalRandomFactory,
+    stretched_fork: &PositionalRandomFactory,
+    octave: &OctaveInfo,
+) -> [(Box<dyn Noise>, f64, f32); 2] {
+    let seed = octave.seed();
+    let plain_noise = PerlinNoise::new(&mut plain_fork.from_hash_of(&seed));
+    let stretched_noise = PerlinNoise::new(&mut stretched_fork.from_hash_of(&seed));
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+    let shared_factor = (normalization_factor * octave.amplitude) as f32;
+    [
+        (
+            Box::new(plain_noise) as Box<dyn Noise>,
+            octave.frequency,
+            shared_factor,
+        ),
+        (
+            Box::new(stretched_noise) as Box<dyn Noise>,
+            octave.frequency * INPUT_FACTOR,
+            shared_factor,
+        ),
+    ]
 }
 
 /// The perlin draws of one legacy nether fbm (`LegacyFbmInitializer`): the octave of
