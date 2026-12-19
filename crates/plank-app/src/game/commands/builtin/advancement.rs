@@ -164,6 +164,10 @@ fn run_criterion(
     advancement: AdvancementIdx,
     criterion: &str,
 ) -> CommandOutcome {
+    let announce = exec
+        .state_ref()
+        .game_rules()
+        .get_bool("show_advancement_messages");
     let manager = AdvancementManager::vanilla();
     let Some(advancement_data) = manager.get(advancement) else {
         return Err(command_error_key("advancement.advancementNotFound", vec![]));
@@ -180,7 +184,7 @@ fn run_criterion(
     let mut changed_targets: Vec<&PlayerView> = Vec::new();
     for target in targets {
         let changed = match exec.state().players.get_mut(&target.connection) {
-            Some(player) => set_criterion(player, advancement, criterion, action.grant()),
+            Some(player) => set_criterion(player, advancement, criterion, action.grant(), announce),
             None => false,
         };
         if changed {
@@ -268,12 +272,16 @@ fn run(
     }
     let mut changed_targets: Vec<&PlayerView> = Vec::new();
     let mut total = 0;
+    let announce = exec
+        .state_ref()
+        .game_rules()
+        .get_bool("show_advancement_messages");
     for target in targets {
         let changed = match exec.state().players.get_mut(&target.connection) {
             Some(player) => {
                 let mut changed = 0;
                 for &advancement in &list {
-                    if set_advancement(player, advancement, action.grant()) > 0 {
+                    if set_advancement(player, advancement, action.grant(), announce) > 0 {
                         changed += 1;
                     }
                 }
@@ -524,6 +532,39 @@ mod tests {
         assert!(
             sent.iter().any(|update| update.show_advancements),
             "a named grant keeps its toasts"
+        );
+    }
+
+    /// The chat announcement of a command grant follows `show_advancement_messages`
+    /// (`PlayerAdvancements.award` checks it for commands too).
+    #[test]
+    fn grants_respect_show_advancement_messages() {
+        let mut server = server();
+        server.run("gamerule show_advancement_messages false");
+        server.chats();
+        server.run("advancement grant Alex only minecraft:story/mine_stone");
+        server.state.flush_awards();
+        let keys: Vec<String> = server.chats().iter().map(key).collect();
+        assert!(
+            keys.iter()
+                .any(|k| k == "commands.advancement.grant.one.to.one.success"),
+            "the grant reports success: {keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|k| k.starts_with("chat.type.advancement")),
+            "no announcement under the rule: {keys:?}"
+        );
+        // With the rule on, the same grant announces.
+        server.run("gamerule show_advancement_messages true");
+        server.chats();
+        server.run("advancement revoke Alex only minecraft:story/mine_stone");
+        server.chats();
+        server.run("advancement grant Alex only minecraft:story/mine_stone");
+        server.state.flush_awards();
+        let keys: Vec<String> = server.chats().iter().map(key).collect();
+        assert!(
+            keys.iter().any(|k| k == "chat.type.advancement.task"),
+            "the announcement with the rule on: {keys:?}"
         );
     }
 }

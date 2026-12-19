@@ -851,7 +851,7 @@ fn place_recipe_in_a_crafting_table_sends_the_result_then_the_grid_next_tick() {
     let manager = plank_game::recipe::manager();
     let stick = manager.by_id("minecraft:stick").unwrap();
     let display = manager.displays_of(stick)[0].id;
-    crate::game::recipes::award(setup.state.players.get_mut(&1).unwrap(), &[stick]);
+    crate::game::recipes::award(setup.state.players.get_mut(&1).unwrap(), &[stick], true);
     setup.state.tick(Instant::now());
     clear(&setup.recorder);
     let window = open_menu(&setup.state).unwrap().container_id();

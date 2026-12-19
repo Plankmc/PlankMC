@@ -2013,7 +2013,7 @@ fn apply_rewards(player: &mut Player, announce: bool, a: AdvancementIdx) {
         if let Some(recipe) = plank_game::recipe::manager().by_id(recipe) {
             // `ServerPlayer.awardRecipesByKey` adds the recipe to the book and fires the
             // `recipe_unlocked` trigger of every listener.
-            super::recipes::award(player, &[recipe]);
+            super::recipes::award(player, &[recipe], announce);
         }
     }
     if let Some(display) = &advancement.display
@@ -2092,6 +2092,7 @@ pub(crate) fn set_criterion(
     a: AdvancementIdx,
     name: &str,
     grant: bool,
+    announce: bool,
 ) -> bool {
     let Some(advancement) = AdvancementManager::vanilla().get(a) else {
         return false;
@@ -2102,7 +2103,7 @@ pub(crate) fn set_criterion(
     if grant {
         let (changed, became_done) = player.advancements_mut().grant(a, c, now_ms());
         if became_done {
-            apply_rewards(player, true, a);
+            apply_rewards(player, announce, a);
         }
         changed
     } else {
@@ -2112,8 +2113,12 @@ pub(crate) fn set_criterion(
 
 /// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
 /// Returns how many criteria changed.
-#[allow(dead_code, reason = "the /advancement command is not ported yet")]
-pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: bool) -> i32 {
+pub(crate) fn set_advancement(
+    player: &mut Player,
+    a: AdvancementIdx,
+    grant: bool,
+    announce: bool,
+) -> i32 {
     let manager = AdvancementManager::vanilla();
     let Some(advancement) = manager.get(a) else {
         return 0;
@@ -2126,7 +2131,7 @@ pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: boo
             if did {
                 changed += 1;
                 if became_done {
-                    apply_rewards(player, true, a);
+                    apply_rewards(player, announce, a);
                 }
             }
         }
