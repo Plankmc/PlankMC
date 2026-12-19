@@ -327,8 +327,11 @@ impl ServerState {
     /// before the clicker's resyncs and the TNT block's removal broadcast, as in Paper).
     pub(super) fn flush_world_events(&mut self) {
         self.prepare_world_outbox();
-        let items =
-            super::super::broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let items = super::super::broadcast::dispatch_events(
+            &mut self.block_changes,
+            &mut self.players,
+            self.world.level,
+        );
         self.spawn_from_events(items);
         self.drain_entity_events();
     }

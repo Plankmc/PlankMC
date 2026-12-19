@@ -1208,6 +1208,51 @@ fn far_players_get_an_azimuth_waypoint() {
     );
 }
 
+/// `locator_bar` (`ServerWaypointManager.isLocatorBarEnabledFor` and
+/// `MinecraftServer.onGameRuleChanged`): off drops every link with an untrack and stops new
+/// ones, on again remakes them.
+#[test]
+fn the_locator_bar_rule_gates_waypoint_links() {
+    let (mut game, alpha, bravo) = settled_pair();
+    let alpha_uuid = GameProfile::offline("Alpha").id;
+    let bravo_uuid = GameProfile::offline("Bravo").id;
+    let mark_a = packets(&alpha).len();
+    let mark_b = packets(&bravo).len();
+    game.state.console_command("gamerule locator_bar false");
+    let dropped = waypoints_since(&alpha, mark_a);
+    assert!(
+        dropped.iter().any(|w| {
+            w.operation == WaypointOperation::Untrack
+                && w.waypoint.id == WaypointId::Uuid(bravo_uuid)
+        }),
+        "{dropped:?}"
+    );
+    let dropped = waypoints_since(&bravo, mark_b);
+    assert!(
+        dropped.iter().any(|w| {
+            w.operation == WaypointOperation::Untrack
+                && w.waypoint.id == WaypointId::Uuid(alpha_uuid)
+        }),
+        "{dropped:?}"
+    );
+    // A move while off sends no waypoint.
+    let mark_a = packets(&alpha).len();
+    let mark_b = packets(&bravo).len();
+    game.walk(2, Vec3::new(8.8, -60.0, -8.5), true);
+    game.ticks(2);
+    assert!(waypoints_since(&alpha, mark_a).is_empty());
+    assert!(waypoints_since(&bravo, mark_b).is_empty());
+    // On again: every player's links are remade.
+    game.state.console_command("gamerule locator_bar true");
+    let remade = waypoints_since(&alpha, mark_a);
+    assert!(
+        remade.iter().any(|w| {
+            w.operation == WaypointOperation::Track && w.waypoint.id == WaypointId::Uuid(bravo_uuid)
+        }),
+        "{remade:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------------------------

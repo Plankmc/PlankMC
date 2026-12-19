@@ -417,6 +417,49 @@ fn speed_check_with_knockback_velocity() {
     );
 }
 
+/// `player_movement_check` off (`shouldCheckPlayerMovement`): the speed check is skipped
+/// (the far move is accepted); on (the default) it is corrected.
+#[test]
+fn the_movement_check_rule_gates_the_speed_check() {
+    let mut rig = Rig::new();
+    rig.state
+        .console_command("gamerule player_movement_check false");
+    let target = far_move(&rig, 100.1);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 1, "the join teleport only");
+    assert_eq!(rig.pos(), target);
+
+    let mut rig = Rig::new();
+    let target = far_move(&rig, 100.1);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2, "corrected with the rule on");
+}
+
+/// `elytra_movement_check` off: a gliding player is not speed checked at all; on (the
+/// default) a glide beyond the 300-squared-block allowance is corrected.
+#[test]
+fn the_elytra_movement_check_rule_gates_the_gliding_allowance() {
+    let mut rig = Rig::new();
+    rig.player().living.fall_flying = true;
+    let target = far_move(&rig, 200.0);
+    rig.move_to(target, 0);
+    assert_eq!(rig.positions().len(), 1, "accepted gliding");
+
+    let mut rig = Rig::new();
+    rig.player().living.fall_flying = true;
+    rig.state
+        .console_command("gamerule elytra_movement_check false");
+    let target = far_move(&rig, 400.0);
+    rig.move_to(target, 0);
+    assert_eq!(rig.positions().len(), 1, "not checked at all");
+
+    let mut rig = Rig::new();
+    rig.player().living.fall_flying = true;
+    let target = far_move(&rig, 400.0);
+    rig.move_to(target, 0);
+    assert_eq!(rig.positions().len(), 2, "corrected beyond 300");
+}
+
 #[test]
 fn explosion_velocity_allowance() {
     // An explosion push (`push_player`) of 1 block per tick upwards allows 0.68 squared blocks

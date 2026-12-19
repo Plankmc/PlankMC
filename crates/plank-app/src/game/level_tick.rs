@@ -255,7 +255,11 @@ impl ServerState {
         }
         let earlier = self.block_changes.context.events.split_off_front(mark);
         self.prepare_world_outbox();
-        let items = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let items = broadcast::dispatch_events(
+            &mut self.block_changes,
+            &mut self.players,
+            self.world.level,
+        );
         self.spawn_from_events(items);
         self.block_changes.context.events.prepend(earlier);
     }

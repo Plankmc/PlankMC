@@ -402,8 +402,11 @@ impl ServerState {
         });
         // Weaving's level events go out with the removal, before the effect removals.
         self.prepare_world_outbox();
-        let spawns =
-            super::super::broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let spawns = super::super::broadcast::dispatch_events(
+            &mut self.block_changes,
+            &mut self.players,
+            self.world.level,
+        );
         self.spawn_from_events(spawns);
         if let Some(((), events)) = outcome {
             self.apply_living_events(connection, events);
