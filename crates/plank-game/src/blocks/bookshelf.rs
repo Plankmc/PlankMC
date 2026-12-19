@@ -146,6 +146,13 @@ pub fn use_item_on(
     }
     let enchanted = stack.item().name() == "minecraft:enchanted_book";
     let taken = stack.copy_with_count(1);
+    // `ChiseledBookShelfBlock.addBook`: the used statistic for the book.
+    world.context().award.award(
+        context.placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
     if !context.placer.infinite_materials() {
         stack.shrink(1);
     }
@@ -410,6 +417,8 @@ mod tests {
     #[test]
     fn hand_put_in_and_take_out() {
         let mut world = world_with("south");
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
         world.listen(POS, 16);
         world.take_game_events();
         world.context().events.drain().for_each(drop);
@@ -432,6 +441,13 @@ mod tests {
         assert_eq!(
             sounds(&mut world),
             ["minecraft:block.chiseled_bookshelf.insert"]
+        );
+        // `addBook` awards the used statistic for the book.
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "award:7:Used:minecraft:book:1"),
+            "used statistic for the inserted book: {log:?}"
         );
         assert_eq!(
             crate::redstone::analog::analog_output(&mut world, state, POS),

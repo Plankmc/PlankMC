@@ -125,6 +125,13 @@ pub fn use_item_on(
         return Some(UseOutcome::of(InteractionResult::TryWithEmptyHand));
     }
     wobble(world, pos, state, WOBBLE_POSITIVE);
+    // `DecoratedPotBlock.useItemOn`: the used statistic for the inserted item.
+    world.context().award.award(
+        context.placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
     let infinite = context.placer.infinite_materials();
     #[allow(
         clippy::cast_precision_loss,
@@ -366,6 +373,8 @@ mod tests {
     #[test]
     fn hand_insert_grows_and_wobbles() {
         let mut world = world_with_pot(None);
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
         world.listen(POS, 16);
         world.take_game_events();
         world.context().events.drain().for_each(drop);
@@ -386,6 +395,13 @@ mod tests {
                 "minecraft:block.decorated_pot.insert".to_owned(),
                 0.7 + 0.5 * (1.0 / 64.0)
             )]
+        );
+        // The insert awards the used statistic for the item.
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "award:7:Used:minecraft:stone:1"),
+            "used statistic for the inserted stone: {log:?}"
         );
         assert_eq!(
             world.context_ref().block_events.records(),
