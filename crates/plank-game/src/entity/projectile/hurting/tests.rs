@@ -558,3 +558,94 @@ fn hurting_projectiles_above_the_limit_die_in_26_4() {
         assert!(present(&world, id), "at maxY + 30 it flies on");
     });
 }
+
+/// A cow wearing a chestplate (Thorns III when `thorns`), at the origin.
+fn chest_cow(world: &mut MemoryWorld, thorns: bool) -> i32 {
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    let chest = if thorns {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+    } else {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+    };
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(
+                plank_items::components::equippable::EquipmentSlot::Chest,
+                chest,
+            );
+        }
+        _ => unreachable!(),
+    }
+    cow
+}
+
+fn chest_damage(world: &MemoryWorld, cow: i32) -> i32 {
+    match &world.context_ref().entities.get(cow).unwrap().kind {
+        EntityKind::Mob(mob) => mob
+            .mob
+            .equipment
+            .get(plank_items::components::equippable::EquipmentSlot::Chest)
+            .damage(),
+        _ => unreachable!(),
+    }
+}
+
+fn mob_health(world: &MemoryWorld, id: i32) -> f32 {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    }
+}
+
+/// One fireball of `kind` owned by a blaze hitting the chest cow: the cow's chestplate
+/// damage and the blaze's health afterwards.
+fn fireball_hit(kind: &str, seed: i64, thorns: bool) -> (i32, f32) {
+    let mut world = world();
+    world.seed_randoms(0, seed, 0);
+    let blaze = world.add_mob("minecraft:blaze", Vec3::new(-10.5, 64.0, 0.5));
+    let owner_uuid = world.context_ref().entities.get(blaze).unwrap().base.uuid;
+    let cow = chest_cow(&mut world, thorns);
+    let id = spawn(
+        &mut world,
+        kind,
+        Vec3::new(-2.5, 65.0, 0.5),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    get_mut(&mut world, id).unwrap().common.owner = Some(owner_uuid);
+    let hit = MoveHit::Entity(crate::entity::projectile::hit::EntityHit {
+        entity: EntityRef::Stored(cow),
+        location: Vec3::new(0.0, 65.0, 0.5),
+    });
+    let mut players = crate::entity::players::NoPlayers;
+    if kind == "minecraft:fireball" {
+        large_on_hit(&mut world, &mut players, id, &hit);
+    } else {
+        small_on_hit(&mut world, &mut players, id, &hit);
+    }
+    (chest_damage(&world, cow), mob_health(&world, blaze))
+}
+
+/// `SmallFireball.onHitEntity` and `LargeFireball.onHitEntity` run the victim's
+/// post-attack effects: Thorns wears the cow's chestplate by 2 more than a plain one
+/// and damages the blaze that fired the fireball when it triggers.
+#[test]
+fn fireball_hits_trigger_thorns() {
+    for kind in ["minecraft:small_fireball", "minecraft:fireball"] {
+        let mut triggered = false;
+        for i in 0..200 {
+            let seed = i * 7_919 + 3;
+            let (thorns_wear, thorns_owner) = fireball_hit(kind, seed, true);
+            let (plain_wear, plain_owner) = fireball_hit(kind, seed, false);
+            if thorns_wear > plain_wear {
+                assert_eq!(thorns_wear - plain_wear, 2, "{kind} seed {seed}");
+                assert!(
+                    thorns_owner < plain_owner,
+                    "{kind}: Thorns damages the firing blaze"
+                );
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "{kind}: Thorns triggers within 200 seeds");
+    }
+}

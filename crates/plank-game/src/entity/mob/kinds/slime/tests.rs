@@ -526,3 +526,56 @@ fn m11c1_sd_enemies_that_are_not_monsters_sound_hostile() {
         );
     }
 }
+
+/// One cube contact hit on the chest cow: the cow's chestplate damage and the cube's
+/// health afterwards.
+fn cube_hit(seed: i64, thorns: bool) -> (i32, f32) {
+    let mut world = MemoryWorld::new();
+    world.seed_randoms(0, seed, 0);
+    let slime_id = add_slime(&mut world, 2, AT);
+    let cow = world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 0.5));
+    let chest = if thorns {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+    } else {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+    };
+    mob_mut(&mut world, cow).mob.equipment.set(
+        plank_items::components::equippable::EquipmentSlot::Chest,
+        chest,
+    );
+    let mut players = crate::entity::players::NoPlayers;
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: slime_id,
+        };
+        deal_damage(&mut cx, EntityRef::Stored(cow));
+    }
+    let wear = mob(&world, cow)
+        .mob
+        .equipment
+        .get(plank_items::components::equippable::EquipmentSlot::Chest)
+        .damage();
+    let health = mob(&world, slime_id).living.health;
+    (wear, health)
+}
+
+/// `AbstractCubeMob.dealDamage` runs the victim's post-attack effects: Thorns wears
+/// the cow's chestplate by 2 more and damages the cube when it triggers.
+#[test]
+fn cube_contact_triggers_thorns() {
+    let mut triggered = false;
+    for i in 0..200 {
+        let seed = i * 7_919 + 3;
+        let (thorns_wear, thorns_cube) = cube_hit(seed, true);
+        let (plain_wear, plain_cube) = cube_hit(seed, false);
+        if thorns_wear > plain_wear {
+            assert_eq!(thorns_wear - plain_wear, 2, "seed {seed}");
+            assert!(thorns_cube < plain_cube, "Thorns damages the cube");
+            triggered = true;
+            break;
+        }
+    }
+    assert!(triggered, "Thorns triggers within 200 seeds");
+}

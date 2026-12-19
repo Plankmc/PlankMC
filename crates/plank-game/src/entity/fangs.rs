@@ -5,8 +5,8 @@
 //! every living entity in the box inflated by 0.2 in x and z takes 6 magic damage (not the
 //! owner, an invulnerable or dead one, or one allied to the owner), entity event 4 goes out
 //! once (the client's bite), and 22 ticks after arming the fangs are discarded. Damage is
-//! `indirect_magic` with the owner as the cause, or plain `magic` without an owner. The
-//! owner's post-attack enchantment effects are not applied (evokers hold no weapon).
+//! `indirect_magic` with the owner as the cause, or plain `magic` without an owner. A hurt
+//! with an owner runs the victim's post-attack enchantment effects (Thorns).
 //!
 //! Saved keys (`addAdditionalSaveData`): `Warmup` (an int), then `Owner` (a UUID, omitted
 //! without an owner). Until IS turns [`SIMULATED`] on, a stored fangs entity stays an opaque
@@ -173,7 +173,18 @@ fn deal_damage(cx: &mut MobCtx<'_>, id: i32, owner: Option<EntityRef>, victim: &
             }
         }
     };
-    cx.hurt(victim.entity, &source, DAMAGE);
+    let hurt = cx.hurt(victim.entity, &source, DAMAGE).hurt;
+    if hurt && owner.is_some() {
+        // `EvokerFangs.dealDamageTo`: the victim's post-attack effects (only the
+        // owned branch reaches here with a hurt).
+        crate::entity::projectile::arrow::post_attack_effects(
+            cx.world,
+            cx.players,
+            None,
+            victim.entity,
+            &source,
+        );
+    }
 }
 
 /// The fangs' tick (see the module documentation).
@@ -244,5 +255,81 @@ fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
             (acc << 32) | u128::from(part.cast_unsigned())
         })),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::players::NoPlayers;
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
+
+    /// One fangs bite owned by an evoker on the chest cow: the cow's chestplate damage
+    /// and the evoker's health afterwards.
+    fn fangs_hit(seed: i64, thorns: bool) -> (i32, f32) {
+        let mut world = MemoryWorld::new();
+        world.seed_randoms(0, seed, 0);
+        let evoker = world.add_mob("minecraft:evoker", Vec3::new(-10.5, 64.0, 0.5));
+        let owner_uuid = world.context_ref().entities.get(evoker).unwrap().base.uuid;
+        let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        let chest = if thorns {
+            crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+        } else {
+            crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+        };
+        match &mut world.context().entities.get_mut(cow).unwrap().kind {
+            EntityKind::Mob(mob) => {
+                mob.mob.equipment.set(EquipmentSlot::Chest, chest);
+            }
+            _ => unreachable!(),
+        }
+        let fangs_id = spawn(
+            &mut world,
+            Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+            0,
+            Some(owner_uuid),
+        )
+        .unwrap();
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: fangs_id,
+        };
+        let victim = cx.living(EntityRef::Stored(cow)).unwrap();
+        deal_damage(&mut cx, fangs_id, Some(EntityRef::Stored(evoker)), &victim);
+        let wear = match &cx.world.context_ref().entities.get(cow).unwrap().kind {
+            EntityKind::Mob(mob) => mob.mob.equipment.get(EquipmentSlot::Chest).damage(),
+            _ => unreachable!(),
+        };
+        let health = match &cx.world.context_ref().entities.get(evoker).unwrap().kind {
+            EntityKind::Mob(mob) => mob.living.health,
+            _ => unreachable!(),
+        };
+        (wear, health)
+    }
+
+    /// `EvokerFangs.dealDamageTo` runs the victim's post-attack effects: Thorns wears
+    /// the cow's chestplate by 2 more and damages the owning evoker when it triggers.
+    #[test]
+    fn fangs_bite_triggers_thorns() {
+        let mut triggered = false;
+        for i in 0..200 {
+            let seed = i * 7_919 + 3;
+            let (thorns_wear, thorns_owner) = fangs_hit(seed, true);
+            let (plain_wear, plain_owner) = fangs_hit(seed, false);
+            if thorns_wear > plain_wear {
+                assert_eq!(thorns_wear - plain_wear, 2, "seed {seed}");
+                assert!(thorns_owner < plain_owner, "Thorns damages the evoker");
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "Thorns triggers within 200 seeds");
     }
 }
