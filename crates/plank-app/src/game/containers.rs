@@ -1195,7 +1195,32 @@ pub(crate) fn close_previous_menu(
     clippy::too_many_lines,
     reason = "openMenu's order, the block and the entity paths together"
 )]
+/// The statistic opening a container of `kind` awards (`ChestBlock.getOpenChestStat` and the
+/// other blocks' `awardStat` in their use), if any.
+fn container_open_stat(kind: ContainerKind) -> Option<&'static str> {
+    use plank_game::award::stat;
+    match kind {
+        ContainerKind::Chest | ContainerKind::CopperChest(_) => Some(stat::OPEN_CHEST),
+        ContainerKind::TrappedChest => Some(stat::TRIGGER_TRAPPED_CHEST),
+        ContainerKind::Barrel => Some(stat::OPEN_BARREL),
+        ContainerKind::EnderChest => Some(stat::OPEN_ENDERCHEST),
+        ContainerKind::ShulkerBox => Some(stat::OPEN_SHULKER_BOX),
+        ContainerKind::Dispenser => Some(stat::INSPECT_DISPENSER),
+        ContainerKind::Dropper => Some(stat::INSPECT_DROPPER),
+        ContainerKind::Hopper => Some(stat::INSPECT_HOPPER),
+        _ => None,
+    }
+}
+
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
+    // The statistic of a container block's use (an entity's menu, a chest boat or a
+    // minecart, awards none).
+    let open_stat = request
+        .target
+        .entity()
+        .is_none()
+        .then(|| container_open_stat(request.kind))
+        .flatten();
     // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a
     // shulker box) angers the piglins that see the player.
     if let Some(player) = state.players.get(&connection).map(Player::entity_id) {
@@ -1373,6 +1398,9 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             menu_type: VarInt(menu_type),
             title: request.title,
         });
+    }
+    if let Some(stat) = open_stat {
+        state.award_stat(connection, plank_game::stat::StatKey::custom(stat), 1);
     }
     let mut out = MenuOutput::default();
     with_menus(state, connection, |menus, items, external, _| {

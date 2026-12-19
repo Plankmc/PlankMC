@@ -10,7 +10,6 @@ use super::super::place_context::Hand;
 use super::super::use_on::{
     InteractionResult, ItemUse, SwingSource, UseContext, UseOutcome, UseReply,
 };
-use crate::award::stat;
 use crate::entity::EntityRef;
 use crate::entity::projectile::fishing_hook::{self, Caster, Fisher, RETRIEVE_SOUND, THROW_SOUND};
 use crate::inventory::durability::{Durability, hurt_and_break};
@@ -80,10 +79,13 @@ pub(super) fn use_rod(
             pitch: placer.pitch,
         };
         let _: Option<i32> = fishing_hook::cast(world, &caster, stack);
-        world
-            .context()
-            .award
-            .award_stat(placer.entity_id, stat::ITEM_USED, 1);
+        // `FishingRodItem.use`: `awardStat(Stats.ITEM_USED.get(this))`.
+        world.context().award.award(
+            placer.entity_id,
+            crate::stat::StatKind::Used,
+            stack.item().name(),
+            1,
+        );
         post_entity_game_event(
             world,
             GameEvent::ITEM_INTERACT_START,

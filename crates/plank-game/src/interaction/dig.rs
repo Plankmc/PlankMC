@@ -525,7 +525,25 @@ pub fn destroy_block(
         world
             .context()
             .observe(|| crate::hooks::Observed::BlockBroken { player, pos, state });
-        // `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
+    }
+    if instabuild(digger.mode) {
+        out.broke = changed;
+        return true;
+    }
+    let tool = digger.main_hand.clone();
+    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
+    // `ItemStack.mineBlock`: a tool that mined a block counts its use (the damage follows).
+    if tool_of(&tool).is_some() {
+        world.context().award.award(
+            digger.entity_id,
+            crate::stat::StatKind::Used,
+            tool.item().name(),
+            1,
+        );
+    }
+    out.tool_damage += mine_block_damage(&tool, adjusted);
+    if changed && can_destroy {
+        // `Block.playerDestroy`: `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
         if let Some(block) = plank_data::blocks::block_of_state(state) {
             world.context().award.award(
                 digger.entity_id,
@@ -534,15 +552,6 @@ pub fn destroy_block(
                 1,
             );
         }
-    }
-    if instabuild(digger.mode) {
-        out.broke = changed;
-        return true;
-    }
-    let tool = digger.main_hand.clone();
-    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
-    out.tool_damage += mine_block_damage(&tool, adjusted);
-    if changed && can_destroy {
         let digger = Digger {
             block_drops,
             ..*digger

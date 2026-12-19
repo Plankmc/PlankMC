@@ -646,6 +646,14 @@ impl ServerState {
                     StatScoreChange::Set(player.rest.ticks()),
                 ));
             }
+            // `doTick`: `if (isDiscrete()) awardStat(CROUCH_TIME)`.
+            if player.shift_key_down() {
+                changes.push((
+                    *connection,
+                    StatKey::custom(plank_game::award::stat::SNEAK_TIME),
+                    StatScoreChange::Add(1),
+                ));
+            }
         }
         for (connection, key, change) in changes {
             match change {

@@ -186,6 +186,23 @@ impl ServerState {
                 self.post_attack(connection, target, &source);
             }
             AttackEffect::WeaponDamage { amount } => {
+                // `ItemStack.hurtEnemy`: the weapon's use, then its durability.
+                let used = self.players.get(&connection).map(|player| {
+                    player
+                        .inventory()
+                        .items
+                        .main_hand_stack()
+                        .item()
+                        .name()
+                        .to_owned()
+                });
+                if let Some(item) = used {
+                    self.award_stat(
+                        connection,
+                        plank_game::stat::StatKey::new(plank_game::stat::StatKind::Used, item),
+                        1,
+                    );
+                }
                 self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
             }
             AttackEffect::DamageIndicators { pos, .. } => match hit {

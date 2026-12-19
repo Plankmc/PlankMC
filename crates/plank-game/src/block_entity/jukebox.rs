@@ -743,7 +743,14 @@ pub fn use_item_on(
     if !context.placer.infinite_materials() {
         stack.shrink(1);
     }
-    set_the_item(world, hit.pos, inserted);
+    if set_the_item(world, hit.pos, inserted) {
+        // `JukeboxPlayable.tryInsertIntoJukebox`: the player who inserted the disc.
+        world.context().award.award_stat(
+            context.placer.entity_id,
+            crate::award::stat::PLAY_RECORD,
+            1,
+        );
+    }
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))

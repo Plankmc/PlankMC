@@ -1331,6 +1331,93 @@ pub struct MoveKind {
     pub sprinting: bool,
     /// Flying.
     pub flying: bool,
+    /// Riding a vehicle (the riding statistics replace these).
+    pub passenger: bool,
+    /// The crouching pose.
+    pub crouching: bool,
+    /// Standing on a climbable block.
+    pub on_climbable: bool,
+    /// Gliding with an elytra.
+    pub fall_flying: bool,
+}
+
+/// One movement statistic of an accepted move (`ServerPlayer.checkMovementStatistics`):
+/// the custom stat id and its amount in centimetres. The order is the official one:
+/// swimming, under water, on water, climbing (upwards only), on the ground (sprinting,
+/// crouching, walking), gliding, flying above 25 cm.
+pub fn movement_stat(delta: Vec3, kind: MoveKind) -> Option<(&'static str, i32)> {
+    use crate::award::stat;
+
+    if kind.passenger || (delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0) {
+        return None;
+    }
+    let full = centimetres((delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt());
+    let lateral = centimetres((delta.x * delta.x + delta.z * delta.z).sqrt());
+    if kind.swimming {
+        return (full > 0).then_some((stat::SWIM_ONE_CM, full));
+    }
+    if kind.eyes_in_water {
+        return (full > 0).then_some((stat::WALK_UNDER_WATER_ONE_CM, full));
+    }
+    if kind.in_water {
+        return (lateral > 0).then_some((stat::WALK_ON_WATER_ONE_CM, lateral));
+    }
+    if kind.on_climbable {
+        return (delta.y > 0.0).then(|| (stat::CLIMB_ONE_CM, centimetres(delta.y)));
+    }
+    if kind.on_ground {
+        if lateral == 0 {
+            return None;
+        }
+        let stat = if kind.sprinting {
+            stat::SPRINT_ONE_CM
+        } else if kind.crouching {
+            stat::CROUCH_ONE_CM
+        } else {
+            stat::WALK_ONE_CM
+        };
+        return Some((stat, lateral));
+    }
+    if kind.fall_flying {
+        return Some((stat::AVIATE_ONE_CM, full));
+    }
+    (lateral > 25).then_some((stat::FLY_ONE_CM, lateral))
+}
+
+/// A distance in whole centimetres (`Math.round(d * 100)`).
+fn centimetres(d: f64) -> i32 {
+    #[allow(clippy::cast_possible_truncation, reason = "Math.round to an int")]
+    let rounded = (d * 100.0).round() as i32;
+    rounded
+}
+
+/// One riding statistic of a passenger's move (`ServerPlayer.checkRidingStatistics`): the
+/// custom stat id of the vehicle kind and the distance in centimetres.
+pub fn riding_stat(vehicle_type: &str, delta: Vec3) -> Option<(&'static str, i32)> {
+    use crate::award::stat;
+
+    if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 {
+        return None;
+    }
+    let distance = centimetres((delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt());
+    let name = vehicle_type
+        .strip_prefix("minecraft:")
+        .unwrap_or(vehicle_type);
+    let stat = if name.ends_with("minecart") {
+        stat::MINECART_ONE_CM
+    } else if name.ends_with("boat") || name.ends_with("raft") {
+        stat::BOAT_ONE_CM
+    } else {
+        match name {
+            "pig" => stat::PIG_ONE_CM,
+            "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" => stat::HORSE_ONE_CM,
+            "strider" => stat::STRIDER_ONE_CM,
+            "happy_ghast" => stat::HAPPY_GHAST_ONE_CM,
+            "nautilus" | "zombie_nautilus" => stat::NAUTILUS_ONE_CM,
+            _ => return None,
+        }
+    };
+    Some((stat, distance))
 }
 
 /// Movement exhaustion per accepted move (`ServerPlayer.checkMovementStatistics`, the
@@ -1338,17 +1425,10 @@ pub struct MoveKind {
 /// whole move, walking in water 0.01 per metre laterally, sprinting on the ground 0.1 per metre
 /// laterally; nothing else (walking, flying, falling).
 pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
-    let centimetres = |d: f64| -> f32 {
-        #[allow(clippy::cast_possible_truncation, reason = "Math.round to an int")]
-        let rounded = (d * 100.0).round() as i32;
-        #[allow(clippy::cast_precision_loss, reason = "small distances")]
-        let value = rounded as f32;
-        value
-    };
     let full = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
     let lateral = (delta.x * delta.x + delta.z * delta.z).sqrt();
     let (per_cm, cm) = if kind.flying {
-        (0.0, 0.0)
+        (0.0, 0)
     } else if kind.swimming || kind.eyes_in_water {
         (0.01, centimetres(full))
     } else if kind.in_water {
@@ -1356,9 +1436,15 @@ pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
     } else if kind.on_ground && kind.sprinting {
         (0.1, centimetres(lateral))
     } else {
-        (0.0, 0.0)
+        (0.0, 0)
     };
-    if cm > 0.0 { per_cm * cm * 0.01 } else { 0.0 }
+    if cm > 0 {
+        #[allow(clippy::cast_precision_loss, reason = "small distances")]
+        let cm = cm as f32;
+        per_cm * cm * 0.01
+    } else {
+        0.0
+    }
 }
 
 /// The jump exhaustion (`Player.jumpFromGround`): 0.2 sprinting, 0.05 otherwise.

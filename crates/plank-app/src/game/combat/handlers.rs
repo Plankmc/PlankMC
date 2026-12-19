@@ -482,7 +482,7 @@ impl ServerState {
 
     /// `LivingEntity.onClimbable` of a player: the block at its feet is `#climbable`, or an
     /// open trapdoor above a ladder facing the same way; never for a spectator.
-    fn on_climbable(&mut self, connection: ConnectionId) -> bool {
+    pub(in crate::game) fn on_climbable(&mut self, connection: ConnectionId) -> bool {
         let Some(player) = self.players.get(&connection) else {
             return false;
         };

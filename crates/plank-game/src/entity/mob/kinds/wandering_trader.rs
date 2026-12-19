@@ -859,6 +859,13 @@ fn mob_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         )
     };
     if !spawn_egg && alive && !trading && !baby {
+        // `WanderingTrader.mobInteract` counts the talk on the main hand.
+        if hand == Hand::Main {
+            cx.world
+                .context()
+                .award
+                .award_stat(player, crate::award::stat::TALKED_TO_VILLAGER, 1);
+        }
         if empty_offers {
             return InteractionResult::Consume;
         }

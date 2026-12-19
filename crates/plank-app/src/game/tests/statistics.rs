@@ -4,6 +4,7 @@
 use plank_game::entity::item::SpawnSpec;
 use plank_game::living::damage::DamageSource;
 use plank_game::stat::{StatKey, StatKind, custom};
+use plank_game::world::BlockWorld;
 use plank_items::{ItemId, ItemStack};
 use plank_ports::ConnectionId;
 
@@ -114,6 +115,21 @@ fn every_statistic_award_reaches_its_objective() {
     assert!(score(&state, "tsd", "Alex") >= 1, "time since death");
     assert!(score(&state, "tsr", "Alex") >= 1, "time since rest");
 
+    // Sneaking counts one tick of sneak_time (`doTick`'s CROUCH_TIME).
+    objective(&mut state, "sneak", "minecraft.custom:minecraft.sneak_time");
+    state
+        .players
+        .get_mut(&connection)
+        .unwrap()
+        .set_movement_pose(true, false);
+    tick(&mut state, &storage, &channel);
+    state
+        .players
+        .get_mut(&connection)
+        .unwrap()
+        .set_movement_pose(false, false);
+    assert!(score(&state, "sneak", "Alex") >= 1, "sneak time");
+
     // A mob killed by the player: the typed killed stat and mob kills.
     let player = state.players[&connection].entity_id();
     let at = state.players[&connection].pos();
@@ -156,6 +172,27 @@ fn every_statistic_award_reaches_its_objective() {
         .book
         .note_result(ItemStack::of(item("minecraft:oak_planks"), 4));
     tick(&mut state, &storage, &channel);
+
+    // Sleeping in a bed counts sleep_in_bed and resets time since rest.
+    objective(
+        &mut state,
+        "slept",
+        "minecraft.custom:minecraft.sleep_in_bed",
+    );
+    let bed = plank_data::blocks::block("minecraft:red_bed")
+        .unwrap()
+        .state_with(&[("part", "head"), ("occupied", "false")])
+        .unwrap();
+    let bed_pos = BlockPos::new(3, -60, 3);
+    assert!(state.level_blocks().set_block_default(
+        bed_pos,
+        bed,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    state.start_sleep(connection, bed_pos);
+    assert_eq!(score(&state, "slept", "Alex"), 1, "sleep in bed");
+    assert_eq!(score(&state, "tsr", "Alex"), 0, "time since rest reset");
+    state.wake_player(connection, false, false);
 
     // The death: the deaths stat and the resets of the two time counters.
     state.console_command("kill Alex");
