@@ -694,10 +694,7 @@ fn tick_air(
     let bubble_column = plank_data::blocks::block_of_state(eye_state)
         .is_some_and(|block| block.name == "minecraft:bubble_column");
     if input.eyes_in_water && !bubble_column {
-        let breathes = ["minecraft:water_breathing", "minecraft:conduit_power"]
-            .iter()
-            .filter_map(|name| effect_id(name))
-            .any(|effect| state.effects.has(effect));
+        let breathes = super::effects::behaviour::has_water_breathing(&state.effects);
         if !breathes && !ctx.abilities().invulnerable {
             state.air = decrease_air_supply(state, ctx, state.air);
             if state.air == -20 {

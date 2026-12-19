@@ -534,6 +534,24 @@ fn movement_exhaustion_per_move() {
     assert_eq!(jump_exhaustion(true), 0.2);
 }
 
+/// Breath of the Nautilus counts as water breathing (`MobEffectUtil.hasWaterBreathing`
+/// in both versions): a player with it underwater neither loses air nor refills it
+/// (Breath of the Nautilus alone does not refill).
+#[test]
+fn breath_of_the_nautilus_keeps_a_players_air_underwater() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    flood(&mut rig, true);
+    rig.state.air = 100;
+    let effect = effect_id("minecraft:breath_of_the_nautilus").unwrap();
+    rig.state
+        .effects
+        .add(MobEffectInstance::new(effect, 600, 0));
+    rig.tick();
+    assert_eq!(rig.state.air, 100, "no drowning loss, no refill");
+    rig.tick();
+    assert_eq!(rig.state.air, 100);
+}
+
 #[test]
 fn set_health_sentinels_and_changes() {
     let mut sync = HealthSync::new();

@@ -49,6 +49,25 @@ pub mod names_of {
     pub const INFESTED: &str = "minecraft:infested";
     pub const FREEZING: &str = "minecraft:freezing";
     pub const WEAKNESS: &str = "minecraft:weakness";
+    pub const WATER_BREATHING: &str = "minecraft:water_breathing";
+    pub const CONDUIT_POWER: &str = "minecraft:conduit_power";
+    pub const BREATH_OF_THE_NAUTILUS: &str = "minecraft:breath_of_the_nautilus";
+}
+
+/// `MobEffectUtil.hasWaterBreathing`: water breathing, conduit power or breath of the
+/// nautilus lets the entity stay underwater without drowning.
+pub fn has_water_breathing(effects: &super::Effects) -> bool {
+    effects.has(effect_id(names_of::WATER_BREATHING))
+        || effects.has(effect_id(names_of::CONDUIT_POWER))
+        || effects.has(effect_id(names_of::BREATH_OF_THE_NAUTILUS))
+}
+
+/// `MobEffectUtil.shouldEffectsRefillAirsupply`: unless breath of the nautilus is the
+/// only one of the three, the effects refill the air while underwater.
+pub fn should_refill_air_supply(effects: &super::Effects) -> bool {
+    !effects.has(effect_id(names_of::BREATH_OF_THE_NAUTILUS))
+        || effects.has(effect_id(names_of::WATER_BREATHING))
+        || effects.has(effect_id(names_of::CONDUIT_POWER))
 }
 
 /// The `minecraft:mob_effect` registry id of `name`.
