@@ -261,22 +261,16 @@ fn known() -> &'static Known {
     })
 }
 
-/// `WoodlandMansionPieces.generateMansion`: plans the grid with `random` and returns the
-/// pieces in vanilla's order.
+/// Plans a mansion with `random` and returns its pieces in placement order.
 pub fn generate_mansion(
     origin: BlockPos,
     rotation: Rotation,
     random: &mut Random,
 ) -> Vec<MansionPiece> {
-    let grid = MansionGrid::new(random);
-    let mut placer = PiecePlacer {
-        random,
-        pieces: Vec::new(),
-        start_x: 0,
-        start_y: 0,
-    };
-    placer.create_mansion(origin, rotation, &grid);
-    placer.pieces
+    // The plan comes first: building the grid spends most of the draws, and the
+    // piece placement must see the same random state they leave behind.
+    let plan = MansionGrid::new(random);
+    PiecePlacer::new(random).build(origin, rotation, &plan)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -775,7 +769,26 @@ struct PiecePlacer<'r> {
     start_y: i32,
 }
 
-impl PiecePlacer<'_> {
+impl<'r> PiecePlacer<'r> {
+    fn new(random: &'r mut Random) -> Self {
+        Self {
+            random,
+            pieces: Vec::new(),
+            start_x: 0,
+            start_y: 0,
+        }
+    }
+
+    fn build(
+        mut self,
+        origin: BlockPos,
+        rotation: Rotation,
+        plan: &MansionGrid,
+    ) -> Vec<MansionPiece> {
+        self.create_mansion(origin, rotation, plan);
+        std::mem::take(&mut self.pieces)
+    }
+
     fn add(&mut self, name: &str, position: BlockPos, rotation: Rotation) {
         self.add_mirrored(name, position, rotation, Mirror::None);
     }
