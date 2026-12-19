@@ -1,9 +1,8 @@
 //! `DragonStrafePlayerPhase` and `DragonChargePlayerPhase`: the two attack flights.
 //!
 //! The strafe circles a player on the node graph and, when it lines up within ten degrees,
-//! shoots a dragon fireball (the fireball entity is not simulated yet: the charge and the
-//! aim are, and the phase returns to the holding pattern as vanilla does after a shot). The
-//! charge flies straight at the target position at speed 3.
+//! shoots a dragon fireball (the phase returns to the holding pattern as vanilla does after
+//! a shot). The charge flies straight at the target position at speed 3.
 //!
 //! Draws: the strafe draws the node choice (`E.nextInt(8)`) and the target height
 //! (`E.nextFloat`); the charge draws nothing.
@@ -74,8 +73,12 @@ impl StrafePhase {
         if dist_to_target < 100.0 || dist_to_target > 22500.0 {
             self.find_new_target(cx);
         }
+        // `DragonStrafePlayerPhase.doServerTick`: within 64 blocks and with line of sight
+        // the charge goes up (and the shot may fire); out of sight or out of range it goes
+        // down by one.
         if attack_target_position(cx, attack_target)
             .is_some_and(|pos| pos.distance_squared(cx.body.pos) < 4096.0)
+            && dragon_has_line_of_sight(cx, attack_target)
         {
             self.fireball_charge += 1;
             let aim = normalize(Vec3::new(
@@ -321,4 +324,63 @@ fn living_position(cx: &PhaseCx<'_>, target: EntityRef) -> Option<Vec3> {
 /// The same position through a mutable context (the aim reads it after the target moved).
 fn attack_target_position(cx: &mut PhaseCx<'_>, target: EntityRef) -> Option<Vec3> {
     living_position(cx, target)
+}
+
+/// `EnderDragon.hasLineOfSight(target)`: the collider clip from the dragon's eye to the
+/// target's eye misses every block (`LivingEntity.hasLineOfSight`, 128 blocks at most).
+fn dragon_has_line_of_sight(cx: &PhaseCx<'_>, target: EntityRef) -> bool {
+    let Some(to) = living_eye(cx, target) else {
+        return false;
+    };
+    let from = dragon_eye(cx);
+    crate::entity::ai::sensing::line_of_sight(cx.world, from, to)
+}
+
+/// The dragon's eye position at its current body position.
+fn dragon_eye(cx: &PhaseCx<'_>) -> Vec3 {
+    let eye = cx
+        .world
+        .context_ref()
+        .entities
+        .get(cx.id)
+        .and_then(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => Some(crate::entity::mob::scaled_dimensions(
+                entity.base.type_id,
+                &mob.species,
+                mob.is_baby(),
+                crate::entity::mob::scale_of(mob),
+            )),
+            _ => None,
+        })
+        .map_or(6.8, |(_, _, eye)| f64::from(eye));
+    Vec3::new(cx.body.pos.x, cx.body.pos.y + eye, cx.body.pos.z)
+}
+
+/// The eye position of the living entity `target`.
+fn living_eye(cx: &PhaseCx<'_>, target: EntityRef) -> Option<Vec3> {
+    match target {
+        EntityRef::Player(id) => cx
+            .world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id && player.alive)
+            .map(|player| player.eyes),
+        EntityRef::Stored(id) => {
+            let entity = cx.world.context_ref().entities.get(id)?;
+            let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+                return None;
+            };
+            let (_, _, eye) = crate::entity::mob::scaled_dimensions(
+                entity.base.type_id,
+                &mob.species,
+                mob.is_baby(),
+                crate::entity::mob::scale_of(mob),
+            );
+            Some(Vec3::new(
+                entity.base.pos.x,
+                entity.base.pos.y + f64::from(eye),
+                entity.base.pos.z,
+            ))
+        }
+    }
 }

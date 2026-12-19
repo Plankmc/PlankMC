@@ -1188,6 +1188,41 @@ fn m11c2_de_strafe_path_ends_at_the_player() {
     assert_eq!(path.target, (0, -61, 0));
 }
 
+/// `DragonStrafePlayerPhase.doServerTick`: the fireball charge rises only while the dragon
+/// has line of sight to its target; without sight it falls by one per tick.
+#[test]
+fn strafe_charge_needs_line_of_sight() {
+    let (mut world, id) = strafe_world();
+    // A stone block on the dragon-to-player segment (x = z = 0.5, between the eyes).
+    world.put(BlockPos::new(0, -50, 0), fixture::state("stone"));
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .phases
+        .strafe
+        .fireball_charge = 3;
+    world.step(1);
+    assert_eq!(
+        record::of(&world, id)
+            .unwrap()
+            .phases
+            .strafe
+            .fireball_charge,
+        2,
+        "no line of sight: the charge falls"
+    );
+    world.put(BlockPos::new(0, -50, 0), fixture::state("air"));
+    world.step(1);
+    assert_eq!(
+        record::of(&world, id)
+            .unwrap()
+            .phases
+            .strafe
+            .fireball_charge,
+        3,
+        "with line of sight: the charge rises"
+    );
+}
+
 /// The strafe ends: the dragon dives at the player, lines up and goes back to the holding
 /// pattern (the fireball entity itself is not simulated).
 #[test]
