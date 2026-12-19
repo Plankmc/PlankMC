@@ -65,6 +65,18 @@ pub fn modeled_keys(kind: VehicleKind) -> Vec<&'static str> {
     if matches!(kind, VehicleKind::Minecart(MinecartKind::Hopper)) {
         keys.push("Enabled");
     }
+    if matches!(kind, VehicleKind::Minecart(MinecartKind::CommandBlock)) {
+        // `BaseCommandBlock`'s keys: the record's compound owns them (its save drops
+        // untracked output, which the unmodelled keys must not resurrect).
+        keys.extend([
+            "Command",
+            "SuccessCount",
+            "TrackOutput",
+            "LastOutput",
+            "UpdateLastExecution",
+            "LastExecution",
+        ]);
+    }
     keys
 }
 
@@ -143,6 +155,9 @@ pub fn encode(vehicle: &Vehicle) -> Compound {
             }
             if matches!(kind, VehicleKind::Minecart(MinecartKind::Hopper)) {
                 write_bool(&mut out, "Enabled", data.enabled, true);
+            }
+            if matches!(kind, VehicleKind::Minecart(MinecartKind::CommandBlock)) {
+                super::command_minecart::write_saved_keys(&mut out);
             }
         }
     }

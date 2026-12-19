@@ -10,10 +10,13 @@
 //! changes. Neither packet checks a distance: vanilla's handlers do not either.
 
 use plank_game::blocks::command_block::{self, EditorEdit, Mode};
+use plank_game::entity::vehicle::command_minecart;
 use plank_game::interaction::rules::can_use_command_blocks;
 use plank_game::world::BlockWorld as _;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play::{CommandBlockMode, SetCommandBlock, SystemChat};
+use plank_protocol::packets::play::{
+    CommandBlockMode, SetCommandBlock, SetCommandMinecart, SystemChat,
+};
 use plank_types::TextComponent;
 
 use super::super::ServerState;
@@ -56,6 +59,50 @@ impl ServerState {
                 world.block_changed(packet.pos);
             }
             applied
+        };
+        if applied && !packet.command.0.is_empty() {
+            let key = if enabled {
+                "advMode.setCommand.success"
+            } else {
+                "advMode.setCommand.disabled"
+            };
+            self.send_editor_message(
+                connection,
+                TextComponent::translatable(
+                    key,
+                    vec![TextComponent::text(packet.command.0.clone())],
+                ),
+            );
+        }
+    }
+
+    /// `handleSetCommandMinecart`; see the module documentation.
+    pub(in crate::game) fn handle_set_command_minecart(
+        &mut self,
+        connection: ConnectionId,
+        packet: &SetCommandMinecart,
+    ) {
+        let allowed = self.players.get(&connection).is_some_and(|player| {
+            can_use_command_blocks(player.game_mode(), self.op_level(player.uuid()))
+        });
+        if !allowed {
+            self.send_editor_message(
+                connection,
+                TextComponent::translatable("advMode.notAllowed", vec![]),
+            );
+            return;
+        }
+        let enabled = self.game_rule_bool("command_blocks_work");
+        let id = packet.entity.0;
+        let applied = {
+            let mut world = self.level_blocks();
+            command_minecart::apply_editor_edit(
+                &mut world,
+                id,
+                &packet.command.0,
+                packet.track_output,
+                enabled,
+            )
         };
         if applied && !packet.command.0.is_empty() {
             let key = if enabled {

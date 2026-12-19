@@ -113,3 +113,128 @@ fn searge_writes_its_output_without_a_command() {
         "Searge returns before the last-execution update"
     );
 }
+
+/// The saved compound of the cart `id` (`BaseCommandBlock.save` over the entity keys).
+fn saved(world: &MemoryWorld, id: i32) -> plank_nbt::Compound {
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let crate::entity::EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle");
+    };
+    crate::entity::vehicle::nbt::encode(vehicle)
+}
+
+#[test]
+fn a_fresh_cart_saves_the_command_defaults() {
+    // `BaseCommandBlock.save` of a new cart: the command keys always, no output yet.
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world);
+    let out = saved(&world, id);
+    assert_eq!(out.string("Command"), Some(""));
+    assert_eq!(out.int("SuccessCount"), Some(0));
+    assert_eq!(out.byte("TrackOutput"), Some(1));
+    assert_eq!(out.byte("UpdateLastExecution"), Some(1));
+    assert!(!out.contains_key("LastOutput"));
+    assert!(!out.contains_key("LastExecution"));
+    assert!(!out.contains_key("CustomName"));
+}
+
+#[test]
+fn save_drops_what_load_would_not_read() {
+    // Untracked output and an unupdated (or `-1`) last execution are not saved, and a
+    // loaded cart does not resurrect them from its unmodelled keys.
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world);
+    set_command(&mut world, id, "say hi");
+    set_last_output(&mut world, id, Some(Tag::String("stale".into())));
+    set_track_output(&mut world, id, false);
+    set_last_execution(&mut world, id, 42);
+    let out = saved(&world, id);
+    assert!(!out.contains_key("LastOutput"), "untracked output saved");
+    assert_eq!(out.int("SuccessCount"), Some(0));
+
+    set_track_output(&mut world, id, true);
+    set_last_output(&mut world, id, Some(Tag::String("kept".into())));
+    let out = saved(&world, id);
+    assert_eq!(out.string("LastOutput"), Some("kept"));
+    assert_eq!(out.long("LastExecution"), Some(42));
+
+    // Through the entity codec (load, then save): the stale keys stay gone.
+    let mut stored = out.clone();
+    stored.insert("id", Tag::String("minecraft:command_block_minecart".into()));
+    stored.insert(
+        "Pos",
+        Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+    );
+    stored.insert("TrackOutput", Tag::Byte(0));
+    let (base, vehicle) =
+        crate::entity::vehicle::nbt::decode_with_base(&stored).expect("a stored cart");
+    let entity = crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::Vehicle(vehicle),
+    };
+    let encoded = crate::entity::nbt::encode(&entity).expect("encodes");
+    assert!(
+        !encoded.contains_key("LastOutput"),
+        "the loader drops untracked output for good: {encoded:?}"
+    );
+}
+
+/// The editor save (`handleSetCommandMinecart` after its permission check): the command
+/// and track switch land and the count clears; untracked output is dropped; the synched
+/// command and output go out only while command blocks work (`onUpdated`).
+#[test]
+fn editor_edit_sets_the_cart_like_the_handler() {
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world);
+    set_command(&mut world, id, "old");
+    set_success_count(&mut world, id, 3);
+    set_last_output(&mut world, id, Some(Tag::String("out".into())));
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.needs_sync = false;
+    }
+    assert!(apply_editor_edit(&mut world, id, "say new", false, true));
+    assert_eq!(command(&world, id), "say new");
+    assert_eq!(success_count(&world, id), 0);
+    assert!(!track_output(&world, id));
+    assert_eq!(last_output(&world, id), None, "untracked output is cleared");
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .needs_sync,
+        "the enabled edit syncs the command name and output"
+    );
+
+    // While command blocks are off the edit lands without the sync.
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.needs_sync = false;
+    }
+    assert!(apply_editor_edit(&mut world, id, "say off", true, false));
+    assert_eq!(command(&world, id), "say off");
+    assert!(track_output(&world, id));
+    assert!(
+        !world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .needs_sync,
+        "the disabled edit does not sync"
+    );
+
+    // A cart of another kind is not an editor target.
+    let rideable = minecart::spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(2.5, 64.0, 0.5),
+        Vec3::ZERO,
+    )
+    .expect("a rideable cart");
+    assert!(!apply_editor_edit(
+        &mut world, rideable, "say x", true, true
+    ));
+}

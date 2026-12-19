@@ -588,7 +588,11 @@ impl Vehicle {
                 if let Some(fuse) = raw.int("fuse") {
                     out.push(("DATA_ID_FUSE", StaticValue::Int(fuse)));
                 }
-                if let Some(output) = raw.get("LastOutput").and_then(static_entity::component) {
+                // The synched output is the command block's `getLastOutput`: empty
+                // while the output is not tracked.
+                if raw.boolean("TrackOutput") != Some(false)
+                    && let Some(output) = raw.get("LastOutput").and_then(static_entity::component)
+                {
                     out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));
                 }
             }

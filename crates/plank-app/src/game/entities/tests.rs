@@ -837,6 +837,115 @@ fn a_command_minecart_runs_its_queued_command() {
     assert_eq!(state.level_blocks().state(other), 0);
 }
 
+/// `handleSetCommandMinecart`: a creative operator edits the cart through the packet
+/// (command and track switch land, the count clears, the enabled edit syncs), a
+/// non-operator gets `advMode.notAllowed`, and with the rule off the enabled sync and
+/// the success text become the disabled text.
+#[test]
+fn a_command_minecart_editor_packet_edits_the_cart() {
+    use crate::game::world_state::game_rules::RuleValue;
+    use plank_game::entity::vehicle::command_minecart;
+    use plank_ports::NameAndId;
+    use plank_protocol::packets::play::{SetCommandMinecart, SystemChat};
+    use plank_protocol::types::BoundedString;
+    use plank_types::text::Content;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let cart = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let edit = |state: &mut ServerState, command: &str, track: bool| {
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::SetCommandMinecart(SetCommandMinecart {
+                    entity: VarInt(cart),
+                    command: BoundedString(command.to_owned()),
+                    track_output: track,
+                }),
+            },
+            Instant::now(),
+        );
+    };
+    let chats = |recorder: &Recorder| -> Vec<String> {
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    (id == cb::SYSTEM_CHAT).then(|| {
+                        let chat = plank_protocol::decode_exact::<SystemChat>(body).ok()?;
+                        match &chat.content.content {
+                            Content::Translatable { key, .. } => Some(key.clone()),
+                            _ => None,
+                        }
+                    })?
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let clear = |recorder: &Recorder| recorder.0.lock().unwrap().clear();
+
+    // No operator level: refused, nothing changes.
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Creative);
+    clear(&recorder);
+    edit(&mut state, "say new", true);
+    assert_eq!(chats(&recorder), ["advMode.notAllowed"]);
+    {
+        let world = state.level_blocks();
+        assert_eq!(command_minecart::command(&world, cart), "");
+    }
+
+    // A creative operator edits the cart.
+    assert!(state.admin.op(NameAndId::of(&GameProfile::offline("Alex"))));
+    clear(&recorder);
+    edit(&mut state, "say new", false);
+    assert_eq!(chats(&recorder), ["advMode.setCommand.success"]);
+    {
+        let world = state.level_blocks();
+        assert_eq!(command_minecart::command(&world, cart), "say new");
+        assert_eq!(command_minecart::success_count(&world, cart), 0);
+        assert!(!command_minecart::track_output(&world, cart));
+    }
+
+    // With command blocks off the edit lands with the disabled text and no sync.
+    state
+        .set_game_rule("command_blocks_work", RuleValue::Bool(false))
+        .unwrap();
+    if let Some(entity) = state.block_changes.context.entities.get_mut(cart) {
+        entity.base.needs_sync = false;
+    }
+    clear(&recorder);
+    edit(&mut state, "say off", true);
+    assert_eq!(chats(&recorder), ["advMode.setCommand.disabled"]);
+    let world = state.level_blocks();
+    assert_eq!(command_minecart::command(&world, cart), "say off");
+    assert!(
+        !state
+            .block_changes
+            .context
+            .entities
+            .get(cart)
+            .unwrap()
+            .base
+            .needs_sync,
+        "the disabled edit syncs nothing"
+    );
+}
+
 // =============================================================================================
 // Command blocks: the scheduled tick drains a run through the dispatcher, chains included.
 // =============================================================================================

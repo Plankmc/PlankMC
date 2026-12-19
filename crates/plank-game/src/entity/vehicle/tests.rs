@@ -207,6 +207,28 @@ fn m11d_seam_vehicle_minecart_metadata() {
         vehicle_of(&command).synched_values(type_of("minecraft:command_block_minecart")),
         [(13, StaticValue::String("say hi".into()))]
     );
+    // The synched last output follows the track switch: untracked, the cart syncs the
+    // empty output (the default, so nothing differing is sent).
+    let tracked = stored("minecraft:command_block_minecart")
+        .with("LastOutput", "done")
+        .with("TrackOutput", true);
+    assert!(
+        vehicle_of(&tracked)
+            .named_values(type_of("minecraft:command_block_minecart"))
+            .iter()
+            .any(|(name, _)| *name == "DATA_ID_LAST_OUTPUT"),
+        "tracked output is synched"
+    );
+    let untracked = stored("minecraft:command_block_minecart")
+        .with("LastOutput", "done")
+        .with("TrackOutput", false);
+    assert!(
+        !vehicle_of(&untracked)
+            .named_values(type_of("minecraft:command_block_minecart"))
+            .iter()
+            .any(|(name, _)| *name == "DATA_ID_LAST_OUTPUT"),
+        "untracked output is not synched"
+    );
     assert!(
         vehicle_of(&stored("minecraft:chest_minecart"))
             .synched_values(type_of("minecraft:chest_minecart"))

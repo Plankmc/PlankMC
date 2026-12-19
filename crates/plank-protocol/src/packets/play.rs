@@ -50,7 +50,7 @@ pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
     ChunksBiomes, CommandBlockMode, InteractionHand, LevelEvent, OpenBook, OpenSignEditor,
     PlayerAction, PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetCommandBlock,
-    SignSide, SignUpdate, Sound, SoundEventRef, StopSound, UseItem, UseItemOn,
+    SetCommandMinecart, SignSide, SignUpdate, Sound, SoundEventRef, StopSound, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -1201,6 +1201,7 @@ serverbound_enum! {
         SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),
         SetCommandBlock(SetCommandBlock),
+        SetCommandMinecart(SetCommandMinecart),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SetGameRule(SetGameRule),
         SignUpdate(SignUpdate),

@@ -57,6 +57,40 @@ fn data_mut(
     }
 }
 
+/// `BaseCommandBlock.save` over a cart compound, in place: the command, the counts and
+/// the switches are always written (with the load defaults when absent), the last
+/// output only while tracked, the last execution only while it updates and has run.
+/// The entity's own `CustomName` key is not this function's.
+pub fn write_saved_keys(out: &mut Compound) {
+    let command = out.string("Command").unwrap_or_default().to_owned();
+    let success_count = out.int("SuccessCount").unwrap_or(0);
+    let track = out.boolean("TrackOutput").unwrap_or(true);
+    let last_output = out.get("LastOutput").cloned();
+    let update = out.boolean("UpdateLastExecution").unwrap_or(true);
+    let last_execution = out.long("LastExecution").unwrap_or(NO_LAST_EXECUTION);
+    out.insert("Command", Tag::String(command));
+    out.insert("SuccessCount", Tag::Int(success_count));
+    out.insert("TrackOutput", Tag::Byte(i8::from(track)));
+    if track && let Some(last_output) = last_output {
+        out.insert("LastOutput", last_output);
+    } else {
+        out.remove("LastOutput");
+    }
+    out.insert("UpdateLastExecution", Tag::Byte(i8::from(update)));
+    if update && last_execution != NO_LAST_EXECUTION {
+        out.insert("LastExecution", Tag::Long(last_execution));
+    } else {
+        out.remove("LastExecution");
+    }
+}
+
+/// A fresh command cart's compound: [`write_saved_keys`] over an empty one.
+pub fn fresh_raw() -> Compound {
+    let mut out = Compound::new();
+    write_saved_keys(&mut out);
+    out
+}
+
 /// `BaseCommandBlock.getCommand`.
 pub fn command(world: &dyn BlockWorld, id: i32) -> String {
     raw(world, id)
@@ -148,6 +182,47 @@ pub fn update_last_execution(world: &dyn BlockWorld, id: i32) -> bool {
     raw(world, id)
         .and_then(|raw| raw.boolean("UpdateLastExecution"))
         .unwrap_or(true)
+}
+
+/// Whether `id` is a command block minecart.
+fn is_command_cart(world: &dyn BlockWorld, id: i32) -> bool {
+    matches!(
+        world.context_ref().entities.get(id).map(|entity| &entity.kind),
+        Some(EntityKind::Vehicle(vehicle))
+            if vehicle.kind
+                == crate::entity::vehicle::VehicleKind::Minecart(
+                    crate::entity::vehicle::MinecartKind::CommandBlock
+                )
+    )
+}
+
+/// `handleSetCommandMinecart`'s edit of the cart `id` (after the permission check): the
+/// command is set (which clears the success count), the track switch follows (off clears
+/// the output), and while command blocks work the cart is updated (`onUpdated`: the
+/// synched command name and last output go to the viewers). Whether `id` is a command
+/// block minecart's; the caller answers and refuses.
+pub fn apply_editor_edit(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    command: &str,
+    track_output: bool,
+    enabled: bool,
+) -> bool {
+    if !is_command_cart(world.as_dyn(), id) {
+        return false;
+    }
+    if let Some(raw) = raw_mut(world, id) {
+        raw.insert("Command", Tag::String(command.to_owned()));
+        raw.insert("SuccessCount", Tag::Int(0));
+        raw.insert("TrackOutput", Tag::Byte(i8::from(track_output)));
+        if !track_output {
+            raw.remove("LastOutput");
+        }
+    }
+    if enabled && let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.needs_sync = true;
+    }
+    true
 }
 
 /// `MinecartCommandBlock.activateMinecart`: a powered activator runs the command, at most

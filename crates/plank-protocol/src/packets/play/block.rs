@@ -424,6 +424,19 @@ impl Decode for SetCommandBlock {
     }
 }
 
+/// `minecraft:set_command_minecart`: the command block minecart editor's save: the cart's
+/// entity id, its command, and whether the output is tracked.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SET_COMMAND_MINECART)]
+pub struct SetCommandMinecart {
+    /// The cart's entity id.
+    pub entity: VarInt,
+    /// The command typed in the editor.
+    pub command: BoundedString<MAX_COMMAND_BLOCK_COMMAND>,
+    /// Whether the output is tracked.
+    pub track_output: bool,
+}
+
 // =============================================================================================
 // Clientbound
 // =============================================================================================
@@ -1110,6 +1123,24 @@ mod tests {
         let last = bad.len() - 2;
         bad[last] = 3;
         assert!(decode_exact::<SetCommandBlock>(&bad).is_err());
+    }
+
+    #[test]
+    fn set_command_minecart_layout() {
+        // `ServerboundSetCommandMinecartPacket`: the entity id, the command, one boolean.
+        let packet = SetCommandMinecart {
+            entity: VarInt(42),
+            command: BoundedString("say hi".to_owned()),
+            track_output: true,
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(bytes[..], [42, 6, 0x73, 0x61, 0x79, 0x20, 0x68, 0x69, 1]);
+        let off = SetCommandMinecart {
+            track_output: false,
+            ..packet
+        };
+        let bytes = round_trip(&off);
+        assert_eq!(bytes[bytes.len() - 1], 0);
     }
 
     #[test]

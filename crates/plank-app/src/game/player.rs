@@ -1383,6 +1383,7 @@ impl Player {
             | S::RecipeBookSeenRecipe(_)
             | S::SignUpdate(_)
             | S::SetCommandBlock(_)
+            | S::SetCommandMinecart(_)
             | S::EditBook(_)
             | S::UseItem(_)
             | S::UseItemOn(_)

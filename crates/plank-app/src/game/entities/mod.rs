@@ -1341,6 +1341,12 @@ impl ServerState {
             let world = self.level_blocks();
             plank_game::entity::vehicle::command_minecart::track_output(&world, id)
         };
+        // `BaseCommandBlock.performCommand` clears the captured output before running,
+        // so a command that says nothing leaves none behind.
+        if !command.is_empty() {
+            let mut world = self.level_blocks();
+            plank_game::entity::vehicle::command_minecart::set_last_output(&mut world, id, None);
+        }
         let source = CommandSource {
             sender: Sender::CommandBlock {
                 target: super::commands::CommandBlockTarget::Entity(id),
