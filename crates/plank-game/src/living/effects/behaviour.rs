@@ -234,6 +234,7 @@ pub fn apply_tick(
     // 26.4: the freezing effect freezes its entity for one tick every tick.
     if effect_name(instance.effect) == names_of::FREEZING {
         if state.fire_ticks <= 0
+            && !ctx.is_spectator()
             && !immune_to_freezing(ctx.entity_type())
             && !wearing_freeze_immune(ctx)
         {

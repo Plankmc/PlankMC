@@ -23,6 +23,7 @@ struct Ctx<'a> {
     equipment: Vec<ItemStack>,
     abilities: Abilities,
     events: LivingEvents,
+    spectator: bool,
 }
 
 impl LivingCtx for Ctx<'_> {
@@ -41,6 +42,10 @@ impl LivingCtx for Ctx<'_> {
 
     fn abilities(&self) -> Abilities {
         self.abilities
+    }
+
+    fn is_spectator(&self) -> bool {
+        self.spectator
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -80,6 +85,7 @@ impl Rig {
             equipment: self.equipment.clone(),
             abilities: self.abilities,
             events: LivingEvents::new(),
+            spectator: self.input.game_mode == GameMode::Spectator,
         };
         let report = player_tick(&mut self.state, &mut self.body, &mut ctx, &self.input);
         (report, ctx.events.take())
@@ -610,6 +616,25 @@ fn health_clamped_to_a_lower_maximum() {
     assert!(events.contains(&LivingEvent::HealthChanged));
 }
 
+/// 26.4's freezing effect freezes through `freezeForTicks`, which asks `canFreeze`:
+/// a spectator's is false, so the effect adds nothing (only the −2 melt runs).
+#[test]
+fn the_freezing_effect_does_not_freeze_a_spectator() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+        rig.input.game_mode = GameMode::Spectator;
+        rig.state.ticks_frozen = 5;
+        let freezing = effect_id("minecraft:freezing").unwrap();
+        rig.state
+            .effects
+            .add(MobEffectInstance::new(freezing, 600, 0));
+        rig.tick();
+        assert_eq!(rig.state.ticks_frozen, 3, "only the melt");
+    });
+}
+
 /// MV-B2: 26.4 drops the non-air support gate of the frozen speed penalty; 26.3 keeps it.
 #[test]
 fn mv_b2_frozen_speed_penalty_needs_no_support_in_26_4() {
@@ -696,6 +721,7 @@ fn mv_b2_a_player_fall_with_may_fly_does_nothing() {
             ..Abilities::default()
         },
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(
@@ -722,6 +748,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0).0, 6);
@@ -742,6 +769,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(1.9);
     let _ = cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
@@ -768,6 +796,7 @@ fn mv_b2_a_refused_player_fall_hurt_plays_no_fall_sounds() {
             equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
             abilities: Abilities::default(),
             events: LivingEvents::new(),
+            spectator: false,
         };
         let mut fall = FallDamage::plain(10.0);
         assert_eq!(
@@ -802,6 +831,7 @@ fn mv_b2_player_fall_sounds_come_after_the_hurt() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(10.0);
     assert_eq!(
@@ -874,6 +904,7 @@ fn fire_melts_frozen_players_only_in_26_4() {
                 equipment: rig.equipment.clone(),
                 abilities: rig.abilities,
                 events: LivingEvents::new(),
+                spectator: rig.input.game_mode == GameMode::Spectator,
             };
             super::tick_freezing(
                 &mut rig.state,
