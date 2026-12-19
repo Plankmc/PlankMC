@@ -406,7 +406,7 @@ fn resolve_bind_ip_with(
                 .iter()
                 .find(|addr| addr.is_ipv4())
                 .or_else(|| addrs.first())
-                .map(|addr| addr.ip())
+                .map(SocketAddr::ip)
                 .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses"))
         }
         Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
@@ -752,10 +752,15 @@ pub fn launch_cancellable(
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
     let config = apply_plank_settings(config);
+    let version = config.settings.game_version;
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
     // One version per server process: every versioned data lookup reads this version.
-    plank_data::game_data::install(config.settings.game_version);
+    plank_data::game_data::install(version);
+    // The install above is first-call-wins, which a production process (one server) never
+    // notices. Tests run several in-process servers in one process, so every thread this
+    // start owns selects its own version through the thread-local override instead.
+    let _version = plank_data::game_data::select_version(version);
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
@@ -830,6 +835,9 @@ pub fn launch_cancellable(
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("Netty Server IO")
+        // The network threads encode packets with version-selected item and registry data:
+        // they read this server's version, not another in-process server's.
+        .on_thread_start(move || plank_data::game_data::keep_version(version))
         .build()
         .context("creating the network runtime")?;
     let net = runtime
@@ -848,7 +856,11 @@ pub fn launch_cancellable(
     let game_thread = std::thread::Builder::new()
         .name("Server thread".into())
         .stack_size(LARGE_STACK)
-        .spawn(move || tracing::dispatcher::with_default(&dispatch, || game.run()))
+        .spawn(move || {
+            plank_data::game_data::with_version(version, || {
+                tracing::dispatcher::with_default(&dispatch, || game.run());
+            });
+        })
         .context("spawning the server thread")?;
 
     info!(
@@ -987,8 +999,10 @@ fn prepare_world(
             .name("Plank world setup".into())
             .stack_size(LARGE_STACK)
             .spawn_scoped(scope, move || {
-                tracing::dispatcher::with_default(&dispatch, || {
-                    open_and_pregenerate(config, sink, &cancel)
+                plank_data::game_data::with_version(config.settings.game_version, || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        open_and_pregenerate(config, sink, &cancel)
+                    })
                 })
             })
             .context("spawning the world setup thread")?;

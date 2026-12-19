@@ -160,12 +160,17 @@ impl GenerationPool {
         for index in 0..threads.max(1) {
             let queue = queue.clone();
             let sink = Arc::clone(sink);
+            // The worker keeps the version of the server that started the pool: several
+            // in-process servers of different versions may share this process (tests).
+            let version = plank_data::game_data::current();
             let spawned = std::thread::Builder::new()
                 .name(format!("plank-generation-{index}"))
                 .spawn(move || {
-                    while let Ok(job) = queue.recv() {
-                        run(&*sink, job);
-                    }
+                    plank_data::game_data::with_version(version, || {
+                        while let Ok(job) = queue.recv() {
+                            run(&*sink, job);
+                        }
+                    });
                 });
             if let Err(cause) = spawned {
                 error!("Could not start a chunk generation thread: {cause}");
