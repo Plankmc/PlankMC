@@ -428,7 +428,7 @@ impl GuardianAttack {
             return;
         }
         self.attack_time += 1;
-        let duration = if self.elder {
+        let beam_duration = if self.elder {
             ELDER_ATTACK_DURATION
         } else {
             ATTACK_DURATION
@@ -439,28 +439,34 @@ impl GuardianAttack {
             if !cx.mob.base().silent {
                 cx.mob.entity_event(ATTACK_SOUND_EVENT);
             }
-        } else if self.attack_time >= duration {
-            let mut magic = 1.0;
-            if cx.mob.environment().difficulty == 3 {
-                magic += 2.0;
-            }
-            if self.elder {
-                magic += 2.0;
-            }
-            let me = Some(EntityRef::Stored(cx.mob.id));
-            let source = DamageSource {
-                kind: "minecraft:indirect_magic".to_owned(),
-                direct: me,
-                causing: me,
-                position: None,
-            };
-            cx.mob.hurt(target, &source, magic);
-            if cx.mob.entity().is_some() {
-                crate::entity::mob::attack::do_hurt_target(cx.mob, target);
-            }
-            if cx.mob.entity().is_some() {
-                cx.mob.set_target(None, TargetReason::Unknown);
-            }
+        } else if self.attack_time >= beam_duration {
+            self.land_beam(cx, target);
+        }
+    }
+
+    /// Land the beam at full charge: the magic damage first (harder on hard
+    /// difficulty and for an elder), then the bite, then the target clears.
+    fn land_beam(&self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        let mut magic = 1.0;
+        if cx.mob.environment().difficulty == 3 {
+            magic += 2.0;
+        }
+        if self.elder {
+            magic += 2.0;
+        }
+        let me = Some(EntityRef::Stored(cx.mob.id));
+        let source = DamageSource {
+            kind: "minecraft:indirect_magic".to_owned(),
+            direct: me,
+            causing: me,
+            position: None,
+        };
+        cx.mob.hurt(target, &source, magic);
+        if cx.mob.entity().is_some() {
+            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+        }
+        if cx.mob.entity().is_some() {
+            cx.mob.set_target(None, TargetReason::Unknown);
         }
     }
 }
