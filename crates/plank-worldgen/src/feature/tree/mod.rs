@@ -955,6 +955,7 @@ mod version_tests {
     /// Roots are waterlogged in any water (the fluid tag), leaves in a source only.
     #[test]
     fn roots_take_flowing_water_and_leaves_a_source() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
                 let dimension =

@@ -247,6 +247,8 @@ pub fn snow_golem_melts(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> b
 fn melt_biomes() -> &'static [bool] {
     static MELTS: plank_data::game_data::PerVersion<Vec<bool>> =
         plank_data::game_data::PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     MELTS.get_or_init(|| {
         const REGISTRY: &str = "minecraft:worldgen/biome";
         let data = plank_data::registry::registry_data(REGISTRY).unwrap_or_default();
@@ -414,6 +416,7 @@ mod tests {
     /// registry index 27, so a cached 26.3 array would misread every later biome.
     #[test]
     fn melt_biomes_follow_both_version_data_sets() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let melts = |version| {
             game_data::with_version(version, || {
                 let entries = registry::synced_registry("minecraft:worldgen/biome").unwrap();

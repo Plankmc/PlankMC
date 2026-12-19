@@ -183,6 +183,23 @@ pub async fn eleven_blocks(addr: SocketAddr) -> Result<Vec<RelativeTeleport>> {
         .collect())
 }
 
+/// +11 blocks in one tick with the speed check off: returns the teleports received in the
+/// following second (none is expected) and checks the player stayed online.
+pub async fn eleven_blocks_unchecked(addr: SocketAddr) -> Result<Vec<RelativeTeleport>> {
+    let mut player = Ready::join(addr, "Unchecked").await?;
+    let mark = player.mark();
+    player
+        .move_tick(11.0, 0.0, 0.0, move_flags::ON_GROUND)
+        .await?;
+    player.session.pump_for(Duration::from_secs(1)).await?;
+    let positions = player.positions_since(mark)?;
+    player.session.disconnect().await?;
+    Ok(positions
+        .iter()
+        .map(|p| RelativeTeleport::new(p, &player.spawn))
+        .collect())
+}
+
 /// +10 blocks in one tick (exactly 100 squared blocks): returns the teleports received in the
 /// following second (none is expected).
 pub async fn ten_blocks(addr: SocketAddr) -> Result<Vec<RelativeTeleport>> {

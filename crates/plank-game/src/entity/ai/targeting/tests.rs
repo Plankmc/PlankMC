@@ -76,6 +76,7 @@ fn can_attack_rules() {
 
 #[test]
 fn visibility_percent_factors() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let zombie = crate::entity::types::type_id("minecraft:zombie").expect("zombie");
     let skeleton = crate::entity::types::type_id("minecraft:skeleton").expect("skeleton");
     let mut target = player_at(3.5);

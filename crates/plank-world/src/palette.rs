@@ -962,6 +962,7 @@ mod tests {
     /// global palette; 26.3's keeps 1–3 linear and goes global at 4.
     #[test]
     fn block_biome_palette_follows_26_4() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let kind = ContainerKind::BlockBiomes;
         assert_eq!(kind.configuration(1), (PaletteType::Single, 0));
         for (n, bits) in [(2, 1), (3, 2), (5, 3), (9, 4)] {
@@ -1049,6 +1050,7 @@ mod tests {
     /// and global, on both container sizes.
     #[test]
     fn from_values_matches_setting_every_cell() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let patterns = |size: usize, distinct: u32| -> Vec<u32> {
             // Spread the distinct values over the section, in varying orders.
             (0..size)
@@ -1114,6 +1116,7 @@ mod tests {
     /// goes through `from_values` or clones a block container unchanged.
     #[test]
     fn no_constructor_leaves_storage_past_the_palette() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for kind in [
             ContainerKind::Biomes,
             ContainerKind::BlockBiomes,
@@ -1292,6 +1295,7 @@ mod tests {
 
     #[test]
     fn larger_palettes_repack_to_global_ids() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for (kind, n) in [
             (ContainerKind::BlockStates, 257),
             (ContainerKind::Biomes, 9),
@@ -1506,6 +1510,7 @@ mod tests {
     }
 
     fn arbitrary_container() -> impl Strategy<Value = PalettedContainer> {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let kind = prop_oneof![
             Just(ContainerKind::BlockStates),
             Just(ContainerKind::Biomes),

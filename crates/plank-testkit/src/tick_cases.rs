@@ -423,6 +423,9 @@ pub struct TickServer {
 impl TickServer {
     /// Starts a server of `kind` with `setup` and applies the shared world rules.
     pub fn start(kind: Kind, setup: &TickSetup) -> Result<Self> {
+        // Work before the server starts (a flat world's dimension type, for example) reads the
+        // registry data, so install it here, once, before either backend is built.
+        plank_mojang::testing::install_registries()?;
         let names: Vec<&str> = setup.operators.iter().map(String::as_str).collect();
         let ops = operators_json(&names, OPERATOR_LEVEL);
         let backend = match kind {
@@ -3533,6 +3536,7 @@ mod tests {
         use plank_protocol::types::{EncodedStack, LpVec3};
         use plank_types::{TextComponent, Vec3};
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let ore = stacks::encode_stack(&stacks::stack("iron_ore", 2).unwrap()).unwrap();
         let beef = stacks::encode_stack(&stacks::stack("cooked_beef", 1).unwrap()).unwrap();
         let furnace = plank_items::registry::id_of("minecraft:menu", "minecraft:furnace").unwrap();

@@ -16,6 +16,8 @@
 use std::fs;
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -46,21 +48,28 @@ impl Assets {
     ///
     /// A jar already in the cache with the pinned SHA-1 is used without any network access.
     pub fn ensure(version: &'static GameVersion, cache_dir: &Path) -> Result<Self> {
+        Self::ensure_with(version, cache_dir, download)
+    }
+
+    /// [`Self::ensure`] with the network fetch injected, so tests can fetch without one.
+    fn ensure_with(
+        version: &'static GameVersion,
+        cache_dir: &Path,
+        fetch: impl Fn(&GameVersion, &Path) -> Result<()>,
+    ) -> Result<Self> {
         fs::create_dir_all(cache_dir)
             .with_context(|| format!("creating {}", cache_dir.display()))?;
         let outer = cache_dir.join(format!("mojang_{}.jar", version.id));
-        if !file_has_sha1(&outer, version.server_sha1) {
-            download(version, &outer).with_context(|| {
-                format!(
-                    "the official Minecraft {} server jar is not in {} (expected SHA-1 {}). \
-                     Put a copy of it there as {} or allow network access",
-                    version.id,
-                    cache_dir.display(),
-                    version.server_sha1,
-                    outer.display()
-                )
-            })?;
-        }
+        ensure_outer(version, &outer, fetch).with_context(|| {
+            format!(
+                "the official Minecraft {} server jar is not in {} (expected SHA-1 {}). \
+                 Put a copy of it there as {} or allow network access",
+                version.id,
+                cache_dir.display(),
+                version.server_sha1,
+                outer.display()
+            )
+        })?;
         let assets = Self {
             version,
             outer,
@@ -197,6 +206,31 @@ pub fn sha1_file(path: &Path) -> Result<String> {
     Ok(hex)
 }
 
+/// Serialises fetches of the official jar inside one process: a second caller waits for the
+/// first download and then finds the verified jar instead of downloading it again. Fetches are
+/// rare (once per release and process), so one lock for all of them is enough; separate
+/// processes stay coordinated by the atomic rename in [`write_atomic`].
+static FETCH_LOCK: Mutex<()> = Mutex::new(());
+
+/// Makes sure `outer` holds a verified jar, fetching it with `fetch` when it does not.
+fn ensure_outer(
+    version: &GameVersion,
+    outer: &Path,
+    fetch: impl Fn(&GameVersion, &Path) -> Result<()>,
+) -> Result<()> {
+    if file_has_sha1(outer, version.server_sha1) {
+        return Ok(());
+    }
+    let _guard = FETCH_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Another thread may have fetched it while this one waited for the lock.
+    if !file_has_sha1(outer, version.server_sha1) {
+        fetch(version, outer)?;
+    }
+    Ok(())
+}
+
 /// Downloads and verifies the server jar into `dest`.
 fn download(version: &GameVersion, dest: &Path) -> Result<()> {
     let agent = ureq::Agent::config_builder()
@@ -279,11 +313,22 @@ fn sha1_hex(bytes: &[u8]) -> String {
     hex
 }
 
+/// Distinguishes the temporary files of concurrent [`write_atomic`] calls in one process.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The temporary file one [`write_atomic`] call writes before renaming it into place: the
+/// process id keeps processes apart, the counter the calls of one process. It keeps the
+/// `.tmp` ending, so a leftover temporary is still recognisable as one.
+fn temporary_path(path: &Path) -> PathBuf {
+    let call = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("{}.{call}.tmp", std::process::id()))
+}
+
 /// Writes `bytes` to `path` through a temporary file in the same folder, so a partial
 /// download never looks like a verified jar. Concurrent writers each use their own temporary
 /// file; the last rename wins and all of them leave complete content.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let temp = temporary_path(path);
     {
         let mut file =
             fs::File::create(&temp).with_context(|| format!("creating {}", temp.display()))?;
@@ -339,6 +384,71 @@ mod tests {
                 .to_string_lossy()
                 .ends_with(".tmp")
         }));
+    }
+
+    /// Concurrent calls in one process never share a temporary file, so one cannot read or
+    /// rename the half-written file of the other.
+    #[test]
+    fn atomic_writes_use_a_fresh_temporary_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        let first = temporary_path(&path);
+        let second = temporary_path(&path);
+        assert_ne!(first, second);
+        for temp in [&first, &second] {
+            assert_eq!(temp.parent(), path.parent());
+            assert!(temp.to_string_lossy().ends_with(".tmp"), "{temp:?}");
+        }
+    }
+
+    /// Two threads of one process fetching the same jar at once: the second one waits for the
+    /// first fetch instead of starting its own. The fetch is injected, so no network is needed.
+    #[test]
+    fn two_threads_fetch_one_jar_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("mojang_test.jar");
+        // The fetched bytes are `abc`, so the pinned checksum is its SHA-1.
+        let version = GameVersion {
+            id: "test",
+            server_sha1: "a9993e364706816aba3e25717850c26c9cd0d89d",
+            inner_jar: "inner.jar",
+        };
+        let fetches = AtomicUsize::new(0);
+        let (entered_tx, entered_rx) = mpsc::channel();
+
+        thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                ensure_outer(&version, &outer, |_, dest| {
+                    fetches.fetch_add(1, Ordering::SeqCst);
+                    entered_tx.send(()).unwrap();
+                    // Hold the fetch open so the second thread surely starts while it runs
+                    // when nothing serialises them.
+                    thread::sleep(Duration::from_millis(500));
+                    write_atomic(dest, b"abc")
+                })
+            });
+            entered_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the first fetch starts");
+            let second = scope.spawn(|| {
+                ensure_outer(&version, &outer, |_, _| {
+                    fetches.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            });
+            first.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            1,
+            "the second caller waits for the first fetch instead of fetching again"
+        );
     }
 
     #[test]

@@ -256,6 +256,7 @@ fn the_column_climate_sampler_matches_the_point_sampler() {
 fn ice_caves_is_selected_only_in_26_4() {
     use plank_data::GameVersion;
     use plank_data::game_data;
+    plank_mojang::testing::install_templates().expect("official server jar");
 
     // Cold ocean water at depth: temperature -0.9, humidity 0, continentalness -0.5,
     // erosion 0, depth 0.5, weirdness 0.

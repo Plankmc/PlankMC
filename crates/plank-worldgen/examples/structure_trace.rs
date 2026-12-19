@@ -200,6 +200,9 @@ fn main() {
 }
 
 fn run(args: Vec<String>) {
+    // Every path below reads dimension types or the synchronized biome registry from
+    // the official server jars (the flat and no-structures paths included).
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut args = args.into_iter().peekable();
     let (mut dim, mut preset, mut structures) = (String::new(), String::new(), true);
     let mut snbt = false;

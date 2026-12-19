@@ -24,6 +24,7 @@ fn item(name: &str) -> ItemId {
 }
 
 pub(crate) fn tool(name: &str, enchantments: &[(&str, i32)]) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut stack = ItemStack::of(item(name), 1);
     if !enchantments.is_empty() {
         let levels: BTreeMap<Ref<EnchantmentRegistry>, i32> = enchantments

@@ -135,6 +135,8 @@ pub fn compute_result(template: &ItemStack, base: &ItemStack, addition: &ItemSta
 pub struct SmithingMenu {
     ctx: WorkContext,
     has_recipe_error: bool,
+    /// A result was taken since the last click read it (for Paper's full send).
+    result_taken: std::cell::Cell<bool>,
 }
 
 impl SmithingMenu {
@@ -143,6 +145,7 @@ impl SmithingMenu {
         Self {
             ctx,
             has_recipe_error: false,
+            result_taken: std::cell::Cell::new(false),
         }
     }
 
@@ -207,11 +210,16 @@ impl MenuLogic for SmithingMenu {
         _core: &mut MenuCore,
         access: &mut Access<'_>,
         index: usize,
-        _taken: &ItemStack,
+        taken: &ItemStack,
         _out: &mut MenuOutput,
     ) {
         if index != SLOT_RESULT {
             return;
+        }
+        self.result_taken.set(true);
+        // `carried.onCraftedBy(player, carried.getCount())` for the stack handed to `onTake`.
+        if !taken.is_empty() {
+            self.ctx.note_result(taken.clone());
         }
         Self::shrink(access, SLOT_TEMPLATE);
         Self::shrink(access, SLOT_BASE);
@@ -244,6 +252,14 @@ impl MenuLogic for SmithingMenu {
 
     fn data_slots(&self) -> Vec<i32> {
         vec![i32::from(self.has_recipe_error)]
+    }
+
+    /// Paper's full send after a click on the result slot while a result exists
+    /// (`SmithItemEvent`): the result was there before the click (taken, or still there).
+    fn full_send_after_click(&self, access: &Access<'_>, slot: i32) -> bool {
+        let before = self.result_taken.take();
+        usize::try_from(slot).is_ok_and(|s| s == SLOT_RESULT)
+            && (before || !local_stack(access, SLOT_RESULT).is_empty())
     }
 }
 

@@ -9,7 +9,9 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::d1::Hooks as _;
-use super::goals::{Breed, GoHome, GoToWater, LayEgg, RandomStroll, Travel, TurtleGoal};
+use super::goals::{
+    Breed, GoHome, GoToWater, LayEgg, MoveToBlock, RandomStroll, Travel, TurtleGoal,
+};
 use super::*;
 use crate::entity::EntityKind;
 use crate::entity::ai::control::MoveControl;
@@ -672,5 +674,137 @@ fn m11d_tt_trace_ticks_match_the_oracle() {
     assert!(
         matched >= 25,
         "matched {matched} ticks; first mismatch: {first:?}"
+    );
+}
+
+/// The block goal's restart timer: while it runs the goal refuses without drawing or
+/// searching; at zero the interval is drawn before the nearest-block search asks.
+#[test]
+fn m11d_tt_move_to_block_timer_gates_before_the_restart_draw() {
+    use crate::util::java_random::JavaRandom;
+
+    let mut h = harness();
+    h.world.context().entity_random = JavaRandom::new(1234);
+    let mut goal = MoveToBlock::new(1.25, 4);
+    goal.next_start_tick = 2;
+    let searched = std::cell::Cell::new(false);
+    let before = h.world.context_ref().entity_random.clone();
+    assert!(!h.run(|cx| goal.can_use(cx, |_, _| {
+        searched.set(true);
+        true
+    })));
+    assert!(!searched.get(), "no search while the timer runs");
+    assert_eq!(goal.next_start_tick, 1);
+    let mut expected = before;
+    assert_eq!(
+        h.world.context().entity_random.next_int(1000),
+        expected.next_int(1000),
+        "no interval draw while the timer runs"
+    );
+
+    // At zero the restart interval is drawn first, then the search asks its predicate.
+    goal.next_start_tick = 0;
+    h.world.context().entity_random = JavaRandom::new(1234);
+    let mut expected = JavaRandom::new(1234);
+    let interval = crate::entity::ai::goal::reduced_tick_delay(200 + expected.next_int(200));
+    let asked_draw = std::cell::Cell::new(-1);
+    assert!(h.run(|cx| {
+        goal.can_use(cx, |cx, _| {
+            asked_draw.set(cx.mob.e().next_int(100_000));
+            true
+        })
+    }));
+    assert_eq!(goal.next_start_tick, interval);
+    assert_eq!(goal.block_pos, BlockPos::new(8, 63, 8));
+    assert_eq!(
+        asked_draw.get(),
+        expected.next_int(100_000),
+        "the restart draw precedes the search"
+    );
+}
+
+/// Starting the block goal walks to the centre above the block, clears the try ticks,
+/// then rolls the stay cap from two draws (1200, then a bound widened by the first).
+#[test]
+fn m11d_tt_move_to_block_start_moves_then_rolls_the_stay_cap() {
+    use crate::util::java_random::JavaRandom;
+
+    let mut h = harness();
+    h.world.context().entity_random = JavaRandom::new(99);
+    let mut expected = JavaRandom::new(99);
+    let first = expected.next_int(1200);
+    let stay_cap = expected.next_int(first + 1200) + 1200;
+    let mut goal = MoveToBlock::new(1.25, 4);
+    goal.block_pos = BlockPos::new(10, 64, 20);
+    goal.try_ticks = 77;
+    goal.max_stay_ticks = 77;
+    h.run(|cx| goal.start(cx));
+    assert_eq!(goal.try_ticks, 0);
+    assert_eq!(goal.max_stay_ticks, stay_cap);
+    assert_eq!(
+        h.nav.requests,
+        [crate::entity::ai::NavRequest::MoveToPos {
+            x: 10.5,
+            y: 65.0,
+            z: 20.5,
+            speed: 1.25,
+        }]
+    );
+    assert_eq!(
+        h.world.context().entity_random.next_int(1000),
+        expected.next_int(1000),
+        "exactly the two stay draws"
+    );
+}
+
+/// The travel target's vertical offset is zeroed when it would leave the water surface,
+/// after all three offset draws, and starting clears the stuck flag.
+#[test]
+fn m11d_tt_travel_start_resets_the_vertical_at_the_surface() {
+    use crate::util::java_random::JavaRandom;
+
+    // A seed whose vertical draw would swim above the surface, and one whose would not.
+    let draws = |seed: i64| {
+        let mut random = JavaRandom::new(seed);
+        let across = random.next_int(1025) - 512;
+        let vertical = random.next_int(9) - 4;
+        let along = random.next_int(1025) - 512;
+        (across, vertical, along)
+    };
+    let lifted = (0..1000_i64).find(|&seed| draws(seed).1 >= 0).unwrap();
+    let sunk = (0..1000_i64).find(|&seed| draws(seed).1 == -4).unwrap();
+
+    let mut h = harness();
+    h.world.set_sea_level(63);
+    h.world.context().entity_random = JavaRandom::new(lifted);
+    let (across, _, along) = draws(lifted);
+    let mut goal = Travel::new(1.0);
+    goal.stuck = true;
+    h.run(|cx| goal.start(cx));
+    assert!(!goal.stuck, "starting clears the stuck flag");
+    assert_eq!(
+        h.mob(|cx| data(cx).unwrap().travel_pos),
+        Some(crate::entity::ai::navigation::containing(Vec3::new(
+            8.5 + f64::from(across),
+            64.0,
+            8.5 + f64::from(along),
+        ))),
+        "the vertical offset is reset at the surface"
+    );
+
+    let mut h = harness();
+    h.world.set_sea_level(63);
+    h.world.context().entity_random = JavaRandom::new(sunk);
+    let (across, vertical, along) = draws(sunk);
+    let mut goal = Travel::new(1.0);
+    h.run(|cx| goal.start(cx));
+    assert_eq!(
+        h.mob(|cx| data(cx).unwrap().travel_pos),
+        Some(crate::entity::ai::navigation::containing(Vec3::new(
+            8.5 + f64::from(across),
+            64.0 + f64::from(vertical),
+            8.5 + f64::from(along),
+        ))),
+        "below the surface the drawn offset stands"
     );
 }

@@ -1182,6 +1182,7 @@ mod tests {
 
     #[test]
     fn paper_flat_chunk_equals_plank_in_process() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let disk = normalize_chunk_nbt(&paper_flat_chunk(), overworld()).unwrap();
         let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld());
         let plank = plank_source::normalize_plank_chunk(&chunk);
@@ -1248,6 +1249,7 @@ mod tests {
 
     #[test]
     fn palette_expansion_rules() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // Two entries still use 4 bits (256 longs), in any palette order.
         let values: Vec<u32> = (0..4096).map(|i| u32::from(i % 3 == 0)).collect();
         let section = with_section(Compound::new().with(
@@ -1321,6 +1323,7 @@ mod tests {
 
     #[test]
     fn heightmaps_from_nbt() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let chunk = normalize_chunk_nbt(&paper_flat_chunk(), overworld()).unwrap();
         assert_eq!(chunk.heightmaps.len(), 3);
         assert!(chunk.heightmaps.values().all(|h| h == &vec![-60; 256]));
@@ -1345,6 +1348,7 @@ mod tests {
 
     #[test]
     fn light_states() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let chunk = normalize_chunk_nbt(&paper_flat_chunk(), overworld()).unwrap();
         let light = chunk.light.unwrap();
         assert_eq!(light.sky.len(), 26);
@@ -1438,6 +1442,7 @@ mod tests {
     /// the chunk, and a light array of the wrong length fails the whole chunk.
     #[test]
     fn malformed_saved_light_follows_paper() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let with_extra_section = |section: Compound| {
             let mut nbt = paper_flat_chunk();
             let Some(Tag::List(mut sections)) = nbt.remove("sections") else {
@@ -1491,6 +1496,7 @@ mod tests {
     /// Reading a world checks `DataVersion` on every FULL chunk.
     #[test]
     fn data_version_is_checked_when_reading() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let pos = ChunkCoord::new(0, 0);
         let reason = |nbt: &Compound| match classify(pos, nbt, overworld()) {
             Outcome::Full(..) => None,
@@ -1522,6 +1528,7 @@ mod tests {
 
     #[test]
     fn block_entities_are_normalized() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut nbt = paper_flat_chunk();
         nbt.insert("xPos", -1);
         nbt.insert(
@@ -1602,6 +1609,7 @@ mod tests {
 
     #[test]
     fn chunk_level_errors() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut nbt = paper_flat_chunk();
         nbt.remove("xPos");
         assert!(normalize_chunk_nbt(&nbt, overworld()).is_err());
@@ -1692,6 +1700,7 @@ mod tests {
 
     #[test]
     fn unchanged_nbt_is_equal_to_plank() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let report = report_against_plank(&paper_flat_chunk());
         assert_eq!(report.verdict(), crate::diff::Verdict::Equal);
     }
@@ -1699,6 +1708,7 @@ mod tests {
     #[test]
     fn single_block_changes_in_nbt_are_reported() {
         use crate::diff::Category;
+        plank_mojang::testing::install_registries().expect("official server jar");
         // One packed index: dirt at x 3, y -63, z 2 becomes bedrock (a value already in both
         // palettes).
         let mut nbt = paper_flat_chunk();
@@ -1743,6 +1753,7 @@ mod tests {
     #[test]
     fn single_biome_and_heightmap_changes_in_nbt_are_reported() {
         use crate::diff::Category;
+        plank_mojang::testing::install_registries().expect("official server jar");
         // One biome cell (x 4, y 0, z 4 of section 0).
         let mut nbt = paper_flat_chunk();
         edit_section(&mut nbt, 0, |section| {
@@ -1772,6 +1783,7 @@ mod tests {
     #[test]
     fn single_light_changes_in_nbt_are_reported() {
         use crate::diff::Category;
+        plank_mojang::testing::install_registries().expect("official server jar");
         // One sky light nibble (x 1, y -48, z 0: the high nibble of byte 0 of section -3).
         let mut nbt = paper_flat_chunk();
         edit_section(&mut nbt, -3, |section| {
@@ -1801,6 +1813,7 @@ mod tests {
 
     #[test]
     fn a_single_block_entity_in_nbt_is_reported() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut nbt = paper_flat_chunk();
         nbt.insert(
             "block_entities",
@@ -1881,6 +1894,7 @@ mod tests {
 
     #[test]
     fn read_world_and_compare_with_plank() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let world = temp_world("compare");
         write_paper_world(&world, 2);
         let read = read_world(&world, OVERWORLD, None, "paper").unwrap();
@@ -1951,6 +1965,7 @@ mod tests {
     /// out, but chunks that cannot be read still count.
     #[test]
     fn compare_disk_without_a_square() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let paper = temp_world("no-square-paper");
         let plank = temp_world("no-square-plank");
         write_paper_world(&paper, 2);
@@ -1988,6 +2003,7 @@ mod tests {
 
     #[test]
     fn read_world_errors() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let world = temp_world("errors");
         std::fs::create_dir_all(&world).unwrap();
         assert!(read_world(&world, OVERWORLD, None, "paper").is_err());
@@ -2071,6 +2087,7 @@ mod tests {
     /// difference at its block; tick lists are not compared against the generator.
     #[test]
     fn a_single_saved_tick_change_is_reported() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let ticks = |delay: i32| {
             Tag::List(vec![
                 saved_tick("minecraft:water", [17, -60, 1], 5, 0),

@@ -39,6 +39,7 @@ fn fill(world: &mut MemoryWorld, from: (i32, i32, i32), to: (i32, i32, i32), blo
 /// The oracle's level for `fixture`: plains, a 48×48 grass layer at fixture y −1, normal
 /// difficulty at time 18000, mob spawning on.
 fn fixture_world(fixture: &str) -> MemoryWorld {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut world = MemoryWorld::new();
     world.fill_biome(plank_game::environment::climate::biome_id("minecraft:plains").unwrap());
     fill(

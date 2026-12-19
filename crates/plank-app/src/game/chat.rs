@@ -933,6 +933,7 @@ mod tests {
 
     #[test]
     fn command_chat_types_follow_the_registry() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(chat_type_id("minecraft:chat"), 0);
         assert_eq!(chat_type_id("minecraft:emote_command"), 1);
         assert_eq!(chat_type_id("minecraft:msg_command_incoming"), 2);

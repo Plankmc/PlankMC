@@ -15,7 +15,7 @@ use plank_items::{ItemSlot, ItemStack};
 
 use super::crafting::{CraftingLogic, RESULT_SLOT};
 use super::quick_move::move_item_stack_to;
-use super::{Access, MenuCore, MenuOutput};
+use super::{Access, MenuCore, MenuOutput, TakeCraft};
 use crate::inventory::player::ItemDrop;
 use crate::recipe::{CraftingInput, manager, matching};
 
@@ -52,20 +52,28 @@ impl CraftingLogic {
         }
     }
 
-    /// `ResultSlot.onTake`.
+    /// `ResultSlot.onTake` for the `taken` stack (the whole result for a removal or a swap,
+    /// the clicked result for a quick move, whose count comes from `onQuickCraft`).
     pub(crate) fn take_result(
         &mut self,
         core: &mut MenuCore,
         access: &mut Access<'_>,
         out: &mut MenuOutput,
+        taken: &ItemStack,
     ) {
         self.note_take();
-        // `ResultSlot.onTake` awards the `crafted` statistic for the taken result.
-        if let Some(slot) = core.slots.get(RESULT_SLOT).copied()
-            && let Some(stack) = access.stack(&slot)
-            && !stack.is_empty()
-        {
-            self.ctx.lock().book.note_result(stack);
+        // `checkTakeAchievements`: the `crafted` statistic by `removeCount` — what a removal
+        // took, the swap count, or what a quick move moved. The slot itself was emptied by
+        // the take, so it cannot be read here.
+        let count = match std::mem::take(&mut access.take_craft) {
+            TakeCraft::Removed => taken.count(),
+            TakeCraft::Swap(count) | TakeCraft::Quick(count) => count,
+        };
+        if count > 0 && !taken.is_empty() {
+            self.ctx
+                .lock()
+                .book
+                .note_result(taken.copy_with_count(count));
         }
         let ingredients = self.used_ingredients(access);
         self.award_used_recipe(ingredients);
@@ -162,7 +170,9 @@ impl CraftingLogic {
         if stack.count() == clicked.count() {
             return ItemStack::EMPTY;
         }
-        self.take_result(core, access, out);
+        // `onQuickCraft`: what moved counts, and its `checkTakeAchievements` runs here.
+        access.take_craft = TakeCraft::Quick(clicked.count() - stack.count());
+        self.take_result(core, access, out, &clicked);
         if !stack.is_empty() {
             // The part of this craft that did not fit is thrown.
             out.push_drop(ItemDrop {
@@ -190,6 +200,7 @@ mod tests {
     use crate::recipe::place::PostPlace;
 
     fn item(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(
             ItemId::from_name(&format!("minecraft:{name}")).expect(name),
             count,
@@ -204,6 +215,7 @@ mod tests {
         creative: false,
         spectator: false,
         present: true,
+        immobile: false,
         levels: 0,
     };
 
@@ -215,6 +227,7 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let ctx = CraftingContext::new(RecipeBook::new(manager()));
             let mut menus = PlayerMenus::new();
             menus.inventory.logic = player_logic(ctx.clone());
@@ -335,6 +348,47 @@ mod tests {
         assert_eq!(
             crafted,
             vec![(recipe("oak_planks"), vec![item("oak_log", 2)])]
+        );
+    }
+
+    /// `checkTakeAchievements` awards `crafted` by the number of items taken: a pickup of
+    /// the whole result, each craft of a shift-click (the part that moved), and a number-key
+    /// swap into an empty hotbar slot (`onSwapCraft`).
+    #[test]
+    fn taking_the_result_notes_the_crafted_count() {
+        let mut h = Harness::new();
+        h.put(1, item("oak_log", 2));
+        h.click(0, 0, ClickInput::Pickup);
+        assert_eq!(
+            h.ctx.lock().book.take_pending_results(),
+            [item("oak_planks", 4)]
+        );
+        // Taking again adds the same again.
+        h.click(0, 0, ClickInput::Pickup);
+        assert_eq!(
+            h.ctx.lock().book.take_pending_results(),
+            [item("oak_planks", 4)]
+        );
+
+        let mut h = Harness::new();
+        h.put(2, item("oak_log", 3));
+        h.click(0, 0, ClickInput::QuickMove);
+        assert_eq!(
+            h.ctx.lock().book.take_pending_results(),
+            [
+                item("oak_planks", 4),
+                item("oak_planks", 4),
+                item("oak_planks", 4)
+            ]
+        );
+
+        let mut h = Harness::new();
+        h.put(1, item("oak_log", 1));
+        h.click(0, 0, ClickInput::Swap);
+        assert_eq!(h.inv.stack(0), Some(item("oak_planks", 4)));
+        assert_eq!(
+            h.ctx.lock().book.take_pending_results(),
+            [item("oak_planks", 4)]
         );
     }
 

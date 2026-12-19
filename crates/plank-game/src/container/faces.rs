@@ -179,6 +179,7 @@ mod tests {
     #[allow(clippy::too_many_lines, reason = "one table row per container")]
     fn faces_furnace_brewing_composter() {
         use Direction::{Down, East, North, Up};
+        plank_mojang::testing::install_registries().expect("official server jar");
         for name in ["furnace", "smoker", "blast_furnace"] {
             let furnace = sw(name, &[]);
             assert_eq!(slots_for_face(furnace, Up), Some(&[0][..]), "{name}");

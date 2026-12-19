@@ -544,6 +544,7 @@ mod tests {
     /// Sculk grows, and a vein takes a place, under or in a water source but not flowing water.
     #[test]
     fn sculk_grows_into_source_water_only() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
                 let dimension =
