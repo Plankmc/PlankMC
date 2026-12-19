@@ -27,6 +27,7 @@ pub mod brittle_ice;
 pub mod cake;
 pub mod cauldron;
 pub mod classes;
+pub mod command_block;
 pub mod composter;
 pub mod contact;
 pub mod coral;
