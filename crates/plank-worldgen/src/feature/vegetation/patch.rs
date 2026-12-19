@@ -128,25 +128,29 @@ impl VegetationPatch {
         surface
     }
 
-    /// `placeGround`: up to `depth` blocks inwards from `pos`.
+    /// `placeGround`: up to `depth` blocks inwards from the given position.
     fn place_ground(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
-        mut pos: BlockPos,
+        ground_pos: BlockPos,
         depth: i32,
     ) -> bool {
-        for i in 0..depth {
-            let state = self.ground_state.state(level, random, pos);
-            let below = level.block(pos);
-            if super::super::blockset::block_index(state)
-                != super::super::blockset::block_index(below)
+        let mut cursor = ground_pos;
+        for depth_index in 0..depth {
+            let sampled_state = self.ground_state.state(level, random, cursor);
+            let current_state = level.block(cursor);
+            match super::super::blockset::block_index(sampled_state)
+                .cmp(&super::super::blockset::block_index(current_state))
             {
-                if !self.replaceable.contains(below) {
-                    return i != 0;
+                std::cmp::Ordering::Equal => {}
+                _ => {
+                    if !self.replaceable.contains(current_state) {
+                        return depth_index != 0;
+                    }
+                    level.set_block(cursor, sampled_state, UPDATE_CLIENTS);
+                    cursor = step(cursor, self.inwards);
                 }
-                level.set_block(pos, state, UPDATE_CLIENTS);
-                pos = step(pos, self.inwards);
             }
         }
         true
