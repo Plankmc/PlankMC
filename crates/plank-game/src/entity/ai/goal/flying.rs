@@ -986,7 +986,7 @@ mod tests {
     fn climb_threshold_is_the_widened_single_precision_constant() {
         let widened = f64::from(1.0e-5_f32);
         let plain = 1.0e-5_f64;
-        let horizontal = (widened + plain) / 2.0;
+        let horizontal = f64::midpoint(widened, plain);
         assert!(horizontal > widened && horizontal < plain);
         let turned = climb_turn(
             0.0,

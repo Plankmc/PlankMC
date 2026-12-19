@@ -1304,6 +1304,5 @@ mod tests {
     #[test]
     fn the_occlusion_nudge_is_the_widened_single_precision_constant() {
         assert_eq!(OCCLUSION_NUDGE, f64::from(1.0e-5_f32));
-        assert!(OCCLUSION_NUDGE < 1.0e-5);
     }
 }

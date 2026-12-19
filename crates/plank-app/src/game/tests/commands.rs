@@ -708,6 +708,25 @@ fn scoreboard_operation_arithmetic_follows_the_official_rules() {
             set_op_score(&mut state, "#b", 65_536);
             console(&mut state, "scoreboard players operation #a op *= #b op");
             assert_eq!(op_score(&state, "#a"), Some(0), "{version}: *= wraps");
+        });
+    }
+}
+
+/// `/scoreboard players operation` touches every source and wraps the counters in both
+/// versions: a missing source score is made at 0, each source of a selector is applied in
+/// turn (the max-over-entities idiom), `><` swaps, and `players add`/`remove` and
+/// `trigger ... add` wrap at 32 bits.
+#[test]
+fn scoreboard_operation_sources_and_counters_follow_the_official_rules() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+            let _bea = join(&mut state, &storage, &rx, 2, "Bea");
+            console(&mut state, "scoreboard objectives add op dummy");
 
             // A missing source score is made at 0.
             assert_eq!(op_score(&state, "#missing"), None);

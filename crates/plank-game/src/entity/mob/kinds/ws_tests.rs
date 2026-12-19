@@ -1049,6 +1049,10 @@ fn gates_a_powered_wither_refuses_ice_balls() {
 /// `FlyingMoveControl.tick` divides by the float pi widened to double, not the double
 /// pi: this gap's heading rounds to a different float under the double divisor.
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the heading narrows to a float like the control's"
+)]
 fn the_move_control_divides_by_the_widened_float_pi() {
     use crate::entity::ai::control::{JumpControl, MoveControl, rotlerp};
     use crate::util::mth::atan2;
