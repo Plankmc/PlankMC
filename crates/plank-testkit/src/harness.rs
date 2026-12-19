@@ -405,7 +405,36 @@ pub fn paper_26_4_props(view_distance: u8) -> crate::paper::PaperProps {
         .with_runtime_container(PAPER_26_4_CONTAINER)
 }
 
+/// Serializes the start of one shared reference container across threads and test processes:
+/// several 26.4 suites may call [`ensure_paper_26_4`] at the same time, and two
+/// `docker compose up` runs for one container name race (Docker refuses the second create).
+struct ContainerLock(std::fs::File);
+
+impl ContainerLock {
+    fn acquire(container: &str) -> Result<Self> {
+        let dir = fixtures::target_dir().join("plank-paper-cache");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!(".lock-{container}"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ContainerLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Result<SocketAddr> {
+    let _lock = ContainerLock::acquire(container)?;
     let compose = fixtures::workspace_root()
         .join("docker")
         .join("paper")
@@ -484,6 +513,31 @@ mod tests {
         assert!(world.path().join("level.dat").is_file());
         assert_ne!(world.path(), fixtures::path("worlds/flat"));
         assert!(TempWorld::from_fixture("no_such_world").is_err());
+    }
+
+    #[test]
+    fn the_container_lock_serializes_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let name = format!("plank-lock-test-{}", std::process::id());
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let _lock = ContainerLock::acquire(&name).unwrap();
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "two threads held the container lock at once"
+        );
     }
 
     #[test]
