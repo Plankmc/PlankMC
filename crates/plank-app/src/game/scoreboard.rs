@@ -84,13 +84,7 @@ impl ScoreboardState {
         for objective in self.board.objective_names() {
             for holder in self.board.score_holders(objective) {
                 if let Some(score) = self.board.score(objective, holder) {
-                    player.send(&SetScore {
-                        owner: holder.to_owned(),
-                        objective: objective.to_owned(),
-                        value: VarInt(score.value),
-                        display_name: score.display_name.clone(),
-                        number_format: score.number_format.as_ref().map(packet_format),
-                    });
+                    player.send(&score_packet(holder, objective, score));
                 }
             }
         }
@@ -105,6 +99,22 @@ impl ScoreboardState {
         for team in self.board.team_names().filter_map(|n| self.board.team(n)) {
             player.send(&team_packet(team, TeamMode::Add));
         }
+    }
+}
+
+/// The `SetScore` packet of a score as it now stands (`ServerScoreboard.onScoreChanged`
+/// sends the score's current display name and number format with every change).
+pub(crate) fn score_packet(
+    owner: &str,
+    objective: &str,
+    score: &plank_game::scoreboard::Score,
+) -> SetScore {
+    SetScore {
+        owner: owner.to_owned(),
+        objective: objective.to_owned(),
+        value: VarInt(score.value),
+        display_name: score.display_name.clone(),
+        number_format: score.number_format.as_ref().map(packet_format),
     }
 }
 
@@ -698,16 +708,10 @@ impl ServerState {
                 .map(str::to_owned)
                 .collect();
             for name in names {
-                if let Some(value) = board.add_score(&name, holder, amount)
+                if board.add_score(&name, holder, amount).is_some()
                     && let Some(score) = board.score(&name, holder)
                 {
-                    packets.push(SetScore {
-                        owner: holder.to_owned(),
-                        objective: name,
-                        value: VarInt(value),
-                        display_name: score.display_name.clone(),
-                        number_format: score.number_format.as_ref().map(packet_format),
-                    });
+                    packets.push(score_packet(holder, &name, score));
                 }
             }
         }
@@ -746,13 +750,7 @@ impl ServerState {
             for name in names {
                 if let Some(score) = board.score_mut(&name, holder) {
                     score.value = score.value.wrapping_add(amount);
-                    packets.push(SetScore {
-                        owner: holder.to_owned(),
-                        objective: name,
-                        value: VarInt(score.value),
-                        display_name: score.display_name.clone(),
-                        number_format: score.number_format.as_ref().map(packet_format),
-                    });
+                    packets.push(score_packet(holder, &name, score));
                 }
             }
         }
@@ -821,13 +819,7 @@ impl ServerState {
             for (objective, value) in updates {
                 if let Some(score) = board.score_mut(&objective, &name) {
                     score.value = value;
-                    packets.push(SetScore {
-                        owner: name.clone(),
-                        objective,
-                        value: VarInt(value),
-                        display_name: score.display_name.clone(),
-                        number_format: score.number_format.as_ref().map(packet_format),
-                    });
+                    packets.push(score_packet(&name, &objective, score));
                 }
             }
         }
@@ -854,6 +846,23 @@ impl ServerState {
 mod tests {
     use super::*;
     use plank_game::scoreboard::Objective;
+
+    #[test]
+    fn score_packets_carry_the_display_name_and_number_format() {
+        use plank_game::scoreboard::Score;
+        let score = Score {
+            value: 7,
+            display_name: Some(TextComponent::text("Seven")),
+            number_format: Some(NumberFormat::Blank),
+            ..Score::default()
+        };
+        let packet = score_packet("Alex", "points", &score);
+        assert_eq!(packet.owner, "Alex");
+        assert_eq!(packet.objective, "points");
+        assert_eq!(packet.value.0, 7);
+        assert_eq!(packet.display_name, Some(TextComponent::text("Seven")));
+        assert!(packet.number_format.is_some());
+    }
 
     #[test]
     fn the_board_round_trips_through_its_document() {

@@ -7,15 +7,13 @@
 
 use plank_brigadier::arguments::integer;
 use plank_brigadier::{argument, literal};
-use plank_protocol::packets::play::SetScore;
-use plank_protocol::types::VarInt;
 use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
 
 use crate::game::commands::arguments::ObjectiveArgument;
 use crate::game::commands::command_error_key_with;
 use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Context, Exec};
-use crate::game::scoreboard::{formatted_objective_name, packet_format};
+use crate::game::scoreboard::formatted_objective_name;
 
 /// What the command does with the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,15 +106,8 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
             value
         }
     };
-    let display_name = score.display_name.clone();
-    let number_format = score.number_format.as_ref().map(packet_format);
-    exec.state().broadcast_scoreboard(&SetScore {
-        owner: name.clone(),
-        objective: objective.clone(),
-        value: VarInt(current),
-        display_name,
-        number_format,
-    });
+    let packet = crate::game::scoreboard::score_packet(&name, &objective, score);
+    exec.state().broadcast_scoreboard(&packet);
     let message = match mode {
         Mode::Simple => {
             TextComponent::translatable("commands.trigger.simple.success", vec![formatted])

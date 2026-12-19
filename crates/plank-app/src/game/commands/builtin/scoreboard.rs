@@ -10,8 +10,7 @@
 use plank_brigadier::arguments::{bool_arg, integer, integer_min, word};
 use plank_brigadier::{Requirement, argument, literal};
 use plank_game::scoreboard::{DisplaySlot, NumberFormat, Objective, RenderType};
-use plank_protocol::packets::play::{ResetScore, SetDisplayObjective, SetScore};
-use plank_protocol::types::VarInt;
+use plank_protocol::packets::play::{ResetScore, SetDisplayObjective};
 use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
 
@@ -27,7 +26,8 @@ use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
 use crate::game::scoreboard::{
-    formatted_objective_name, set_objective_add, set_objective_change, set_objective_remove,
+    formatted_objective_name, score_packet, set_objective_add, set_objective_change,
+    set_objective_remove,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -799,13 +799,11 @@ fn score_command(
                             apply(score, value);
                             let score = score.clone();
                             tracker.track(index, if name == "set" { value } else { score.value });
-                            exec.state().broadcast_scoreboard(&SetScore {
-                                owner: holder.name.clone(),
-                                objective: objective.clone(),
-                                value: VarInt(score.value),
-                                display_name: score.display_name,
-                                number_format: None,
-                            });
+                            exec.state().broadcast_scoreboard(&score_packet(
+                                &holder.name,
+                                &objective,
+                                &score,
+                            ));
                         }
                         let formatted = formatted_objective(exec, &objective);
                         let message = if let Some(index) = tracker.single(any) {
@@ -971,13 +969,9 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         };
         let value = score.value;
         total = total.wrapping_add(value);
-        exec.state().broadcast_scoreboard(&SetScore {
-            owner: target.name.clone(),
-            objective: objective.clone(),
-            value: VarInt(value),
-            display_name: None,
-            number_format: None,
-        });
+        let snapshot = score.clone();
+        exec.state()
+            .broadcast_scoreboard(&score_packet(&target.name, &objective, &snapshot));
         // `><` swaps: the source takes the target's old value.
         if operation == "><"
             && let Some(source_score) = exec
@@ -985,14 +979,9 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 .scoreboard_change()
                 .score_mut(&source_objective, &source_holder.name)
         {
-            let old = std::mem::replace(&mut source_score.value, previous);
-            exec.state().broadcast_scoreboard(&SetScore {
-                owner: source_holder.name.clone(),
-                objective: source_objective.clone(),
-                value: VarInt(old),
-                display_name: None,
-                number_format: None,
-            });
+            let _old = std::mem::replace(&mut source_score.value, previous);
+            let packet = score_packet(&source_holder.name, &source_objective, source_score);
+            exec.state().broadcast_scoreboard(&packet);
         }
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
@@ -1032,16 +1021,8 @@ fn set_score_display(
         };
         score.display_name = display.cloned();
         let score = score.clone();
-        exec.state().broadcast_scoreboard(&SetScore {
-            owner: holder.name.clone(),
-            objective: objective.clone(),
-            value: VarInt(score.value),
-            display_name: score.display_name,
-            number_format: score
-                .number_format
-                .as_ref()
-                .map(crate::game::scoreboard::packet_format),
-        });
+        exec.state()
+            .broadcast_scoreboard(&score_packet(&holder.name, &objective, &score));
         count += 1;
     }
     let formatted = formatted_objective(exec, &objective);
@@ -1092,16 +1073,8 @@ fn set_score_number_format(
         };
         score.number_format = format.cloned();
         let score = score.clone();
-        exec.state().broadcast_scoreboard(&SetScore {
-            owner: holder.name.clone(),
-            objective: objective.clone(),
-            value: VarInt(score.value),
-            display_name: score.display_name,
-            number_format: score
-                .number_format
-                .as_ref()
-                .map(crate::game::scoreboard::packet_format),
-        });
+        exec.state()
+            .broadcast_scoreboard(&score_packet(&holder.name, &objective, &score));
         count += 1;
     }
     let verb = if format.is_some() { "set" } else { "clear" };

@@ -35,8 +35,7 @@ use plank_game::loot::eval::{EntityRoll, LootContext, test_with_entity};
 use plank_game::world::BlockWorld;
 use plank_nbt::Tag;
 use plank_ports::LevelId;
-use plank_protocol::packets::play::SetScore;
-use plank_protocol::types::VarInt;
+
 use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
 
@@ -314,14 +313,21 @@ impl StoreTarget {
         match self {
             Self::Score { names, objective } => {
                 for name in names.clone() {
-                    state.scoreboard_change().set_score(objective, &name, value);
-                    state.broadcast_scoreboard(&SetScore {
-                        owner: name,
-                        objective: objective.clone(),
-                        value: VarInt(value),
-                        display_name: None,
-                        number_format: None,
-                    });
+                    let packet = {
+                        let board = state.scoreboard_change();
+                        match board.score_mut(objective, &name) {
+                            Some(score) => {
+                                score.value = value;
+                                Some(crate::game::scoreboard::score_packet(
+                                    &name, objective, score,
+                                ))
+                            }
+                            None => None,
+                        }
+                    };
+                    if let Some(packet) = packet {
+                        state.broadcast_scoreboard(&packet);
+                    }
                 }
             }
             Self::Bossbar {
