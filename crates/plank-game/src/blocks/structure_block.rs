@@ -17,6 +17,8 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Identifier};
 
 use super::families::state;
+use crate::entity::events::EntityEvent;
+use crate::redstone::signal::has_neighbor_signal;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
 
@@ -414,6 +416,56 @@ pub fn set_placed_by(world: &mut dyn BlockWorld, pos: BlockPos) {
     with_fields_quiet(world, pos, |fields| {
         fields.created_by(&name);
     });
+}
+
+/// `StructureBlock.neighborChanged`: on a rising power edge the block is powered and
+/// triggered (the application saves or loads, unloads a corner, or does nothing for a
+/// data marker); on a falling edge it is unpowered. The flag changes quietly, as in
+/// vanilla.
+pub fn neighbor_changed(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let should_trigger = has_neighbor_signal(world.as_dyn(), pos);
+    let Some(was_powered) = with_fields_quiet(world, pos, |fields| {
+        let was = fields.powered;
+        fields.powered = should_trigger;
+        was
+    }) else {
+        return;
+    };
+    if should_trigger && !was_powered {
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::StructureBlockTrigger { pos });
+    }
+}
+
+/// `BoundingBoxRenderable.Mode` of a structure block entity (`renderMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderMode {
+    /// Nothing is drawn.
+    None,
+    /// The area box.
+    Box,
+    /// The area box and the invisible blocks inside it.
+    BoxAndInvisibleBlocks,
+}
+
+/// `renderMode`: only SAVE and LOAD draw; a SAVE block that shows air draws the invisible
+/// blocks too; a SAVE block draws its box even with the box hidden, a LOAD block hidden
+/// draws nothing.
+pub fn render_mode(fields: &Fields) -> RenderMode {
+    if fields.mode != Mode::Save && fields.mode != Mode::Load {
+        return RenderMode::None;
+    }
+    if fields.mode == Mode::Save && fields.show_air {
+        return RenderMode::BoxAndInvisibleBlocks;
+    }
+    if fields.mode != Mode::Save && !fields.show_bounding_box {
+        RenderMode::None
+    } else {
+        RenderMode::Box
+    }
 }
 
 /// `StructureBlockEntity.SCAN_CORNER_BLOCKS_RANGE`: the scan for corner blocks is a cube

@@ -420,6 +420,32 @@ fn place_template(state: &mut ServerState, pos: BlockPos, fields: &Fields, data:
     spawn_entities(state, entities);
 }
 
+/// `StructureBlock.trigger` (the application's half): a rising power edge saves (to the
+/// cache only), loads, or unloads a corner's template; a data marker does nothing.
+pub(crate) fn trigger(state: &mut ServerState, pos: BlockPos) {
+    let fields = {
+        let world = state.level_blocks();
+        fields(&world, pos)
+    };
+    let Some(fields) = fields else {
+        return;
+    };
+    match fields.mode {
+        Mode::Save => {
+            save_structure(state, pos, &fields, false);
+        }
+        Mode::Load => {
+            place_structure(state, pos, &fields);
+        }
+        Mode::Corner => {
+            if let Some(id) = fields.structure_name() {
+                unload_structure(state, id.as_str());
+            }
+        }
+        Mode::Data => {}
+    }
+}
+
 /// `saveStructure(saveToDisk)`: in SAVE mode with a name, fill the template from the area
 /// (offset by the block's pos, entities included unless ignored, `structure_void` never
 /// copied), set its author, and write it to the world's folder when asked. The template

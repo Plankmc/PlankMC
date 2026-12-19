@@ -547,6 +547,123 @@ fn world_folder_template_wins_over_jar() {
     );
 }
 
+/// The redstone trigger: a SAVE block powered by a redstone block fills the manager's
+/// cache (not the disk), a LOAD block places from it, and a powered CORNER block unloads
+/// it again so the load that follows is not found.
+#[test]
+fn redstone_trigger_save_load_and_unload() {
+    let (mut state, storage, _channel, recorder) = ready();
+    rcon(&mut state, "op Alex");
+    rcon(&mut state, "gamemode creative Alex");
+
+    // A one-block build and a SAVE block aimed at it, configured by packet.
+    place(
+        &mut state,
+        BlockPos::new(1, -60, 0),
+        default_state("minecraft:stone").unwrap(),
+    );
+    let saver = BlockPos::new(0, -60, 0);
+    place_structure_block(&mut state, saver, "save");
+    let mut save = packet(
+        saver,
+        StructureUpdateType::UpdateData,
+        StructureModeKind::Save,
+        "test:wire",
+    );
+    save.offset = (1, 0, 0);
+    save.size = (1, 1, 1);
+    send(&mut state, save);
+
+    // Power below the saver: the trigger fills the cache only.
+    place(
+        &mut state,
+        BlockPos::new(0, -61, 0),
+        default_state("minecraft:redstone_block").unwrap(),
+    );
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    assert_eq!(
+        storage.load_structure_template("test:wire"),
+        None,
+        "a redstone save does not touch the disk"
+    );
+
+    // Clear the build; a LOAD block aimed at the same cell loads from the cache when
+    // powered.
+    place(
+        &mut state,
+        BlockPos::new(1, -60, 0),
+        default_state("minecraft:air").unwrap(),
+    );
+    let loader = BlockPos::new(3, -60, 0);
+    place_structure_block(&mut state, loader, "load");
+    let mut load = packet(
+        loader,
+        StructureUpdateType::UpdateData,
+        StructureModeKind::Load,
+        "test:wire",
+    );
+    load.offset = (-2, 0, 0);
+    load.size = (1, 1, 1);
+    send(&mut state, load);
+    place(
+        &mut state,
+        BlockPos::new(3, -61, 0),
+        default_state("minecraft:redstone_block").unwrap(),
+    );
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    assert_eq!(
+        block_at(&mut state, BlockPos::new(1, -60, 0)),
+        default_state("minecraft:stone").unwrap(),
+        "the load placed the cached template"
+    );
+
+    // A powered CORNER block with the same name unloads the cache entry.
+    let corner = BlockPos::new(5, -60, 0);
+    place_structure_block(&mut state, corner, "corner");
+    let mut corner_packet = packet(
+        corner,
+        StructureUpdateType::UpdateData,
+        StructureModeKind::Corner,
+        "test:wire",
+    );
+    corner_packet.offset = (0, 0, 0);
+    send(&mut state, corner_packet);
+    place(
+        &mut state,
+        BlockPos::new(5, -61, 0),
+        default_state("minecraft:redstone_block").unwrap(),
+    );
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+
+    // The load that follows finds nothing (the loader is unpowered again first so the
+    // packet, not the trigger, decides).
+    place(
+        &mut state,
+        BlockPos::new(3, -61, 0),
+        default_state("minecraft:air").unwrap(),
+    );
+    clear(&recorder);
+    let mut load_packet = packet(
+        loader,
+        StructureUpdateType::LoadArea,
+        StructureModeKind::Load,
+        "test:wire",
+    );
+    load_packet.offset = (-2, 0, 0);
+    load_packet.size = (1, 1, 1);
+    send(&mut state, load_packet);
+    assert_eq!(
+        chats(&recorder),
+        [(
+            "structure_block.load_not_found".to_owned(),
+            "test:wire".to_owned()
+        )]
+    );
+}
+
 /// A saved compound is in storage: the template of a save round-trips through the memory
 /// storage double (the file it stands for).
 #[test]

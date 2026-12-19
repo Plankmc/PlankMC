@@ -6,6 +6,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
 use super::*;
+use crate::entity::events::EntityEvent;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
 use crate::world::memory::MemoryWorld;
@@ -196,6 +197,164 @@ fn placed_block_entity_has_fresh_fields() {
     assert!(world.set_block_default(pos2, load, UpdateFlags::ALL));
     let entity = world.block_entity(pos2).expect("a block entity");
     assert_eq!(Fields::decode(&entity.nbt), Fields::fresh(Mode::Load));
+}
+
+/// `renderMode`: only SAVE and LOAD draw; a SAVE block showing air draws the invisible
+/// blocks; a LOAD block hiding the bounding box draws nothing (a SAVE block draws its
+/// box either way).
+#[test]
+fn render_modes() {
+    let mut fields = Fields::fresh(Mode::Save);
+    assert_eq!(render_mode(&fields), RenderMode::Box);
+    fields.show_air = true;
+    assert_eq!(render_mode(&fields), RenderMode::BoxAndInvisibleBlocks);
+    fields.show_bounding_box = false;
+    assert_eq!(
+        render_mode(&fields),
+        RenderMode::BoxAndInvisibleBlocks,
+        "a save block draws even with the box hidden"
+    );
+
+    let mut fields = Fields::fresh(Mode::Load);
+    assert_eq!(render_mode(&fields), RenderMode::Box);
+    fields.show_air = true;
+    assert_eq!(
+        render_mode(&fields),
+        RenderMode::Box,
+        "show-air is a save-mode drawing"
+    );
+    fields.show_bounding_box = false;
+    assert_eq!(render_mode(&fields), RenderMode::None);
+
+    for mode in [Mode::Corner, Mode::Data] {
+        assert_eq!(
+            render_mode(&Fields::fresh(mode)),
+            RenderMode::None,
+            "{mode:?}"
+        );
+    }
+}
+
+fn place_named(world: &mut MemoryWorld, pos: BlockPos, mode: &str, name: &str) {
+    assert!(world.set_block_default(pos, state(mode), UpdateFlags::ALL));
+    let entity = world.block_entity_mut(pos).unwrap();
+    entity.nbt.insert("name", Tag::String(name.to_owned()));
+    entity.nbt.insert("mode", Tag::String(mode.to_uppercase()));
+    entity.nbt.insert("posX", Tag::Int(0));
+    entity.nbt.insert("posY", Tag::Int(1));
+    entity.nbt.insert("posZ", Tag::Int(0));
+}
+
+/// `detectSize` with a single corner: the block itself joins the enclosure.
+#[test]
+fn detect_size_single_corner() {
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 64, 0);
+    place_named(&mut world, pos, "save", "test:x");
+    place_named(&mut world, p(3, 66, 3), "corner", "test:x");
+    assert!(detect_size(&mut world, pos));
+    let fields = fields(&world, pos).unwrap();
+    assert_eq!(fields.pos, (1, 1, 1));
+    assert_eq!(fields.size, (2, 1, 2));
+}
+
+/// `detectSize` fails for a thin enclosure, for corners outside the scan range, in the
+/// wrong mode, and with no corners at all.
+#[test]
+fn detect_size_failures() {
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 64, 0);
+    place_named(&mut world, pos, "save", "test:x");
+    // Two corners one apart on x: a delta of 1 detects nothing.
+    place_named(&mut world, p(1, 64, 0), "corner", "test:x");
+    place_named(&mut world, p(2, 66, 3), "corner", "test:x");
+    assert!(!detect_size(&mut world, pos), "a one-wide enclosure");
+
+    // Only LOAD detects nothing (the mode gate comes first).
+    let load_pos = p(10, 64, 10);
+    place_named(&mut world, load_pos, "load", "test:x");
+    assert!(!detect_size(&mut world, load_pos), "load mode");
+
+    // A corner past the ±80 scan range is invisible.
+    let far_pos = p(20, 64, 20);
+    place_named(&mut world, far_pos, "save", "test:far");
+    place_named(&mut world, p(101, 64, 20), "corner", "test:far");
+    assert!(!detect_size(&mut world, far_pos), "outside the scan range");
+
+    // And without any corner.
+    let lone = p(-10, 64, -10);
+    place_named(&mut world, lone, "save", "test:lone");
+    assert!(!detect_size(&mut world, lone), "no corners");
+}
+
+fn queued_triggers(world: &mut MemoryWorld) -> Vec<BlockPos> {
+    world
+        .context()
+        .events
+        .entities
+        .take()
+        .into_iter()
+        .filter_map(|event| match event {
+            EntityEvent::StructureBlockTrigger { pos } => Some(pos),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The redstone trigger: a rising edge powers the block and queues one trigger; holding
+/// power queues none; the falling edge unpowers without one.
+#[test]
+fn neighbor_changed_triggers_on_the_rising_edge() {
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 64, 0);
+    place_named(&mut world, pos, "save", "test:x");
+    queued_triggers(&mut world);
+
+    let power = p(0, 65, 0);
+    assert!(world.set_block_default(
+        power,
+        plank_data::blocks::default_state("minecraft:redstone_block").unwrap(),
+        UpdateFlags::ALL
+    ));
+    assert!(fields(&world, pos).unwrap().powered, "powered on the rise");
+    assert_eq!(queued_triggers(&mut world), [pos], "one trigger queued");
+
+    // Neighbor churn while powered queues nothing more.
+    assert!(world.set_block_default(
+        p(1, 64, 0),
+        plank_data::blocks::default_state("minecraft:stone").unwrap(),
+        UpdateFlags::ALL
+    ));
+    assert!(queued_triggers(&mut world).is_empty());
+
+    // The fall unpowers without a trigger; the next rise triggers again.
+    assert!(world.set_block_default(
+        power,
+        plank_data::blocks::default_state("minecraft:air").unwrap(),
+        UpdateFlags::ALL
+    ));
+    assert!(!fields(&world, pos).unwrap().powered);
+    assert!(queued_triggers(&mut world).is_empty());
+    assert!(world.set_block_default(
+        power,
+        plank_data::blocks::default_state("minecraft:redstone_block").unwrap(),
+        UpdateFlags::ALL
+    ));
+    assert_eq!(queued_triggers(&mut world), [pos]);
+}
+
+/// `setPlacedBy`: the lent placer name becomes the author; without one it stays.
+#[test]
+fn placed_by_takes_the_placer_name() {
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 64, 0);
+    place_named(&mut world, pos, "save", "test:x");
+    set_placed_by(&mut world, pos);
+    assert_eq!(fields(&world, pos).unwrap().author, "");
+
+    world.context().placer_name = Some("Alex".to_owned());
+    set_placed_by(&mut world, pos);
+    assert_eq!(fields(&world, pos).unwrap().author, "Alex");
 }
 
 /// `setMode` also rewrites the block state's mode; loading a mode rewrites it too.

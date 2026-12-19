@@ -1040,6 +1040,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Analog(AnalogKind::CommandBlock) => {
                 super::command_block::neighbor_changed(world, state, pos);
             }
+            _ if super::structure_block::is_structure_block(state) => {
+                super::structure_block::neighbor_changed(world, pos);
+            }
             _ => {}
         }
     }
