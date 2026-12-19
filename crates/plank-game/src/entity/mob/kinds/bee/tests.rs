@@ -1100,3 +1100,549 @@ fn m11d_be_pollinate_hover_offsets_are_two_draws() {
         "the tick draws one int and three floats"
     );
 }
+
+// =============================================================================================
+// Pinned orders for the hive trip, the known-flower trip, the hive validation, the
+// server step, the bee step and the pollinate hover: each case sets the counters so
+// the branch taken shows which test ran first.
+// =============================================================================================
+
+/// At the travel cap the hive is dropped and blacklisted before any navigation
+/// question; below the cap a busy navigation only lets the counter advance.
+#[test]
+fn m11d_be_go_to_hive_cap_before_navigation_busy_check() {
+    let mut h = harness();
+    let hive = BlockPos::new(0, 64, 0);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.hive_pos = Some(hive);
+            data.go_to_hive_travelling_ticks = 1200;
+        });
+    });
+    let mut goal = goals::GoToHiveGoal;
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(
+        data.go_to_hive_travelling_ticks, 1201,
+        "the counter advances first"
+    );
+    assert_eq!(data.hive_pos, None, "the capped hive is dropped");
+    assert_eq!(data.blacklisted_hives, [hive], "and blacklisted");
+    assert_eq!(
+        data.remaining_cooldown_before_locating_new_hive,
+        COOLDOWN_BEFORE_LOCATING_NEW_HIVE
+    );
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.hive_pos = Some(hive);
+            data.go_to_hive_travelling_ticks = 0;
+            data.blacklisted_hives.clear();
+            data.remaining_cooldown_before_locating_new_hive = 0;
+        });
+    });
+    h.nav.done = false;
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.go_to_hive_travelling_ticks, 1);
+    assert_eq!(
+        data.hive_pos,
+        Some(hive),
+        "a busy navigation keeps the hive"
+    );
+    assert!(data.blacklisted_hives.is_empty());
+    assert!(h.nav.requests.is_empty(), "no path is asked while busy");
+}
+
+/// A far hive beyond the too-far line is dropped without blacklisting; a close
+/// hive whose direct path fails is dropped and blacklisted.
+#[test]
+fn m11d_be_go_to_hive_far_drop_vs_close_failure_blacklist() {
+    let mut h = harness();
+    h.nav.done = true;
+    let far_hive = BlockPos::new(48, 64, 0);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.hive_pos = Some(far_hive));
+    });
+    let mut goal = goals::GoToHiveGoal;
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.hive_pos, None, "the too-far hive is forgotten");
+    assert!(data.blacklisted_hives.is_empty(), "but not blacklisted");
+    assert_eq!(
+        data.remaining_cooldown_before_locating_new_hive,
+        COOLDOWN_BEFORE_LOCATING_NEW_HIVE
+    );
+    assert!(h.nav.requests.is_empty(), "no random step is asked");
+    let close_hive = BlockPos::new(2, 64, 0);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.hive_pos = Some(close_hive);
+            data.remaining_cooldown_before_locating_new_hive = 0;
+        });
+    });
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(
+        data.hive_pos, None,
+        "the unreachable close hive is forgotten"
+    );
+    assert_eq!(data.blacklisted_hives, [close_hive], "and blacklisted");
+}
+
+/// After a direct path lands, the same finished path is remembered; repeating it
+/// past sixty stuck ticks drops the hive (without blacklisting) and resets.
+#[test]
+fn m11d_be_go_to_hive_stuck_watch_after_direct_path() {
+    use crate::entity::ai::path::path::Path;
+
+    let mut h = harness();
+    let hive = BlockPos::new(2, 64, 0);
+    h.nav.done = true;
+    h.nav.path = Some(Path::new(Vec::new(), hive, true));
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.hive_pos = Some(hive);
+            data.go_to_hive_ticks_stuck = 5;
+        });
+    });
+    let mut goal = goals::GoToHiveGoal;
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(
+        data.go_to_hive_ticks_stuck, 5,
+        "a first sighting is not stuck yet"
+    );
+    assert_eq!(data.go_to_hive_last_path, Some((hive, true)));
+    assert_eq!(data.hive_pos, Some(hive));
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.go_to_hive_ticks_stuck = 60);
+    });
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.hive_pos, None, "the stuck hive is dropped");
+    assert_eq!(
+        data.go_to_hive_ticks_stuck, 0,
+        "and the stuck counter resets"
+    );
+    assert!(
+        data.blacklisted_hives.is_empty(),
+        "stuck drops do not blacklist"
+    );
+}
+
+/// The known-flower trip: the counter advances before the cap test, the cap
+/// pre-empts the navigation question (and spends the forget-flower draw), a busy
+/// navigation does nothing else, and too far forgets the flower.
+#[test]
+fn m11d_be_go_to_known_flower_cap_busy_and_too_far() {
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(7);
+    let mut expected = crate::util::java_random::JavaRandom::new(7);
+    let expected_wait = MIN_FIND_FLOWER_RETRY_COOLDOWN + expected.next_int(41);
+    let flower = BlockPos::new(0, 64, 0);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(flower);
+            data.go_to_flower_travelling_ticks = 1200;
+        });
+    });
+    h.nav.done = true;
+    let mut goal = goals::GoToKnownFlowerGoal;
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.go_to_flower_travelling_ticks, 1201);
+    assert_eq!(data.flower_pos, None, "the capped flower is forgotten");
+    assert_eq!(
+        data.remaining_cooldown_before_locating_new_flower,
+        expected_wait
+    );
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expected.state(),
+        "forgetting spends exactly one draw"
+    );
+    assert!(h.nav.requests.is_empty(), "the cap pre-empts pathing");
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(flower);
+            data.go_to_flower_travelling_ticks = 0;
+            data.remaining_cooldown_before_locating_new_flower = 0;
+        });
+    });
+    h.nav.done = false;
+    let before = h.world.context_ref().entity_random.clone();
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.go_to_flower_travelling_ticks, 1);
+    assert_eq!(
+        data.flower_pos,
+        Some(flower),
+        "a busy navigation keeps the flower"
+    );
+    assert_eq!(h.world.context_ref().entity_random.state(), before.state());
+    assert!(h.nav.requests.is_empty());
+    h.world.context().entity_random.set_seed(9);
+    let mut expected = crate::util::java_random::JavaRandom::new(9);
+    let expected_wait = MIN_FIND_FLOWER_RETRY_COOLDOWN + expected.next_int(41);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(BlockPos::new(48, 64, 0));
+            data.go_to_flower_travelling_ticks = 0;
+        });
+    });
+    h.nav.done = true;
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.flower_pos, None, "a too-far flower is forgotten");
+    assert_eq!(
+        data.remaining_cooldown_before_locating_new_flower,
+        expected_wait
+    );
+    assert!(
+        h.nav.requests.is_empty(),
+        "no random step is asked for a too-far flower"
+    );
+}
+
+/// Hive validation: a loaded but invalid hive is dropped, an unloaded one is not
+/// even checked, and the validation stamp is taken either way, last.
+#[test]
+fn m11d_be_validate_hive_loaded_guard_then_timestamp() {
+    let mut h = harness();
+    h.world.set_game_time(1234);
+    let loaded = BlockPos::new(0, 64, 0);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.hive_pos = Some(loaded));
+    });
+    let mut goal = goals::ValidateHiveGoal::default();
+    h.run(|cx| goal.start(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.hive_pos, None, "an invalid loaded hive is dropped");
+    assert_eq!(
+        data.remaining_cooldown_before_locating_new_hive,
+        COOLDOWN_BEFORE_LOCATING_NEW_HIVE
+    );
+    assert_eq!(goal.last_validate_tick, 1234);
+    h.world.set_game_time(2000);
+    let unloaded = BlockPos::new(32, 64, 0);
+    h.world.unload(unloaded.chunk());
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.hive_pos = Some(unloaded);
+            data.remaining_cooldown_before_locating_new_hive = 0;
+        });
+    });
+    h.run(|cx| goal.start(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(
+        data.hive_pos,
+        Some(unloaded),
+        "an unloaded hive is left alone"
+    );
+    assert_eq!(data.remaining_cooldown_before_locating_new_hive, 0);
+    assert_eq!(goal.last_validate_tick, 2000, "the stamp is still taken");
+}
+
+/// The server step: underwater ticks advance before the drowning test, dry ticks
+/// reset; the sting counter advances before its every-fifth draw; the nectarless
+/// counter advances only without nectar.
+#[test]
+fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
+    let mut h = harness();
+    h.mob(|cx| {
+        cx.base_mut().physics.in_water = true;
+        set_bee_fields(cx, |data| data.under_water_ticks = 20);
+    });
+    let health_before = h.mob(|cx| cx.mob().living.health);
+    h.run(custom_server_ai_step);
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(
+        data.under_water_ticks, 21,
+        "the increment lands before the test"
+    );
+    assert!(
+        h.mob(|cx| cx.mob().living.health) < health_before,
+        "past twenty ticks the bee drowns"
+    );
+    h.mob(|cx| {
+        cx.base_mut().physics.in_water = false;
+        set_bee_fields(cx, |data| data.under_water_ticks = 20);
+    });
+    let health_before = h.mob(|cx| cx.mob().living.health);
+    h.run(custom_server_ai_step);
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.under_water_ticks, 0, "dry resets the counter");
+    assert_eq!(h.mob(|cx| cx.mob().living.health), health_before);
+    // Sting: off the fifth tick no draw is spent; on it exactly one int is.
+    h.world.context().entity_random.set_seed(5);
+    let before = h.world.context_ref().entity_random.clone();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_stung = true;
+            data.time_since_sting = 3;
+            data.has_nectar = true;
+        });
+    });
+    h.run(custom_server_ai_step);
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.time_since_sting, 4);
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        before.state(),
+        "no draw before the fifth sting tick"
+    );
+    let mut seed = 0_i64;
+    while {
+        let mut probe = crate::util::java_random::JavaRandom::new(seed);
+        probe.next_int(1195) != 0
+    } {
+        seed += 1;
+    }
+    h.world.context().entity_random.set_seed(seed);
+    let mut expected = crate::util::java_random::JavaRandom::new(seed);
+    expected.next_int(1195);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.time_since_sting = 4);
+    });
+    h.run(custom_server_ai_step);
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.time_since_sting, 5);
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expected.state(),
+        "the fifth sting tick spends its one draw"
+    );
+    // Nectarless counting.
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_stung = false;
+            data.has_nectar = false;
+            data.ticks_without_nectar_since_exiting_hive = 41;
+        });
+    });
+    h.run(custom_server_ai_step);
+    assert_eq!(
+        h.mob(|cx| bee_data(cx)
+            .expect("the bee")
+            .ticks_without_nectar_since_exiting_hive),
+        42
+    );
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_nectar = true;
+            data.ticks_without_nectar_since_exiting_hive = 41;
+        });
+    });
+    h.run(custom_server_ai_step);
+    assert_eq!(
+        h.mob(|cx| bee_data(cx)
+            .expect("the bee")
+            .ticks_without_nectar_since_exiting_hive),
+        41,
+        "with nectar the counter holds"
+    );
+}
+
+/// The bee step: the three countdowns ease by one (never below zero), the rolling
+/// flag needs anger, no sting and a close target, and the hive is only dropped by
+/// the every-twentieth-tick check.
+#[test]
+fn m11d_be_ai_step_counters_rolling_and_periodic_hive_check() {
+    let mut h = harness();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.stay_out_of_hive_countdown = 3;
+            data.remaining_cooldown_before_locating_new_hive = 1;
+            data.remaining_cooldown_before_locating_new_flower = 0;
+        });
+        cx.base_mut().tick_count = 1;
+    });
+    h.mob(ai_step);
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.stay_out_of_hive_countdown, 2);
+    assert_eq!(data.remaining_cooldown_before_locating_new_hive, 0);
+    assert_eq!(data.remaining_cooldown_before_locating_new_flower, 0);
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 0.5));
+    if let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(h.id).unwrap().kind {
+        mob.mob.target = Some(crate::entity::EntityRef::Stored(cow));
+    }
+    h.world.set_game_time(100);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.anger.end_time = 1100);
+    });
+    h.mob(ai_step);
+    assert!(
+        h.mob(|cx| bee_data(cx).expect("the bee").rolling),
+        "angry, unstung and close rolls"
+    );
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.has_stung = true);
+    });
+    h.mob(ai_step);
+    assert!(
+        !h.mob(|cx| bee_data(cx).expect("the bee").rolling),
+        "a spent sting stops the roll"
+    );
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.has_stung = false);
+        cx.base_mut().pos = Vec3::new(20.5, 64.0, 0.5);
+    });
+    h.mob(ai_step);
+    assert!(
+        !h.mob(|cx| bee_data(cx).expect("the bee").rolling),
+        "a far target stops the roll"
+    );
+    h.mob(|cx| {
+        cx.base_mut().pos = Vec3::new(0.5, 64.0, 0.5);
+        cx.base_mut().tick_count = 21;
+        set_bee_fields(cx, |data| data.hive_pos = Some(BlockPos::new(1, 64, 0)));
+    });
+    h.mob(ai_step);
+    assert_eq!(
+        h.mob(|cx| bee_data(cx).expect("the bee").hive_pos),
+        Some(BlockPos::new(1, 64, 0)),
+        "off the twentieth tick the hive stands"
+    );
+    h.mob(|cx| {
+        cx.base_mut().tick_count = 20;
+    });
+    h.mob(ai_step);
+    assert_eq!(
+        h.mob(|cx| bee_data(cx).expect("the bee").hive_pos),
+        None,
+        "on the twentieth tick the invalid hive is dropped"
+    );
+}
+
+/// Pollinate far from the flower: the tick counts, aims and returns before any
+/// draw or success; close in, the sound draw is spent but the stamp only moves
+/// past the sixty-tick spacing.
+#[test]
+fn m11d_be_pollinate_far_return_and_sound_spacing() {
+    let mut h = harness();
+    let flower = BlockPos::new(4, 64, 0);
+    let flower_pos = Vec3::new(4.5, 64.6, 0.5);
+    h.world.context().entity_random.set_seed(3);
+    let before = h.world.context_ref().entity_random.clone();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(flower);
+            data.hover_pos = Some(Vec3::new(9.0, 9.0, 9.0));
+            data.pollinating_ticks = 5;
+            data.successful_pollinating_ticks = 7;
+        });
+    });
+    let mut goal = goals::PollinateGoal::default();
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(
+        data.pollinating_ticks, 6,
+        "the tick counts before the far return"
+    );
+    assert_eq!(data.hover_pos, Some(flower_pos));
+    assert_eq!(
+        data.successful_pollinating_ticks, 7,
+        "no success is counted from far"
+    );
+    assert_eq!(h.moves.wanted, flower_pos);
+    assert_eq!(h.moves.speed_modifier, 0.35);
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        before.state(),
+        "the far return spends no draw"
+    );
+    // Sound spacing: a seed whose hover int holds and whose float passes.
+    let mut seed = 0_i64;
+    while {
+        let mut probe = crate::util::java_random::JavaRandom::new(seed);
+        probe.next_int(25) == 0 || probe.next_float() >= 0.05
+    } {
+        seed += 1;
+    }
+    let centre = Vec3::new(0.5, 64.6, 0.5);
+    h.world.context().entity_random.set_seed(seed);
+    let mut expected = crate::util::java_random::JavaRandom::new(seed);
+    expected.next_int(25);
+    expected.next_float();
+    h.mob(|cx| {
+        cx.base_mut().pos = centre;
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(BlockPos::new(0, 64, 0));
+            data.hover_pos = Some(centre);
+            data.pollinating_ticks = 0;
+            data.successful_pollinating_ticks = 10;
+            data.last_sound_played_tick = 0;
+        });
+    });
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.successful_pollinating_ticks, 11);
+    assert_eq!(
+        data.last_sound_played_tick, 0,
+        "inside sixty ticks no stamp moves"
+    );
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expected.state(),
+        "the sound float is still drawn"
+    );
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.pollinating_ticks = 0;
+            data.successful_pollinating_ticks = 100;
+            data.last_sound_played_tick = 0;
+        });
+    });
+    h.world.context().entity_random.set_seed(seed);
+    h.run(|cx| goal.tick(cx));
+    let data = h.mob(|cx| bee_data(cx).expect("the bee"));
+    assert_eq!(data.successful_pollinating_ticks, 101);
+    assert_eq!(
+        data.last_sound_played_tick, 101,
+        "past the spacing the stamp moves"
+    );
+}
+
+/// The random stepping search from the known-flower goal: a close target halves
+/// both reaches, a far one takes the defaults, and the height shift only kicks
+/// in past two blocks of vertical gap. Each seeded case lands on one exact air
+/// step at speed 1 and spends the same draws.
+#[test]
+fn m11d_be_random_step_reach_and_height_shift() {
+    use crate::entity::ai::NavRequest;
+
+    let mut h = harness();
+    let mut goal = goals::GoToKnownFlowerGoal;
+    h.nav.done = true;
+    let cases = [
+        (BlockPos::new(2, 64, 0), Vec3::new(0.5, 65.0, 0.5)),
+        (BlockPos::new(20, 70, 0), Vec3::new(1.5, 72.0, 0.5)),
+        (BlockPos::new(2, 66, 0), Vec3::new(0.5, 66.0, 0.5)),
+        (BlockPos::new(2, 67, 0), Vec3::new(0.5, 70.0, 0.5)),
+        (BlockPos::new(2, 62, 0), Vec3::new(0.5, 66.0, 0.5)),
+        (BlockPos::new(2, 61, 0), Vec3::new(0.5, 62.0, 0.5)),
+    ];
+    for (target, landed) in cases {
+        h.world.context().entity_random.set_seed(42);
+        h.nav.requests.clear();
+        h.mob(|cx| {
+            set_bee_fields(cx, |data| data.flower_pos = Some(target));
+        });
+        h.run(|cx| goal.tick(cx));
+        assert_eq!(
+            h.nav.requests,
+            [NavRequest::MoveToPos {
+                x: landed.x,
+                y: landed.y,
+                z: landed.z,
+                speed: 1.0,
+            }],
+            "target {target:?} steps to {landed:?}"
+        );
+        assert_eq!(
+            h.world.context_ref().entity_random.state(),
+            232_488_726_305_936,
+            "target {target:?} spends the same search draws"
+        );
+    }
+}
