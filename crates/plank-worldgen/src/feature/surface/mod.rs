@@ -137,7 +137,7 @@ impl Placer for FreezeTopLayer {
                 if should_freeze(level, biome, below) {
                     level.set_block(below, known.ice, UPDATE_CLIENTS);
                 }
-                if should_snow(level, biome, top) {
+                if snow_can_settle(level, biome, top) {
                     level.set_block(top, known.snow, UPDATE_CLIENTS);
                     let below_state = level.block(below);
                     if property(below_state, "snowy").is_some() {
@@ -170,7 +170,7 @@ fn should_freeze(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
 /// the build height, the cover is bare air or an existing snow layer, and a fresh snow
 /// layer survives on it. The tests run in that order, and the cover read happens once,
 /// between the height test and the survive test.
-fn should_snow(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
+fn snow_can_settle(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
     let precipitation = climate::precipitation_at(biome, pos, level.sea_level());
     if precipitation != plank_game::world::precipitation::Precipitation::Snow {
         return false;
@@ -179,10 +179,7 @@ fn should_snow(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
         return false;
     }
     let existing_cover = level.block(pos);
-    if !bare_or_snowy_cover(existing_cover) {
-        return false;
-    }
-    level.can_survive(known().snow, pos)
+    bare_or_snowy_cover(existing_cover) && level.can_survive(known().snow, pos)
 }
 
 /// Whether the cover snow would land on is bare air or already a snow layer.
@@ -193,7 +190,7 @@ fn bare_or_snowy_cover(state: u16) -> bool {
 // ---------------------------------------------------------------------------------------------
 // spike
 
-/// `SpikeFeature` (ice spikes): a tapering spike mirrored below its base, on a pillar reaching
+/// Ice spikes: a tapering spike mirrored below its base, on a pillar reaching
 /// down to Y 50.
 #[derive(Debug)]
 struct Spike {
@@ -378,7 +375,7 @@ fn mth_ceil(value: f32) -> i32 {
 // ---------------------------------------------------------------------------------------------
 // blue_ice
 
-/// `BlueIceFeature`: a blue ice seed in water next to packed ice, grown by 200 random attempts
+/// Blue ice: a blue ice seed in water next to packed ice, grown by 200 random attempts
 /// that each need a blue ice neighbour.
 #[derive(Debug)]
 struct BlueIce;
@@ -527,7 +524,7 @@ impl Placer for BlockBlob {
 // ---------------------------------------------------------------------------------------------
 // iceberg
 
-/// `IcebergFeature`: a round or elliptic iceberg of `state` at sea level, its part below the
+/// Icebergs: a round or elliptic iceberg of `state` at sea level, its part below the
 /// water steeper, optionally snow-capped and with a carved-out notch.
 #[derive(Debug)]
 struct Iceberg {
@@ -1079,7 +1076,7 @@ fn clear_layer_cell(level: &mut FeatureLevel<'_>, pos: BlockPos, under_water: bo
 // ---------------------------------------------------------------------------------------------
 // fossil
 
-/// `FossilFeature`: a random fossil and its overlay (ores), in a random rotation, buried 15 to
+/// Fossils: a random fossil and its overlay (ores), in a random rotation, buried 15 to
 /// 24 blocks under the lowest ocean floor of its footprint, unless too many corners of its box
 /// are open.
 #[derive(Debug)]
