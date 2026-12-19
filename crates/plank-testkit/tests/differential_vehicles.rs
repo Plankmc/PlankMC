@@ -54,14 +54,20 @@ async fn ride_long(
     let tag = format!("rt_{label}");
     let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
     lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
-    lab.steps("rider back at the lane", 3).await?;
+    lab.steps("rider back at the lane", 3)
+        .await
+        .with_context(|| format!("{label}: rider back"))?;
     let vehicle = lab
         .summon(&format!("ride_{label}"), label, at, &nbt)
         .await?;
-    lab.steps("settle vehicle", settle).await?;
+    lab.steps("settle vehicle", settle)
+        .await
+        .with_context(|| format!("{label}: settle vehicle"))?;
     let mount_from = lab.s.records().len();
     lab.interact("mount vehicle", &vehicle).await?;
-    lab.steps("mounted vehicle", 2).await?;
+    lab.steps("mounted vehicle", 2)
+        .await
+        .with_context(|| format!("{label}: mounted vehicle"))?;
     let passenger_lines: Vec<String> = (mount_from..lab.s.records().len())
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
         .filter(|l| l.contains("passenger"))
@@ -92,7 +98,9 @@ async fn ride_long(
             // submerged-boat ejection counter reach its limit mid-ride).
             start[1] = vehicle_pos(lab, &tag).await?[1];
         } else {
-            lab.steps(&format!("ride tick {i}"), 1).await?;
+            lab.steps(&format!("ride tick {i}"), 1)
+                .await
+                .with_context(|| format!("{label}: ride tick {i}"))?;
         }
     }
     let end = vehicle_pos(lab, &tag).await?;
@@ -123,7 +131,9 @@ async fn ride_long(
     lab.steps("rider back after kill", 3).await?;
     for _ in 0..58 {
         move_player(lab, "cooldown stand", [0.5, -60.0, 0.5], true).await?;
-        lab.steps("cooldown tick", 1).await?;
+        lab.steps("cooldown tick", 1)
+            .await
+            .with_context(|| format!("{label}: cooldown tick"))?;
     }
     Ok(())
 }
