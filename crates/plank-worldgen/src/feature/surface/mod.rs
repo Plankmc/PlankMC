@@ -125,32 +125,48 @@ impl Placer for FreezeTopLayer {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let known = known();
-        for dx in 0..16 {
-            for dz in 0..16 {
-                let x = origin.x + dx;
-                let z = origin.z + dz;
-                let y = level.height_at(HeightmapKind::MotionBlocking, x, z);
-                let top = BlockPos::new(x, y, z);
-                let below = offset(top, 0, -1, 0);
-                let biome = level.biome(top);
-                if should_freeze(level, biome, below) {
-                    level.set_block(below, known.ice, UPDATE_CLIENTS);
-                }
-                if should_snow(level, biome, top) {
-                    level.set_block(top, known.snow, UPDATE_CLIENTS);
-                    let below_state = level.block(below);
-                    if property(below_state, "snowy").is_some() {
-                        level.set_block(
-                            below,
-                            with_property(below_state, "snowy", "true"),
-                            UPDATE_CLIENTS,
-                        );
-                    }
-                }
+        for along_x in 0..16 {
+            for along_z in 0..16 {
+                let column_top = BlockPos::new(origin.x + along_x, origin.y, origin.z + along_z);
+                let top = level.heightmap_pos(HeightmapKind::MotionBlocking, column_top);
+                freeze_and_snow_column(level, top);
             }
         }
         true
+    }
+}
+
+/// Works one surface column: freeze first, then snow, in that order. The biome is
+/// read once for the column and serves both tests.
+fn freeze_and_snow_column(level: &mut FeatureLevel<'_>, top: BlockPos) {
+    let below = offset(top, 0, -1, 0);
+    let biome = level.biome(top);
+    freeze_column_below(level, biome, below);
+    snow_column_top(level, biome, top, below);
+}
+
+/// Freezes the block below the surface when the biome is cold enough there and it
+/// holds water.
+fn freeze_column_below(level: &mut FeatureLevel<'_>, biome: u32, below: BlockPos) {
+    if should_freeze(level, biome, below) {
+        level.set_block(below, known().ice, UPDATE_CLIENTS);
+    }
+}
+
+/// Lays snow on the surface when it can settle there, and marks the block below as
+/// snowy when it carries that property.
+fn snow_column_top(level: &mut FeatureLevel<'_>, biome: u32, top: BlockPos, below: BlockPos) {
+    if !snow_can_settle(level, biome, top) {
+        return;
+    }
+    level.set_block(top, known().snow, UPDATE_CLIENTS);
+    let below_state = level.block(below);
+    if property(below_state, "snowy").is_some() {
+        level.set_block(
+            below,
+            with_property(below_state, "snowy", "true"),
+            UPDATE_CLIENTS,
+        );
     }
 }
 
@@ -166,21 +182,25 @@ fn should_freeze(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
     level.block(pos) == known().water
 }
 
-/// `Biome.shouldSnow(level, pos)`: the biome snows here, inside the build height, block light
-/// below 10, air or a snow layer, where a snow layer survives.
-fn should_snow(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
-    if climate::precipitation_at(biome, pos, level.sea_level())
-        != plank_game::world::precipitation::Precipitation::Snow
-    {
+/// Snow settles here when the biome precipitates snow at this height, the spot is inside
+/// the build height, the cover is bare air or an existing snow layer, and a fresh snow
+/// layer survives on it. The tests run in that order, and the cover read happens once,
+/// between the height test and the survive test.
+fn snow_can_settle(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
+    let precipitation = climate::precipitation_at(biome, pos, level.sea_level());
+    if precipitation != plank_game::world::precipitation::Precipitation::Snow {
         return false;
     }
     if level.is_outside_build_height(pos.y) {
         return false;
     }
-    let state = level.block(pos);
-    let known = known();
-    (is_air(state) || block_index(state) == known.snow_layer_block)
-        && level.can_survive(known.snow, pos)
+    let existing_cover = level.block(pos);
+    bare_or_snowy_cover(existing_cover) && level.can_survive(known().snow, pos)
+}
+
+/// Whether the cover snow would land on is bare air or already a snow layer.
+fn bare_or_snowy_cover(state: u16) -> bool {
+    is_air(state) || block_index(state) == known().snow_layer_block
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -202,11 +222,6 @@ impl Spike {
 }
 
 impl Placer for Spike {
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        reason = "Java's int/float conversions"
-    )]
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
@@ -214,56 +229,56 @@ impl Placer for Spike {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let mut origin = origin;
-        while level.is_empty(origin) && origin.y > level.min_y() + 2 {
-            origin = offset(origin, 0, -1, 0);
-        }
-        if !self.can_place_on.test(level, origin) {
+        let base = settle_on_support(level, origin);
+        if !self.can_place_on.test(level, base) {
             return false;
         }
-        origin = offset(origin, 0, random.next_int_bounded(4), 0);
-        let height = random.next_int_bounded(4) + 7;
-        let width = height / 4 + random.next_int_bounded(2);
-        if width > 1 && random.next_int_bounded(60) == 0 {
-            origin = offset(origin, 0, 10 + random.next_int_bounded(30), 0);
-        }
-        for y_off in 0..height {
-            let scale = (1.0 - y_off as f32 / height as f32) * width as f32;
-            let new_width = mth_ceil(scale);
-            for xo in -new_width..=new_width {
-                let dx = xo.abs() as f32 - 0.25;
-                for zo in -new_width..=new_width {
-                    let dz = zo.abs() as f32 - 0.25;
-                    let inside = (xo == 0 && zo == 0) || dx * dx + dz * dz <= scale * scale;
-                    if !inside {
-                        continue;
-                    }
-                    let edge =
-                        xo == -new_width || xo == new_width || zo == -new_width || zo == new_width;
-                    if edge && random.next_float() > 0.75 {
-                        continue;
-                    }
-                    let up = offset(origin, xo, y_off, zo);
-                    if self.replaceable(level, up) {
-                        level.set_block(up, self.state, UPDATE_ALL);
-                    }
-                    if y_off != 0 && new_width > 1 {
-                        let down = offset(origin, xo, -y_off, zo);
-                        if self.replaceable(level, down) {
-                            level.set_block(down, self.state, UPDATE_ALL);
-                        }
-                    }
-                }
+        let (raised, height, width) = draw_spike_dimensions(random, base);
+        let cells = spike_layer_cells(random, raised, height, width);
+        self.lay_spike_cells(level, &cells);
+        self.grow_spike_pillar(level, random, raised, width);
+        true
+    }
+}
+
+impl Spike {
+    /// Lays the collected spike cells in visit order: the cell above the base first,
+    /// then its mirror below when the layer has one.
+    fn lay_spike_cells(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        cells: &[(BlockPos, Option<BlockPos>)],
+    ) {
+        for &(up, down) in cells {
+            if self.replaceable(level, up) {
+                level.set_block(up, self.state, UPDATE_ALL);
+            }
+            if let Some(down_cell) = down
+                && self.replaceable(level, down_cell)
+            {
+                level.set_block(down_cell, self.state, UPDATE_ALL);
             }
         }
-        let pillar = (width - 1).clamp(0, 1);
-        for xo in -pillar..=pillar {
-            for zo in -pillar..=pillar {
-                let mut cursor = offset(origin, xo, -1, zo);
-                let mut run = 50;
-                if xo.abs() == 1 && zo.abs() == 1 {
-                    run = random.next_int_bounded(5);
-                }
+    }
+
+    /// Grows the pillar below the spike down towards the middle of the world,
+    /// skipping random gaps; corner columns draw their first run length up front.
+    fn grow_spike_pillar(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        base: BlockPos,
+        width: i32,
+    ) {
+        let pillar_half = (width - 1).clamp(0, 1);
+        for xo in -pillar_half..=pillar_half {
+            for zo in -pillar_half..=pillar_half {
+                let mut cursor = offset(base, xo, -1, zo);
+                let mut run_left = if xo.abs() == 1 && zo.abs() == 1 {
+                    random.next_int_bounded(5)
+                } else {
+                    50
+                };
                 while cursor.y > 50 {
                     let state = level.block(cursor);
                     if !is_air(state)
@@ -274,16 +289,91 @@ impl Placer for Spike {
                     }
                     level.set_block(cursor, self.state, UPDATE_ALL);
                     cursor = offset(cursor, 0, -1, 0);
-                    run -= 1;
-                    if run <= 0 {
+                    run_left -= 1;
+                    if run_left <= 0 {
                         cursor = offset(cursor, 0, -(random.next_int_bounded(5) + 1), 0);
-                        run = random.next_int_bounded(5);
+                        run_left = random.next_int_bounded(5);
                     }
                 }
             }
         }
-        true
     }
+}
+
+/// Drops the spike origin through air until it rests on a solid block (or comes
+/// close to the bottom of the world).
+fn settle_on_support(level: &FeatureLevel<'_>, origin: BlockPos) -> BlockPos {
+    let mut settled = origin;
+    while level.is_empty(settled) && settled.y > level.min_y() + 2 {
+        settled = offset(settled, 0, -1, 0);
+    }
+    settled
+}
+
+/// Draws the spike size and its raised base. Draw order matters: the base lift,
+/// then height, then the width bonus, then only for a wide spike the tall-base
+/// chance draw and (when it hits) the tall lift draw.
+fn draw_spike_dimensions(random: &mut Random, base: BlockPos) -> (BlockPos, i32, i32) {
+    let raised = offset(base, 0, random.next_int_bounded(4), 0);
+    let height = random.next_int_bounded(4) + 7;
+    let width = height / 4 + random.next_int_bounded(2);
+    let raised = if width > 1 && random.next_int_bounded(60) == 0 {
+        offset(raised, 0, 10 + random.next_int_bounded(30), 0)
+    } else {
+        raised
+    };
+    (raised, height, width)
+}
+
+/// Collects the spike body cells layer by layer, bottom layer first. Edge cells
+/// draw a float in visit order and are dropped when it exceeds the threshold;
+/// collecting first does not change that draw order, and the cells keep the
+/// up-then-down placement order used when they are laid.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+fn spike_layer_cells(
+    random: &mut Random,
+    base: BlockPos,
+    height: i32,
+    width: i32,
+) -> Vec<(BlockPos, Option<BlockPos>)> {
+    let mut cells = Vec::new();
+    for lift in 0..height {
+        let (scale, half_width) = spike_layer_half_width(lift, height, width);
+        for xo in -half_width..=half_width {
+            let along_x = xo.abs() as f32 - 0.25;
+            for zo in -half_width..=half_width {
+                let along_z = zo.abs() as f32 - 0.25;
+                if !spike_cell_inside(xo, zo, scale, along_x, along_z) {
+                    continue;
+                }
+                let on_edge =
+                    xo == -half_width || xo == half_width || zo == -half_width || zo == half_width;
+                if on_edge && random.next_float() > 0.75 {
+                    continue;
+                }
+                let up = offset(base, xo, lift, zo);
+                let down = (lift != 0 && half_width > 1).then(|| offset(base, xo, -lift, zo));
+                cells.push((up, down));
+            }
+        }
+    }
+    cells
+}
+
+/// The taper scale and rounded half-width of one spike layer.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "Java's int/float conversions"
+)]
+fn spike_layer_half_width(lift: i32, height: i32, width: i32) -> (f32, i32) {
+    let scale = (1.0 - lift as f32 / height as f32) * width as f32;
+    (scale, mth_ceil(scale))
+}
+
+/// Whether a layer cell is inside the tapered outline; the centre column always is.
+fn spike_cell_inside(xo: i32, zo: i32, scale: f32, along_x: f32, along_z: f32) -> bool {
+    (xo == 0 && zo == 0) || along_x * along_x + along_z * along_z <= scale * scale
 }
 
 /// `Mth.ceil(float)`.
@@ -323,50 +413,72 @@ impl Placer for BlueIce {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let known = known();
-        if origin.y > level.sea_level() - 1 {
+        if !blue_ice_seed_fits(level, origin) {
             return false;
         }
-        if block_index(level.block(origin)) != known.water_block
-            && block_index(level.block(offset(origin, 0, -1, 0))) != known.water_block
-        {
-            return false;
-        }
-        let packed_ice_near = DIRECTIONS[1..].iter().any(|&(dx, dy, dz)| {
-            block_index(level.block(offset(origin, dx, dy, dz))) == known.packed_ice_block
-        });
-        if !packed_ice_near {
-            return false;
-        }
-        level.set_block(origin, known.blue_ice, UPDATE_CLIENTS);
+        level.set_block(origin, known().blue_ice, UPDATE_CLIENTS);
         for _ in 0..200 {
-            let y_off = random.next_int_bounded(5) - random.next_int_bounded(6);
-            let mut spread = 3;
-            if y_off < 2 {
-                spread += y_off / 2;
-            }
-            if spread < 1 {
-                continue;
-            }
-            let x = random.next_int_bounded(spread) - random.next_int_bounded(spread);
-            let z = random.next_int_bounded(spread) - random.next_int_bounded(spread);
-            let pos = offset(origin, x, y_off, z);
-            let state = level.block(pos);
-            let block = block_index(state);
-            if is_air(state)
-                || block == known.water_block
-                || block == known.packed_ice_block
-                || block == known.ice_block
-            {
-                let touches_blue_ice = DIRECTIONS.iter().any(|&(dx, dy, dz)| {
-                    block_index(level.block(offset(pos, dx, dy, dz))) == known.blue_ice_block
-                });
-                if touches_blue_ice {
-                    level.set_block(pos, known.blue_ice, UPDATE_CLIENTS);
-                }
+            if let Some(cell) = drawn_attempt_cell(random, origin) {
+                grow_blue_ice_at(level, cell);
             }
         }
         true
+    }
+}
+
+/// Whether a blue ice seed can start at the origin: at or below the sea surface,
+/// in water here or directly below, with packed ice beside it (the cell below
+/// does not count as beside). Tests run in that order.
+fn blue_ice_seed_fits(level: &FeatureLevel<'_>, origin: BlockPos) -> bool {
+    if origin.y > level.sea_level() - 1 {
+        return false;
+    }
+    let known = known();
+    if block_index(level.block(origin)) != known.water_block
+        && block_index(level.block(offset(origin, 0, -1, 0))) != known.water_block
+    {
+        return false;
+    }
+    DIRECTIONS[1..].iter().any(|&(dx, dy, dz)| {
+        block_index(level.block(offset(origin, dx, dy, dz))) == known.packed_ice_block
+    })
+}
+
+/// Draws one growth attempt cell around the seed. Attempt draw order matters: the
+/// vertical offset draws come first, and when the resulting spread is too small the
+/// attempt is spent without the sideways draws.
+fn drawn_attempt_cell(random: &mut Random, origin: BlockPos) -> Option<BlockPos> {
+    let rise = random.next_int_bounded(5) - random.next_int_bounded(6);
+    let mut spread = 3;
+    if rise < 2 {
+        spread += rise / 2;
+    }
+    if spread < 1 {
+        return None;
+    }
+    let sideways = random.next_int_bounded(spread) - random.next_int_bounded(spread);
+    let depthwise = random.next_int_bounded(spread) - random.next_int_bounded(spread);
+    Some(offset(origin, sideways, rise, depthwise))
+}
+
+/// Grows blue ice into one attempt cell when it holds air, water, packed ice or ice
+/// and touches blue ice somewhere around it.
+fn grow_blue_ice_at(level: &mut FeatureLevel<'_>, pos: BlockPos) {
+    let known = known();
+    let state = level.block(pos);
+    let block = block_index(state);
+    if !(is_air(state)
+        || block == known.water_block
+        || block == known.packed_ice_block
+        || block == known.ice_block)
+    {
+        return;
+    }
+    let touches_blue_ice = DIRECTIONS.iter().any(|&(dx, dy, dz)| {
+        block_index(level.block(offset(pos, dx, dy, dz))) == known.blue_ice_block
+    });
+    if touches_blue_ice {
+        level.set_block(pos, known.blue_ice, UPDATE_CLIENTS);
     }
 }
 
@@ -443,6 +555,10 @@ struct IcebergShape {
     ellipse_a: i32,
     ellipse_c: i32,
     ellipse: bool,
+    height_above_water: i32,
+    depth_below_water: i32,
+    width: i32,
+    horizontal_span: i32,
 }
 
 fn is_iceberg_state(state: u16) -> bool {
@@ -453,6 +569,57 @@ fn is_iceberg_state(state: u16) -> bool {
         || block == known.blue_ice_block
 }
 
+/// Draws the berg outline: whether snow caps it, its turn angle, the ellipse axes
+/// and whether it is elliptic at all. Draw order matters and is exactly this order.
+fn draw_iceberg_orientation(random: &mut Random) -> (bool, f64, i32, i32, bool) {
+    let snow_on_top = random.next_double() > 0.7;
+    let angle = random.next_double() * 2.0 * std::f64::consts::PI;
+    let ellipse_long = 11 - random.next_int_bounded(5);
+    let ellipse_short = 3 + random.next_int_bounded(3);
+    let elliptic = random.next_double() > 0.7;
+    (snow_on_top, angle, ellipse_long, ellipse_short, elliptic)
+}
+
+/// Draws the berg heights and width: above-water height, then below-water depth,
+/// then the width pair. Draw order matters: the height bound depends on the
+/// outline, the tall bonus draws only for a round berg past its chance test, and
+/// the width draws run wider-then-narrower.
+fn draw_iceberg_heights(random: &mut Random, elliptic: bool) -> (i32, i32, i32) {
+    let mut above = if elliptic {
+        random.next_int_bounded(6) + 6
+    } else {
+        random.next_int_bounded(15) + 3
+    };
+    if !elliptic && random.next_double() > 0.9 {
+        above += random.next_int_bounded(19) + 7;
+    }
+    let below = (above + random.next_int_bounded(11)).min(18);
+    let width = (above + random.next_int_bounded(7) - random.next_int_bounded(5)).min(11);
+    (above, below, width)
+}
+
+/// Whether this berg gets its notch carved out: most elliptic bergs do, fewer
+/// round ones. Draws once either way.
+fn draw_notch_decision(random: &mut Random, elliptic: bool) -> bool {
+    if elliptic {
+        random.next_double() > 0.1
+    } else {
+        random.next_double() > 0.7
+    }
+}
+
+/// The horizontal span of the berg at a depth below the water: an elliptic berg
+/// narrows with the square of the depth, a round one keeps its span.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float")]
+fn underwater_span(shape: &IcebergShape, lift: i32) -> i32 {
+    if !shape.ellipse {
+        return shape.horizontal_span;
+    }
+    let scale = shape.horizontal_span as f32
+        * (1.0 - (lift * lift) as f32 / (shape.depth_below_water as f32 * 8.0));
+    mth_ceil(scale)
+}
+
 impl Placer for Iceberg {
     fn place(
         &self,
@@ -461,88 +628,114 @@ impl Placer for Iceberg {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let origin = BlockPos::new(origin.x, level.sea_level(), origin.z);
-        let snow_on_top = random.next_double() > 0.7;
-        let angle = random.next_double() * 2.0 * std::f64::consts::PI;
-        let ellipse_a = 11 - random.next_int_bounded(5);
-        let ellipse_c = 3 + random.next_int_bounded(3);
-        let ellipse = random.next_double() > 0.7;
-        let mut over = if ellipse {
-            random.next_int_bounded(6) + 6
-        } else {
-            random.next_int_bounded(15) + 3
-        };
-        if !ellipse && random.next_double() > 0.9 {
-            over += random.next_int_bounded(19) + 7;
-        }
-        let under = (over + random.next_int_bounded(11)).min(18);
-        let width = (over + random.next_int_bounded(7) - random.next_int_bounded(5)).min(11);
-        let a = if ellipse { ellipse_a } else { 11 };
+        let sea_origin = BlockPos::new(origin.x, level.sea_level(), origin.z);
+        // All shape draws come first, in draw_iceberg_orientation then
+        // draw_iceberg_heights order.
+        let (snow_on_top, angle, ellipse_a, ellipse_c, elliptic) = draw_iceberg_orientation(random);
+        let (above, below, width) = draw_iceberg_heights(random, elliptic);
         let shape = IcebergShape {
-            origin,
+            origin: sea_origin,
             snow_on_top,
             angle,
             ellipse_a,
             ellipse_c,
-            ellipse,
+            ellipse: elliptic,
+            height_above_water: above,
+            depth_below_water: below,
+            width,
+            horizontal_span: if elliptic { ellipse_a } else { 11 },
         };
-        for xo in -a..a {
-            for zo in -a..a {
-                for y_off in 0..over {
-                    let radius = if ellipse {
-                        radius_ellipse(y_off, over, width)
-                    } else {
-                        radius_round(random, y_off, over, width)
-                    };
-                    if ellipse || xo < radius {
-                        self.iceberg_block(level, random, &shape, over, (xo, y_off, zo), radius, a);
-                    }
-                }
-            }
-        }
-        smooth(level, origin, width, over, ellipse, ellipse_a);
-        for xo in -a..a {
-            for zo in -a..a {
-                for y_off in (-under + 1..=-1).rev() {
-                    let new_a = if ellipse {
-                        #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float")]
-                        let scale =
-                            a as f32 * (1.0 - (y_off * y_off) as f32 / (under as f32 * 8.0));
-                        mth_ceil(scale)
-                    } else {
-                        a
-                    };
-                    let radius = radius_steep(random, -y_off, under, width);
-                    if xo < radius {
-                        self.iceberg_block(
-                            level,
-                            random,
-                            &shape,
-                            under,
-                            (xo, y_off, zo),
-                            radius,
-                            new_a,
-                        );
-                    }
-                }
-            }
-        }
-        let cut_out = if ellipse {
-            random.next_double() > 0.1
-        } else {
-            random.next_double() > 0.7
-        };
-        if cut_out {
-            cut_out_notch(level, random, &shape, width, over);
+        self.raise_above_waterline(level, random, &shape);
+        prune_floating_ice(
+            level,
+            shape.origin,
+            shape.width,
+            shape.height_above_water,
+            shape.ellipse,
+            shape.ellipse_a,
+        );
+        self.sink_below_waterline(level, random, &shape);
+        if draw_notch_decision(random, shape.ellipse) {
+            cut_notch_into_iceberg(level, random, &shape, shape.width, shape.height_above_water);
         }
         true
     }
 }
 
 impl Iceberg {
-    /// `generateIcebergBlock`.
-    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla helper")]
-    fn iceberg_block(
+    /// Raises the part of the berg above the waterline, column by column. The layer
+    /// radius is drawn for every cell of a round berg (in visit order, interleaved
+    /// with the cell decisions), while an elliptic berg always offers its cells.
+    fn raise_above_waterline(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &IcebergShape,
+    ) {
+        let span = shape.horizontal_span;
+        for xo in -span..span {
+            for zo in -span..span {
+                for lift in 0..shape.height_above_water {
+                    let radius = if shape.ellipse {
+                        radius_ellipse(lift, shape.height_above_water, shape.width)
+                    } else {
+                        tapered_round_radius(random, lift, shape.height_above_water, shape.width)
+                    };
+                    if shape.ellipse || xo < radius {
+                        self.fill_iceberg_cell(
+                            level,
+                            random,
+                            shape,
+                            shape.height_above_water,
+                            (xo, lift, zo),
+                            radius,
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sinks the steeper part of the berg below the waterline, nearest the surface
+    /// first. As above water, a round berg draws its layer radius for every cell.
+    fn sink_below_waterline(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &IcebergShape,
+    ) {
+        let span = shape.horizontal_span;
+        for xo in -span..span {
+            for zo in -span..span {
+                for lift in (-shape.depth_below_water + 1..=-1).rev() {
+                    let span_here = underwater_span(shape, lift);
+                    let radius = radius_steep(random, -lift, shape.depth_below_water, shape.width);
+                    if xo < radius {
+                        self.fill_iceberg_cell(
+                            level,
+                            random,
+                            shape,
+                            shape.depth_below_water,
+                            (xo, lift, zo),
+                            radius,
+                            span_here,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fills one berg cell when it lies inside the shape and passes the edge screen.
+    /// Draw order matters: a round berg draws its circle fuzz first (inside the
+    /// distance), then the compare draw, then the probability draw only when the
+    /// distance exceeds the compare value.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call per berg cell with its layer data"
+    )]
+    fn fill_iceberg_cell(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
@@ -552,32 +745,17 @@ impl Iceberg {
         radius: i32,
         a: i32,
     ) {
-        let distance = if shape.ellipse {
-            ellipse_distance(
-                xo,
-                zo,
-                (0, 0),
-                a,
-                ellipse_c(y_off, height, shape.ellipse_c),
-                shape.angle,
-            )
-        } else {
-            circle_distance(xo, zo, radius, random)
-        };
-        // NaN (a zero ellipse axis) counts as outside, as in vanilla's `< 0` test.
-        let inside = distance < 0.0;
+        let distance = cell_shape_distance(shape, xo, zo, y_off, height, radius, a, random);
+        // NaN (a zero ellipse axis) counts as outside: only a strictly-less
+        // comparison result is inside.
+        let inside = distance.partial_cmp(&0.0) == Some(std::cmp::Ordering::Less);
         if !inside {
             return;
         }
-        let pos = offset(shape.origin, xo, y_off, zo);
-        let compare = if shape.ellipse {
-            -0.5
-        } else {
-            f64::from(-6 - random.next_int_bounded(3))
-        };
-        if distance > compare && random.next_double() > 0.9 {
+        if !passes_edge_screen(distance, shape.ellipse, random) {
             return;
         }
+        let pos = offset(shape.origin, xo, y_off, zo);
         self.iceberg_set(level, random, shape, pos, height - y_off, height);
     }
 
@@ -615,6 +793,48 @@ impl Iceberg {
     }
 }
 
+/// Signed distance of a cell from the berg outline: a negative value is inside.
+/// Only the round outline draws (its fuzz); the ellipse outline is pure geometry.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the cell, its layer and the shape axes"
+)]
+fn cell_shape_distance(
+    shape: &IcebergShape,
+    xo: i32,
+    zo: i32,
+    y_off: i32,
+    height: i32,
+    radius: i32,
+    axis_a: i32,
+    random: &mut Random,
+) -> f64 {
+    if shape.ellipse {
+        ellipse_distance(
+            xo,
+            zo,
+            (0, 0),
+            axis_a,
+            ellipse_c(y_off, height, shape.ellipse_c),
+            shape.angle,
+        )
+    } else {
+        circle_distance(xo, zo, radius, random)
+    }
+}
+
+/// The edge screen for a cell already known to be inside: near the outline a cell
+/// survives only when its probability draw allows it. The compare draw happens
+/// for round bergs only, and the probability draw only past the compare value.
+fn passes_edge_screen(distance: f64, ellipse: bool, random: &mut Random) -> bool {
+    let compare = if ellipse {
+        -0.5
+    } else {
+        f64::from(-6 - random.next_int_bounded(3))
+    };
+    !(distance > compare && random.next_double() > 0.9)
+}
+
 /// `getEllipseC`: the ellipse narrows over the top three layers.
 fn ellipse_c(y_off: i32, height: i32, c: i32) -> i32 {
     if y_off > 0 && height - y_off <= 3 {
@@ -649,20 +869,41 @@ fn ellipse_distance(
     along * along + across * across - 1.0
 }
 
-/// `heightDependentRadiusRound`.
+/// Half-width of a round iceberg layer at `lift`, tapering with height. Draw order
+/// matters: the falloff draw comes first, then the tall-berg test draw, then (only
+/// for a tall berg) the draw that jogs the lift used by the second taper.
 #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotions")]
-fn radius_round(random: &mut Random, y_off: i32, height: i32, width: i32) -> i32 {
-    let k = 3.5 - random.next_float();
-    let mut scale = (1.0 - (y_off * y_off) as f32 / (height as f32 * k)) * width as f32;
-    if height > 15 + random.next_int_bounded(5) {
-        let temp = if y_off < 3 + random.next_int_bounded(6) {
-            y_off / 2
-        } else {
-            y_off
-        };
-        scale = (1.0 - temp as f32 / (height as f32 * k * 0.4)) * width as f32;
-    }
-    mth_ceil(scale / 2.0)
+fn tapered_round_radius(random: &mut Random, lift: i32, total_height: i32, girth: i32) -> i32 {
+    let falloff = 3.5 - random.next_float();
+    let plain_radius =
+        radius_from_falloff((lift * lift) as f32, total_height as f32 * falloff, girth);
+    let chosen_radius = if is_tall_berg(random, total_height) {
+        radius_from_falloff(
+            jogged_lift(random, lift) as f32,
+            total_height as f32 * falloff * 0.4,
+            girth,
+        )
+    } else {
+        plain_radius
+    };
+    mth_ceil(chosen_radius / 2.0)
+}
+
+/// Layer width for a height drop over a falloff span, before halving.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+fn radius_from_falloff(drop: f32, span: f32, girth: i32) -> f32 {
+    (1.0 - drop / span) * girth as f32
+}
+
+/// Whether this berg counts as tall enough for the jogged taper. Draws once.
+fn is_tall_berg(random: &mut Random, total_height: i32) -> bool {
+    total_height > 15 + random.next_int_bounded(5)
+}
+
+/// The lift the tall taper uses: halved for low layers, whole lift above the margin.
+fn jogged_lift(random: &mut Random, lift: i32) -> i32 {
+    let margin = 3 + random.next_int_bounded(6);
+    if lift < margin { lift / 2 } else { lift }
 }
 
 /// `heightDependentRadiusEllipse`.
@@ -680,8 +921,11 @@ fn radius_steep(random: &mut Random, y_off: i32, height: i32, width: i32) -> i32
     mth_ceil(scale / 2.0)
 }
 
-/// `smooth`: drops iceberg blocks over air (and the block above them) and thin spurs.
-fn smooth(
+/// Drops berg cells that lost their support: a cell over air goes together with the
+/// cell above it, and a berg cell with three or more open sides is a thin spur and
+/// goes on its own. Scan order matters (x, then z, then height) because clearing a
+/// cell changes what later cells read.
+fn prune_floating_ice(
     level: &mut FeatureLevel<'_>,
     origin: BlockPos,
     width: i32,
@@ -689,77 +933,115 @@ fn smooth(
     ellipse: bool,
     ellipse_a: i32,
 ) {
-    let known = known();
-    let a = if ellipse { ellipse_a } else { width / 2 };
-    for x in -a..=a {
-        for z in -a..=a {
+    let scan_half = if ellipse { ellipse_a } else { width / 2 };
+    for x in -scan_half..=scan_half {
+        for z in -scan_half..=scan_half {
             for y_off in 0..=height {
                 let pos = offset(origin, x, y_off, z);
-                let state = level.block(pos);
-                let iceberg = is_iceberg_state(state);
-                if !iceberg && block_index(state) != known.snow_layer_block {
-                    continue;
-                }
-                if is_air(level.block(offset(pos, 0, -1, 0))) {
-                    level.set_block(pos, known.air, UPDATE_ALL);
-                    level.set_block(offset(pos, 0, 1, 0), known.air, UPDATE_ALL);
-                } else if iceberg {
-                    let open = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                        .iter()
-                        .filter(|&&(dx, dz)| !is_iceberg_state(level.block(offset(pos, dx, 0, dz))))
-                        .count();
-                    if open >= 3 {
-                        level.set_block(pos, known.air, UPDATE_ALL);
-                    }
-                }
+                prune_unsupported_cell(level, pos);
             }
         }
     }
 }
 
-/// `generateCutOut`: carves an elliptic notch into the iceberg, above and below the water.
-fn cut_out_notch(
+/// Prunes one scanned cell when it is berg material or a snow layer and either sits
+/// over air or sticks out as a spur. The below-air test runs before the spur test.
+fn prune_unsupported_cell(level: &mut FeatureLevel<'_>, pos: BlockPos) {
+    let state = level.block(pos);
+    if !ice_or_snow_layer(state) {
+        return;
+    }
+    if is_air(level.block(offset(pos, 0, -1, 0))) {
+        clear_cell_and_above(level, pos);
+    } else if is_iceberg_state(state) && open_side_count(level, pos) >= 3 {
+        level.set_block(pos, known().air, UPDATE_ALL);
+    }
+}
+
+/// Whether the cell is iceberg material or only a snow layer resting on it.
+fn ice_or_snow_layer(state: u16) -> bool {
+    is_iceberg_state(state) || block_index(state) == known().snow_layer_block
+}
+
+/// Clears a cell and the cell directly above it, in that order.
+fn clear_cell_and_above(level: &mut FeatureLevel<'_>, pos: BlockPos) {
+    let air = known().air;
+    level.set_block(pos, air, UPDATE_ALL);
+    level.set_block(offset(pos, 0, 1, 0), air, UPDATE_ALL);
+}
+
+/// How many of the cell's four horizontal neighbours are not iceberg material.
+fn open_side_count(level: &FeatureLevel<'_>, pos: BlockPos) -> usize {
+    [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        .iter()
+        .filter(|&&(dx, dz)| !is_iceberg_state(level.block(offset(pos, dx, 0, dz))))
+        .count()
+}
+
+/// Carves an elliptic notch into the berg, above and below the water. Every draw of
+/// the centre selection stays in sequence (see `draw_notch_centre`), and the
+/// downward loop redraws its bound on every check.
+fn cut_notch_into_iceberg(
     level: &mut FeatureLevel<'_>,
     random: &mut Random,
     shape: &IcebergShape,
     width: i32,
     height: i32,
 ) {
-    let sign_x = if random.next_boolean() { -1 } else { 1 };
-    let sign_z = if random.next_boolean() { -1 } else { 1 };
-    let mut x_off = random.next_int_bounded((width / 2 - 2).max(1));
-    if random.next_boolean() {
-        x_off = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    let (centre, angle) = draw_notch_centre(random, shape, width);
+    for lift in 0..height - 3 {
+        let radius = tapered_round_radius(random, lift, height, width);
+        carve_elliptic_layer(level, shape, radius, lift, false, angle, centre);
     }
-    let mut z_off = random.next_int_bounded((width / 2 - 2).max(1));
-    if random.next_boolean() {
-        z_off = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    let mut lift = -1;
+    while lift > -height + random.next_int_bounded(5) {
+        let radius = radius_steep(random, -lift, height, width);
+        carve_elliptic_layer(level, shape, radius, lift, true, angle, centre);
+        lift -= 1;
     }
+}
+
+/// Draws the notch centre and ellipse angle. Draw order matters: both signs first,
+/// then each axis offset (each with its own redraw chance), then, for an elliptic
+/// berg, the single shared offset draw that overrides both axes; the angle draws
+/// only for a round berg.
+fn draw_notch_centre(random: &mut Random, shape: &IcebergShape, width: i32) -> ((i32, i32), f64) {
+    let sign_x = drawn_sign(random);
+    let sign_z = drawn_sign(random);
+    let mut along_x = drawn_axis_offset(random, width);
+    let mut along_z = drawn_axis_offset(random, width);
     if shape.ellipse {
-        x_off = random.next_int_bounded((shape.ellipse_a - 5).max(1));
-        z_off = x_off;
+        along_x = random.next_int_bounded((shape.ellipse_a - 5).max(1));
+        along_z = along_x;
     }
-    let centre = (sign_x * x_off, sign_z * z_off);
+    let centre = (sign_x * along_x, sign_z * along_z);
     let angle = if shape.ellipse {
         shape.angle + std::f64::consts::FRAC_PI_2
     } else {
         random.next_double() * 2.0 * std::f64::consts::PI
     };
-    for y_off in 0..height - 3 {
-        let radius = radius_round(random, y_off, height, width);
-        carve(level, shape, radius, y_off, false, angle, centre);
-    }
-    let mut y_off = -1;
-    while y_off > -height + random.next_int_bounded(5) {
-        let radius = radius_steep(random, -y_off, height, width);
-        carve(level, shape, radius, y_off, true, angle, centre);
-        y_off -= 1;
-    }
+    (centre, angle)
 }
 
-/// `carve`: clears iceberg blocks inside one ellipse layer (water below sea level, air above,
-/// with any snow layer left floating on top).
-fn carve(
+/// One sign draw: true places the notch on the negative side of the axis.
+fn drawn_sign(random: &mut Random) -> i32 {
+    if random.next_boolean() { -1 } else { 1 }
+}
+
+/// One axis offset of the notch centre: a draw near the middle of the berg, redrawn
+/// towards the far half when the boolean draw says so.
+fn drawn_axis_offset(random: &mut Random, width: i32) -> i32 {
+    let mut place = random.next_int_bounded((width / 2 - 2).max(1));
+    if random.next_boolean() {
+        place = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    }
+    place
+}
+
+/// Clears the berg blocks inside one elliptic notch layer: water below the sea level,
+/// air above it, and on the air path a snow layer left sitting on a cleared cell is
+/// removed too. Cells scan x then z over the exclusive axis bounds.
+fn carve_elliptic_layer(
     level: &mut FeatureLevel<'_>,
     shape: &IcebergShape,
     radius: i32,
@@ -768,29 +1050,41 @@ fn carve(
     angle: f64,
     centre: (i32, i32),
 ) {
+    let (axis_a, axis_c) = ellipse_axes_for_layer(radius, shape);
+    for xo in -axis_a..axis_a {
+        for zo in -axis_a..axis_a {
+            if ellipse_distance(xo, zo, centre, axis_a, axis_c, angle) < 0.0 {
+                let pos = offset(shape.origin, xo, y_off, zo);
+                clear_layer_cell(level, pos, under_water);
+            }
+        }
+    }
+}
+
+/// The notch ellipse axes for one layer: the long axis grows with the layer radius,
+/// the short axis is capped.
+fn ellipse_axes_for_layer(radius: i32, shape: &IcebergShape) -> (i32, i32) {
+    let axis_a = radius + 1 + shape.ellipse_a / 3;
+    let axis_c = (radius - 3).min(3) + shape.ellipse_c / 2 - 1;
+    (axis_a, axis_c)
+}
+
+/// Clears one notch cell when it holds berg material (or a snow block): water in the
+/// underwater layer, air above the sea level, where a snow layer resting on the
+/// cleared cell goes with it.
+fn clear_layer_cell(level: &mut FeatureLevel<'_>, pos: BlockPos, under_water: bool) {
     let known = known();
-    let a = radius + 1 + shape.ellipse_a / 3;
-    let c = (radius - 3).min(3) + shape.ellipse_c / 2 - 1;
-    for xo in -a..a {
-        for zo in -a..a {
-            let inside = ellipse_distance(xo, zo, centre, a, c, angle) < 0.0;
-            if !inside {
-                continue;
-            }
-            let pos = offset(shape.origin, xo, y_off, zo);
-            let state = level.block(pos);
-            if !(is_iceberg_state(state) || block_index(state) == known.snow_block_block) {
-                continue;
-            }
-            if under_water {
-                level.set_block(pos, known.water, UPDATE_ALL);
-            } else {
-                level.set_block(pos, known.air, UPDATE_ALL);
-                let above = offset(pos, 0, 1, 0);
-                if block_index(level.block(above)) == known.snow_layer_block {
-                    level.set_block(above, known.air, UPDATE_ALL);
-                }
-            }
+    let state = level.block(pos);
+    if !(is_iceberg_state(state) || block_index(state) == known.snow_block_block) {
+        return;
+    }
+    if under_water {
+        level.set_block(pos, known.water, UPDATE_ALL);
+    } else {
+        level.set_block(pos, known.air, UPDATE_ALL);
+        let above = offset(pos, 0, 1, 0);
+        if block_index(level.block(above)) == known.snow_layer_block {
+            level.set_block(above, known.air, UPDATE_ALL);
         }
     }
 }
@@ -854,61 +1148,24 @@ impl Fossil {
     }
 }
 
-impl Placer for Fossil {
-    fn place(
+impl Fossil {
+    /// Stamps the base template and then its overlay (ores) at the target. The base
+    /// goes first: each stamping consumes its own random draws from the shared random.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pair, its box, turn and target"
+    )]
+    fn stamp_fossil_pair(
         &self,
-        context: &mut FeatureContext<'_, '_>,
+        level: &mut FeatureLevel<'_>,
         random: &mut Random,
-        origin: BlockPos,
-    ) -> bool {
-        let level = &mut *context.level;
-        let known = known();
-        let rotation = template::Rotation::random(random);
-        let count = i32::try_from(self.fossils.len()).unwrap_or(1);
-        let index = usize::try_from(random.next_int_bounded(count)).unwrap_or(0);
-        let fossil = &self.fossils[index];
-        let overlay = &self.overlays[index];
-        let chunk_x = origin.x >> 4 << 4;
-        let chunk_z = origin.z >> 4 << 4;
-        let bounds = template::BoundingBox::new(
-            chunk_x - 16,
-            level.min_y(),
-            chunk_z - 16,
-            chunk_x + 15 + 16,
-            level.max_y() - 1,
-            chunk_z + 15 + 16,
-        );
-        let size = fossil.size(rotation);
-        let low_corner = offset(origin, -size.0 / 2, 0, -size.2 / 2);
-        let mut lowest = origin.y;
-        for x in 0..size.0 {
-            for z in 0..size.2 {
-                lowest = lowest.min(level.height_at(
-                    HeightmapKind::OceanFloorWg,
-                    low_corner.x + x,
-                    low_corner.z + z,
-                ));
-            }
-        }
-        let target_y = (lowest - 15 - random.next_int_bounded(10)).max(level.min_y() + 10);
-        let target = template::zero_position(
-            BlockPos::new(low_corner.x, target_y, low_corner.z),
-            rotation,
-            fossil.raw_size(),
-        );
-        let empty_corners = template::bounding_box(fossil, rotation, target)
-            .corners()
-            .iter()
-            .filter(|&&corner| {
-                let state = level.block(corner);
-                let block = block_index(state);
-                is_air(state) || block == known.lava_block || block == known.water_block
-            })
-            .count();
-        if i32::try_from(empty_corners).unwrap_or(i32::MAX) > self.max_empty_corners {
-            return false;
-        }
-        for (template, processors) in [
+        fossil: &Arc<template::Template>,
+        overlay: &Arc<template::Template>,
+        bounds: template::BoundingBox,
+        rotation: template::Rotation,
+        target: BlockPos,
+    ) {
+        for (layer, processors) in [
             (fossil, &self.base_processors),
             (overlay, &self.overlay_processors),
         ] {
@@ -919,10 +1176,98 @@ impl Placer for Fossil {
                 processors: processors.clone(),
                 ..template::PlaceSettings::default()
             };
-            template::place_in_world(level, template, target, target, &settings, random, 260);
+            template::place_in_world(level, layer, target, target, &settings, random, 260);
         }
+    }
+}
+
+impl Placer for Fossil {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        // Draw order matters: the rotation draw comes before the template index draw.
+        let rotation = template::Rotation::random(random);
+        let count = i32::try_from(self.fossils.len()).unwrap_or(1);
+        let index = usize::try_from(random.next_int_bounded(count)).unwrap_or(0);
+        let fossil = &self.fossils[index];
+        let overlay = &self.overlays[index];
+        let bounds = fossil_search_bounds(level, origin);
+        let size = fossil.size(rotation);
+        let low_corner = offset(origin, -size.0 / 2, 0, -size.2 / 2);
+        let lowest_floor = lowest_ocean_floor(level, low_corner, size);
+        // The depth draw comes after the ocean-floor scan.
+        let bury_depth = 15 + random.next_int_bounded(10);
+        let target_y = (lowest_floor - bury_depth).max(level.min_y() + 10);
+        let target = template::zero_position(
+            BlockPos::new(low_corner.x, target_y, low_corner.z),
+            rotation,
+            fossil.raw_size(),
+        );
+        if open_corner_count(level, fossil, rotation, target) > self.max_empty_corners {
+            return false;
+        }
+        self.stamp_fossil_pair(level, random, fossil, overlay, bounds, rotation, target);
         true
     }
+}
+
+/// The box a fossil may stamp into: the origin chunk plus one chunk to each side,
+/// spanning the whole build height.
+fn fossil_search_bounds(level: &FeatureLevel<'_>, origin: BlockPos) -> template::BoundingBox {
+    let chunk_x = origin.x >> 4 << 4;
+    let chunk_z = origin.z >> 4 << 4;
+    template::BoundingBox::new(
+        chunk_x - 16,
+        level.min_y(),
+        chunk_z - 16,
+        chunk_x + 15 + 16,
+        level.max_y() - 1,
+        chunk_z + 15 + 16,
+    )
+}
+
+/// The lowest ocean floor over the fossil footprint, scanning x then z.
+fn lowest_ocean_floor(
+    level: &FeatureLevel<'_>,
+    low_corner: BlockPos,
+    size: (i32, i32, i32),
+) -> i32 {
+    let mut lowest = low_corner.y;
+    for along_x in 0..size.0 {
+        for along_z in 0..size.2 {
+            lowest = lowest.min(level.height_at(
+                HeightmapKind::OceanFloorWg,
+                low_corner.x + along_x,
+                low_corner.z + along_z,
+            ));
+        }
+    }
+    lowest
+}
+
+/// How many of the fossil box corners sit in air, lava or water. Too many open
+/// corners means the burial spot is too exposed to stamp.
+fn open_corner_count(
+    level: &FeatureLevel<'_>,
+    fossil: &template::Template,
+    rotation: template::Rotation,
+    target: BlockPos,
+) -> i32 {
+    let known = known();
+    let open = template::bounding_box(fossil, rotation, target)
+        .corners()
+        .iter()
+        .filter(|&&corner| {
+            let state = level.block(corner);
+            let block = block_index(state);
+            is_air(state) || block == known.lava_block || block == known.water_block
+        })
+        .count();
+    i32::try_from(open).unwrap_or(i32::MAX)
 }
 
 // ---------------------------------------------------------------------------------------------

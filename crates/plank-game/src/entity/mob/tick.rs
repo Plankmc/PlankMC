@@ -558,6 +558,8 @@ fn location_changed_effects(world: &mut dyn BlockWorld, id: i32) {
         mob.mob.location = location;
     }
     apply_enchant_outcomes(world, id, outcomes);
+    // `SulfurCube.onChangedBlock`'s own archetype location effects (26.4's cold disk).
+    super::kinds::sulfur_cube::cold_disk_on_changed_block(world, id);
 }
 
 /// Applies what a mob's tick and location enchantment effects asked, as the player tick

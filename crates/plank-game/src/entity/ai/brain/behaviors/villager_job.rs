@@ -36,7 +36,6 @@ use crate::entity::mob::kinds::villager::{self, data, state as villager_state};
 use crate::entity::mob::sounds;
 use crate::hooks::{CareerChangeReason, Decision, VillagerCareerChange};
 use crate::loot::random::{LegacyRandom, RandomSource};
-use crate::util::java_random::JavaRandom;
 use crate::village::offers::MerchantOffers;
 use crate::village::poi::{Occupancy, PoiKind};
 use crate::village::trade_tables::{self, MerchantInfo};
@@ -1059,18 +1058,28 @@ fn hero_modifier(living: &crate::entity::players::PlayerLiving) -> f32 {
 
 /// `Villager.updateSpecialPrices`: reset every special price, then apply the player's
 /// reputation and hero effect. The merchant menu refresh and the offer packet are the
-/// merchant package's (ME). `pub(crate)` for the cure's oracle replay (ZC), which needs the
-/// same private update the capture invoked.
+/// merchant package's (ME), driven by the resend flag set here for the trading player.
+/// `pub(crate)` for the cure's oracle replay (ZC), which needs the same private update
+/// the capture invoked, and for the hurt path, which has no brain context.
 pub(crate) fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
-    let Some(living) = cx.mob.players.living(player) else {
+    update_special_prices_mob(cx.mob, player);
+}
+
+/// [`update_special_prices`] over a bare mob context (the reputation events outside a
+/// brain tick: TRADE in `customServerAiStep` has an `AiCx`, `VILLAGER_HURT` does not).
+pub(crate) fn update_special_prices_mob(mob: &mut MobCtx<'_>, player: i32) {
+    let Some(living) = mob.players.living(player) else {
         return;
     };
     let uuid = living.uuid;
     let hero = hero_modifier(&living);
-    let reputation = villager_state(cx.mob.mob()).map_or(0, |state| state.player_reputation(uuid));
-    let Some(state) = villager::state_mut(cx.mob.mob_mut()) else {
+    let reputation = villager_state(mob.mob()).map_or(0, |state| state.player_reputation(uuid));
+    let Some(state) = villager::state_mut(mob.mob_mut()) else {
         return;
     };
+    if state.trading_player == Some(player) {
+        state.resend_offers = true;
+    }
     let Some(offers) = state.offers.as_mut() else {
         return;
     };
@@ -1101,29 +1110,12 @@ pub(crate) fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
     }
 }
 
-/// The entity random as a [`RandomSource`] (the trade generators' draws).
-struct EntityRandom<'a>(&'a mut JavaRandom);
-
-impl RandomSource for EntityRandom<'_> {
-    fn next_long(&mut self) -> i64 {
-        self.0.next_long()
-    }
-    fn next_int(&mut self) -> i32 {
-        self.0.next_int_unbounded()
-    }
-    fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        self.0.next_int(bound)
-    }
-    fn next_float(&mut self) -> f32 {
-        self.0.next_float()
-    }
-    fn next_double(&mut self) -> f64 {
-        self.0.next_double()
-    }
-}
-
 /// `AbstractVillager.getOffers`'s lazy generation: the first read of a villager without offers
-/// makes the empty list and adds the current profession and level's trade set.
+/// makes the empty list and adds the current profession and level's trade set, drawing from
+/// the set's own random sequence (the level random when it names none) through the same
+/// selection the merchant screen uses — never the entity random. The sequences and the
+/// level random are taken out of the context while the map seam borrows the world, then
+/// put back.
 pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
     let Some(state) = villager_state(cx.mob.mob()) else {
         return;
@@ -1138,8 +1130,11 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
     let entity = cx.mob.id;
     let hooks = cx.mob.hooks();
     let scope = cx.mob.world.context_ref().hook_scope();
+    let set_id = trade_tables::trade_data()
+        .profession_trade_set(profession_name, level)
+        .map(ToOwned::to_owned);
     let mut offers = MerchantOffers::new();
-    if let Some(set) = trade_tables::trade_data().profession_trade_set(profession_name, level) {
+    if let Some(set_id) = set_id {
         let origin = cx
             .mob
             .entity()
@@ -1153,24 +1148,33 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
             villager_type,
             origin,
         };
-        // The entity random is cloned so the map seam (which borrows the world) can be held
-        // while the offers are generated; the draws are written back after.
-        let mut copy = cx.mob.e().clone();
-        {
+        let mut sequences = std::mem::replace(
+            &mut cx.mob.world.context().loot_sequences,
+            crate::loot::random::RandomSequences::new(0),
+        );
+        let mut level_random =
+            std::mem::replace(&mut cx.mob.world.context().random, LegacyRandom::new(0));
+        let generated = {
             let maps = cx.mob.world.exploration_maps();
-            let mut random = EntityRandom(&mut copy);
-            for offer in trade_tables::add_offers_from_trade_set(
-                set,
+            let random = trade_tables::trade_set_random(
+                &set_id,
+                &mut sequences,
+                &mut level_random as &mut dyn RandomSource,
+            );
+            trade_tables::add_offers_from_trade_set(
+                &set_id,
                 &info,
-                &mut random,
+                random,
                 &*hooks,
                 scope,
                 maps.unwrap_or(&crate::exploration::NoExplorationMaps),
-            ) {
-                offers.push(offer);
-            }
+            )
+        };
+        cx.mob.world.context().loot_sequences = sequences;
+        cx.mob.world.context().random = level_random;
+        for offer in generated {
+            offers.push(offer);
         }
-        *cx.mob.e() = copy;
     }
     if let Some(state) = villager::state_mut(cx.mob.mob_mut()) {
         state.offers = Some(offers);
@@ -1178,19 +1182,53 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
 }
 
 /// `Villager.shouldRestock`: the day's clock bookkeeping (VC) and whether an offer needs it.
+/// A new day first runs `resetNumberOfRestocks`'s `catchUpDemand` for the missed restocks
+/// (the count captured before the reset), including the trading player's special prices;
+/// `getOffers`' lazy generation happens where the source reads the offers: inside the
+/// catch-up when a restock was missed (or prices update for a trading player), and inside
+/// `needsToRestock` only when restocking is allowed — never when it is not.
 fn should_restock(cx: &mut AiCx<'_, '_>) -> bool {
     let game_time = cx.mob.game_time();
-    // `Timelines.OVERWORLD_DAY.getPeriodCount`: the overworld day period is 24000.
-    let current_day = game_time / 24_000;
+    // `Timelines.OVERWORLD_DAY.getPeriodCount(clockManager)`: the overworld day timeline
+    // runs on the overworld clock (the level's day time), period 24000 — sleeping and
+    // `/time set` advance it without advancing game time.
+    let current_day = cx
+        .mob
+        .world
+        .context_ref()
+        .environment
+        .day_time
+        .div_euclid(24_000);
+    let hooks = cx.mob.hooks();
+    let scope = cx.mob.world.context_ref().hook_scope();
+    let entity = cx.mob.id;
+    let (missed, trading) = villager_state(cx.mob.mob()).map_or((0, None), |state| {
+        (state.missed_restock_updates(), state.trading_player)
+    });
     let Some(state) = villager::state_mut(cx.mob.mob_mut()) else {
         return false;
     };
-    let allowed = state.restock_clock(game_time, current_day);
-    let needs = state
-        .offers
-        .as_ref()
-        .is_some_and(MerchantOffers::needs_restock);
-    allowed && needs
+    let (allowed, new_day) = state.restock_clock_advance(game_time, current_day);
+    if new_day && missed > 0 {
+        // `catchUpDemand` reads the offers (generating them) before the demand updates.
+        ensure_offers(cx);
+    }
+    if new_day && let Some(state) = villager::state_mut(cx.mob.mob_mut()) {
+        state.catch_up_demand(missed, &*hooks, scope, entity);
+    }
+    if new_day && let Some(player) = trading {
+        // `updateSpecialPrices` also reads the offers before applying the prices.
+        ensure_offers(cx);
+        update_special_prices(cx, player);
+    }
+    if !allowed {
+        return false;
+    }
+    // `needsToRestock` reads the offers only once restocking is allowed.
+    ensure_offers(cx);
+    villager_state(cx.mob.mob())
+        .and_then(|state| state.offers.as_ref())
+        .is_some_and(MerchantOffers::needs_restock)
 }
 
 /// `Villager.restock`: refresh every offer through the replenish hook (demand first), update
@@ -1275,7 +1313,8 @@ impl WorkAtPoi {
             );
         }
         play_work_sound(cx);
-        ensure_offers(cx);
+        // No offer generation here: the source reads the offers only inside
+        // `shouldRestock` (the catch-up, or `needsToRestock` when allowed).
         if should_restock(cx) {
             restock(cx);
         }

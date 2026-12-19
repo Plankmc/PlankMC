@@ -46,7 +46,8 @@
 //! `ceil(fall_distance − 1)` (nothing below 0); the damage is
 //! `min(floor(blocks × FallHurtAmount), FallHurtMax)`. Every living, non-creative,
 //! non-spectator entity in the box is hurt (players through the outbox's
-//! [`EntityEvent::PlayerHurt`]) with `falling_anvil`, `falling_stalactite` or `falling_block`, the
+//! [`EntityEvent::PlayerHurt`], stored living entities through their own hurt rules) with
+//! `falling_anvil`, `falling_stalactite` or `falling_block`, the
 //! falling block being the direct and causing entity. An anvil chips with a positive damage
 //! and a draw of the entity random below `0.05 + 0.05 × blocks`; a damaged anvil is cancelled
 //! instead (it breaks on landing). A summoned anvil has `FallHurtAmount 0` and never chips
@@ -569,35 +570,56 @@ pub fn cause_fall_damage(world: &mut dyn BlockWorld, id: i32, fall_distance: f64
     );
     let falling_state = block.state;
     let aabb = base.bounding_box();
-    let targets: Vec<i32> = world
-        .context_ref()
-        .entities
-        .players_in(&aabb)
-        .into_iter()
-        .filter(|&target| {
-            world.players().iter().any(|p| {
-                p.entity_id == target
-                    && p.alive
-                    && !p.spectator
-                    && !matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
-            })
-        })
-        .collect();
+    // `level.getEntities(this, box, NO_CREATIVE_OR_SPECTATOR and LIVING_ENTITY_STILL_ALIVE)`:
+    // every living entity in the box in query order; players keep their filter and their
+    // deferred hurt, stored living entities (mobs, armor stands) are hurt where they stand.
+    let entities = &world.context_ref().entities;
+    let mut targets: Vec<EntityRef> = Vec::new();
+    for entry in entities.query(&aabb, |entry| entry.id() != id) {
+        match entry {
+            crate::entity::index::IndexEntry::Player(target) => {
+                if world.players().iter().any(|p| {
+                    p.entity_id == target
+                        && p.alive
+                        && !p.spectator
+                        && !matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                }) {
+                    targets.push(EntityRef::Player(target));
+                }
+            }
+            crate::entity::index::IndexEntry::Entity(target) => {
+                if let Some(entity) = entities.get(target)
+                    && entity.base.is_alive()
+                    && (matches!(entity.kind, EntityKind::Mob(_))
+                        || crate::entity::static_entity::armor_stand::is_armor_stand(entity))
+                {
+                    targets.push(EntityRef::Stored(target));
+                }
+            }
+        }
+    }
     let source = DamageSource {
         direct: Some(EntityRef::Stored(id)),
         causing: Some(EntityRef::Stored(id)),
         ..DamageSource::of(damage_kind(falling_state))
     };
     for target in targets {
-        world
-            .context()
-            .events
-            .entities
-            .push(EntityEvent::PlayerHurt {
-                target,
-                source: source.clone(),
-                amount: damage,
-            });
+        match target {
+            EntityRef::Player(target) => {
+                world
+                    .context()
+                    .events
+                    .entities
+                    .push(EntityEvent::PlayerHurt {
+                        target,
+                        source: source.clone(),
+                        amount: damage,
+                    });
+            }
+            EntityRef::Stored(target) => {
+                inside::hurt_stored(world, target, &source, damage);
+            }
+        }
     }
     if in_tag(falling_state, "minecraft:anvil")
         && damage > 0.0

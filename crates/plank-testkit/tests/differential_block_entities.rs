@@ -41,6 +41,10 @@
 //!   level-1 beacon giving Speed to a nearby player, a fully built conduit giving Conduit Power,
 //!   and a vault unlocked by a trial key ejecting its reward; each aligned to the block
 //!   entity's tick phase first, with the player effect packets, sounds and saved NBT compared.
+//! * [`block_entities_jukebox_playlist_26_4`]: a chest of discs above a jukebox (26.4): the
+//!   playlist starts on its own, the chest opens the jukebox menu with the playlist
+//!   position data slot, the comparator follows the playing disc, and at disc 13's end
+//!   (3580 ticks) the playlist swaps in disc 11.
 //!
 //! Deliberate differences are pinned in [`KNOWN_BLOCK_ENTITIES`] with the reason; a Plank bug
 //! found by the suite is pinned there as "plank bug, reported" until the fix batch takes it.
@@ -63,8 +67,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use plank_protocol::packets::play::{ClickType, debug_subscription};
+use plank_protocol::packets::play::{ContainerSetData, LevelEvent, OpenScreen};
+use plank_testkit::harness::ensure_paper_26_4;
 use plank_testkit::inventory_cases::{
-    Expect, Known, Report, blind, clip, compare, rows, side_by_side,
+    Expect, Known, Report, blind, clip, compare, encoded_text, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
     Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
@@ -1572,6 +1578,215 @@ async fn ominous_vault_script(server: &TickServer) -> Result<Report> {
         s.put(row, mask_resume_time(&value));
     }
     finish(s).await
+}
+
+// =============================================================================================
+// block_entities_jukebox_playlist_26_4
+// =============================================================================================
+
+/// The jukebox, the single chest above it with discs 13 (slot 0) and 11 (slot 2), and the
+/// comparator reading the jukebox from the south.
+const PLAYLIST_JUKEBOX: BlockPos = p(2, -60, 0);
+const PLAYLIST_CHEST: BlockPos = p(2, -59, 0);
+const PLAYLIST_COMPARATOR: BlockPos = p(2, -60, 1);
+
+fn jukebox_playlist(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(jukebox_playlist_script(server))
+}
+
+async fn jukebox_playlist_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    build(
+        &mut s,
+        &[
+            set(PLAYLIST_JUKEBOX, "jukebox"),
+            set(
+                PLAYLIST_CHEST,
+                &format!(
+                    "chest[facing=north]{}",
+                    items(&[item(0, "music_disc_13", 1), item(2, "music_disc_11", 1)])
+                ),
+            ),
+            set(
+                PLAYLIST_COMPARATOR,
+                "comparator[facing=north,mode=subtract,powered=false]",
+            ),
+            "tp Alpha 2.5 -60 2.5 0 0".to_owned(),
+        ],
+    )
+    .await?;
+    // The playlist ticker starts disc 13 on the first tick; the comparator follows. (Bulk
+    // tick runs and name-based trace searches: the harness's per-step packet waits compare
+    // against the 26.3 packet ids, which a 26.4 session's trace does not carry.)
+    let mark = s.session("Alpha")?.mark();
+    s.run_ticks("playlist: starts and settles", 3).await?;
+    let events = level_events_at(&mut s, mark, PLAYLIST_JUKEBOX)?;
+    s.put("level events at the jukebox (start)", events);
+    for (label, command) in [
+        (
+            "comparator output (disc 13)",
+            format!("data get block {} OutputSignal", xyz(PLAYLIST_COMPARATOR)),
+        ),
+        (
+            "jukebox disc is 13",
+            format!(
+                "execute if data block {} RecordItem{{id:\"minecraft:music_disc_13\"}}",
+                xyz(PLAYLIST_JUKEBOX)
+            ),
+        ),
+        (
+            "playlist position (start)",
+            format!("data get block {} playlist_position", xyz(PLAYLIST_JUKEBOX)),
+        ),
+    ] {
+        let answer = s.query(&command)?;
+        s.put(label, answer);
+    }
+    // Disc 13 (178 s = 3560 ticks, plus the 20-tick padding) ends at tick 3582: it started
+    // in tick 1 with its counter at 0, and each later tick checks then advances it.
+    let mark = s.session("Alpha")?.mark();
+    s.run_ticks("playlist: disc 13 ends and disc 11 starts", 3579)
+        .await?;
+    s.run_ticks("playlist: settles again", 3).await?;
+    let events = level_events_at(&mut s, mark, PLAYLIST_JUKEBOX)?;
+    s.put("level events at the jukebox (advance)", events);
+    for (label, command) in [
+        (
+            "jukebox state",
+            format!(
+                "execute if block {} minecraft:jukebox[has_record=true,playlist_mode=true]",
+                xyz(PLAYLIST_JUKEBOX)
+            ),
+        ),
+        (
+            "jukebox disc is 11",
+            format!(
+                "execute if data block {} RecordItem{{id:\"minecraft:music_disc_11\"}}",
+                xyz(PLAYLIST_JUKEBOX)
+            ),
+        ),
+        (
+            "playlist position",
+            format!("data get block {} playlist_position", xyz(PLAYLIST_JUKEBOX)),
+        ),
+        (
+            "chest slot 2 disc is 13",
+            format!(
+                "execute if data block {} Items[{{Slot:2b,id:\"minecraft:music_disc_13\"}}]",
+                xyz(PLAYLIST_CHEST)
+            ),
+        ),
+        (
+            "comparator output",
+            format!("data get block {} OutputSignal", xyz(PLAYLIST_COMPARATOR)),
+        ),
+    ] {
+        let answer = s.query(&command)?;
+        s.put(label, answer);
+    }
+    let mut last = LastSaves::new();
+    save_rows(
+        &mut s,
+        &mut last,
+        "after the playlist advance",
+        &[("home", chunk_of(PLAYLIST_JUKEBOX))],
+        &[
+            ("jukebox", PLAYLIST_JUKEBOX),
+            ("chest", PLAYLIST_CHEST),
+            ("comparator", PLAYLIST_COMPARATOR),
+        ],
+    )
+    .await?;
+    // The chest above the jukebox opens the jukebox menu: unfreeze so the use packet is
+    // processed, click the chest, and read the menu packets from the trace by name.
+    let _ = s.query("tick unfreeze")?;
+    let mark = s.session("Alpha")?.mark();
+    s.session("Alpha")?
+        .use_item_on(
+            plank_protocol::packets::play::InteractionHand::MainHand,
+            PLAYLIST_CHEST,
+            1,
+            plank_testkit::interaction::face_centre(1),
+        )
+        .await?;
+    let found = s
+        .session("Alpha")?
+        .pump_until(Duration::from_secs(10), &mut |t| {
+            t.play_since_name(mark, "minecraft:open_screen")
+                .next()
+                .is_some()
+        })
+        .await?;
+    s.put("menu opened", found.to_string());
+    let trace = s.session("Alpha")?.trace().clone();
+    if let Some(open) = trace
+        .play_since_name(mark, "minecraft:open_screen")
+        .find_map(|p| plank_protocol::decode_exact::<OpenScreen>(&p.body).ok())
+    {
+        let menu = u32::try_from(open.menu_type.0)
+            .ok()
+            .and_then(|id| plank_items::registry::entry_of("minecraft:menu", id))
+            .unwrap_or("<unknown>");
+        s.put("menu type", menu.to_owned());
+        let data: Vec<String> = trace
+            .play_since_name(mark, "minecraft:container_set_data")
+            .filter_map(|p| plank_protocol::decode_exact::<ContainerSetData>(&p.body).ok())
+            .filter(|d| d.container_id == open.container_id)
+            .map(|d| format!("{}={}", d.id, d.value))
+            .collect();
+        s.put("menu data", data.join(", "));
+        if let Some(content) = trace
+            .play_since_name(mark, "minecraft:container_set_content")
+            .filter_map(|p| {
+                plank_testkit::stacks::decode_container_set_content_in(
+                    plank_data::GameVersion::V26_4,
+                    &p.body,
+                )
+                .ok()
+            })
+            .find(|c| c.container_id == open.container_id)
+        {
+            let slots: Vec<String> = content
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, stack)| !stack.is_empty())
+                .map(|(index, stack)| format!("{index}={}", encoded_text(stack)))
+                .collect();
+            s.put("menu content", slots.join(", "));
+        }
+    }
+    finish(s).await
+}
+
+/// The `(event, data)` level events at `pos` in Alpha's trace since `mark`, joined.
+fn level_events_at(s: &mut TickScript<'_>, mark: usize, pos: BlockPos) -> Result<String> {
+    let trace = s.session("Alpha")?.trace();
+    let events: Vec<String> = trace
+        .play_since_name(mark, "minecraft:level_event")
+        .filter_map(|p| plank_protocol::decode_exact::<LevelEvent>(&p.body).ok())
+        .filter(|event| event.pos == pos)
+        .map(|event| format!("{}/{}", event.event, event.data))
+        .collect();
+    Ok(events.join(", "))
+}
+
+/// A chest of discs above a jukebox loops in playlist mode (26.4); see the module
+/// documentation.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_jukebox_playlist_26_4() {
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default()
+    };
+    // The Paper 26.4 runtime comes from its reference container.
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential(
+        "block_entities_jukebox_playlist_26_4",
+        &setup,
+        jukebox_playlist,
+    );
 }
 
 // =============================================================================================

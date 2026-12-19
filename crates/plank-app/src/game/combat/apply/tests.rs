@@ -994,3 +994,33 @@ fn the_sweep_pushes_a_normal_armor_stand() {
     );
     assert!(entity.base.sync_velocity, "the motion goes to its viewers");
 }
+
+/// `MaceItem.knockback` over `getEntitiesOfClass(LivingEntity)`: a non-marker armor stand
+/// beside the victim is pushed by the smash like any living entity — its own knockback
+/// resistance (0 here) scales the push `(0, 0.7, 1.05)` for a stand 2 blocks south.
+#[test]
+fn the_mace_smash_pushes_an_armor_stand() {
+    let mut arena = Arena::new(Some(stack("mace")), false);
+    let stand = arena
+        .state
+        .summon_entity("minecraft:armor_stand", Vec3::new(2.5, -60.0, 2.5), None)
+        .unwrap();
+    arena.take_all();
+    let mut attacker = arena.attacker(1.0);
+    attacker.fall_distance = 3.0;
+    attacker.on_ground = false;
+    arena.hit_with(&attacker, VICTIM);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(stand)
+        .unwrap();
+    assert!(
+        (entity.base.motion.z - 1.05).abs() < 1e-3 && (entity.base.motion.y - 0.7).abs() < 1e-3,
+        "the stand was pushed: {:?}",
+        entity.base.motion
+    );
+    assert!(entity.base.needs_sync, "the motion goes to its viewers");
+}

@@ -1106,6 +1106,27 @@ impl LivingCtx for MemoryLivingCtx<'_> {
         self.world
     }
 
+    fn is_silent(&self) -> bool {
+        self.world
+            .context_ref()
+            .entities
+            .get(self.id)
+            .is_some_and(|entity| entity.base.silent)
+    }
+
+    fn sound_source(&self) -> crate::world::events::SoundSource {
+        match self
+            .world
+            .context_ref()
+            .entities
+            .get(self.id)
+            .map(|entity| &entity.kind)
+        {
+            Some(crate::entity::EntityKind::Mob(mob)) => mob.sound_source(),
+            _ => crate::world::events::SoundSource::Players,
+        }
+    }
+
     fn position(&self) -> Vec3 {
         self.facts.feet
     }

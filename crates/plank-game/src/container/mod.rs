@@ -130,13 +130,15 @@ pub enum MenuKind {
     BrewingStand,
     /// `lectern` (M9b D35).
     Lectern,
+    /// `jukebox` (26.4): a single chest above a jukebox, with its playlist position data slot.
+    Jukebox,
 }
 
 impl MenuKind {
     /// Number of container slots.
     pub const fn container_slots(self) -> usize {
         match self {
-            Self::Generic9x3 | Self::ShulkerBox => 27,
+            Self::Generic9x3 | Self::ShulkerBox | Self::Jukebox => 27,
             Self::Generic9x6 => 54,
             Self::Generic3x3 => 9,
             Self::Hopper | Self::BrewingStand => 5,
@@ -150,7 +152,7 @@ impl MenuKind {
     pub const fn has_data(self) -> bool {
         matches!(
             self,
-            Self::Furnace | Self::Smoker | Self::BlastFurnace | Self::BrewingStand
+            Self::Furnace | Self::Smoker | Self::BlastFurnace | Self::BrewingStand | Self::Jukebox
         )
     }
 
@@ -158,6 +160,7 @@ impl MenuKind {
     pub fn new_menu(self, container_id: i32) -> Menu {
         let data = match self {
             Self::BrewingStand => crate::menu::brewing::empty_data(),
+            Self::Jukebox => crate::menu::jukebox::empty_data(),
             _ => crate::menu::furnace::empty_data(),
         };
         self.new_menu_with(container_id, data)
@@ -178,6 +181,7 @@ impl MenuKind {
             Self::BlastFurnace => furnace::new_menu(container_id, "minecraft:blast_furnace", data),
             Self::BrewingStand => brewing::new_menu(container_id, data),
             Self::Lectern => crate::menu::lectern::new_menu(container_id),
+            Self::Jukebox => crate::menu::jukebox::new_menu(container_id, data),
         }
     }
 }
@@ -753,9 +757,27 @@ fn open_single(
             first: pos,
             second: None,
         },
-        menu: kind.menu(),
+        menu: menu_for_single(world, pos, kind),
         title,
     })
+}
+
+/// The menu of a single container (26.4, `ChestBlockEntity.createMenu`): a single chest
+/// with a jukebox block entity below it opens the jukebox (playlist) menu over the chest;
+/// every other single container opens its own. (A double chest's provider bypasses this.)
+fn menu_for_single(world: &dyn BlockWorld, pos: BlockPos, kind: ContainerKind) -> MenuKind {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && kind.is_chest()
+        && world
+            .block_entity(offset(pos, (0, -1, 0)))
+            .is_some_and(|entity| {
+                plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind)
+                    == Some("minecraft:jukebox")
+            })
+    {
+        return MenuKind::Jukebox;
+    }
+    kind.menu()
 }
 
 /// The double chest menu provider of `ChestBlock`.
@@ -1331,5 +1353,110 @@ mod tests {
         let menu = MenuKind::Furnace.new_menu_with(1, Arc::clone(&data));
         assert_eq!(menu.logic.data_slots(), vec![5, 6, 7, 8]);
         assert!(!MenuKind::Hopper.has_data());
+    }
+
+    /// 26.4: a single chest above a jukebox opens the jukebox (playlist) menu instead of
+    /// the generic chest menu; a double chest still opens the six-row menu, and in 26.3
+    /// every chest opens its generic menu.
+    #[test]
+    fn chest_above_a_jukebox_opens_the_jukebox_menu_in_26_4() {
+        let mut world = MemoryWorld::new();
+        let jukebox_pos = BlockPos::new(0, 64, 0);
+        let chest_pos = BlockPos::new(0, 65, 0);
+        place(
+            &mut world,
+            jukebox_pos,
+            state("minecraft:jukebox", &[]),
+            "minecraft:jukebox",
+        );
+        place(
+            &mut world,
+            chest_pos,
+            state("minecraft:chest", &[]),
+            "minecraft:chest",
+        );
+        let empty = ItemStack::EMPTY;
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let request = open(&world, chest_pos, &opener(&empty));
+            assert_eq!(request.menu, MenuKind::Jukebox);
+            assert_eq!(
+                request.target,
+                Target::Block {
+                    first: chest_pos,
+                    second: None
+                }
+            );
+            assert_eq!(
+                request.title,
+                TextComponent::translatable("container.chest", Vec::new())
+            );
+            assert!(MenuKind::Jukebox.has_data());
+            assert_eq!(MenuKind::Jukebox.container_slots(), 27);
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let request = open(&world, chest_pos, &opener(&empty));
+            assert_eq!(
+                request.menu,
+                MenuKind::Generic9x3,
+                "26.3 keeps the chest menu"
+            );
+        });
+        // A trapped chest above the jukebox opens the playlist menu too.
+        let trapped_pos = BlockPos::new(4, 65, 0);
+        place(
+            &mut world,
+            BlockPos::new(4, 64, 0),
+            state("minecraft:jukebox", &[]),
+            "minecraft:jukebox",
+        );
+        place(
+            &mut world,
+            trapped_pos,
+            state("minecraft:trapped_chest", &[]),
+            "minecraft:trapped_chest",
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(
+                open(&world, trapped_pos, &opener(&empty)).menu,
+                MenuKind::Jukebox
+            );
+        });
+        // A double chest above the jukebox opens the six-row menu, in both versions:
+        // facing north, the right half is east of the left half.
+        let right = BlockPos::new(1, 65, 0);
+        let left = BlockPos::new(0, 65, 0);
+        place(
+            &mut world,
+            right,
+            state("minecraft:chest", &[("facing", "north"), ("type", "right")]),
+            "minecraft:chest",
+        );
+        place(
+            &mut world,
+            left,
+            state("minecraft:chest", &[("facing", "north"), ("type", "left")]),
+            "minecraft:chest",
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(
+                open(&world, left, &opener(&empty)).menu,
+                MenuKind::Generic9x6,
+                "a double chest above a jukebox"
+            );
+        });
+        // A single chest with no jukebox below opens the generic menu in 26.4 too.
+        let lone = BlockPos::new(8, 65, 0);
+        place(
+            &mut world,
+            lone,
+            state("minecraft:chest", &[]),
+            "minecraft:chest",
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(
+                open(&world, lone, &opener(&empty)).menu,
+                MenuKind::Generic9x3
+            );
+        });
     }
 }

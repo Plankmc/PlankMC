@@ -2182,6 +2182,7 @@ async fn execute_script(server: &Server) -> Report {
     // Setup: those commands' own feedback differs between Paper and Plank for reasons
     // outside /execute (display names in brackets), so only their effects are compared.
     s.quietly("scoreboard objectives add points dummy");
+    s.quietly("scoreboard players set Alpha points 5");
     s.quietly("bossbar add test:bar Test");
     for command in [
         "execute store result storage test:store value int 3 run setblock 1 -60 1 minecraft:stone",
@@ -2219,6 +2220,30 @@ async fn execute_script(server: &Server) -> Report {
         "execute if predicate minecraft:nope run say predicate-id",
         "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-entity",
         "execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-console",
+        // An empty swizzle aligns nothing, and the invalid one has vanilla's message.
+        "execute align  run say align-empty",
+        "execute align q",
+        // Java's narrowing into a byte and a short.
+        "execute store result storage test:store cast_byte byte 200 run setblock 6 -60 6 minecraft:stone",
+        "data get storage test:store cast_byte",
+        "execute store result storage test:store cast_short short 40000 run setblock 7 -60 7 minecraft:stone",
+        "data get storage test:store cast_short",
+        // A missing score is false even when the range holds 0; unless passes.
+        "execute if score Nobody points matches 0.. run say score-missing-if",
+        "execute unless score Nobody points matches 0.. run say score-missing-unless",
+        "execute unless score Alpha points = Nobody points run say score-missing-compare",
+        // A bare condition reports vanilla's pass or fail, and an unknown objective is an error.
+        "execute if score Alpha points matches 0..",
+        "execute if score Alpha points matches 10..",
+        "execute if score Alpha nope matches 0",
+        // Block entities compare by type and custom data, not by position.
+        "setblock 8 -60 8 chest",
+        "setblock 9 -60 9 chest",
+        "item replace block 8 -60 8 container.0 with minecraft:apple 2",
+        "item replace block 9 -60 9 container.0 with minecraft:apple 2",
+        "execute if blocks 8 -60 8 8 -60 8 9 -60 9 all run say blocks-same-block-entity",
+        "item replace block 9 -60 9 container.0 with minecraft:dirt 2",
+        "execute if blocks 8 -60 8 8 -60 8 9 -60 9 all run say blocks-different-block-entity",
     ] {
         s.rcon(command).await;
     }
@@ -2720,7 +2745,8 @@ async fn commands_2_script(server: &Server) -> Report {
     s.rcon("op Alpha").await;
     s.quietly("tp Alpha 0 -60 0");
     s.quietly("tp Bravo 2 -60 0");
-    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\"]}");
+    // Frozen, so its waypoint updates are the same on every run and server.
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\"],NoAI:1b}");
     s.quietly("summon minecraft:arrow 1 -60 1 {UUID:[I;55,66,77,88]}");
     s.settle().await;
 
@@ -2753,6 +2779,39 @@ async fn commands_2_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
+
+    // `/scoreboard players operation`: the official integer arithmetic - `/=` floors
+    // and `%=` keeps the divisor's sign on negatives, and one source after another is
+    // applied (the max over both players). The operation's own feedback differs in
+    // formatting (a known scoreboard-command difference), so its result is read back
+    // with `execute if score`.
+    s.quietly("scoreboard objectives add op dummy");
+    s.quietly("scoreboard players set #f op -7");
+    s.quietly("scoreboard players set #b op 2");
+    s.quietly("scoreboard players operation #f op /= #b op");
+    s.quietly("scoreboard players set #m op -7");
+    s.quietly("scoreboard players set #b op 3");
+    s.quietly("scoreboard players operation #m op %= #b op");
+    s.quietly("scoreboard players set #t op 0");
+    s.quietly("scoreboard players set Alpha op 5");
+    s.quietly("scoreboard players set Bravo op 9");
+    s.quietly("scoreboard players operation #t op > @a op");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute if score #f op matches -4 run say floor-division",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #m op matches 2 run say positive-modulo",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #t op matches 9 run say max-over-sources",
+    )
+    .await;
 
     // `/dialog`.
     for command in [
@@ -2821,60 +2880,14 @@ async fn commands_2_script(server: &Server) -> Report {
     s.finish().await
 }
 
-const KNOWN_2: &[Known] = &[
-    Known {
-        label: "rcon: op Alpha @Alpha",
-        paper: Expect::Has("entity_event 28 | system "),
-        plank: Expect::Has("entity_event 28 | commands | system "),
-        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+const KNOWN_2: &[Known] = &[Known {
+    label: "rcon: op Alpha @Alpha",
+    paper: Expect::Has("entity_event 28 | system "),
+    plank: Expect::Has("entity_event 28 | commands | system "),
+    why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
               Plank sends the event and the tree together, before the broadcast (the same \
               pre-existing ordering as in the commands-1 group)",
-    },
-    // The transmitting cow wanders between the commands, so the waypoint
-    // packets carry its per-run position (and Paper sends follow-up updates
-    // as it walks); the operations themselves agree.
-    Known {
-        label: "Alpha: /attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Alpha",
-        paper: Expect::Has("commands.attribute.base_value.set.success"),
-        plank: Expect::Has("commands.attribute.base_value.set.success"),
-        why: "both set the range and track the cow; the track position is wherever \
-              the wandering cow stands on each server",
-    },
-    Known {
-        label: "Alpha: /attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Has("waypoint Track"),
-        why: "both track the cow with its blue icon; the position is the wander spot",
-    },
-    Known {
-        label: "Alpha: /waypoint list @Alpha #2",
-        paper: Expect::Has("commands.waypoint.list.success"),
-        plank: Expect::Has("commands.waypoint.list.success"),
-        why: "both list three transmitters; entry order (Paper's set) and the \
-              cow's wander spot differ per run",
-    },
-    Known {
-        label: "Alpha: /waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000 @Alpha",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Has("waypoint Track"),
-        why: "both untrack and retrack the cow in the new color; the retrack \
-              position is the wander spot, and Paper keeps sending updates as it walks",
-    },
-    Known {
-        label: "Alpha: /waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000 @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Has("waypoint Track"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "Alpha: /waypoint list @Bravo #2",
-        paper: Expect::IsOrLate("-"),
-        plank: Expect::HasOrLate("waypoint Update"),
-        why: "the cow wanders during the settle: its movement updates reach Bravo \
-              in this row on Plank and in the neighbouring rows (or not at all) \
-              on Paper; the list feedback itself agrees (its @Alpha row)",
-    },
-];
+}];
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
