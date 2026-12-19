@@ -1114,17 +1114,22 @@ impl PhantomGoal {
         hover: &mut f32,
         bank: &mut f32,
     ) {
-        Self::season_orbit_ring(cx, hover, radius, bank);
+        Self::redraw_hover_band(cx, hover);
+        Self::widen_orbit_ring(cx, radius, bank);
         Self::reset_heading_when_due(cx, sweep, *radius, *hover, *bank);
         Self::guard_floor_and_roof(cx, sweep, *radius, hover, *bank);
     }
 
-    /// The two ring gates: redraw the hover band, or widen the ring (wrapping back and
-    /// reversing the bank past the widest ring).
-    fn season_orbit_ring(cx: &mut AiCx<'_, '_>, hover: &mut f32, radius: &mut f32, bank: &mut f32) {
+    /// The hover gate: redraw the band the aim rides at.
+    fn redraw_hover_band(cx: &mut AiCx<'_, '_>, hover: &mut f32) {
         if cx.mob.e().next_int(reduced_tick_delay(350)) == 0 {
             *hover = -4.0 + cx.mob.e().next_float() * 9.0;
         }
+    }
+
+    /// The radius gate: widen the ring, wrapping back to the narrowest and reversing
+    /// the bank past the widest ring.
+    fn widen_orbit_ring(cx: &mut AiCx<'_, '_>, radius: &mut f32, bank: &mut f32) {
         if cx.mob.e().next_int(reduced_tick_delay(250)) == 0 {
             *radius += 1.0;
             if *radius > 15.0 {
