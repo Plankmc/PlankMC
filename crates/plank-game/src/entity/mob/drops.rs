@@ -298,8 +298,8 @@ pub fn should_drop_experience(world: &dyn BlockWorld, id: i32) -> bool {
 
 /// `getBaseExperienceReward` of the mob `cx` is running for: a `Monster` 5 plus 1 to 3 per
 /// worn item that is not preserved (a baby zombie's 5 first becomes 12, `(int) (5 × 2.5)`),
-/// an animal 1 to 3 (a chicken jockey 10). The species files' `experience_reward` stubs may
-/// delegate here.
+/// an animal 1 to 3 (a chicken jockey 10). The species files' `experience_reward` delegate
+/// here when the base reward applies.
 pub fn base_experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     let Some(dying) = Dying::read(cx.world.as_dyn(), cx.id) else {
         return 0;

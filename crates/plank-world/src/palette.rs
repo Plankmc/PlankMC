@@ -787,6 +787,25 @@ mod tests {
             .collect()
     }
 
+    /// Every storage value of an indirect container is a palette index: the invariant a
+    /// scan over the packed storage may rely on when it stops once every palette index was
+    /// seen. A single-valued container has a zero-width storage; a global one has no
+    /// palette list.
+    fn assert_storage_within_palette(container: &PalettedContainer) {
+        match container.palette() {
+            Palette::Single(_) => assert_eq!(container.storage().bits(), 0),
+            Palette::Indirect(ids) => {
+                assert!(
+                    container
+                        .storage()
+                        .iter()
+                        .all(|raw| usize::try_from(raw).unwrap_or(usize::MAX) < ids.len())
+                );
+            }
+            Palette::Global => {}
+        }
+    }
+
     /// Indices that use every palette entry at least once, then pseudo-random ones.
     fn indices_using_all(n: usize, size: usize, seed: u32) -> Vec<u32> {
         let mut rng = XorShift(seed);
@@ -1088,6 +1107,118 @@ mod tests {
                 "{kind:?} ordered"
             );
         }
+    }
+
+    /// No constructor leaves a storage value at or past the palette length: `filled` is
+    /// single-valued, `set` and `set_many` only write palette positions (growing the
+    /// palette first), `from_values` writes positions in its own first-occurrence palette,
+    /// `from_disk` rejects an out-of-range index outright, and the noise-to-block expansion
+    /// goes through `from_values` or clones a block container unchanged.
+    #[test]
+    fn no_constructor_leaves_storage_past_the_palette() {
+        for kind in [
+            ContainerKind::Biomes,
+            ContainerKind::BlockBiomes,
+            ContainerKind::BlockStates,
+        ] {
+            assert_storage_within_palette(&PalettedContainer::filled(kind, 7));
+        }
+        // `set`, growing through every width, then overwriting cells so entries go unused.
+        for (kind, distinct) in [
+            (ContainerKind::Biomes, 40u32),
+            (ContainerKind::BlockBiomes, 70),
+            (ContainerKind::BlockStates, 300),
+        ] {
+            let mut container = PalettedContainer::filled(kind, 5);
+            for value in 0..distinct {
+                let at = usize::try_from(value).unwrap();
+                container.set(at, value);
+                assert_storage_within_palette(&container);
+            }
+            for value in 0..distinct {
+                let at = usize::try_from(value).unwrap();
+                container.set(at, 5);
+                assert_storage_within_palette(&container);
+            }
+        }
+        // `set_many`, the batched write path, growing the palette one width at a time.
+        let mut batched = PalettedContainer::filled(ContainerKind::BlockBiomes, 5);
+        batched.set_many(
+            (0..70usize).map(|at| (at, u32::try_from(at).unwrap())),
+            |_, _, _| {},
+        );
+        assert_storage_within_palette(&batched);
+        // `from_values`, at every palette shape on both biome grids and block states.
+        for (kind, distincts) in [
+            (ContainerKind::Biomes, [1u32, 2, 8, 9, 40].as_slice()),
+            (ContainerKind::BlockBiomes, [1, 2, 9, 17, 70].as_slice()),
+            (ContainerKind::BlockStates, [1, 2, 17, 65, 300].as_slice()),
+        ] {
+            for &distinct in distincts {
+                let values: Vec<u32> = (0..kind.size())
+                    .map(|i| {
+                        let i = u32::try_from(i).unwrap();
+                        (i.wrapping_mul(31) + i / 7) % distinct
+                    })
+                    .collect();
+                assert_storage_within_palette(&PalettedContainer::from_values(kind, &values));
+            }
+        }
+        // `from_disk`: a kept indirect palette (padding bits set) and a repacked global one.
+        for kind in [ContainerKind::Biomes, ContainerKind::BlockBiomes] {
+            let indices: Vec<u32> = (0..kind.size())
+                .map(|i| u32::try_from(i % 2).unwrap())
+                .collect();
+            let words = pack_with_padding(kind.disk_bits(3), &indices);
+            let kept = PalettedContainer::from_disk(kind, vec![33, 11, 22], Some(words)).unwrap();
+            assert_storage_within_palette(&kept);
+        }
+        let palette: Vec<u32> = (0..257).map(|i| i % 64).collect();
+        let indices = indices_using_all(257, ContainerKind::BlockStates.size(), 99);
+        let words = pack_with_padding(ContainerKind::BlockStates.disk_bits(257), &indices);
+        let repacked =
+            PalettedContainer::from_disk(ContainerKind::BlockStates, palette, Some(words)).unwrap();
+        assert_storage_within_palette(&repacked);
+        // An index past the palette is refused, on both biome grids; a single entry
+        // ignores its data entirely and stays single-valued.
+        for kind in [ContainerKind::Biomes, ContainerKind::BlockBiomes] {
+            let mut stray: Vec<u32> = (0..kind.size())
+                .map(|i| u32::try_from(i % 2).unwrap())
+                .collect();
+            stray[10] = 3;
+            let words = pack_with_padding(kind.disk_bits(3), &stray);
+            assert_eq!(
+                PalettedContainer::from_disk(kind, vec![11, 22, 33], Some(words)),
+                Err(PaletteError::IndexOutOfRange {
+                    index: 3,
+                    palette_len: 3
+                })
+            );
+        }
+        let single =
+            PalettedContainer::from_disk(ContainerKind::Biomes, vec![41], Some(vec![u64::MAX]))
+                .unwrap();
+        assert_storage_within_palette(&single);
+        // The 26.3-to-26.4 expansion: from the noise grid (indirect and global alike) and
+        // a block container cloned unchanged.
+        let mut noise = PalettedContainer::filled(ContainerKind::Biomes, 41);
+        noise.set(0, 7);
+        noise.set(1, 9);
+        let expanded = noise.to_block_biomes();
+        assert_eq!(expanded.kind(), ContainerKind::BlockBiomes);
+        assert_storage_within_palette(&expanded);
+        let noise_values: Vec<u32> = (0..ContainerKind::Biomes.size())
+            .map(|i| u32::try_from(i % 40).unwrap())
+            .collect();
+        let expanded =
+            PalettedContainer::from_values(ContainerKind::Biomes, &noise_values).to_block_biomes();
+        assert_storage_within_palette(&expanded);
+        let block_values: Vec<u32> = (0..ContainerKind::BlockBiomes.size())
+            .map(|i| u32::try_from(i % 70).unwrap())
+            .collect();
+        let block = PalettedContainer::from_values(ContainerKind::BlockBiomes, &block_values);
+        assert_eq!(block.to_block_biomes(), block);
+        assert_storage_within_palette(&block.to_block_biomes());
     }
 
     #[test]

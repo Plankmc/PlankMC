@@ -35,7 +35,7 @@
 //!
 //! Known differences: the client animation states (idle head spin, the four interaction
 //! animations) are not modelled; the game events beyond the existing hooks (shear,
-//! block change) and the advancement trigger are not ported; a thrown item's velocity
+//! block change) and the advancement trigger are not implemented; a thrown item's velocity
 //! toward the player is the shared item throw helper's.
 
 use plank_items::ItemStack;

@@ -1,0 +1,29 @@
+# Security policy
+
+## Supported versions
+
+Security fixes go into the latest PlankMC release only. If you run an older release, upgrade
+before reporting, and check whether the problem is still there.
+
+## Reporting a vulnerability
+
+Please do not open a public issue for a security problem. Report it privately, in either way:
+
+- through GitHub's private vulnerability reporting ("Report a vulnerability" in the
+  repository's **Security** tab), or
+- by e-mail to [security@plankmc.com](mailto:security@plankmc.com).
+
+A useful report includes:
+
+- the PlankMC version (or commit) and the Minecraft version it was started for (26.3 or 26.4);
+- the operating system and any relevant settings (`online-mode`, proxy forwarding, RCON);
+- what an attacker can do and what access they need (an unauthenticated connection, a logged-in
+  player, an operator, local access);
+- the steps or a minimal client or packet sequence that reproduces it;
+- whether the problem is already public or known to others.
+
+## What to expect
+
+Our goal is to acknowledge a report within 7 days and to agree on a fix and a disclosure date
+with you after that. This is a goal, not a promise: PlankMC is maintained by volunteers. We will
+credit you in the release notes unless you ask us not to.

@@ -9,8 +9,7 @@
 //! [`BlockBehaviour`](super::BlockBehaviour) hook as a `match` on [`reactor`] that calls the
 //! owning module (fluids, redstone, pistons, the ticked families, containers).
 //!
-//! The table is complete for M9 and M9b; the M9b bodies arrive with their packages (the W0
-//! routing calls their stubs). M10 (design D46) adds pressure plates, tripwire strings, the
+//! The table covers M9, M9b and M10 (design D46): pressure plates, tripwire strings, the
 //! falling blocks by kind, TNT, cakes, respawn anchors and big dripleaf.
 
 use std::sync::OnceLock;
@@ -185,7 +184,7 @@ pub enum Reactor {
     Campfire,
     /// The daylight detector.
     DaylightDetector,
-    /// Rails (detector rails stay inert until M10).
+    /// Rails.
     Rail(RailKind),
     /// Jukeboxes.
     Jukebox,
@@ -288,7 +287,7 @@ pub enum RailKind {
     Powered,
     /// The activator rail.
     Activator,
-    /// The detector rail: its family stays deferred (M10); only its removal updates
+    /// The detector rail: its family is the rail one; its removal updates
     /// (`BaseRailBlock.affectNeighborsAfterRemoval`) are routed to [`crate::rail`].
     Detector,
 }

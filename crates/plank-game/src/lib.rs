@@ -22,7 +22,7 @@
 //! * [`entity`]: the entity store, entity physics and the simulated kinds (M7 items; M10);
 //! * [`living`], [`attribute`], [`enchant`], [`combat`], [`award`]: living entities, the
 //!   damage pipeline, effects, food and experience; attributes; the enchantment-effect
-//!   evaluator; melee; the statistics and advancements port (M10);
+//!   evaluator; melee; the statistics and advancements implementation (M10);
 //! * [`hooks`]: the plugin hooks and post-events (ADR 0022);
 //! * [`util`]: Java hash iteration order and `java.util.Random`.
 //!

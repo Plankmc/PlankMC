@@ -32,7 +32,7 @@
 //! ([`max_fall_distance`]).
 //!
 //! A creeper's melee hit deals nothing (`doHurtTarget` succeeds without damage,
-//! [`hurts_target`]); goats are never targeted (not simulated yet).
+//! [`hurts_target`]); goats are never targeted ([`refuses_target`]).
 //!
 //! **Lightning** (M11c1 LT, [`thunder_hit`]): the base hit, then the charge through Paper's
 //! `CreeperPowerEvent`; a charged creeper's kill drops one head per creeper ([`charged_skull`]).

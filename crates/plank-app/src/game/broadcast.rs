@@ -411,9 +411,10 @@ pub(crate) fn dispatch_events(
                 pitch,
                 except,
             } => {
-                let sound = SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX));
-                let seed = changes.next_seed();
-                send_sound(players, sound, source, pos, volume, pitch, except, seed);
+                if let Some(sound) = SoundEventRef::registry(sound) {
+                    let seed = changes.next_seed();
+                    send_sound(players, sound, source, pos, volume, pitch, except, seed);
+                }
             }
             WorldEvent::DirectSound {
                 location,

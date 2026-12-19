@@ -100,12 +100,16 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
-/// `PiercingWeapon.canHitEntity` for the jabbing player `attacker`: alive, pickable (players
-/// not spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
+/// `PiercingWeapon.canHitEntity` for the jabbing player `attacker`: not invulnerable to the
+/// piercing weapon ([`invulnerable_to_piercing_weapon`]), alive, pickable (players not
+/// spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
 /// teams always allow the hit (M10 D4); nothing sharing the attacker's root vehicle (26.3,
 /// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
 /// part's graph root is its parent's).
 pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool {
+    if invulnerable_to_piercing_weapon(world, target) {
+        return false;
+    }
     let hit = match target {
         EntityRef::Player(id) => {
             id != attacker
@@ -117,6 +121,34 @@ pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool
         EntityRef::Stored(_) => can_be_hit_by_projectile(world, &NoPlayers, target),
     };
     hit && !same_stack(world, attacker, target.id())
+}
+
+/// `Entity.isInvulnerableToPiercingWeapon`: `isInvulnerable` (the `Invulnerable` flag or the
+/// temporary invulnerability window), with the sulfur cube's override (a primed cube is not
+/// invulnerable to it). Both versions share it.
+fn invulnerable_to_piercing_weapon(world: &dyn BlockWorld, target: EntityRef) -> bool {
+    match target {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .is_some_and(|facts| facts.invulnerable_time > 0),
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            let Some(entity) = store.resolve(id).and_then(|record| store.get(record)) else {
+                return false;
+            };
+            let invulnerable = entity.base.invulnerable || entity.base.invulnerable_time > 0;
+            let primed = match &entity.kind {
+                EntityKind::Mob(mob) => matches!(
+                    &mob.species,
+                    crate::entity::mob::species::Species::SulfurCube(data) if data.is_primed()
+                ),
+                _ => false,
+            };
+            invulnerable && !primed
+        }
+    }
 }
 
 /// Whether `target` shares the attacker's root vehicle (26.3, `isPassengerOfSameVehicle`) or

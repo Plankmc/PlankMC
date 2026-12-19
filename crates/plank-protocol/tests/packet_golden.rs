@@ -1726,11 +1726,11 @@ fn m10_explode_captures_use_the_default_block_particles() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// M11c2: the boss bar (`boss_event`, transcribed from the vanilla codec; no Paper capture yet)
+// M11c2: the boss bar (`boss_event`, following the official codec; no Paper capture yet)
 // ---------------------------------------------------------------------------------------------
 
 /// The boss bar has no Paper capture in W0 (no boss is spawned), so the golden bodies are
-/// transcribed from `ClientboundBossEventPacket`'s codec: the UUID, the operation type and the
+/// following `ClientboundBossEventPacket`'s codec: the UUID, the operation type and the
 /// operation's payload (`ADD` name/progress/color/overlay/flags, the enum ordinals as
 /// `VarInt`s).
 #[test]

@@ -688,3 +688,26 @@ fn summarize(report: &Path, version: &str, strict: bool, mode: Mode) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    /// The 26.3 check runs the 26.4 program with its `26.4 only` parts left out, so the section
+    /// check must not be marked as one: a mark would silently disable it for 26.3.
+    #[test]
+    fn the_26_3_program_keeps_the_section_check() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tools/packet-oracle/v26_4/PacketOracle.java"
+        ))
+        .expect("the 26.4 oracle source");
+        let stripped = super::without_26_4_only(&source);
+        for symbol in [
+            "sectionSelfTest",
+            "readSections",
+            "LevelChunkSection",
+            "readBiomes",
+        ] {
+            assert!(stripped.contains(symbol), "the 26.3 program keeps {symbol}");
+        }
+    }
+}

@@ -10,7 +10,7 @@
 //! # Block experience (D16, S6)
 //!
 //! A block with an experience provider (the probe's per-block table: ores, redstone ore,
-//! spawners; the sculk blocks' values wait for M11) pays `base + nextInt(bound)…` of the level
+//! spawners; the sculk family's own values) pays `base + nextInt(bound)…` of the level
 //! random ([`block_experience`]), run through the tool's `block_experience` enchantment effects
 //! (Silk Touch sets it to 0) except for spawners. A player's break samples it **before** the
 //! loot rolls (Paper's `getExpDrop`); any other break with drops (`setblock … destroy`, fluids,

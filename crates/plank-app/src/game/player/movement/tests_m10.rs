@@ -795,6 +795,71 @@ fn knockback_travel_steps_where_it_lands() {
     assert_eq!(step.pos.y, start.y);
 }
 
+/// 26.4's block sound sets make every event optional, and the official plays nothing for a
+/// missing one (`Entity.playStepSound`: `blockSoundSet.stepSound().ifPresent(...)`). An
+/// unchecked fallback turns the missing id into the sentinel holder `i32::MAX`, which the
+/// encoder refuses: the player is marked disconnected and gets no packet at all.
+#[test]
+fn a_missing_step_event_sends_no_sound_packet() {
+    let mut rig = Rig::new();
+    let at = rig.pos();
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let state = plank_data::blocks::default_state("minecraft:cactus_flower").unwrap();
+        let sound_type = plank_data::physics::state(state).unwrap().sound_type();
+        assert_eq!(
+            sound_type.step_event(),
+            None,
+            "26.4's cactus flower has no step event"
+        );
+        // The id an emitter without the `ifPresent` filter would pass on.
+        let sound = sound_type
+            .step_event()
+            .unwrap_or(plank_data::sound::NO_SOUND);
+        rig.state.send_sound_near(None, sound, at, 1.0, 1.0);
+    });
+    assert!(
+        rig.decoded::<play::Sound>().is_empty(),
+        "a missing step event sends no sound packet"
+    );
+    assert!(rig.online(), "the player is not disconnected");
+}
+
+/// An outbound packet that fails to encode is a fault, not a silent close: the official
+/// `Connection.exceptionCaught` logs it and sends the play disconnect with
+/// `disconnect.genericReason` ("Internal Exception: ...") before closing (Paper adds only
+/// the too-large packet path).
+#[test]
+fn an_encode_failure_sends_the_official_disconnect() {
+    let mut rig = Rig::new();
+    rig.player().send(&play::Sound {
+        sound: play::SoundEventRef::Registry(i32::MAX),
+        source: VarInt(0),
+        x: 0,
+        y: 0,
+        z: 0,
+        volume: 1.0,
+        pitch: 1.0,
+        seed: 0,
+    });
+    let disconnects = rig.decoded::<Disconnect>();
+    assert_eq!(disconnects.len(), 1, "{disconnects:?}");
+    match &disconnects[0].reason.content {
+        plank_types::text::Content::Translatable { key, args, .. } => {
+            assert_eq!(key, "disconnect.genericReason");
+            let argument = args.first().and_then(|arg| match arg {
+                plank_types::text::TranslationArg::Component(text) => Some(&text.content),
+                _ => None,
+            });
+            let Some(plank_types::text::Content::Text(argument)) = argument else {
+                panic!("the reason argument is text: {args:?}");
+            };
+            assert!(argument.starts_with("Internal Exception: "), "{argument}");
+        }
+        other => panic!("the official reason is disconnect.genericReason: {other:?}"),
+    }
+    assert!(!rig.online(), "the player is disconnected after the fault");
+}
+
 /// A block sound set with no step event (26.4's water, sound type `empty`) plays no step
 /// sound: the packet would carry no valid sound id (the official plays it `ifPresent`).
 #[test]
