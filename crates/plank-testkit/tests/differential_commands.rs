@@ -44,22 +44,25 @@ use plank_config::PlankConfig;
 use plank_nbt::Tag;
 use plank_net::RconSettings;
 use plank_protocol::State;
-use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
-    CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelParticles, PlayerChat,
-    PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera, SetPassengers, ShowDialog,
-    SwingAnimation, TickingState, TickingStep, Waypoint,
+    ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelChunkWithLight,
+    LevelParticles, PlayerChat, PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera,
+    SetPassengers, ShowDialog, SwingAnimation, TickingState, TickingStep, Waypoint,
 };
-use plank_testkit::client::{Captured, JoinTrace, Kicked, Session, SystemMessage};
+use plank_protocol::types::VarInt;
+use plank_protocol::{Decode, decode_exact};
+use plank_testkit::client::{
+    Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage,
+};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
 };
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
-use plank_types::offline_uuid;
+use plank_types::{BlockPos, offline_uuid};
 
 const VIEW_DISTANCE: u8 = 2;
 /// Quiet period after an action before its packets count as complete: no packet a row shows
@@ -634,6 +637,7 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
         | cb::SET_DEFAULT_SPAWN_POSITION
         | cb::SET_TITLES_ANIMATION
         | cb::CLEAR_TITLES
+        | cb::CHUNKS_BIOMES
         | cb::TRANSFER => format!("{} {}", packet.name(), hex(body)),
         // Only game mode updates (not the periodic latency updates).
         cb::PLAYER_INFO_UPDATE if body.first() == Some(&0x04) => {
@@ -2906,4 +2910,519 @@ fn commands_2_differential() {
         );
     }
     compare("commands_2_differential", &all, KNOWN_2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: the commands-3 group (`loot`, `fillbiome`, the extended `/item` slots, and
+// `/data merge` on an unreadable field) against Paper
+// ---------------------------------------------------------------------------------------------
+
+/// An inline loot table with one stone stack of three (deterministic).
+const LOOT_INLINE: &str = "{pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stone\",modifier:[{type:\"minecraft:set_count\",count:3}]}]}]}";
+
+async fn commands_3_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    s.rcon("op Alpha").await;
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.quietly("fill -32 -61 -32 32 -61 32 minecraft:stone");
+    s.quietly("summon minecraft:pig 6 -60 6 {UUID:[I;11,22,33,44],Tags:[\"lootpig\"],NoAI:1b}");
+    s.quietly(
+        "summon minecraft:pig 8 -60 6 {UUID:[I;55,66,77,88],Tags:[\"emptypig\"],NoAI:1b,DeathLootTable:\"minecraft:empty\"}",
+    );
+    s.quietly("summon minecraft:armor_stand 6 -60 8 {UUID:[I;99,111,122,133],Tags:[\"stand\"]}");
+    s.quietly("setblock 9 -60 10 minecraft:stone");
+    s.quietly(
+        "summon minecraft:item_frame 10 -60 10 {UUID:[I;144,155,166,177],Tags:[\"frame\"],Facing:5b}",
+    );
+    s.quietly(
+        "summon minecraft:chest_minecart 12 -60 6 {UUID:[I;188,199,211,222],Tags:[\"cart\"]}",
+    );
+    s.quietly(
+        "summon minecraft:oak_chest_boat 14 -60 6 {UUID:[I;233,244,255,266],Tags:[\"boat\"]}",
+    );
+    s.quietly(
+        "summon minecraft:donkey 16 -60 6 {UUID:[I;277,288,299,311],Tags:[\"donkey\"],NoAI:1b,ChestedHorse:1b}",
+    );
+    s.quietly(
+        "summon minecraft:horse 18 -60 6 {UUID:[I;322,333,344,355],Tags:[\"horse\"],NoAI:1b}",
+    );
+    s.quietly(
+        "summon minecraft:villager 20 -60 6 {UUID:[I;366,377,388,399],Tags:[\"vil\"],NoAI:1b}",
+    );
+    s.quietly(
+        "summon minecraft:item 22 -60 6 {Tags:[\"dropitem\"],PickupDelay:32767,Item:{id:\"minecraft:apple\",count:2}}",
+    );
+    s.quietly("setblock 0 -60 10 minecraft:chest");
+    s.quietly("setblock 3 -60 10 minecraft:barrel");
+    s.quietly("setblock 0 -60 13 minecraft:stone");
+    s.quietly("setblock 3 -60 13 minecraft:bedrock");
+    s.quietly("scoreboard objectives add points dummy");
+    s.settle().await;
+
+    // `/loot`: give, its errors, and the result through `execute store`.
+    s.run("Alpha", &format!("loot give @s loot {LOOT_INLINE}"))
+        .await;
+    s.run("Alpha", "loot give @s loot minecraft:empty").await;
+    s.run("Alpha", "loot give @s loot minecraft:nope").await;
+    s.run("Alpha", "loot give @s loot {pools:\"x\"}").await;
+    s.run("Alpha", &format!("loot give @a loot {LOOT_INLINE}"))
+        .await;
+    s.run(
+        "Alpha",
+        &format!("loot give @e[type=minecraft:armor_stand,tag=stand] loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("execute store success score Alpha points run loot give @s loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run("Alpha", "scoreboard players get Alpha points").await;
+    s.run("Bravo", &format!("loot give @s loot {LOOT_INLINE}"))
+        .await;
+
+    // `/loot`: spawn, insert and both replaces.
+    s.run(
+        "Alpha",
+        &format!("loot spawn 0.5 -59 0.5 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run("Alpha", &format!("loot insert 0 -60 10 loot {LOOT_INLINE}"))
+        .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace block 0 -60 10 container.0 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace block 0 -60 10 container.0 3 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace block 3 -60 10 container.27 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run("Alpha", &format!("loot insert 5 -60 10 loot {LOOT_INLINE}"))
+        .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace entity @e[tag=lootpig,limit=1] weapon.mainhand loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace entity @e[tag=cart,limit=1] container.0 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace entity @s weapon.* loot {LOOT_INLINE}"),
+    )
+    .await;
+
+    // `/loot`: the kill, mine and fish sources.
+    s.run("Alpha", "loot give @s kill @e[tag=emptypig,limit=1]")
+        .await;
+    s.run("Alpha", "loot give @s kill @e[tag=frame,limit=1]")
+        .await;
+    s.run_masked("Alpha", "loot give @s kill @e[tag=lootpig,limit=1]", true)
+        .await;
+    s.run("Alpha", "loot give @s mine 0 -60 13").await;
+    s.run("Alpha", "loot give @s mine 3 -60 13").await;
+    s.run(
+        "Alpha",
+        "loot give @s fish minecraft:gameplay/fishing 0 -60 0 minecraft:fishing_rod",
+    )
+    .await;
+    s.rcon("loot give @s fish minecraft:gameplay/fishing 0 -60 0 mainhand")
+        .await;
+
+    // `/item` on the entities it used not to reach.
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=stand,limit=1] weapon.mainhand with minecraft:diamond_sword",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=stand,limit=1] armor.chest with minecraft:stone",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=stand,limit=1] armor.chest with minecraft:iron_chestplate",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=frame,limit=1] contents with minecraft:apple 3",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=dropitem,limit=1] contents with minecraft:stick 5",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=boat,limit=1] container.0 with minecraft:apple 2",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=vil,limit=1] mob.inventory.0 with minecraft:bread 3",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=donkey,limit=1] horse.0 with minecraft:stick 7",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=horse,limit=1] horse.0 with minecraft:stick",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=donkey,limit=1] horse.chest with minecraft:stone",
+    )
+    .await;
+
+    // `/data merge` on an unreadable field: dropped, not refused.
+    s.run(
+        "Alpha",
+        "data merge entity @e[tag=lootpig,limit=1] {Health:\"bad\"}",
+    )
+    .await;
+
+    // `/fillbiome` with its resend and readbacks.
+    s.run("Alpha", "fillbiome 0 -60 0 3 -57 3 minecraft:desert")
+        .await;
+    s.run(
+        "Alpha",
+        "execute if biome 0 -60 0 minecraft:desert run say cell-desert",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute unless biome 0 -60 0 minecraft:desert run say not-desert",
+    )
+    .await;
+    s.run("Alpha", "fillbiome 0 -60 0 3 -57 3 minecraft:desert")
+        .await;
+    s.run(
+        "Alpha",
+        "fillbiome 0 -60 0 3 -57 3 minecraft:jungle replace minecraft:desert",
+    )
+    .await;
+    s.run("Alpha", "fillbiome 0 -64 0 31 0 31 minecraft:desert")
+        .await;
+    s.run(
+        "Alpha",
+        "fillbiome 1000 -60 1000 1003 -57 1003 minecraft:desert",
+    )
+    .await;
+    s.run("Alpha", "fillbiome 0 -60 0 3 -57 3 minecraft:nope")
+        .await;
+    s.run("Bravo", "fillbiome 0 -60 0 3 -57 3 minecraft:desert")
+        .await;
+
+    // Suggestions: the loot tables, the single slots, the biomes.
+    s.suggest("Alpha", "/loot give @s loot minecraft:chests/simple_")
+        .await;
+    s.suggest("Alpha", "/loot replace entity @s ").await;
+    s.suggest("Alpha", "/fillbiome 0 -60 0 3 -57 3 minecraft:des")
+        .await;
+    s.finish().await
+}
+
+/// Paper and Plank differences of [`commands_3_differential`].
+const KNOWN_3: &[Known] = &[
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+              Plank sends the event and the tree together, before the broadcast (the same \
+              pre-existing ordering as in the commands-1 group)",
+    },
+    Known {
+        label: "Alpha: /loot give @s loot {pools:\"x\"} @Alpha",
+        paper: Expect::Has("argument.resource_or_id.failed_to_parse"),
+        plank: Expect::Has("argument.resource_or_id.failed_to_parse"),
+        why: "the codec error text behind the key differs (Paper's datafixer message, \
+              Plank's decoder message); the key matches",
+    },
+    Known {
+        label: "Alpha: /loot give @s fish minecraft:gameplay/fishing 0 -60 0 minecraft:fishing_rod @Alpha",
+        paper: Expect::Has("commands.drop.success.single"),
+        plank: Expect::Has("commands.drop.success.single"),
+        why: "the fished item is a random draw on both servers; the single-drop \
+              feedback form agrees",
+    },
+    Known {
+        label: "Alpha: /scoreboard players get Alpha points @Alpha",
+        paper: Expect::Has("commands.scoreboard.players.get.success"),
+        plank: Expect::Has("commands.scoreboard.players.get.success"),
+        why: "the stored result agrees (1); the holder hover differs (Paper's \
+              show_text form, Plank's show_entity form), a pre-existing scoreboard \
+              rendering difference outside this package",
+    },
+    Known {
+        label: "Alpha: /item replace entity @e[tag=dropitem,limit=1] contents with minecraft:stick 5 @Alpha",
+        paper: Expect::Has("commands.item.entity.replace.success.single.known_item"),
+        plank: Expect::Has("commands.item.entity.replace.success.single.known_item"),
+        why: "both name the entity by its new stack; the hover carries the summoned \
+              item entity's own random uuid, which differs per server",
+    },
+];
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_3_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(commands_3_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_3_differential", &all, KNOWN_3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: `/fillbiome` fills, is read back over the wire and through `/execute`, and is
+// still there after a clean restart on the same world (Plank only, both versions)
+// ---------------------------------------------------------------------------------------------
+
+fn start_fillbiome_plank(world: TempWorld, version: plank_data::GameVersion) -> PlankUnderTest {
+    let mut settings = reference_settings();
+    settings.view_distance = VIEW_DISTANCE;
+    settings.simulation_distance = VIEW_DISTANCE;
+    let config = reference_world(world.path());
+    let mut plank_config = PlankConfig::default();
+    plank_config.world.game_version = version;
+    let mut launch = launch_config_with(&world, settings, config, None, plank_config).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    start_plank_launch(world, launch).unwrap()
+}
+
+/// The entries and indirect-palette width of one section biome container of `version`.
+fn biome_shape(version: plank_data::GameVersion) -> (usize, u8) {
+    match version {
+        plank_data::GameVersion::V26_3 => (64, 3),
+        plank_data::GameVersion::V26_4 => (4096, 8),
+    }
+}
+
+/// One paletted container's values, read off the wire (`chunk_packet`'s test reader).
+fn read_container_values(data: &mut &[u8], entries: usize, indirect_max: u8) -> Vec<u32> {
+    let bits = u8::decode(data).unwrap();
+    if bits == 0 {
+        let value = u32::try_from(VarInt::decode(data).unwrap().0).unwrap();
+        return vec![value; entries];
+    }
+    let palette: Vec<u32> = if bits <= indirect_max {
+        let len = usize::try_from(VarInt::decode(data).unwrap().0).unwrap();
+        (0..len)
+            .map(|_| u32::try_from(VarInt::decode(data).unwrap().0).unwrap())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let per_word = 64 / usize::from(bits);
+    let words = entries.div_ceil(per_word);
+    let packed: Vec<u64> = (0..words).map(|_| u64::decode(data).unwrap()).collect();
+    let mask = (1u64 << bits) - 1;
+    (0..entries)
+        .map(|i| {
+            let raw = u32::try_from(
+                (packed[i / per_word] >> ((i % per_word) * usize::from(bits))) & mask,
+            )
+            .unwrap();
+            palette
+                .get(usize::try_from(raw).unwrap())
+                .copied()
+                .unwrap_or(raw)
+        })
+        .collect()
+}
+
+/// The entry of `pos` in its section's biome container of `version`.
+fn biome_entry(version: plank_data::GameVersion, pos: BlockPos) -> usize {
+    match version {
+        plank_data::GameVersion::V26_3 => {
+            let (cx, cy, cz) = (
+                usize::try_from((pos.x >> 2) & 3).unwrap_or(0),
+                usize::try_from((pos.y >> 2) & 3).unwrap_or(0),
+                usize::try_from((pos.z >> 2) & 3).unwrap_or(0),
+            );
+            (cy << 4) | (cz << 2) | cx
+        }
+        plank_data::GameVersion::V26_4 => {
+            let (x, y, z) = (
+                usize::try_from(pos.x & 15).unwrap_or(0),
+                usize::try_from(pos.y & 15).unwrap_or(0),
+                usize::try_from(pos.z & 15).unwrap_or(0),
+            );
+            (y << 8) | (z << 4) | x
+        }
+    }
+}
+
+/// The sections of a `level_chunk_with_light` body: block values skipped, biome values kept.
+fn chunk_section_biomes(sections: &[u8], version: plank_data::GameVersion) -> Vec<Vec<u32>> {
+    let (entries, indirect_max) = biome_shape(version);
+    let mut data = sections;
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        data = &data[4.min(data.len())..];
+        let _ = read_container_values(&mut data, 4096, 8);
+        out.push(read_container_values(&mut data, entries, indirect_max));
+    }
+    out
+}
+
+fn desert_id(version: plank_data::GameVersion) -> u32 {
+    plank_data::registry::synced_registry_for(version, "minecraft:worldgen/biome")
+        .and_then(|registry| registry.id_of("minecraft:desert"))
+        .expect("desert in both versions")
+}
+
+async fn join_fillbiome_client(addr: SocketAddr, version: plank_data::GameVersion) -> Session {
+    let options = LoginOptions::for_version(addr, version);
+    let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options)
+        .await
+        .expect("join the fillbiome server");
+    session.wait_ready().await.expect("ready");
+    let arrived = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .any(|p| p.name_for(version) == "minecraft:level_chunk_with_light")
+        })
+        .await
+        .expect("pump until the first chunk");
+    assert!(arrived, "a level chunk arrived ({version})");
+    session
+}
+
+/// `/execute if biome` readback through the client's own say, deep inside the filled region
+/// (the 26.3 zoom reads a neighbouring cell at the region's corner).
+async fn assert_biome_readback(session: &mut Session, version: plank_data::GameVersion) {
+    session
+        .send_command("execute if biome 6 -58 6 minecraft:desert run say biome-found")
+        .await
+        .expect("send the readback");
+    let found = session
+        .pump_until(Duration::from_secs(10), &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .any(|p| p.body.windows(11).any(|w| w == b"biome-found"))
+        })
+        .await
+        .expect("pump for the readback");
+    assert!(found, "execute if biome reads desert back ({version})");
+}
+
+async fn fillbiome_phase(plank: &PlankUnderTest, version: plank_data::GameVersion, fill: bool) {
+    let target = BlockPos::new(6, -58, 6);
+    let entry = biome_entry(version, target);
+    let section_index = usize::try_from(target.y.div_euclid(16) + 4).unwrap_or(0);
+    let addr = plank.local_addr();
+    let mut rcon = RconTarget::new(
+        plank.rcon_addr().expect("rcon bound"),
+        THROWAWAY_RCON_PASSWORD,
+    )
+    .wait_ready(Duration::from_secs(60))
+    .unwrap();
+    let mut session = join_fillbiome_client(addr, version).await;
+    rcon.command("op Alpha").unwrap();
+    session.pump_for(Duration::from_millis(500)).await.unwrap();
+    if fill {
+        let answer = rcon
+            .command("fillbiome 0 -60 0 11 -49 11 minecraft:desert")
+            .unwrap();
+        println!("[{version}] fillbiome answer: {answer}");
+        assert_biome_readback(&mut session, version).await;
+        // The resend on the wire carries the desert cells.
+        session.pump_for(Duration::from_millis(1000)).await.unwrap();
+        let resend = session
+            .trace()
+            .packets
+            .iter()
+            .rev()
+            .find(|p| p.name_for(version) == "minecraft:chunks_biomes")
+            .expect("a chunks_biomes resend");
+        let packet: ChunksBiomes = decode_exact(&resend.body).expect("decode the resend");
+        assert_eq!(packet.chunks.len(), 1, "{version}");
+        assert_eq!(packet.chunks[0].pos, plank_types::ChunkPos::new(0, 0));
+        let (entries, indirect_max) = biome_shape(version);
+        let mut data = packet.chunks[0].buffer.0.as_slice();
+        let mut sections = Vec::new();
+        while !data.is_empty() {
+            sections.push(read_container_values(&mut data, entries, indirect_max));
+        }
+        assert_eq!(
+            sections[section_index][entry],
+            desert_id(version),
+            "the resent biome at {target} ({version})"
+        );
+    } else {
+        // After the restart the saved chunk data itself carries the fill.
+        let chunk_packet = session
+            .trace()
+            .packets
+            .iter()
+            .filter(|p| p.name_for(version) == "minecraft:level_chunk_with_light")
+            .find_map(|p| {
+                let packet: LevelChunkWithLight = decode_exact(&p.body).ok()?;
+                (packet.x == 0 && packet.z == 0).then_some(packet)
+            })
+            .expect("the level chunk of (0, 0) after the restart");
+        let sections = chunk_section_biomes(&chunk_packet.chunk.sections.0, version);
+        assert_eq!(
+            sections[section_index][entry],
+            desert_id(version),
+            "the saved chunk data at {target} ({version})"
+        );
+        assert_biome_readback(&mut session, version).await;
+    }
+    session.disconnect().await.unwrap();
+}
+
+fn fillbiome_restart(version: plank_data::GameVersion) {
+    let world = TempWorld::empty().unwrap();
+    let plank = start_fillbiome_plank(world, version);
+    runtime().block_on(fillbiome_phase(&plank, version, true));
+    let world = plank.shutdown();
+    let plank = start_fillbiome_plank(world, version);
+    runtime().block_on(fillbiome_phase(&plank, version, false));
+    plank.shutdown();
+}
+
+#[test]
+#[ignore = "differential: needs Docker (an in-process Plank)"]
+fn fillbiome_restart_26_3() {
+    // One version per test binary: a process installs one server version, so the 26.4
+    // half of this pair lives in differential_26_4.
+    log_to_stdout();
+    fillbiome_restart(plank_data::GameVersion::V26_3);
 }

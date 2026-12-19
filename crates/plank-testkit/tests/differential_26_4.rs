@@ -15,14 +15,15 @@ use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
+use plank_protocol::Decode;
 use plank_protocol::State;
 use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnabledFeatures};
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::play::{
-    BlockUpdate, ClickType, InteractionHand, LevelChunkWithLight, Login, OpenScreen,
+    BlockUpdate, ChunksBiomes, ClickType, InteractionHand, LevelChunkWithLight, Login, OpenScreen,
     PlayerPosition, Respawn, SetHealth, UseItem,
 };
-use plank_protocol::types::direction;
+use plank_protocol::types::{VarInt, direction};
 use plank_testkit::client::{
     JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage, TestClient,
     chunk_positions, decode, decode_in,
@@ -5911,4 +5912,192 @@ fn flat_generator_settings_partial_differential_26_4() {
         "partial flat settings differ on 26.4:\n{}",
         failures.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// `/fillbiome` on 26.4: fills blocks, is read back over the wire and through
+// `/execute`, and is still there after a clean restart on the same world (the 26.3
+// half is in differential_commands; one version per test binary)
+// ---------------------------------------------------------------------------------------------
+
+fn start_fillbiome_plank_26_4(world: TempWorld) -> PlankUnderTest {
+    let mut settings = reference_settings();
+    settings.view_distance = 2;
+    settings.simulation_distance = 2;
+    let config = reference_world(world.path());
+    let mut plank_config = PlankConfig::default();
+    plank_config.world.game_version = plank_data::GameVersion::V26_4;
+    let mut launch = launch_config_with(&world, settings, config, None, plank_config).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    start_plank_launch(world, launch).unwrap()
+}
+
+/// One paletted biome container's 4096 values, read off the wire.
+fn read_biome_values_26_4(data: &mut &[u8]) -> Vec<u32> {
+    let bits = u8::decode(data).unwrap();
+    if bits == 0 {
+        let value = u32::try_from(VarInt::decode(data).unwrap().0).unwrap();
+        return vec![value; 4096];
+    }
+    let palette: Vec<u32> = if bits <= 8 {
+        let len = usize::try_from(VarInt::decode(data).unwrap().0).unwrap();
+        (0..len)
+            .map(|_| u32::try_from(VarInt::decode(data).unwrap().0).unwrap())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let per_word = 64 / usize::from(bits);
+    let words = 4096_usize.div_ceil(per_word);
+    let packed: Vec<u64> = (0..words).map(|_| u64::decode(data).unwrap()).collect();
+    let mask = (1u64 << bits) - 1;
+    (0..4096)
+        .map(|i| {
+            let raw = u32::try_from(
+                (packed[i / per_word] >> ((i % per_word) * usize::from(bits))) & mask,
+            )
+            .unwrap();
+            palette
+                .get(usize::try_from(raw).unwrap())
+                .copied()
+                .unwrap_or(raw)
+        })
+        .collect()
+}
+
+/// One paletted block container's values, skipped (4096 entries, indirect max 8 bits).
+fn skip_block_values_26_4(data: &mut &[u8]) {
+    let _ = read_biome_values_26_4(data);
+}
+
+async fn join_fillbiome_client_26_4(addr: SocketAddr) -> Session {
+    let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options)
+        .await
+        .expect("join the fillbiome server");
+    session.wait_ready().await.expect("ready");
+    let arrived = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            trace.packets.iter().any(|p| {
+                p.name_for(plank_data::GameVersion::V26_4) == "minecraft:level_chunk_with_light"
+            })
+        })
+        .await
+        .expect("pump until the first chunk");
+    assert!(arrived, "a level chunk arrived (26.4)");
+    session
+}
+
+async fn assert_biome_readback_26_4(session: &mut Session) {
+    session
+        .send_command("execute if biome 6 -58 6 minecraft:desert run say biome-found")
+        .await
+        .expect("send the readback");
+    let found = session
+        .pump_until(Duration::from_secs(10), &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .any(|p| p.body.windows(11).any(|w| w == b"biome-found"))
+        })
+        .await
+        .expect("pump for the readback");
+    assert!(found, "execute if biome reads desert back (26.4)");
+}
+
+async fn fillbiome_phase_26_4(plank: &PlankUnderTest, fill: bool) {
+    let version = plank_data::GameVersion::V26_4;
+    let target = BlockPos::new(6, -58, 6);
+    let entry = {
+        let (x, y, z) = (
+            usize::try_from(target.x & 15).unwrap_or(0),
+            usize::try_from(target.y & 15).unwrap_or(0),
+            usize::try_from(target.z & 15).unwrap_or(0),
+        );
+        (y << 8) | (z << 4) | x
+    };
+    let section_index = usize::try_from(target.y.div_euclid(16) + 4).unwrap_or(0);
+    let desert = plank_data::registry::synced_registry_for(version, "minecraft:worldgen/biome")
+        .and_then(|registry| registry.id_of("minecraft:desert"))
+        .expect("desert in 26.4");
+    let addr = plank.local_addr();
+    let mut rcon = RconTarget::new(
+        plank.rcon_addr().expect("rcon bound"),
+        THROWAWAY_RCON_PASSWORD,
+    )
+    .wait_ready(Duration::from_secs(60))
+    .unwrap();
+    let mut session = join_fillbiome_client_26_4(addr).await;
+    rcon.command("op Alpha").unwrap();
+    session.pump_for(Duration::from_millis(500)).await.unwrap();
+    if fill {
+        let answer = rcon
+            .command("fillbiome 0 -60 0 11 -49 11 minecraft:desert")
+            .unwrap();
+        println!("[26.4] fillbiome answer: {answer}");
+        assert_biome_readback_26_4(&mut session).await;
+        session.pump_for(Duration::from_millis(1000)).await.unwrap();
+        let resend = session
+            .trace()
+            .packets
+            .iter()
+            .rev()
+            .find(|p| p.name_for(version) == "minecraft:chunks_biomes")
+            .expect("a chunks_biomes resend");
+        let packet: ChunksBiomes = decode_in(version, resend).expect("decode the resend");
+        assert_eq!(packet.chunks.len(), 1);
+        assert_eq!(packet.chunks[0].pos, ChunkPos::new(0, 0));
+        let mut data = packet.chunks[0].buffer.0.as_slice();
+        let mut sections = Vec::new();
+        while !data.is_empty() {
+            sections.push(read_biome_values_26_4(&mut data));
+        }
+        assert_eq!(
+            sections[section_index][entry], desert,
+            "the resent biome at {target} (26.4)"
+        );
+    } else {
+        let chunk_packet = session
+            .trace()
+            .packets
+            .iter()
+            .filter(|p| p.name_for(version) == "minecraft:level_chunk_with_light")
+            .find_map(|p| {
+                let packet: LevelChunkWithLight = decode_in(version, p).ok()?;
+                (packet.x == 0 && packet.z == 0).then_some(packet)
+            })
+            .expect("the level chunk of (0, 0) after the restart");
+        let mut data = chunk_packet.chunk.sections.0.as_slice();
+        let mut sections = Vec::new();
+        while !data.is_empty() {
+            data = &data[4.min(data.len())..];
+            skip_block_values_26_4(&mut data);
+            sections.push(read_biome_values_26_4(&mut data));
+        }
+        assert_eq!(
+            sections[section_index][entry], desert,
+            "the saved chunk data at {target} (26.4)"
+        );
+        assert_biome_readback_26_4(&mut session).await;
+    }
+    session.disconnect().await.unwrap();
+}
+
+fn fillbiome_restart_26_4() {
+    let world = TempWorld::empty().unwrap();
+    let plank = start_fillbiome_plank_26_4(world);
+    runtime().block_on(fillbiome_phase_26_4(&plank, true));
+    let world = plank.shutdown();
+    let plank = start_fillbiome_plank_26_4(world);
+    runtime().block_on(fillbiome_phase_26_4(&plank, false));
+    plank.shutdown();
+}
+
+#[test]
+#[ignore = "differential: needs Docker (an in-process Plank)"]
+fn fillbiome_restart_26_4_test() {
+    fillbiome_restart_26_4();
 }

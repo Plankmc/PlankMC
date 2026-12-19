@@ -35,16 +35,16 @@ use crate::packets::play::recipe::{
     SlotDisplay, StonecutterEntry, TrimPatternRef, UpdateRecipes,
 };
 use crate::packets::play::{
-    AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
-    Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight, LevelEvent,
-    LevelParticles, Login, MoveEntityPos, MoveEntityPosRot, OpenScreen, ParticleOptions,
-    PlayerAction, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
+    AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, ChunksBiomes,
+    CommandNodeKind, Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight,
+    LevelEvent, LevelParticles, Login, MoveEntityPos, MoveEntityPosRot, OpenScreen,
+    ParticleOptions, PlayerAction, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
     SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
     Transfer, UpdateMobEffect,
 };
 use crate::types::{
-    DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
-    StackForm, VarInt,
+    ByteArray, DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack,
+    HolderSet, StackForm, VarInt,
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
 
@@ -1011,6 +1011,23 @@ impl VersionTranslate for LevelChunkWithLight {
     }
 }
 
+impl VersionTranslate for ChunksBiomes {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        // Each chunk's buffer is the biome containers of its sections, bottom first, with
+        // no count on the wire: walk container by container to the end like the sections
+        // of a chunk packet.
+        for chunk in &mut self.chunks {
+            let mut input = chunk.buffer.0.as_slice();
+            let mut out = Vec::with_capacity(chunk.buffer.0.len());
+            while !input.is_empty() {
+                translate_container(&mut input, &mut out, ContainerKind::Biomes, ids)?;
+            }
+            chunk.buffer = ByteArray(out);
+        }
+        Ok(())
+    }
+}
+
 /// Rewrites every id of a serialized section list (`ChunkData::sections`).
 fn translate_sections(bytes: &[u8], ids: &IdTranslator) -> Result<Vec<u8>, TranslateError> {
     let mut input = bytes;
@@ -1618,6 +1635,7 @@ families! {
     "play", "clientbound", "minecraft:level_event" => LevelEvent,
     "play", "clientbound", "minecraft:explode" => Explode,
     "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
+    "play", "clientbound", "minecraft:chunks_biomes" => ChunksBiomes,
     "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
     "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
     "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
