@@ -80,21 +80,28 @@ pub fn can_age_up(mob: &Mob) -> bool {
 /// `canMate(partner)`: another animal of the same breed class (the exact same type, except
 /// the horse family: a horse and a donkey accept each other, a mule or an undead horse never
 /// mates), both in love.
-pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
-    if partner == cx.id {
+pub fn can_mate(cx: &MobCtx<'_>, partner_id: i32) -> bool {
+    if partner_id == cx.id {
         return false;
     }
-    let Some(other) = cx.world.context_ref().entities.get(partner) else {
+    let Some(partner_entity) = cx.world.context_ref().entities.get(partner_id) else {
         return false;
     };
-    let EntityKind::Mob(other_mob) = &other.kind else {
+    let EntityKind::Mob(partner_mob) = &partner_entity.kind else {
         return false;
     };
-    super::kinds::breed_class_matches(&cx.mob().species, &other_mob.species)
-        && is_in_love(cx.mob())
-        && is_in_love(other_mob)
-        // The kind's own conditions after the shared ones (the sniffer's states).
-        && super::kinds::can_mate(cx, partner)
+    // The breed must match before either side's love counts; the kind's own
+    // conditions (the sniffer's states, say) have the last word.
+    if !super::kinds::breed_class_matches(&cx.mob().species, &partner_mob.species) {
+        return false;
+    }
+    if !is_in_love(cx.mob()) {
+        return false;
+    }
+    if !is_in_love(partner_mob) {
+        return false;
+    }
+    super::kinds::can_mate(cx, partner_id)
 }
 
 /// `setAge(age)` on a mob record: crossing 0 either way flips the baby flag and refreshes
