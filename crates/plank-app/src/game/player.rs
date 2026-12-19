@@ -1357,6 +1357,7 @@ impl Player {
             | S::PlayerAction(_)
             | S::RecipeBookChangeSettings(_)
             | S::RecipeBookSeenRecipe(_)
+            | S::SeenAdvancements(_)
             | S::SignUpdate(_)
             | S::EditBook(_)
             | S::UseItem(_)

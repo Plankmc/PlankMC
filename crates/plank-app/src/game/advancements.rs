@@ -28,7 +28,7 @@ use plank_items::wire::Wire;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
     AdvancementProgress, AdvancementUpdate, CriterionProgress, DisplayInfo, PositionedAdvancement,
-    ProgressEntry, UpdateAdvancements,
+    ProgressEntry, SeenAdvancementsAction, SelectAdvancementsTab, UpdateAdvancements,
 };
 use plank_protocol::types::EncodedStackTemplate;
 use plank_types::text::{HoverEvent, NamedColor, TextColor};
@@ -62,6 +62,8 @@ pub struct PlayerAdvancements {
     roots_to_update: BTreeSet<AdvancementIdx>,
     progress_changed: BTreeSet<AdvancementIdx>,
     first_packet: bool,
+    /// The tab the client was last told to show (`PlayerAdvancements.lastSelectedTab`).
+    last_selected_tab: Option<AdvancementIdx>,
     /// Vanilla's per-trigger listener maps, reduced to what their iteration order needs: the
     /// table (capacity and size) of each trigger that has listeners
     /// (see [`plank_game::advancement::listeners`]).
@@ -92,6 +94,7 @@ impl PlayerAdvancements {
             roots_to_update: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
             first_packet: true,
+            last_selected_tab: None,
             listeners: HashMap::new(),
             reinserted: HashMap::new(),
             next_rank: 0,
@@ -410,6 +413,27 @@ impl PlayerAdvancements {
         if let Some(advancement) = AdvancementManager::vanilla().get(a) {
             self.roots_to_update.insert(advancement.root);
         }
+    }
+
+    /// `setSelectedTab`: a root with a display becomes the selected tab, anything else
+    /// clears it. Returns the packet to send when the selection changed.
+    fn set_selected_tab(&mut self, a: AdvancementIdx) -> Option<SelectAdvancementsTab> {
+        let manager = AdvancementManager::vanilla();
+        let advancement = manager.get(a)?;
+        let selected = if advancement.parent.is_none() && advancement.display.is_some() {
+            Some(a)
+        } else {
+            None
+        };
+        if selected == self.last_selected_tab {
+            return None;
+        }
+        self.last_selected_tab = selected;
+        Some(SelectAdvancementsTab {
+            tab: selected
+                .and_then(|a| manager.get(a))
+                .map(|advancement| identifier(&advancement.id)),
+        })
     }
 
     /// The update packet of the pending changes, if any (`PlayerAdvancements.flushDirty`).
@@ -1397,6 +1421,32 @@ impl ServerState {
         let messages = player.take_advancement_messages();
         for message in messages {
             super::chat::broadcast_advancement(&mut self.players, message);
+        }
+    }
+
+    /// `ServerGamePacketListenerImpl.handleSeenAdvancements`: opening a tab tells the
+    /// advancement screen which root to show (`PlayerAdvancements.setSelectedTab`); closing
+    /// the screen sends nothing.
+    pub(in crate::game) fn seen_advancements(
+        &mut self,
+        connection: ConnectionId,
+        action: SeenAdvancementsAction,
+        tab: Option<&Identifier>,
+    ) {
+        if action != SeenAdvancementsAction::OpenedTab {
+            return;
+        }
+        let Some(id) = tab else {
+            return;
+        };
+        let Some(a) = AdvancementManager::vanilla().by_id(id.as_str()) else {
+            return;
+        };
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if let Some(packet) = player.advancements_mut().set_selected_tab(a) {
+            player.send(&packet);
         }
     }
 

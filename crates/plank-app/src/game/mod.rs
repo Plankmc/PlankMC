@@ -819,6 +819,8 @@ impl ServerState {
             S::PlaceRecipe(_) | S::RecipeBookChangeSettings(_) | S::RecipeBookSeenRecipe(_) => {
                 recipes::handle_packet(self, connection, &packet);
             }
+            // The advancement screen's selected tab.
+            S::SeenAdvancements(p) => self.seen_advancements(connection, p.action, p.tab.as_ref()),
             S::PlayerAction(ref action)
                 if action.action == play::block::PlayerActionKind::SwapItemWithOffhand =>
             {

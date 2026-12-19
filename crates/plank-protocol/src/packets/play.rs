@@ -44,7 +44,8 @@ pub mod waypoint;
 
 pub use advancement::{
     AdvancementProgress, AdvancementUpdate, AwardStats, CriterionEntry, CriterionProgress,
-    DisplayInfo, PositionedAdvancement, ProgressEntry, StatValue, UpdateAdvancements,
+    DisplayInfo, PositionedAdvancement, ProgressEntry, SeenAdvancements, SeenAdvancementsAction,
+    SelectAdvancementsTab, StatValue, UpdateAdvancements,
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
@@ -1144,6 +1145,7 @@ serverbound_enum! {
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
         RenameItem(RenameItem),
+        SeenAdvancements(SeenAdvancements),
         SelectTrade(SelectTrade),
         SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),

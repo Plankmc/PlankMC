@@ -401,6 +401,33 @@ fn report(
 mod tests {
     use super::super::setblock::test_support::{Server, args, key, server};
 
+    /// The `select_advancements_tab` packets Alex received, in order (each with its tab).
+    fn selected_tabs(server: &Server) -> Vec<Option<plank_types::Identifier>> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode as _;
+        use plank_protocol::types::VarInt;
+
+        let mut recorded = server.alex.0.lock().unwrap();
+        let tabs = recorded
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    if id != plank_protocol::ids::play::clientbound::SELECT_ADVANCEMENTS_TAB {
+                        return None;
+                    }
+                    plank_protocol::packets::play::SelectAdvancementsTab::decode(&mut body)
+                        .ok()
+                        .map(|packet| packet.tab)
+                }
+                _ => None,
+            })
+            .collect();
+        recorded.clear();
+        tabs
+    }
+
     /// The `update_advancements` packets Alex received, in order.
     fn updates(server: &Server) -> Vec<plank_protocol::packets::play::UpdateAdvancements> {
         use plank_ports::Outbound;
@@ -606,5 +633,44 @@ mod tests {
         let last = chats.last().unwrap();
         assert_eq!(key(last), "commands.advancement.grant.many.to.one.failure");
         assert_eq!(args(last).last().map(String::as_str), Some("Alex"));
+    }
+
+    /// Opening a root tab echoes it back as the selected tab; opening the same tab again or
+    /// closing the screen sends nothing, and a tab that is not a root clears the selection.
+    #[test]
+    fn seen_advancements_selects_the_tab() {
+        use plank_protocol::packets::play::{
+            SeenAdvancements, SeenAdvancementsAction, Serverbound,
+        };
+        use plank_types::Identifier;
+
+        let tab = |id: &str| Identifier::minecraft(id).unwrap();
+        let open = |server: &mut Server, id: &str| {
+            server.state.handle_packet(
+                1,
+                Serverbound::SeenAdvancements(SeenAdvancements {
+                    action: SeenAdvancementsAction::OpenedTab,
+                    tab: Some(tab(id)),
+                }),
+            );
+        };
+        let mut server = server();
+        open(&mut server, "story/root");
+        assert_eq!(selected_tabs(&server), [Some(tab("story/root"))]);
+        open(&mut server, "story/root");
+        let tabs = selected_tabs(&server);
+        assert!(tabs.is_empty(), "the same tab again: {tabs:?}");
+        open(&mut server, "story/mine_stone");
+        assert_eq!(selected_tabs(&server), [None], "a non-root clears it");
+        open(&mut server, "adventure/root");
+        assert_eq!(selected_tabs(&server), [Some(tab("adventure/root"))]);
+        server.state.handle_packet(
+            1,
+            Serverbound::SeenAdvancements(SeenAdvancements {
+                action: SeenAdvancementsAction::ClosedScreen,
+                tab: None,
+            }),
+        );
+        assert!(selected_tabs(&server).is_empty(), "closing sends nothing");
     }
 }
