@@ -394,13 +394,16 @@ impl FlatGenerator {
             return PlaceOutcome::Failed;
         };
         let biomes = crate::biome::BiomeSource::Fixed(self.biome);
-        let rows: Vec<u16> = self
+        let layers: Vec<u16> = self
             .layers
             .iter()
             .flat_map(|layer| {
                 std::iter::repeat_n(layer.state, usize::try_from(layer.height).unwrap_or(0))
             })
-            .map(|state| {
+            .collect();
+        let rows: Vec<u16> = layers
+            .iter()
+            .map(|&state| {
                 if HeightmapKind::MotionBlocking.matches(state) {
                     state
                 } else {
@@ -415,7 +418,10 @@ impl FlatGenerator {
         };
         let env = StructureEnv {
             seed: self.seed,
-            terrain: BaseTerrain::Flat(&rows),
+            terrain: BaseTerrain::Flat {
+                rows: &rows,
+                layers: &layers,
+            },
             biomes: &biomes,
             router: None,
             features,

@@ -48,6 +48,21 @@ impl NoiseColumn {
     }
 }
 
+/// The 26.4 entry kind of one flat layer: air for air, fluid for a liquid block layer
+/// (water or lava), solid for every other non-air layer.
+fn flat_entry_kind(state: u16) -> crate::density::BaseColumnKind {
+    use crate::density::BaseColumnKind;
+    if state == 0 || plank_data::blocks::is_air(state) {
+        BaseColumnKind::Air
+    } else if plank_data::physics::block_of_state(state)
+        .is_some_and(|block| block.class == "LiquidBlock")
+    {
+        BaseColumnKind::Fluid
+    } else {
+        BaseColumnKind::Solid
+    }
+}
+
 impl StructureEnv<'_> {
     /// `getBaseHeight(x, z, type)`: one above the highest base-column block the heightmap
     /// `kind` counts, or the bottom of the level when none does.
@@ -80,16 +95,35 @@ impl StructureEnv<'_> {
                     })
                     .map_or(self.level.min_y, |y| y + 1)
             }
-            BaseTerrain::Flat(rows) => {
+            BaseTerrain::Flat { rows, layers } => {
+                // 26.4 `getFirstFreeHeight` reads the flat column's kinds over every layer
+                // (a liquid layer is a fluid entry, neither solid nor empty); 26.3 walks
+                // the stored rows with the heightmap predicate, as it always has.
+                let version_26_4 =
+                    plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+                let source = if version_26_4 { layers } else { rows };
                 let max_y = self.level.min_y + self.level.height - 1;
-                let top = i32::try_from(rows.len()).unwrap_or(i32::MAX) - 1;
+                let top = i32::try_from(source.len()).unwrap_or(i32::MAX) - 1;
                 (0..=top.min(max_y))
                     .rev()
                     .find(|&row| {
                         usize::try_from(row)
                             .ok()
-                            .and_then(|row| rows.get(row))
-                            .is_some_and(|&state| state != 0 && kind.matches(state))
+                            .and_then(|row| source.get(row))
+                            .is_some_and(|&state| {
+                                if version_26_4 {
+                                    let entry = flat_entry_kind(state);
+                                    match kind {
+                                        HeightmapKind::WorldSurfaceWg
+                                        | HeightmapKind::WorldSurface => {
+                                            entry != crate::density::BaseColumnKind::Air
+                                        }
+                                        _ => entry == crate::density::BaseColumnKind::Solid,
+                                    }
+                                } else {
+                                    state != 0 && kind.matches(state)
+                                }
+                            })
                     })
                     .map_or(self.level.min_y, |row| self.level.min_y + row + 1)
             }
@@ -114,16 +148,22 @@ impl StructureEnv<'_> {
         let heights = self.heights;
         let noise = match self.terrain {
             BaseTerrain::Noise(noise) => noise,
-            BaseTerrain::Flat(rows) => {
+            BaseTerrain::Flat { rows, layers } => {
                 let count = usize::try_from(self.level.height).unwrap_or(0);
-                // Flat rows keep only the motion-blocking layers (the rest is stored as air
-                // fill), so a stored row is a solid entry and a missing one is air: the same
-                // representation the flat heights have always read.
-                let kinds = rows
+                // 26.4 `getBaseColumn` walks every layer: a liquid layer is a fluid entry,
+                // every other non-air layer is solid. 26.3 keeps the stored rows (only the
+                // motion-blocking layers, the rest air fill), so a stored row is a solid
+                // entry and a missing one is air, as the flat heights have always read.
+                let version_26_4 =
+                    plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+                let source = if version_26_4 { layers } else { rows };
+                let kinds = source
                     .iter()
                     .take(count)
                     .map(|&state| {
-                        if state == 0 {
+                        if version_26_4 {
+                            flat_entry_kind(state)
+                        } else if state == 0 {
                             crate::density::BaseColumnKind::Air
                         } else {
                             crate::density::BaseColumnKind::Solid
@@ -132,7 +172,7 @@ impl StructureEnv<'_> {
                     .collect();
                 return NoiseColumn {
                     min_y: self.level.min_y,
-                    states: rows.iter().copied().take(count).collect(),
+                    states: source.iter().copied().take(count).collect(),
                     kinds,
                 };
             }
@@ -231,6 +271,94 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// A flat world's liquid layers are fluid entries in 26.4 (`FlatLevelSource` marks a
+    /// `LiquidBlock` layer fluid and every other non-air layer solid) and the first free
+    /// height reads the column kinds; 26.3 keeps the heightmap predicate over the stored
+    /// motion-blocking rows. Layers bottom up: bedrock, two stone, one short grass (a
+    /// fill layer, not a stored row), two water, one lava.
+    #[test]
+    fn flat_liquid_layers_are_fluid_entries_in_26_4() {
+        use plank_data::game_data;
+        use plank_ports::{FlatLayerSpec, FlatSettings};
+
+        use crate::density::BaseColumnKind;
+        use crate::structure::NoiseColumn;
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let settings = FlatSettings {
+            layers: [
+                ("minecraft:bedrock", 1),
+                ("minecraft:stone", 2),
+                ("minecraft:short_grass", 1),
+                ("minecraft:water", 2),
+                ("minecraft:lava", 1),
+            ]
+            .iter()
+            .map(|(block, height)| FlatLayerSpec::new(*block, *height))
+            .collect(),
+            biome: "minecraft:plains".to_owned(),
+            features: false,
+            lakes: false,
+            structure_overrides: None,
+            generate_structures: true,
+        };
+        let (generator, _) = crate::FlatGenerator::from_settings(&settings, dimension, 7).unwrap();
+        let world = generator.world().expect("decorated flat world");
+        let env = world.structure_env();
+        let min_y = env.level.min_y;
+        let at = |row: i32| min_y + row;
+
+        // 26.3: the stored rows and the heightmap predicates over them.
+        game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let column: NoiseColumn = env.base_column(0, 0);
+            assert_eq!(column.kind(at(4)), BaseColumnKind::Solid, "water row, 26.3");
+            assert_eq!(
+                column.block(at(3)),
+                0,
+                "short grass row is a fill row, 26.3"
+            );
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::MotionBlocking),
+                at(7),
+                "motion blocking counts the lava row, 26.3"
+            );
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::OceanFloorWg),
+                at(3),
+                "ocean floor stops at the stone, 26.3"
+            );
+        });
+
+        // 26.4: fluid entries for the liquid layers, solid for the rest, read by kind.
+        game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let column: NoiseColumn = env.base_column(0, 0);
+            assert_eq!(column.kind(at(4)), BaseColumnKind::Fluid, "water row, 26.4");
+            assert_eq!(column.kind(at(6)), BaseColumnKind::Fluid, "lava row, 26.4");
+            assert_eq!(
+                column.kind(at(3)),
+                BaseColumnKind::Solid,
+                "short grass row, 26.4"
+            );
+            assert_ne!(column.block(at(3)), 0, "short grass layer state, 26.4");
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::MotionBlocking),
+                at(4),
+                "motion blocking stops at the top solid entry, 26.4"
+            );
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::WorldSurfaceWg),
+                at(7),
+                "the surface kinds count the top non-air entry, 26.4"
+            );
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::OceanFloorWg),
+                at(4),
+                "ocean floor counts the short grass as solid, 26.4"
+            );
+        });
     }
 
     /// The 26.4 column kinds against the 26.3 state predicates: in a warm-ocean column the
