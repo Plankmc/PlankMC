@@ -519,6 +519,7 @@ impl RaidHost for LiveHost<'_> {
         &mut self,
         world: &dyn RaidWorld,
         raid: i32,
+        group_count: i32,
         wave: i32,
         pos: BlockPos,
         bonus: bool,
@@ -531,7 +532,7 @@ impl RaidHost for LiveHost<'_> {
             omen_level,
         };
         let mut host = RaidWaveHost::new(&NoSpawnChecks, factory);
-        host.spawn_group(world, raid, wave, pos, bonus, random)
+        host.spawn_group(world, raid, group_count, wave, pos, bonus, random)
     }
 
     fn play_sound(&mut self, raid: i32, pos: BlockPos, random: &mut dyn RandomSource) {
