@@ -962,10 +962,11 @@ pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
         Species::Horse(_) | Species::Donkey(_) => {
             matches!(other, Species::Horse(_) | Species::Donkey(_))
         }
-        // `Llama.canMate` accepts any `Llama`: a trader llama is one.
-        Species::Llama(_) | Species::TraderLlama(_) => {
-            matches!(other, Species::Llama(_) | Species::TraderLlama(_))
-        }
+        // The breed goal searches the initiating llama's own class: a plain llama
+        // takes any `Llama` (a trader llama is one); a trader llama searches only
+        // trader llamas.
+        Species::Llama(_) => matches!(other, Species::Llama(_) | Species::TraderLlama(_)),
+        Species::TraderLlama(_) => matches!(other, Species::TraderLlama(_)),
         Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
         own => std::mem::discriminant(own) == std::mem::discriminant(other),
     }

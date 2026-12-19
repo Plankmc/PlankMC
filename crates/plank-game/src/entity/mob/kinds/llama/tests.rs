@@ -374,6 +374,66 @@ fn m11d_ll_offspring_mixes_the_parents() {
     assert!(data.variant == 0 || data.variant == 3);
 }
 
+/// Two trader llamas breed a trader llama (`TraderLlama.makeNewLlama`), marked
+/// persistent; a plain llama initiating with a trader partner breeds a plain llama.
+#[test]
+fn m11d_ll_trader_parents_breed_a_trader_llama() {
+    let mut world = MemoryWorld::new();
+    let mut ids = Vec::new();
+    for x in [72.5, 74.5] {
+        let id = world.add_mob("minecraft:trader_llama", Vec3::new(x, 64.0, 72.5));
+        edit_data(&mut world, id, |data| data.horse.tame.tame = true);
+        if let crate::entity::EntityKind::Mob(mob) =
+            &mut world.context().entities.get_mut(id).unwrap().kind
+            && let Some(ageable) = &mut mob.mob.ageable
+        {
+            ageable.in_love = 600;
+        }
+        ids.push(id);
+    }
+    world.context().entity_random = crate::util::java_random::JavaRandom::new(3);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: ids[0],
+    };
+    let child = breeding::spawn_child(&mut cx, ids[1]).expect("a child");
+    let entity = cx.world.context_ref().entities.get(child).unwrap();
+    assert_eq!(
+        entity.base.type_id,
+        trader_type(),
+        "a trader llama child, not a plain llama"
+    );
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob")
+    };
+    assert!(
+        mob.mob.persistence_required,
+        "the trader child is persistent"
+    );
+}
+
+/// The breed-goal partner class is the initiating llama's own class: a trader
+/// llama searches only trader llamas, a plain llama takes any llama.
+#[test]
+fn m11d_ll_breed_class_follows_the_initiating_llama() {
+    let llama = Species::for_type(llama_type());
+    let trader = Species::for_type(trader_type());
+    assert!(crate::entity::mob::kinds::breed_class_matches(
+        &llama, &trader
+    ));
+    assert!(!crate::entity::mob::kinds::breed_class_matches(
+        &trader, &llama
+    ));
+    assert!(crate::entity::mob::kinds::breed_class_matches(
+        &trader, &trader
+    ));
+    assert!(crate::entity::mob::kinds::breed_class_matches(
+        &llama, &llama
+    ));
+}
+
 #[test]
 fn m11d_ll_trader_despawns_on_its_delay() {
     let mut world = MemoryWorld::new();

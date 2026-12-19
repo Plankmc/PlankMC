@@ -855,8 +855,9 @@ fn spawn_spit(cx: &mut MobCtx<'_>, start: Vec3, owner: u128, direction: Vec3) ->
     ))
 }
 
-/// `Llama.getBreedOffspring`: a plain llama child, the mixed attributes, the
-/// strength `nextInt(max(parents)) + 1` (a 3 % bonus point) and one parent's variant.
+/// `Llama.getBreedOffspring`: the initiating parent's kind of child (a trader llama
+/// for a trader parent), the mixed attributes, the strength
+/// `nextInt(max(parents)) + 1` (a 3 % bonus point) and one parent's variant.
 pub fn get_breed_offspring(
     cx: &mut MobCtx<'_>,
     partner: i32,
@@ -878,8 +879,14 @@ pub fn get_breed_offspring(
         return BreedOffspring::Generic;
     };
     let pos = cx.base().pos;
-    // `makeNewLlama` always creates a plain llama, trader parents included.
-    let child_type = crate::entity::types::type_id("minecraft:llama");
+    // `makeNewLlama` of the initiating parent: a trader llama makes a trader llama
+    // (marked persistent below), a plain llama a plain llama.
+    let trader_parent = matches!(cx.mob().species, Species::TraderLlama(_));
+    let child_type = crate::entity::types::type_id(if trader_parent {
+        "minecraft:trader_llama"
+    } else {
+        "minecraft:llama"
+    });
     let Some(child_type) = child_type else {
         return BreedOffspring::Generic;
     };
@@ -936,6 +943,9 @@ pub fn get_breed_offspring(
     // `makeNewLlama`: the child, after every parent draw.
     let mut child = super::super::spawn::create(cx.world, child_type, pos);
     if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
+        if trader_parent {
+            child_mob.mob.persistence_required = true;
+        }
         for (name, value) in mixed {
             child_mob.living.attributes.set_base(name, value);
         }
