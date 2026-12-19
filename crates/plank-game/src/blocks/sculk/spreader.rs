@@ -21,7 +21,8 @@ use plank_types::BlockPos;
 
 use crate::blocks::families::state::{self, in_tag};
 use crate::blocks::sculk::{
-    SculkBehaviour, behaviour, dist_chessboard, dist_manhattan, dist_sqr, relative, shuffled,
+    SculkBehaviour, behaviour, dist_chessboard, dist_manhattan, dist_sqr, offset_pos, relative,
+    shuffled,
 };
 use crate::loot::random::LegacyRandom;
 use crate::world::{BlockWorld, Direction};
@@ -570,32 +571,34 @@ impl ChargeCursor {
 /// substrate access; `None` when nothing moved.
 fn valid_movement_pos(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
+    here: BlockPos,
     random: &mut LegacyRandom,
-    origin_pos: BlockPos,
+    catalyst_pos: BlockPos,
     spreader: &SculkSpreader,
 ) -> Option<BlockPos> {
-    let mut sculk_position = pos;
-    for (dx, dy, dz) in shuffled(&NON_CORNER_NEIGHBOURS, random) {
-        let neighbour = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-        if !can_move_to_pos(origin_pos, neighbour, spreader) {
+    // The shuffle draws are spent before any neighbour is looked at; the scan then runs
+    // in that order, and the candidate is remembered before the substrate test decides
+    // whether to stop (the reach test precedes the state read, and the obstruction test
+    // only runs for behaviour blocks).
+    let mut chosen = here;
+    for step in shuffled(&NON_CORNER_NEIGHBOURS, random) {
+        let candidate = offset_pos(here, step);
+        if !can_move_to_pos(catalyst_pos, candidate, spreader) {
             continue;
         }
-        let transferee = world.state(neighbour);
-        if is_sculk_behaviour_block(transferee)
-            && is_movement_unobstructed(world.as_dyn(), pos, neighbour)
-        {
-            sculk_position = neighbour;
-            if crate::blocks::sculk::vein::has_substrate_access(
-                world.as_dyn(),
-                transferee,
-                neighbour,
-            ) {
-                break;
-            }
+        let there = world.state(candidate);
+        if !is_sculk_behaviour_block(there) {
+            continue;
+        }
+        if !is_movement_unobstructed(world.as_dyn(), here, candidate) {
+            continue;
+        }
+        chosen = candidate;
+        if crate::blocks::sculk::vein::has_substrate_access(world.as_dyn(), there, candidate) {
+            break;
         }
     }
-    (sculk_position != pos).then_some(sculk_position)
+    if chosen == here { None } else { Some(chosen) }
 }
 
 /// Whether the block of `state` implements `SculkBehaviour` (it always does in Plank, but
