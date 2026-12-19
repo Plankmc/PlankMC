@@ -171,6 +171,29 @@ fn two_equal_stackable_items_stack() {
 }
 
 #[test]
+fn two_plain_books_merge_into_a_stack_of_two() {
+    // The non-damageable branch: a stackable matching pair merges to a count of two.
+    let result = compute_result(&stack("minecraft:book", 1), &stack("minecraft:book", 1));
+    assert_eq!(result.item().name(), "minecraft:book");
+    assert_eq!(result.count(), 2);
+    // Unequal counts do not match, so the pair gives nothing.
+    let mut two = stack("minecraft:book", 1);
+    two.set_count(2);
+    assert!(compute_result(&stack("minecraft:book", 1), &two).is_empty());
+}
+
+#[test]
+fn merging_two_intact_tools_clamps_the_damage_at_zero() {
+    // The bonus can push the combined remaining use past the cap: damage clamps to 0.
+    let result = compute_result(
+        &stack("minecraft:diamond_sword", 1),
+        &stack("minecraft:diamond_sword", 1),
+    );
+    assert_eq!(result.damage(), 0);
+    assert_eq!(result.max_damage(), Some(1561));
+}
+
+#[test]
 fn taking_drops_experience_plays_the_event_and_empties_the_inputs() {
     let mut h = harness();
     h.put(

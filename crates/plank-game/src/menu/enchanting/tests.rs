@@ -79,6 +79,40 @@ fn costs_follow_the_slot_and_the_bookshelves() {
 }
 
 #[test]
+fn cost_draws_are_capped_before_the_second_draw_in_order() {
+    // Draw order matters: the first draw (bound 8), then the shelves part, then the
+    // second draw bounded by the capped shelf count plus one. Replaying those draws
+    // independently pins both the bounds and the cap placement.
+    for (seed, shelves) in [(7_i64, 15_i32), (12345, 3), (99, 40), (-5, 0)] {
+        let capped = shelves.min(15);
+        let mut replay = JavaRandom::new(seed);
+        let mut expected = [0; 3];
+        for (button, slot_cost) in expected.iter_mut().enumerate() {
+            let roll = replay.next_int(8) + 1 + (capped >> 1) + replay.next_int(capped + 1);
+            *slot_cost = match button {
+                0 => (roll / 3).max(1),
+                1 => roll * 2 / 3 + 1,
+                _ => roll.max(capped * 2),
+            };
+        }
+        let mut random = JavaRandom::new(seed);
+        let actual = [
+            enchantment_cost(&mut random, 0, shelves, true),
+            enchantment_cost(&mut random, 1, shelves, true),
+            enchantment_cost(&mut random, 2, shelves, true),
+        ];
+        assert_eq!(actual, expected, "seed {seed} shelves {shelves}");
+    }
+    // Over the cap behaves exactly like the cap value for the same seed.
+    let mut capped = JavaRandom::new(7);
+    let mut over = JavaRandom::new(7);
+    assert_eq!(
+        enchantment_cost(&mut over, 2, 40, true),
+        enchantment_cost(&mut capped, 2, 15, true)
+    );
+}
+
+#[test]
 fn offers_need_an_enchantable_item() {
     let mut h = harness(30, 1234, 15);
     assert_eq!(costs(&mut h), vec![0, 0, 0]);
