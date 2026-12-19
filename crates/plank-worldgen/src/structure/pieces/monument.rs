@@ -2336,43 +2336,63 @@ impl MonumentBuilding {
         }
     }
 
-    /// `generateUpperWall`.
+    /// The upper wall band: two side bands two steps in and the front band
+    /// joining them.
     fn upper_wall(p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        if p.intersects(14, 21, 20, 43) {
-            p.fill([14, 0, 21, 20, 0, 43], k.gray);
-            p.water([14, 1, 22, 20, 14, 43]);
-            p.fill([18, 12, 22, 20, 12, 39], k.gray);
-            p.fill([18, 12, 21, 20, 12, 21], k.light);
-            for i in 0..4 {
-                p.fill([i + 14, i + 9, 21, i + 14, i + 9, 43 - i], k.light);
-            }
-            for z in (23..=39).step_by(3) {
-                p.set(k.light, 19, 13, z);
-            }
-        }
-        if p.intersects(37, 21, 43, 43) {
-            p.fill([37, 0, 21, 43, 0, 43], k.gray);
-            p.water([37, 1, 22, 43, 14, 43]);
-            p.fill([37, 12, 22, 39, 12, 39], k.gray);
-            p.fill([37, 12, 21, 39, 12, 21], k.light);
-            for i in 0..4 {
-                p.fill([43 - i, i + 9, 21, 43 - i, i + 9, 43 - i], k.light);
-            }
-            for z in (23..=39).step_by(3) {
-                p.set(k.light, 38, 13, z);
-            }
-        }
+        Self::paint_high_band(p);
+    }
+
+    /// The top tier's bands. Placement order matters: the side bands (west,
+    /// then east), then the front band's floor, water, grey trim, climbing
+    /// rows and dotted row.
+    fn paint_high_band(p: &mut Painter<'_, '_, '_, Self>) {
+        let tier = BandTier {
+            start_z: 21,
+            water_top: 14,
+            water_start_z: 22,
+            trim_y: 12,
+            trim_start_z: 22,
+            trim_depth: 18,
+            bright_strip: true,
+            ridge_top: 9,
+            ridge_far_z: 43,
+            ridge_shrink: 1,
+            dot_y: 13,
+            dot_start_z: 23,
+            dot_count: 6,
+            extra_dot_z: None,
+            pair_z: None,
+        };
+        let west = BandSide {
+            guard: [14, 21, 20, 43],
+            floor_x: 14,
+            floor_depth: 23,
+            trim_x: 18,
+            edge_x: 14,
+            inward: 1,
+            repeat_ridge: false,
+        };
+        let east = BandSide {
+            guard: [37, 21, 43, 43],
+            floor_x: 37,
+            floor_depth: 23,
+            trim_x: 37,
+            edge_x: 43,
+            inward: -1,
+            repeat_ridge: false,
+        };
+        p.paint_side_band(&tier, &west);
+        p.paint_side_band(&tier, &east);
         if p.intersects(15, 37, 42, 43) {
-            p.fill([21, 0, 37, 36, 0, 43], k.gray);
-            p.water([21, 1, 37, 36, 14, 43]);
-            p.fill([21, 12, 37, 36, 12, 39], k.gray);
-            for i in 0..4 {
-                p.fill([15 + i, i + 9, 43 - i, 42 - i, i + 9, 43 - i], k.light);
-            }
-            for x in (21..=36).step_by(3) {
-                p.set(k.light, x, 13, 38);
-            }
+            let pal = palette();
+            p.span([21, 0, 37], [16, 1, 7], pal.gray);
+            p.water_span([21, 1, 37], [16, 14, 7]);
+            p.span([21, 12, 37], [16, 1, 3], pal.gray);
+            (0..4).for_each(|step| {
+                let run = 28 - step * 2;
+                p.span([15 + step, 9 + step, 43 - step], [run, 1, 1], pal.light);
+            });
+            p.dot_run(pal.light, [21, 13, 38], [3, 0, 0], 6);
         }
     }
 
