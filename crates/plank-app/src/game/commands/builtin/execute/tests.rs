@@ -427,7 +427,8 @@ fn a_fork_without_targets_does_nothing() {
 }
 
 /// `max_command_forks` (`ExecutionContext.forkLimit`): a stage whose sources reach the
-/// limit fails with `command.forkLimit` and nothing runs.
+/// limit aborts before any command runs, and a forked stage reports nothing to its source
+/// (`handleError` shows the message only when the stage is not forked).
 #[test]
 fn the_fork_limit_stops_a_stage_that_reaches_it() {
     let mut levels = levels();
@@ -438,14 +439,101 @@ fn the_fork_limit_stops_a_stage_that_reaches_it() {
     levels.rcon("gamerule max_command_forks 2");
     let answer = levels.rcon("execute as @a run tp @s 10 70 10");
     assert!(
-        answer.contains("Maximum number of contexts (2) reached"),
-        "{answer}"
+        answer.is_empty(),
+        "a forked stage reports nothing: {answer}"
     );
     let after: Vec<Vec3> = [1, 2]
         .iter()
         .map(|c| levels.state.players[c].pos())
         .collect();
     assert_eq!(before, after, "the stage aborted before any command ran");
+    levels.rcon("gamerule max_command_forks 65536");
+}
+
+/// Sets `max_command_forks` to `limit`, runs `command` (which summons what it runs for) and
+/// returns how many entities that summoned plus the answer, then restores the world.
+fn with_fork_limit(levels: &mut Levels, limit: i32, command: &str) -> (usize, String) {
+    levels.rcon(&format!("gamerule max_command_forks {limit}"));
+    let before = levels.state.block_changes.context.entities.iter().count();
+    let answer = levels.rcon(command);
+    let summoned = levels.state.block_changes.context.entities.iter().count() - before;
+    levels.rcon("gamerule max_command_forks 65536");
+    (summoned, answer)
+}
+
+/// `max_command_forks` at the boundary of a plain chain: one source reaches the limit when
+/// it is one or less (the check is `>=`), and the failure is shown.
+#[test]
+fn the_fork_limit_boundary_of_a_plain_chain() {
+    let mut levels = levels();
+    let mut run = |limit: i32, block: i32| {
+        levels.rcon(&format!("gamerule max_command_forks {limit}"));
+        let answer = levels.rcon(&format!(
+            "execute positioned 0 64 0 run setblock {block} 64 {block} minecraft:stone"
+        ));
+        let placed =
+            levels.block_in(LevelId::OVERWORLD, BlockPos::new(block, 64, block)) == stone();
+        levels.rcon("gamerule max_command_forks 65536");
+        (placed, answer)
+    };
+    let (placed, answer) = run(0, 20);
+    assert!(!placed);
+    assert!(
+        answer.contains("Maximum number of contexts (0) reached"),
+        "{answer}"
+    );
+    let (placed, answer) = run(1, 21);
+    assert!(!placed);
+    assert!(
+        answer.contains("Maximum number of contexts (1) reached"),
+        "{answer}"
+    );
+    assert!(run(2, 22).0);
+}
+
+/// The same for a fork: `as @a` produces two sources, so limits one and two abort (silently)
+/// and three runs both commands.
+#[test]
+fn the_fork_limit_boundary_of_a_fork() {
+    let mut levels = levels();
+    let command = "execute as @a run summon minecraft:pig";
+    let (summoned, answer) = with_fork_limit(&mut levels, 1, command);
+    assert_eq!(summoned, 0);
+    assert!(
+        answer.is_empty(),
+        "a forked stage reports nothing: {answer}"
+    );
+    let (summoned, answer) = with_fork_limit(&mut levels, 2, command);
+    assert_eq!(summoned, 0);
+    assert!(
+        answer.is_empty(),
+        "a forked stage reports nothing: {answer}"
+    );
+    assert_eq!(with_fork_limit(&mut levels, 3, command).0, 2);
+}
+
+/// The same for nested execute: the second stage gathers four sources from two, so limits
+/// three and four abort and five runs all four commands.
+#[test]
+fn the_fork_limit_boundary_of_nested_execute() {
+    let mut levels = levels();
+    let command = "execute as @a as @a run summon minecraft:pig";
+    assert_eq!(with_fork_limit(&mut levels, 3, command).0, 0);
+    assert_eq!(with_fork_limit(&mut levels, 4, command).0, 0);
+    assert_eq!(with_fork_limit(&mut levels, 5, command).0, 4);
+}
+
+/// A redirect without a redirect modifier (`run`) neither costs quota nor counts sources.
+#[test]
+fn the_fork_limit_does_not_count_a_plain_redirect() {
+    let mut levels = levels();
+    levels.rcon("gamerule max_command_forks 1");
+    levels.rcon("execute run setblock 14 64 14 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(14, 64, 14)),
+        stone()
+    );
+    levels.rcon("gamerule max_command_forks 65536");
 }
 
 /// `max_command_sequence_length` (`ExecutionContext.commandLimit`): each stage and each

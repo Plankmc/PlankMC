@@ -288,6 +288,7 @@ fn run_chain(
         .state
         .game_rule_int("max_command_forks")
         .unwrap_or(65536);
+    let original_source = exec.source.clone();
     let mut quota = command_limit;
     let mut forked = false;
     let mut sources = vec![exec.source.clone()];
@@ -298,7 +299,8 @@ fn run_chain(
         while stage.stage() == Stage::Modify {
             let modifier = stage.top_context();
             forked |= modifier.is_forked();
-            if modifier.redirect_modifier().is_some() {
+            let has_modifier = modifier.redirect_modifier().is_some();
+            if has_modifier {
                 quota -= 1;
             }
             let mut next = Vec::new();
@@ -320,13 +322,25 @@ fn run_chain(
                     }
                     None => ContextChain::run_modifier(modifier, source, &ignore, forked)?,
                 };
-                next.extend(added);
-                if i64::try_from(next.len()).unwrap_or(i64::MAX) >= i64::from(fork_limit) {
-                    return Err(command_error_key_with(
-                        "command.forkLimit",
-                        vec![TranslationArg::Int(fork_limit)],
-                    ));
+                if has_modifier {
+                    // `BuildContexts` checks after each source, before adding its results:
+                    // reaching the limit is already an error.
+                    let produced = i64::try_from(next.len()).unwrap_or(i64::MAX)
+                        + i64::try_from(added.len()).unwrap_or(i64::MAX);
+                    if produced >= i64::from(fork_limit) {
+                        // The error goes to the original source, and a stage that forked
+                        // swallows it (`handleError` shows it only when not forked).
+                        exec.source = original_source.clone();
+                        if forked {
+                            return Ok(0);
+                        }
+                        return Err(command_error_key_with(
+                            "command.forkLimit",
+                            vec![TranslationArg::Int(fork_limit)],
+                        ));
+                    }
                 }
+                next.extend(added);
             }
             sources = next;
             let Some(following) = stage.next_stage() else {
