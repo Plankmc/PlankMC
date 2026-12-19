@@ -549,6 +549,78 @@ fn goat_milking_fills_the_bucket() {
     );
 }
 
+/// A survival player's hand items on a mooshroom: a bowl becomes mushroom stew
+/// (suspicious stew with the stored effect for a brown mooshroom fed a flower,
+/// the flower used up), a bucket becomes a milk bucket, and shears take a point
+/// of damage when they shear it.
+#[test]
+fn mooshroom_hand_items_stew_milk_shears_flower() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let hand = |state: &ServerState| state.players[&1].main_hand_stack();
+
+    // Bowl -> mushroom stew; bucket -> milk bucket; shears take damage.
+    let mooshroom = summon(
+        &mut state,
+        "minecraft:mooshroom",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:bowl", 1);
+    state.handle_interact(1, mooshroom, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).item().name(), "minecraft:mushroom_stew");
+    hold(&mut state, "minecraft:bucket", 1);
+    state.handle_interact(1, mooshroom, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).item().name(), "minecraft:milk_bucket");
+    hold(&mut state, "minecraft:shears", 1);
+    state.handle_interact(1, mooshroom, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).damage(), 1, "the shears took one damage");
+
+    // Brown: the flower is used up storing its effect; the next bowl gives the
+    // suspicious stew carrying it; the one after is plain again.
+    let brown = summon(
+        &mut state,
+        "minecraft:mooshroom",
+        Vec3::new(at.x + 2.5, at.y, at.z),
+    );
+    {
+        let entity = state.block_changes.context.entities.get_mut(brown).unwrap();
+        if let EntityKind::Mob(mob) = &mut entity.kind
+            && let mob::species::Species::Mooshroom(data) = &mut mob.species
+        {
+            data.variant = mob::kinds::mooshroom::MooshroomVariant::Brown;
+        }
+    }
+    hold(&mut state, "minecraft:dandelion", 2);
+    state.handle_interact(1, brown, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).count(), 1, "the flower was used up");
+    hold(&mut state, "minecraft:bowl", 1);
+    state.handle_interact(1, brown, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    let stew = hand(&state);
+    assert_eq!(stew.item().name(), "minecraft:suspicious_stew");
+    assert!(
+        stew.get(plank_items::ComponentType::SUSPICIOUS_STEW_EFFECTS)
+            .is_some(),
+        "the suspicious stew carries the flower's effect"
+    );
+    hold(&mut state, "minecraft:bowl", 1);
+    state.handle_interact(1, brown, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        hand(&state).item().name(),
+        "minecraft:mushroom_stew",
+        "the stored effects were taken by the first bowl"
+    );
+}
+
 /// A survival player's parrot seeds and cookie are used up by the parrot's interaction
 /// (`usePlayerItem` on both paths); a tame parrot's sitting toggle keeps its seeds.
 #[test]

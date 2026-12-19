@@ -100,6 +100,9 @@ pub(in crate::game) struct HandOnMob<'a> {
     pub age_lock_toggled: bool,
     /// The filled bucket of a caught fish (M11b FI).
     pub caught: Option<ItemStack>,
+    /// The stew a bowl takes from a mooshroom, captured before the interaction
+    /// cleared its stored effects.
+    pub stew: Option<ItemStack>,
     /// The held saddle equipped into an unsaddled mob (M11d RD).
     pub saddle_equipped: bool,
     /// A worn item was sheared off the mob (`sheared_equipment`): the shears in hand take
@@ -285,8 +288,10 @@ impl ServerState {
     /// (`before`, as it was before the use) on a mob of type `mob_type`; the game side only
     /// answers, the player port cannot change a hand:
     ///
-    /// * a cow or goat milked with a bucket: `ItemUtils.createFilledResult` with a milk
-    ///   bucket;
+    /// * a cow, goat or mooshroom milked with a bucket: `ItemUtils.createFilledResult`
+    ///   with a milk bucket; a mooshroom's bowl takes its stew (`stew`, captured before
+    ///   the interaction), its shears take 1 damage, and a flower a brown adult stores
+    ///   is used up;
     /// * an armadillo brushed: the brush takes 16 damage (`hurtAndBreak`, the hand's break
     ///   event when it breaks);
     /// * a creeper ignited (M11b): an item without durability (a fire charge) is used up, even
@@ -321,6 +326,7 @@ impl ServerState {
             before,
             age_lock_toggled,
             caught,
+            stew,
             saddle_equipped,
             sheared_equipment,
             result,
@@ -329,8 +335,10 @@ impl ServerState {
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
         let bucket_caught = caught.is_some();
-        let filled = if matches!(type_name, "minecraft:cow" | "minecraft:goat")
-            && name == "minecraft:bucket"
+        let filled = if matches!(
+            type_name,
+            "minecraft:cow" | "minecraft:goat" | "minecraft:mooshroom"
+        ) && name == "minecraft:bucket"
         {
             plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
         } else if name == "minecraft:water_bucket"
@@ -347,6 +355,10 @@ impl ServerState {
         {
             // NT: `AbstractNautilus.usePlayerItem` gives a water bucket for a bucket food.
             plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
+        } else if type_name == "minecraft:mooshroom" && name == "minecraft:bowl" {
+            // `MushroomCow.mobInteract`: `createFilledResult` with the stew captured
+            // before the interaction cleared the stored effects.
+            stew
         } else {
             None
         };
@@ -358,6 +370,12 @@ impl ServerState {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if type_name == "minecraft:mooshroom"
+            && name == "minecraft:shears"
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // `MushroomCow.mobInteract`: the shearing shears take 1 damage.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if sheared_equipment {
             // The generic equipment path took a worn item off: the shears take 1 damage.
             self.damage_hand_item(connection, hand, before, 1);
@@ -388,6 +406,14 @@ impl ServerState {
             && result == InteractionResult::Success(SwingSource::Server)
         {
             // M11d WF: the taming bone is used whether the roll tamed the wolf or not.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:mooshroom"
+            && plank_game::entity::mob::kinds::mooshroom::flower_effect(item).is_some()
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // `MushroomCow.mobInteract`: a brown adult storing a flower's effect
+            // uses the flower (with effects already stored it answers without the
+            // item, so this plain success is the storing path).
             self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:parrot"
             && plank_game::entity::mob::kinds::parrot::uses_item(item)

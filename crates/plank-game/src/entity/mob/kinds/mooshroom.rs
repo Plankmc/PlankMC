@@ -275,24 +275,56 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
 
-    // A brown adult with a flower stores its effect.
+    // A brown adult with a flower stores its effect (using the item); with effects
+    // already stored it only puffs smoke and the item is kept.
     if variant == Some(MooshroomVariant::Brown)
         && !baby
         && let Some(effect) = flower_effect(item)
     {
         let stored = mooshroom(&cx.mob().species).is_some_and(|data| data.stew_effects.is_some());
-        if !stored {
-            if let Some(data) = mooshroom_mut(&mut cx.mob_mut().species) {
-                data.stew_effects = Some(vec![effect]);
-            }
-            play_at_self(cx, "minecraft:entity.mooshroom.eat", 2.0);
+        if stored {
+            // The smoke particles are not sent; their draws are a documented gap.
+            return InteractionResult::SuccessWithoutItem(
+                crate::interaction::use_on::SwingSource::Client,
+            );
         }
-        // The smoke (stored) or effect (stored now) particles are not sent; their draws
-        // are a documented gap.
+        if let Some(data) = mooshroom_mut(&mut cx.mob_mut().species) {
+            data.stew_effects = Some(vec![effect]);
+        }
+        play_at_self(cx, "minecraft:entity.mooshroom.eat", 2.0);
+        // The effect particles are not sent; their draws are a documented gap.
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
 
     super::cow::interact(cx, player, hand)
+}
+
+/// The stew a bowl takes from `entity` (`MushroomCow.mobInteract`'s filled
+/// result): a suspicious stew carrying the stored effects, or a plain mushroom
+/// stew. `None` for anything but an adult mooshroom. The caller captures it before
+/// the interaction, which clears the stored effects.
+pub fn stew_stack(entity: &crate::entity::Entity) -> Option<plank_items::ItemStack> {
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    if mob.is_baby() {
+        return None;
+    }
+    let data = mooshroom(&mob.species)?;
+    match &data.stew_effects {
+        Some(effects) => {
+            let mut stack =
+                plank_items::ItemStack::of(ItemId::from_name("minecraft:suspicious_stew")?, 1);
+            stack.set(
+                plank_items::ComponentType::SUSPICIOUS_STEW_EFFECTS,
+                plank_items::ComponentValue::StewEffects(std::sync::Arc::new(effects.clone())),
+            );
+            Some(stack)
+        }
+        None => {
+            ItemId::from_name("minecraft:mushroom_stew").map(|id| plank_items::ItemStack::of(id, 1))
+        }
+    }
 }
 
 /// `spawnAtLocation`-style sound at the mob: `Entity.playSound` uses the position and the
