@@ -328,6 +328,28 @@ impl Column {
         }
     }
 
+    /// Walks from `from` in one vertical direction (`step` is +1 up, -1 down): while the
+    /// current cell still counts as inside and the walk has steps left, move one cell. The
+    /// walk stops on the first cell that is not inside, or when `range` allows no more
+    /// moves; that stopping cell is the edge when it qualifies as one.
+    fn walk_to_edge(
+        level: &FeatureLevel<'_>,
+        from: BlockPos,
+        range: i32,
+        step: i32,
+        inside: impl Fn(u16) -> bool,
+        edge: impl Fn(u16) -> bool,
+    ) -> Option<i32> {
+        let mut probe_y = from.y;
+        for _ in 1..range {
+            if !inside(level.block(BlockPos::new(from.x, probe_y, from.z))) {
+                break;
+            }
+            probe_y += step;
+        }
+        edge(level.block(BlockPos::new(from.x, probe_y, from.z))).then_some(probe_y)
+    }
+
     /// `Column.scan`: from `pos` (which must be inside), scans up then down for at most
     /// `range` steps each, keeping an edge only where it is valid.
     fn scan(
@@ -340,17 +362,8 @@ impl Column {
         if !inside(level.block(pos)) {
             return None;
         }
-        let scan_direction = |step: i32| {
-            let mut y = pos.y;
-            let mut i = 1;
-            while i < range && inside(level.block(BlockPos::new(pos.x, y, pos.z))) {
-                y += step;
-                i += 1;
-            }
-            edge(level.block(BlockPos::new(pos.x, y, pos.z))).then_some(y)
-        };
-        let ceiling = scan_direction(1);
-        let floor = scan_direction(-1);
+        let ceiling = Self::walk_to_edge(level, pos, range, 1, &inside, &edge);
+        let floor = Self::walk_to_edge(level, pos, range, -1, &inside, &edge);
         Some(Self { floor, ceiling })
     }
 }
