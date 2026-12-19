@@ -179,7 +179,7 @@ impl BeeGoal {
         match self {
             Self::Attack(goal) => goal.start(cx),
             Self::EnterHive(goal) => goal.start(cx),
-            Self::ValidateHive(goal) => goal.start(cx),
+            Self::ValidateHive(goal) => goal.discard_stale_hive(cx),
             Self::ValidateFlower(goal) => goal.start(cx),
             Self::Pollinate(goal) => goal.start(cx),
             Self::LocateHive(goal) => goal.start(cx),
@@ -434,16 +434,11 @@ impl ValidateHiveGoal {
         true
     }
 
-    /// `start`: a loaded hive position that is no longer valid is dropped.
-    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let hive = bee_state(cx).and_then(|data| data.hive_pos);
-        if let Some(hive) = hive
-            && cx.mob.world.is_loaded(hive)
-        {
-            let pos = cx.mob.base().pos;
-            if !bee::is_hive_valid(cx.mob.world.as_dyn_mut(), pos, Some(hive)) {
-                bee::drop_hive(cx.mob);
-            }
+    /// `start`: a loaded hive position that is no longer valid is dropped,
+    /// and the validation stamp is taken last either way.
+    pub fn discard_stale_hive(&mut self, cx: &mut AiCx<'_, '_>) {
+        if loaded_hive_turned_invalid(cx) {
+            bee::drop_hive(cx.mob);
         }
         self.last_validate_tick = cx.mob.game_time();
     }
@@ -458,6 +453,18 @@ impl ValidateHiveGoal {
     pub fn requires_update_every_tick(&self) -> bool {
         false
     }
+}
+
+/// Whether the remembered hive sits in a loaded chunk but no longer holds a valid hive.
+fn loaded_hive_turned_invalid(cx: &mut AiCx<'_, '_>) -> bool {
+    let Some(hive) = bee_state(cx).and_then(|data| data.hive_pos) else {
+        return false;
+    };
+    if !cx.mob.world.is_loaded(hive) {
+        return false;
+    }
+    let pos = cx.mob.base().pos;
+    !bee::is_hive_valid(cx.mob.world.as_dyn_mut(), pos, Some(hive))
 }
 
 /// `Bee.ValidateFlowerGoal`: drops a flower position that no longer holds a flower.
