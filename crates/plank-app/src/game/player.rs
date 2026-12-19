@@ -1014,7 +1014,13 @@ impl Player {
                     P::NAME,
                     self.profile.name
                 );
-                self.disconnected = true;
+                // The official `Connection.exceptionCaught`: a first outbound encode
+                // fault sends the play disconnect with `disconnect.genericReason`
+                // ("Internal Exception: <cause>") before closing the channel.
+                self.kick(TextComponent::translatable(
+                    "disconnect.genericReason",
+                    vec![TextComponent::text(format!("Internal Exception: {e}"))],
+                ));
             }
         }
     }
