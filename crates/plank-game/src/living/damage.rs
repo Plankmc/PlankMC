@@ -750,21 +750,25 @@ fn hurt_awards(
                 round10(shield_share),
             );
         }
-    } else if let Some(attacker) = causing_player {
-        if resisted > 0.0 {
-            award.award_stat(
-                attacker,
-                crate::award::stat::DAMAGE_DEALT_RESISTED,
-                round10(resisted),
-            );
-        }
-        if absorbed > 0.0 {
-            award.award_stat(
-                attacker,
-                crate::award::stat::DAMAGE_DEALT_ABSORBED,
-                round10(absorbed),
-            );
-        }
+    } else if let Some(attacker) = causing_player
+        && resisted > 0.0
+    {
+        award.award_stat(
+            attacker,
+            crate::award::stat::DAMAGE_DEALT_RESISTED,
+            round10(resisted),
+        );
+    }
+    // `actuallyHurt`: the attacker's absorbed award is independent of the victim
+    // being a player (only the resisted award is the else-if above).
+    if absorbed > 0.0
+        && let Some(attacker) = causing_player
+    {
+        award.award_stat(
+            attacker,
+            crate::award::stat::DAMAGE_DEALT_ABSORBED,
+            round10(absorbed),
+        );
     }
 }
 
@@ -2558,6 +2562,15 @@ mod tests {
             log.contains(&format!(
                 "stat:{VICTIM}:{}:20",
                 crate::award::stat::DAMAGE_ABSORBED
+            )),
+            "{log:?}"
+        );
+        // `actuallyHurt`'s absorbed award for a player cause is independent of the
+        // victim being a player (unlike the resisted else-if).
+        assert!(
+            log.contains(&format!(
+                "stat:{ATTACKER}:{}:20",
+                crate::award::stat::DAMAGE_DEALT_ABSORBED
             )),
             "{log:?}"
         );
