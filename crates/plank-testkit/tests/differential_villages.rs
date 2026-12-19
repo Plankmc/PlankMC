@@ -342,8 +342,7 @@ async fn poi_profession_lines(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<String
     for key in ["minecraft:job_site", "minecraft:potential_job_site"] {
         let value = memories
             .and_then(|memories| memories.get(key))
-            .map(plank_testkit::blocks_cases::canon)
-            .unwrap_or_else(|| "absent".to_owned());
+            .map_or_else(|| "absent".to_owned(), plank_testkit::blocks_cases::canon);
         lines.push(format!("{tag} {key}={value}"));
     }
     Ok(lines)
