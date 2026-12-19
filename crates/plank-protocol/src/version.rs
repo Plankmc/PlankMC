@@ -19,7 +19,7 @@ use plank_data::translation;
 use plank_types::Identifier;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::packets::play::advancement::{
     AdvancementUpdate, AwardStats, DisplayInfo, UpdateAdvancements,
@@ -412,18 +412,10 @@ impl VersionAdapter {
         packet: &[u8],
         to_session: bool,
     ) -> Result<Vec<u8>, TranslateError> {
-        if self.is_identity() {
-            // A same-version session normally forwards bytes untouched, except for packets
-            // whose in-process form is a superset of the wire form (`superset_payload`).
-            if state != State::Play || direction != "clientbound" {
-                return Ok(packet.to_vec());
-            }
-            let (id, _) = crate::frame::split_packet_id(packet)?;
-            let name = version_ids::table(self.canonical.name(), "play", "clientbound")
-                .and_then(|table| table.name_of(id));
-            if !superset_payload(name) {
-                return Ok(packet.to_vec());
-            }
+        // A same-version session normally forwards bytes untouched, except for packets
+        // whose in-process form is a superset of the wire form (`superset_payload`).
+        if self.is_identity() && (state != State::Play || direction != "clientbound") {
+            return Ok(packet.to_vec());
         }
         let (id, body) = crate::frame::split_packet_id(packet)?;
         let state_name = state_name(state);
@@ -432,15 +424,25 @@ impl VersionAdapter {
         } else {
             (self.session, self.canonical)
         };
-        let name = Self::packet_name(source, state_name, direction, id)?;
-        let target_id = version_ids::table(target.name(), state_name, direction)
-            .and_then(|table| table.id_of(name))
-            .ok_or(TranslateError::NoSuchPacket {
+        let mapping = packet_mapping(source, target, state_name, direction, id);
+        if self.is_identity() && !matches!(mapping, Some(mapping) if mapping.needs_payload) {
+            return Ok(packet.to_vec());
+        }
+        let mapping = mapping.ok_or(TranslateError::UnknownPacket {
+            direction,
+            state: state_name,
+            id,
+            version: source.name(),
+        })?;
+        if mapping.target_id < 0 {
+            return Err(TranslateError::NoSuchPacket {
                 direction,
                 state: state_name,
-                name,
+                name: mapping.name,
                 version: target.name(),
-            })?;
+            });
+        }
+        let name = mapping.name;
         let translator = if to_session {
             self.ids_to_session()
         } else {
@@ -466,7 +468,7 @@ impl VersionAdapter {
         })?
         .unwrap_or_else(|| body.to_vec());
         let mut out = Vec::with_capacity(translated.len() + 5);
-        VarInt(target_id).encode(&mut out)?;
+        VarInt(mapping.target_id).encode(&mut out)?;
         out.extend_from_slice(&translated);
         Ok(out)
     }
@@ -481,6 +483,125 @@ fn superset_payload(name: Option<&'static str>) -> bool {
         name,
         Some("minecraft:login" | "minecraft:respawn" | "minecraft:explode")
     )
+}
+
+/// The precomputed rewrite classification of one source packet id: its name in the source
+/// version, the id the target version gives it (`-1` when the target has no such packet),
+/// and whether the payload runs through a family codec instead of being copied unchanged.
+#[derive(Debug, Clone, Copy)]
+struct PacketMapping {
+    name: &'static str,
+    target_id: i32,
+    needs_payload: bool,
+}
+
+/// Every `(state, direction)` combination, in the order the mapping table is built.
+const PACKET_ID_COMBINATIONS: &[(&str, &str)] = &[
+    ("handshake", "clientbound"),
+    ("handshake", "serverbound"),
+    ("status", "clientbound"),
+    ("status", "serverbound"),
+    ("login", "clientbound"),
+    ("login", "serverbound"),
+    ("configuration", "clientbound"),
+    ("configuration", "serverbound"),
+    ("play", "clientbound"),
+    ("play", "serverbound"),
+];
+
+/// The index of a `(state, direction)` combination in [`PACKET_ID_COMBINATIONS`].
+fn combination_index(state: &str, direction: &str) -> Option<usize> {
+    Some(match (state, direction) {
+        ("handshake", "clientbound") => 0,
+        ("handshake", "serverbound") => 1,
+        ("status", "clientbound") => 2,
+        ("status", "serverbound") => 3,
+        ("login", "clientbound") => 4,
+        ("login", "serverbound") => 5,
+        ("configuration", "clientbound") => 6,
+        ("configuration", "serverbound") => 7,
+        ("play", "clientbound") => 8,
+        ("play", "serverbound") => 9,
+        _ => return None,
+    })
+}
+
+fn version_index(version: GameVersion) -> usize {
+    match version {
+        GameVersion::V26_3 => 0,
+        GameVersion::V26_4 => 1,
+    }
+}
+
+/// Builds the classification of every packet id of every version pair from the name tables,
+/// the families list and the superset rule, indexed by source id.
+fn build_packet_mappings() -> Vec<Vec<PacketMapping>> {
+    let mut mappings = Vec::with_capacity(2 * 2 * PACKET_ID_COMBINATIONS.len());
+    for source in [GameVersion::V26_3, GameVersion::V26_4] {
+        for target in [GameVersion::V26_3, GameVersion::V26_4] {
+            for &(state, direction) in PACKET_ID_COMBINATIONS {
+                let Some(source_table) = version_ids::table(source.name(), state, direction) else {
+                    mappings.push(Vec::new());
+                    continue;
+                };
+                let target_table = version_ids::table(target.name(), state, direction);
+                let mut entries = vec![
+                    PacketMapping {
+                        name: "",
+                        target_id: -1,
+                        needs_payload: false,
+                    };
+                    source_table.packets.len()
+                ];
+                for &(name, id) in source_table.packets {
+                    let Ok(index) = usize::try_from(id) else {
+                        continue;
+                    };
+                    let Some(entry) = entries.get_mut(index) else {
+                        continue;
+                    };
+                    let needs_payload = if source == target {
+                        state == "play"
+                            && direction == "clientbound"
+                            && superset_payload(Some(name))
+                    } else {
+                        TRANSLATED_FAMILIES.contains(&(state, direction, name))
+                            || (state == "play"
+                                && direction == "clientbound"
+                                && name == "minecraft:commands")
+                    };
+                    *entry = PacketMapping {
+                        name,
+                        target_id: target_table
+                            .and_then(|table| table.id_of(name))
+                            .unwrap_or(-1),
+                        needs_payload,
+                    };
+                }
+                mappings.push(entries);
+            }
+        }
+    }
+    mappings
+}
+
+/// Every version pair's packet classification, built once and shared by all sessions.
+static PACKET_MAPPINGS: OnceLock<Vec<Vec<PacketMapping>>> = OnceLock::new();
+
+/// The classification of packet `id` translated from `source` to `target`, or `None` when
+/// `source` has no such packet id in this state and direction.
+fn packet_mapping(
+    source: GameVersion,
+    target: GameVersion,
+    state: &str,
+    direction: &str,
+    id: i32,
+) -> Option<&'static PacketMapping> {
+    let combination = combination_index(state, direction)?;
+    let pair = (version_index(source) * 2 + version_index(target)) * PACKET_ID_COMBINATIONS.len();
+    let mappings = PACKET_MAPPINGS.get_or_init(build_packet_mappings);
+    let entries = mappings.get(pair + combination)?;
+    entries.get(usize::try_from(id).ok()?)
 }
 
 /// The packet name of a [`State`] in the generated tables.
@@ -1570,10 +1691,13 @@ impl VersionTranslate for UpdateRecipes {
 macro_rules! families {
     ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
         /// The packets the adapter rewrites field by field, `(state, direction, name)`.
-        #[cfg(test)]
-        pub(crate) const TRANSLATED_PACKETS: &[(&str, &str, &str)] = &[
+        pub(crate) const TRANSLATED_FAMILIES: &[(&str, &str, &str)] = &[
             $(($state, $direction, $name)),*
         ];
+
+        /// The same list under the name the tests use.
+        #[cfg(test)]
+        pub(crate) const TRANSLATED_PACKETS: &[(&str, &str, &str)] = TRANSLATED_FAMILIES;
 
         /// Rewrites one packet family; `None` when `name` has no family.
         fn translate_family(
@@ -3370,6 +3494,42 @@ mod tests {
             missing_targets > 0,
             "some packets exist in one version only"
         );
+    }
+
+    #[test]
+    fn precomputed_classification_matches_todays_lookups_for_every_packet() {
+        for source in [GameVersion::V26_3, GameVersion::V26_4] {
+            for target in [GameVersion::V26_3, GameVersion::V26_4] {
+                for &(state, direction) in STATE_DIRECTIONS {
+                    let len = version_ids::table(source.name(), state, direction)
+                        .map_or(0, |table| table.packets.len());
+                    let len = i32::try_from(len).unwrap();
+                    for id in -1..=len {
+                        let expected =
+                            reference_classification(source, target, state, direction, id);
+                        let mapping = packet_mapping(source, target, state, direction, id);
+                        match (expected, mapping) {
+                            (Ok((target_id, needs)), Some(mapping)) => {
+                                assert_eq!(
+                                    (mapping.target_id, mapping.needs_payload),
+                                    (target_id, needs),
+                                    "{source} -> {target} {state} {direction} id {id}"
+                                );
+                            }
+                            (Err(TranslateError::UnknownPacket { .. }), None) => {}
+                            (Err(TranslateError::NoSuchPacket { .. }), Some(mapping))
+                                if mapping.target_id < 0 => {}
+                            (expected, mapping) => {
+                                panic!(
+                                    "{source} -> {target} {state} {direction} id {id}: \
+                                     expected {expected:?}, mapping {mapping:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn corpus_body<T: Encode>(packet: &T) -> Vec<u8> {
