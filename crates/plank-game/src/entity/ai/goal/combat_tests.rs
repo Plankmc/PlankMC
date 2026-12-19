@@ -427,6 +427,10 @@ fn gates_frostbite_melee_cooldown_is_thirty_ticks() {
 /// against the ground span (3-4-5), the yaw step is capped by the first limit and the
 /// pitch step by the second.
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the expected angles use the same (float) casts as the code under test"
+)]
 fn mob_look_at_pitch_uses_the_ground_span_and_the_limits_stay_put() {
     let (mut h, target) = with_target("skeleton", Vec3::new(3.5, 66.0, 4.5));
     let (rise, expected_yaw) = h.mob(|mob| {
@@ -495,11 +499,12 @@ fn melee_can_use_claims_its_stamp_before_the_target_tests() {
 /// nor draws.
 #[test]
 fn melee_repath_pause_tiers_and_the_drawfree_paths() {
-    for (dx, bonus) in [(40.0, 10), (20.0, 5), (6.0, 0)] {
+    for (blocks, bonus) in [(40_i32, 10), (20, 5), (6, 0)] {
+        let dx = f64::from(blocks);
         let (mut h, _) = with_target("zombie", Vec3::new(dx + 0.5, 64.0, 0.5));
         let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
         h.nav = RecordingNavigator::accepting();
-        h.nav.path = Some(path_to(dx as i32, 0));
+        h.nav.path = Some(path_to(blocks, 0));
         seed_e(&mut h, 11);
         h.run(|cx| goal.tick(cx));
         let mut reference = JavaRandom::new(11);
