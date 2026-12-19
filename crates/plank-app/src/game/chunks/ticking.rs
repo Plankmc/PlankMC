@@ -795,6 +795,41 @@ mod tests {
         assert_eq!(inhabited(&chunks, origin), 1);
     }
 
+    /// Paper gates the custom spawners on `doMobSpawning` (`spawn_mobs` and a player in the
+    /// level): with nobody in the overworld the wandering trader's timers freeze instead of
+    /// running due attempts that find no player.
+    #[test]
+    fn custom_spawners_freeze_without_players_in_the_level() {
+        use crate::game::block_world::BlockChanges;
+
+        let mut chunks = inhabited_fixture();
+        let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        let trader = &mut scheduler.custom.wandering_trader.data;
+        trader.tick_delay = 1;
+        trader.spawn_delay = 0;
+        trader.spawn_chance = 10;
+        let mut changes = BlockChanges::default();
+        let at = plank_types::BlockPos::new(0, 64, 0);
+
+        scheduler.tick(&mut chunks, &mut changes.context, &[], 2, at, 0);
+        let trader = &scheduler.custom.wandering_trader.data;
+        assert_eq!(trader.tick_delay, 1, "the due attempt did not run");
+        assert_eq!(trader.spawn_delay, 0);
+        assert_eq!(trader.spawn_chance, 10);
+
+        scheduler.tick(
+            &mut chunks,
+            &mut changes.context,
+            &[standing(7, 8.0, 8.0)],
+            2,
+            at,
+            0,
+        );
+        let trader = &scheduler.custom.wandering_trader.data;
+        assert_eq!(trader.tick_delay, 1200, "the due attempt ran its step");
+        assert_eq!(trader.spawn_delay, 24000, "the attempt reset the delay");
+    }
+
     /// A player whose dead body was removed simulates nothing until the respawn; its chunks
     /// stay loaded.
     #[test]

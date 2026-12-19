@@ -37,7 +37,7 @@ pub(crate) struct SpawnScheduler {
     /// player who never had one counts for no chunk.
     spawn_radii: Vec<(i32, i32)>,
     /// The level's custom spawners (M11c1: phantoms and patrols).
-    custom: super::custom::CustomSpawners,
+    pub(crate) custom: super::custom::CustomSpawners,
 }
 
 /// The dimension type of the level that ticks the custom spawners.
@@ -117,9 +117,14 @@ impl SpawnScheduler {
             }
         }
         // M11c1 (design 3.7): `tickCustomSpawners(spawnEnemies)` after the chunk pass, with
-        // `spawn_mobs` on, in the overworld only.
+        // `spawn_mobs` on, in the overworld only. Paper gates it on `doMobSpawning`
+        // (`spawn_mobs` and at least one player in the level): with nobody in the overworld
+        // the custom spawners' timers freeze.
         let rules = world.context_ref().rules;
-        if rules.spawn_mobs && world.context_ref().environment.dimension == OVERWORLD {
+        if rules.spawn_mobs
+            && !players.is_empty()
+            && world.context_ref().environment.dimension == OVERWORLD
+        {
             let spawn_enemies =
                 world.context_ref().environment.difficulty != 0 && rules.spawn_monsters;
             let _ = self.custom.tick(&mut world, players, spawn_enemies);
