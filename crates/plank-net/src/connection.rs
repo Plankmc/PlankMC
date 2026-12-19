@@ -1313,9 +1313,10 @@ async fn play_phase(
     let writer_adapter = adapter.clone();
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
-    // The queue's bound is on messages: the sink counts what is unflushed or queued, the
-    // writer subtracts each batch it takes.
+    // The queue's bounds are on messages and packet bytes: the sink counts what is
+    // unflushed or queued, the writer subtracts each batch it takes.
     let pending = Arc::new(AtomicUsize::new(0));
+    let pending_bytes = Arc::new(AtomicUsize::new(0));
     let name = profile.name.clone();
     // Also on a panic: the quit path must run to save the player.
     let leave = LeaveOnDrop {
@@ -1327,7 +1328,11 @@ async fn play_phase(
         profile,
         client_info,
         address: Some(peer),
-        sink: Box::new(QueueSink::new(tx, Arc::clone(&pending))),
+        sink: Box::new(QueueSink::new(
+            tx,
+            Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
+        )),
     });
     let dropped = Arc::clone(&shared.dropped_packets);
     let writer_task = tokio::spawn(write_loop(
@@ -1337,6 +1342,7 @@ async fn play_phase(
         write_cipher,
         writer_adapter,
         pending,
+        pending_bytes,
         dropped,
     ));
 
@@ -1371,6 +1377,10 @@ async fn play_phase(
     result
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the writer's halves, cipher, adapter and both queue counters"
+)]
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
     encoder: FrameEncoder,
@@ -1378,12 +1388,22 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     mut cipher: Option<Cfb8>,
     adapter: VersionAdapter,
     pending: Arc<AtomicUsize>,
+    pending_bytes: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     'batches: while let Ok(batch) = rx.recv_async().await {
-        // The batch left the queue: its messages no longer count against the sink's bound.
+        // The batch left the queue: its messages and packet bytes no longer count against
+        // the sink's bounds.
         pending.fetch_sub(batch.len(), Ordering::Relaxed);
+        let bytes: usize = batch
+            .iter()
+            .map(|message| match message {
+                Outbound::Packet(packet) => packet.len(),
+                Outbound::Flush | Outbound::Close => 0,
+            })
+            .sum();
+        pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
         for message in batch {
             if !write_message(
                 message,
@@ -1717,7 +1737,8 @@ mod tests {
     async fn a_client_that_stops_reading_is_bounded_then_released() {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = QueueSink::new(tx, Arc::clone(&pending));
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let sink = QueueSink::new(tx, Arc::clone(&pending), Arc::clone(&pending_bytes));
         // A tiny pipe nobody reads: the writer blocks in its first flush once it is full.
         let (writer, mut reader): (DuplexStream, DuplexStream) = duplex(8 * 1024);
         let task = tokio::spawn(write_loop(
@@ -1727,6 +1748,7 @@ mod tests {
             None,
             VersionAdapter::new(plank_data::GameVersion::V26_3),
             Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
             Arc::new(AtomicU64::new(0)),
         ));
         // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
