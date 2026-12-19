@@ -667,12 +667,13 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         used = true;
     }
     let current = abstract_horse::with_horse(cx.mob(), |horse| horse.temper).unwrap_or(0);
+    let max_temper = abstract_horse::max_temper(cx.mob());
     if temper > 0
         && (used || !tamed)
-        && current < abstract_horse::MAX_TEMPER
+        && current < max_temper
         && let Some(horse) = horse_of_mut(cx.mob_mut())
     {
-        horse.modify_temper(temper);
+        horse.modify_temper_capped(temper, max_temper);
         used = true;
     }
     if used {

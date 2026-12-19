@@ -31,6 +31,18 @@ use crate::loot::random::RandomSource;
 /// `AbstractHorse.MAX_TEMPER`.
 pub const MAX_TEMPER: i32 = 100;
 
+/// `Llama.getMaxTemper`: the llama family's own maximum.
+pub const LLAMA_MAX_TEMPER: i32 = 30;
+
+/// `getMaxTemper` of `mob`: the llama and trader llama cap temper at 30, every
+/// other horse-family kind at [`MAX_TEMPER`].
+pub fn max_temper(mob: &Mob) -> i32 {
+    match &mob.species {
+        Species::Llama(_) | Species::TraderLlama(_) => LLAMA_MAX_TEMPER,
+        _ => MAX_TEMPER,
+    }
+}
+
 /// `HORSE_FOOD`'s eat values: `(item name, heal, age-up seconds, temper)` in the source's
 /// check order (wheat, sugar, hay block, apple, red mushroom, carrot, golden carrot, golden
 /// apple and enchanted golden apple).
@@ -342,9 +354,15 @@ impl HorseData {
         self.stand_counter > 0
     }
 
-    /// `modifyTemper`: clamped to 0..=100.
+    /// `modifyTemper`: clamped to 0..=[`MAX_TEMPER`].
     pub fn modify_temper(&mut self, amount: i32) -> i32 {
-        self.temper = (self.temper + amount).clamp(0, MAX_TEMPER);
+        self.modify_temper_capped(amount, MAX_TEMPER)
+    }
+
+    /// `modifyTemper` against a kind's own maximum (`getMaxTemper`): clamped to
+    /// 0..=`max`.
+    pub fn modify_temper_capped(&mut self, amount: i32, max: i32) -> i32 {
+        self.temper = (self.temper + amount).clamp(0, max);
         self.temper
     }
 

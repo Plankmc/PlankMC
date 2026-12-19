@@ -216,6 +216,89 @@ fn m11d_ll_chest_equips_on_a_tamed_adult() {
     assert_eq!(data.horse.inventory.slots().len(), 9);
 }
 
+/// A llama's temper caps at its own maximum of 30 (`Llama.getMaxTemper`), not the
+/// horse family's 100: wheat at temper 28 raises it to 30, never past.
+#[test]
+fn m11d_ll_feeding_caps_the_temper_at_thirty() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:llama", AT);
+    edit_data(&mut world, id, |data| data.horse.temper = 28);
+    let mut players = world.memory_players().clone();
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let _ = interact(&mut cx, PLAYER, Hand::Main);
+    }
+    assert_eq!(
+        data_of(&world, id).horse.temper,
+        30,
+        "wheat (+3) stops at the llama maximum"
+    );
+}
+
+/// The taming roll reads the llama maximum too: at temper 29 a roll that passes
+/// `nextInt(30) < 29` tames the llama, where `nextInt(100)` would throw the rider.
+#[test]
+fn m11d_ll_taming_roll_uses_the_llama_maximum() {
+    use crate::util::java_random::JavaRandom;
+
+    let seed = (0..100_000)
+        .find(|seed| {
+            let mut random = JavaRandom::new(*seed);
+            if random.next_int(25) != 0 {
+                return false;
+            }
+            let mut temper_roll = random.clone();
+            temper_roll.next_int(30) < 29 && random.next_int(100) >= 29
+        })
+        .expect("a seed that separates the two bounds");
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:llama", AT);
+    edit_data(&mut world, id, |data| data.horse.temper = 29);
+    {
+        let mut players = world.memory_players().clone();
+        assert!(crate::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            PLAYER,
+            id
+        ));
+        *world.memory_players_mut() = players;
+    }
+    world.context().entity_random = JavaRandom::new(seed);
+    let mut players = world.memory_players().clone();
+    let mut ai = crate::entity::ai::MobAi::default();
+    let mut goal = super::super::horse::goals::RunAroundLikeCrazyGoal::new(1.2);
+    {
+        let mut mob = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let mut parts = crate::entity::ai::AiParts {
+            navigation: &mut ai.navigation,
+            moves: &mut ai.moves,
+            look: &mut ai.look,
+            jump: &mut ai.jump,
+            body: &mut ai.body,
+            sensing: &mut ai.sensing,
+        };
+        let mut cx = parts.cx(&mut mob);
+        goal.tick(&mut cx);
+    }
+    assert!(
+        data_of(&world, id).horse.is_tamed(),
+        "temper 29 against a maximum of 30 tames on this roll"
+    );
+}
+
 #[test]
 fn m11d_ll_carpet_equips_in_the_body_slot() {
     let mut world = MemoryWorld::new();
