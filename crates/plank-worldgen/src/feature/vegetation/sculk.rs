@@ -23,6 +23,7 @@ use crate::random::Random;
 const REPLACEABLE: &str = "minecraft:sculk_replaceable_world_gen";
 const GROWTH_SPAWN_COST: i32 = 50;
 const NO_GROWTH_RADIUS: i32 = 1;
+const DECAY_FULL_REACH: i32 = 24;
 const CHARGE_DECAY_RATE: i32 = 5;
 const ADDITIONAL_DECAY_RATE: i32 = 10;
 const MAX_CURSORS: usize = 32;
@@ -239,19 +240,29 @@ fn can_place_growth(level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
     count <= 2
 }
 
-/// `SculkBlock.getDecayPenalty`.
+/// `SculkBlock.getDecayPenalty`: the charge a cursor loses for sitting away from the patch
+/// origin. Inside the quiet radius there is no loss beyond the floor of one; the loss share
+/// grows with the squared distance past that radius, reaches the whole half charge at the
+/// full reach, and stays capped there.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-fn decay_penalty(pos: BlockPos, origin: BlockPos, charge: i32) -> i32 {
-    let (dx, dy, dz) = (
-        f64::from(pos.x - origin.x),
-        f64::from(pos.y - origin.y),
-        f64::from(pos.z - origin.z),
-    );
-    let distance = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
-    let outer = (distance - NO_GROWTH_RADIUS as f32) * (distance - NO_GROWTH_RADIUS as f32);
-    let max_reach = (24 - NO_GROWTH_RADIUS) * (24 - NO_GROWTH_RADIUS);
-    let factor = (outer / max_reach as f32).min(1.0);
-    1.max((charge as f32 * factor * 0.5) as i32)
+fn decay_penalty(cursor_pos: BlockPos, patch_origin: BlockPos, stored_charge: i32) -> i32 {
+    let axis_gaps = [
+        (cursor_pos.x, patch_origin.x),
+        (cursor_pos.y, patch_origin.y),
+        (cursor_pos.z, patch_origin.z),
+    ];
+    let mut squared_gap = 0.0_f64;
+    for (here, there) in axis_gaps {
+        let along = f64::from(here - there);
+        squared_gap += along * along;
+    }
+    let gap = squared_gap.sqrt() as f32;
+    let beyond_quiet_zone = gap - NO_GROWTH_RADIUS as f32;
+    let beyond_square = beyond_quiet_zone * beyond_quiet_zone;
+    let full_reach_square =
+        (DECAY_FULL_REACH - NO_GROWTH_RADIUS) * (DECAY_FULL_REACH - NO_GROWTH_RADIUS);
+    let falloff_share = (beyond_square / full_reach_square as f32).min(1.0);
+    1.max((stored_charge as f32 * falloff_share * 0.5) as i32)
 }
 
 /// `attemptUseCharge` of each behaviour.
