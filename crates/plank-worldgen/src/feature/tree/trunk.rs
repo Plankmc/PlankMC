@@ -980,21 +980,27 @@ fn trim_branches(height: i32, local_y: i32) -> bool {
     f64::from(local_y) >= f64::from(height) * 0.2
 }
 
-/// `FancyTrunkPlacer.treeShape`.
+/// `FancyTrunkPlacer.treeShape`: the canopy reach at one trunk level, negative
+/// below the branching cut-off and zero outside the dome.
 #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
-fn fancy_tree_shape(height: i32, y: i32) -> f32 {
-    if (y as f32) < height as f32 * 0.3f32 {
-        return -1.0;
+fn fancy_tree_shape(full_height: i32, level_from_base: i32) -> f32 {
+    // Draw-free, but the float sequence is pinned: cut-off test, half height,
+    // gap from the centre, then the chord under the root. The low band wins
+    // over the far band when both apply.
+    let below_cutoff = (level_from_base as f32) < full_height as f32 * 0.3f32;
+    let half_height = full_height as f32 / 2.0f32;
+    let centre_gap = half_height - level_from_base as f32;
+    let chord = (half_height * half_height - centre_gap * centre_gap).sqrt();
+    match (
+        below_cutoff,
+        centre_gap == 0.0,
+        centre_gap >= half_height || centre_gap <= -half_height,
+    ) {
+        (true, _, _) => -1.0,
+        (_, true, _) => half_height * 0.5f32,
+        (_, _, true) => 0.0,
+        _ => chord * 0.5f32,
     }
-    let radius = height as f32 / 2.0f32;
-    let adjacent = radius - y as f32;
-    let mut distance = (radius * radius - adjacent * adjacent).sqrt();
-    if adjacent == 0.0 {
-        distance = radius;
-    } else if adjacent.abs() >= radius {
-        return 0.0;
-    }
-    distance * 0.5f32
 }
 
 /// Java's `(int)` cast of a float.
