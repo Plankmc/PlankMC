@@ -1150,50 +1150,80 @@ impl ShootTongue {
         let Some(target) = memories.entity(MemoryId::AttackTarget) else {
             return;
         };
+        // The tongue points at the prey before any state work, whatever follows.
         set_tongue_target(cx, Some(target));
         match self.state {
-            TongueState::MoveToTarget => {
-                let Some(facts) = cx.mob.living(target) else {
-                    return;
-                };
-                let distance = length(sub(facts.pos, cx.mob.base().pos));
-                if distance < EATING_DISTANCE {
-                    if let Some(sound) = crate::blocks::sign::sound_id(self.tongue_sound) {
-                        cx.mob.sound(sound, 2.0, 1.0);
-                    }
-                    set_pose(cx, POSE_USING_TONGUE);
-                    let pull = normalize(sub(cx.mob.base().pos, facts.pos));
-                    let motion = scale(pull, EATING_MOVEMENT_FACTOR);
-                    if let EntityRef::Stored(id) = target
-                        && let Some(record) = cx.mob.world.context().entities.get_mut(id)
-                    {
-                        record.base.motion = motion;
-                    }
-                    self.eat_animation_timer = 0;
-                    self.state = TongueState::CatchAnimation;
-                } else if self.calculate_path_counter <= 0 {
-                    walk_to_target(cx, memories, target);
-                    self.calculate_path_counter = 10;
-                } else {
-                    self.calculate_path_counter -= 1;
-                }
-            }
-            TongueState::CatchAnimation => {
-                if self.eat_animation_timer >= CATCH_ANIMATION_DURATION {
-                    self.state = TongueState::EatAnimation;
-                    eat_entity(cx, target, self.eat_sound);
-                } else {
-                    self.eat_animation_timer += 1;
-                }
-            }
-            TongueState::EatAnimation => {
-                if self.eat_animation_timer >= TONGUE_ANIMATION_DURATION {
-                    self.state = TongueState::Done;
-                } else {
-                    self.eat_animation_timer += 1;
-                }
-            }
+            TongueState::MoveToTarget => self.move_toward_prey(cx, memories, target),
+            TongueState::CatchAnimation => self.run_catch_animation(cx, target),
+            TongueState::EatAnimation => self.run_eat_animation(),
             TongueState::Done => {}
+        }
+    }
+
+    /// Closing in: inside eating range the catch starts; otherwise the walk to
+    /// the prey is refreshed when the path counter runs out and the counter
+    /// itself counts down while it has not.
+    fn move_toward_prey(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        target: EntityRef,
+    ) {
+        let Some(prey) = cx.mob.living(target) else {
+            return;
+        };
+        let gap = length(sub(prey.pos, cx.mob.base().pos));
+        if gap < EATING_DISTANCE {
+            self.begin_catch(cx, target, prey.pos);
+        } else if self.calculate_path_counter <= 0 {
+            walk_to_target(cx, memories, target);
+            self.calculate_path_counter = 10;
+        } else {
+            self.calculate_path_counter -= 1;
+        }
+    }
+
+    /// The catch itself, in order: the tongue sound, the using-tongue pose, the
+    /// pull written onto the prey, then the animation timer reset.
+    fn begin_catch(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef, prey_pos: Vec3) {
+        if let Some(sound) = crate::blocks::sign::sound_id(self.tongue_sound) {
+            cx.mob.sound(sound, 2.0, 1.0);
+        }
+        set_pose(cx, POSE_USING_TONGUE);
+        let pull_direction = normalize(sub(cx.mob.base().pos, prey_pos));
+        let pull_motion = scale(pull_direction, EATING_MOVEMENT_FACTOR);
+        if let EntityRef::Stored(id) = target
+            && let Some(record) = cx.mob.world.context().entities.get_mut(id)
+        {
+            record.base.motion = pull_motion;
+        }
+        self.eat_animation_timer = 0;
+        self.state = TongueState::CatchAnimation;
+    }
+
+    /// Counts one tick of the current animation; true once the count has reached
+    /// `duration`. The increment/threshold split runs on every tick.
+    fn animation_expired(&mut self, duration: i32) -> bool {
+        if self.eat_animation_timer >= duration {
+            true
+        } else {
+            self.eat_animation_timer += 1;
+            false
+        }
+    }
+
+    /// The catch animation: on expiry the prey is eaten.
+    fn run_catch_animation(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        if self.animation_expired(CATCH_ANIMATION_DURATION) {
+            self.state = TongueState::EatAnimation;
+            eat_entity(cx, target, self.eat_sound);
+        }
+    }
+
+    /// The eat animation: on expiry the behaviour is done.
+    fn run_eat_animation(&mut self) {
+        if self.animation_expired(TONGUE_ANIMATION_DURATION) {
+            self.state = TongueState::Done;
         }
     }
 }
