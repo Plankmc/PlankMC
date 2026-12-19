@@ -801,36 +801,41 @@ impl RelaxOnOwner {
         cx.nav.stop();
     }
 
+    /// Works out the resting pose for this tick once the owner's closeness is known.
+    fn settle_beside_owner(&mut self, cx: &mut AiCx<'_, '_>, owner: i32, owner_close: bool) {
+        if !owner_close {
+            cat::set_lying(cx.mob, false);
+            return;
+        }
+        self.on_bed_ticks += 1;
+        if self.on_bed_ticks > reduced_tick_delay(16) {
+            cat::set_lying(cx.mob, true);
+            cat::set_relax_state_one(cx.mob, false);
+            return;
+        }
+        cx.look
+            .set_look_at_entity(cx.mob, EntityRef::Player(owner), 45.0, 45.0);
+        cat::set_relax_state_one(cx.mob, true);
+    }
+
     /// `tick`: walks to the spot, then relaxes and finally lies while close to the owner.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let (Some(owner), Some(goal)) = (self.owner, self.goal_pos) else {
+        let (Some(owner), Some(bed_spot)) = (self.owner, self.goal_pos) else {
             return;
         };
         cat::set_in_sitting_pose(cx.mob, false);
         cx.nav.move_to_pos(
             cx.mob,
-            f64::from(goal.x),
-            f64::from(goal.y),
-            f64::from(goal.z),
+            f64::from(bed_spot.x),
+            f64::from(bed_spot.y),
+            f64::from(bed_spot.z),
             1.1,
         );
-        let close = cx
+        let owner_close = cx
             .mob
             .living(EntityRef::Player(owner))
-            .is_some_and(|facts| dist_sqr(cx.mob.base().pos, facts.pos) < 2.5);
-        if close {
-            self.on_bed_ticks += 1;
-            if self.on_bed_ticks > reduced_tick_delay(16) {
-                cat::set_lying(cx.mob, true);
-                cat::set_relax_state_one(cx.mob, false);
-            } else {
-                cx.look
-                    .set_look_at_entity(cx.mob, EntityRef::Player(owner), 45.0, 45.0);
-                cat::set_relax_state_one(cx.mob, true);
-            }
-        } else {
-            cat::set_lying(cx.mob, false);
-        }
+            .is_some_and(|owner_snapshot| dist_sqr(cx.mob.base().pos, owner_snapshot.pos) < 2.5);
+        self.settle_beside_owner(cx, owner, owner_close);
     }
 }
 
