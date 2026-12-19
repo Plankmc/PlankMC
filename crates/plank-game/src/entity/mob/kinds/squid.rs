@@ -295,6 +295,20 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     let Some(mut squid) = data(&cx.mob().species).cloned() else {
         return;
     };
+    advance_tentacle(cx, &mut squid);
+    if cx.base().physics.in_water {
+        swim_stroke(cx, &mut squid);
+    } else {
+        fall_on_land(cx, &mut squid);
+    }
+    if let Some(slot) = data_mut(&mut cx.mob_mut().species) {
+        *slot = squid;
+    }
+}
+
+/// Save the old rotations, advance the tentacle by its speed, and wrap a full
+/// turn: the wrap draw and the event stay in that order, after the saves.
+fn advance_tentacle(cx: &mut MobCtx<'_>, squid: &mut SquidData) {
     squid.x_body_rot_o = squid.x_body_rot;
     squid.z_body_rot_o = squid.z_body_rot;
     squid.old_tentacle_movement = squid.tentacle_movement;
@@ -307,56 +321,61 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         }
         cx.entity_event(TENTACLE_EVENT);
     }
+}
+
+/// The in-water stroke: set the tentacle angle and the motion, then turn the
+/// body yaw and pitch towards the motion and advance the roll.
+fn swim_stroke(cx: &mut MobCtx<'_>, squid: &mut SquidData) {
     let mut motion = cx.base().motion;
-    if cx.base().physics.in_water {
-        if squid.tentacle_movement < PI {
-            let scale = squid.tentacle_movement / PI;
-            squid.tentacle_angle = sin(scale * scale * PI) * PI * 0.25;
-            if scale > 0.75 {
-                motion = squid.movement_vector;
-                squid.rotate_speed = 1.0;
-            } else {
-                squid.rotate_speed *= 0.8;
-            }
+    if squid.tentacle_movement < PI {
+        let scale = squid.tentacle_movement / PI;
+        squid.tentacle_angle = sin(scale * scale * PI) * PI * 0.25;
+        if scale > 0.75 {
+            motion = squid.movement_vector;
+            squid.rotate_speed = 1.0;
         } else {
-            squid.tentacle_angle = 0.0;
-            motion = Vec3::new(motion.x * 0.9, motion.y * 0.9, motion.z * 0.9);
-            squid.rotate_speed *= 0.99;
+            squid.rotate_speed *= 0.8;
         }
-        let horizontal = (motion.x * motion.x + motion.z * motion.z).sqrt();
-        let body = &mut cx.mob_mut().mob.body;
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float casts")]
-        let yaw_to = -(crate::util::mth::atan2(motion.x, motion.z) as f32) * RAD_TO_DEG;
-        body.body_yaw += (yaw_to - body.body_yaw) * 0.1;
-        let body_yaw = body.body_yaw;
-        let base = cx.base_mut();
-        base.motion = motion;
-        if body_yaw.is_finite() {
-            base.yaw = body_yaw;
-        }
-        squid.z_body_rot += PI * squid.rotate_speed * 1.5;
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float casts")]
-        let pitch_to = -(crate::util::mth::atan2(horizontal, motion.y) as f32) * RAD_TO_DEG;
-        squid.x_body_rot += (pitch_to - squid.x_body_rot) * 0.1;
     } else {
-        squid.tentacle_angle = sin(squid.tentacle_movement).abs() * PI * 0.25;
-        let mob = cx.mob();
-        let levitation = plank_data::effects::mob_effect_id("minecraft:levitation")
-            .and_then(|id| mob.living.effects.amplifier(u32::from(id)));
-        let air_drag = crate::living::travel::modified_friction(
-            0.98,
-            mob.living.attributes.value("minecraft:air_drag_modifier"),
-        );
-        let y = match levitation {
-            Some(amplifier) => 0.05 * f64::from(amplifier + 1),
-            None => motion.y - gravity(cx.base().no_gravity),
-        };
-        cx.base_mut().motion = Vec3::new(0.0, y * f64::from(air_drag), 0.0);
-        squid.x_body_rot += (-90.0 - squid.x_body_rot) * 0.02;
+        squid.tentacle_angle = 0.0;
+        motion = Vec3::new(motion.x * 0.9, motion.y * 0.9, motion.z * 0.9);
+        squid.rotate_speed *= 0.99;
     }
-    if let Some(slot) = data_mut(&mut cx.mob_mut().species) {
-        *slot = squid;
+    let horizontal = (motion.x * motion.x + motion.z * motion.z).sqrt();
+    let body = &mut cx.mob_mut().mob.body;
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float casts")]
+    let yaw_to = -(crate::util::mth::atan2(motion.x, motion.z) as f32) * RAD_TO_DEG;
+    body.body_yaw += (yaw_to - body.body_yaw) * 0.1;
+    let body_yaw = body.body_yaw;
+    let base = cx.base_mut();
+    base.motion = motion;
+    if body_yaw.is_finite() {
+        base.yaw = body_yaw;
     }
+    squid.z_body_rot += PI * squid.rotate_speed * 1.5;
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float casts")]
+    let pitch_to = -(crate::util::mth::atan2(horizontal, motion.y) as f32) * RAD_TO_DEG;
+    squid.x_body_rot += (pitch_to - squid.x_body_rot) * 0.1;
+}
+
+/// Out of the water the squid only falls: a vertical motion from levitation or
+/// gravity and drag, with the pitch easing towards straight down.
+fn fall_on_land(cx: &mut MobCtx<'_>, squid: &mut SquidData) {
+    let motion = cx.base().motion;
+    squid.tentacle_angle = sin(squid.tentacle_movement).abs() * PI * 0.25;
+    let mob = cx.mob();
+    let levitation = plank_data::effects::mob_effect_id("minecraft:levitation")
+        .and_then(|id| mob.living.effects.amplifier(u32::from(id)));
+    let air_drag = crate::living::travel::modified_friction(
+        0.98,
+        mob.living.attributes.value("minecraft:air_drag_modifier"),
+    );
+    let y = match levitation {
+        Some(amplifier) => 0.05 * f64::from(amplifier + 1),
+        None => motion.y - gravity(cx.base().no_gravity),
+    };
+    cx.base_mut().motion = Vec3::new(0.0, y * f64::from(air_drag), 0.0);
+    squid.x_body_rot += (-90.0 - squid.x_body_rot) * 0.02;
 }
 
 /// `getGravity`: 0.08, or 0 with `NoGravity`.
