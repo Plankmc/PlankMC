@@ -607,31 +607,45 @@ fn can_move_to_pos(origin: BlockPos, target: BlockPos, spreader: &SculkSpreader)
     dx * dx + dz * dz <= MAX_WORLDGEN_SPREAD * MAX_WORLDGEN_SPREAD
 }
 
-/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
-/// the two straight ways free.
-fn is_movement_unobstructed(world: &dyn BlockWorld, from: BlockPos, to: BlockPos) -> bool {
-    if dist_manhattan(from, to) == 1 {
-        return true;
-    }
-    let delta = (to.x - from.x, to.y - from.y, to.z - from.z);
-    let direction = |axis: usize, positive: bool| match (axis, positive) {
+/// The straight step along `axis` a delta component asks for: the positive way when the
+/// component is zero or positive, the negative way otherwise.
+fn axis_step(axis: usize, step: i32) -> Direction {
+    match (axis, step >= 0) {
         (0, true) => Direction::East,
         (0, false) => Direction::West,
         (1, true) => Direction::Up,
         (1, false) => Direction::Down,
         (2, true) => Direction::South,
         _ => Direction::North,
-    };
-    let direction_x = direction(0, delta.0 >= 0);
-    let direction_y = direction(1, delta.1 >= 0);
-    let direction_z = direction(2, delta.2 >= 0);
-    if delta.0 == 0 {
-        is_unobstructed(world, from, direction_y) || is_unobstructed(world, from, direction_z)
-    } else if delta.1 == 0 {
-        is_unobstructed(world, from, direction_x) || is_unobstructed(world, from, direction_z)
-    } else {
-        is_unobstructed(world, from, direction_x) || is_unobstructed(world, from, direction_y)
     }
+}
+
+/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
+/// the two straight ways free.
+fn is_movement_unobstructed(world: &dyn BlockWorld, start: BlockPos, target: BlockPos) -> bool {
+    if dist_manhattan(start, target) == 1 {
+        return true;
+    }
+    let (along_x, along_y, along_z) = (target.x - start.x, target.y - start.y, target.z - start.z);
+    // The first idle axis (x before y, otherwise z) is skipped; the other two straight
+    // ways are tried in axis order, and the first clear one frees the step. A tested
+    // axis with a zero component steps in its positive direction.
+    let idle_axis = if along_x == 0 {
+        0
+    } else if along_y == 0 {
+        1
+    } else {
+        2
+    };
+    for (axis, step) in [along_x, along_y, along_z].into_iter().enumerate() {
+        if axis == idle_axis {
+            continue;
+        }
+        if is_unobstructed(world, start, axis_step(axis, step)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `isUnobstructed`: the block in `direction` does not have a sturdy face towards `from`.
