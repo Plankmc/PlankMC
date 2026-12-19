@@ -2,7 +2,7 @@
 
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{BehaviorNode, OneShotKind};
-use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryStatus, MemoryValue};
+use crate::entity::ai::brain::memory::{Access, Memories, MemoryId, MemoryValue};
 
 /// `BecomePassiveIfMemoryPresent.create(pacifyingMemory, pacifyDuration)` (a one-shot): with
 /// no `pacified` memory and the pacifying memory present, sets `pacified` for the duration and
@@ -43,18 +43,14 @@ impl BecomePassiveIfMemoryPresent {
     /// The one-shot's trigger: whether it ran.
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
         let _ = (cx, time);
-        // The three gates are read in this order: a registered attack target,
-        // no pacified value yet, and the pacifying memory present.
-        if !memories.check(MemoryId::AttackTarget, MemoryStatus::Registered) {
+        let accessors = [
+            Access::Registered(MemoryId::AttackTarget),
+            Access::Absent(MemoryId::Pacified),
+            Access::Present(self.memory),
+        ];
+        if !memories.accessors(&accessors) {
             return false;
         }
-        if !memories.check(MemoryId::Pacified, MemoryStatus::ValueAbsent) {
-            return false;
-        }
-        if !memories.check(self.memory, MemoryStatus::ValuePresent) {
-            return false;
-        }
-        // Write order stays: pacified is set before the attack target is erased.
         memories.set_with_expiry(
             MemoryId::Pacified,
             MemoryValue::Bool(true),
