@@ -5154,3 +5154,44 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-19 - Fresh start: stronghold ring searches prefetched in the background
+
+Base `63c5341d`. The concentric-ring positions of a fresh world are started as soon as
+the server configuration exists (seed, noise settings and biome source are all known
+before the world is opened), on background threads sized to leave cores for the
+start-up work they overlap, and joined where a placement first needs them - instead of
+blocking the first terrain chunk of the spawn spiral. The computation, its candidates
+and their forked randoms are unchanged, pinned by hash per seed and version. Arms BASE,
+BASE2 (base again, the noise band) and S (the candidate); seed 1234567890, the official
+jar pre-seeded, templates cold, server pinned to 2 or 4 CPUs, three blocks with rotated
+arm order, on a 6-vCPU cloud VM. Metrics: wall exec to Done and to first login, server
+user+sys CPU to Done; spawn point and chunks on disk after a no-join stop must (and do)
+match the base in every run (0 chunk entries before any join, spawn (0, 71, 0)).
+
+Paired ratios S/BASE (median [min-max] over blocks); BASE2/BASE is the noise band:
+
+| cell | BASE wall to Done | S/BASE wall | S/BASE CPU | band (wall / CPU) |
+|---|---:|---:|---:|---:|
+| 26.4, 2 CPU | 3.564 s | 0.903 [0.896-0.909] | 0.992 [0.988-1.002] | 1.64 % / 1.77 % |
+| 26.4, 4 CPU | 2.745 s | 0.818 [0.810-0.824] | 0.899 [0.896-0.905] | 3.0 % / 2.17 % |
+| 26.3, 2 CPU | 3.543 s | 0.896 [0.892-0.900] | 0.990 [0.988-0.996] | 7.93 % / 1.17 % |
+| 26.3, 4 CPU | 2.717 s | 0.816 [0.814-0.839] | 0.900 [0.900-0.902] | 4.54 % / 3.19 % |
+
+Wall to Done falls 10 % (1 physical core) to 18 % (2 cores) in every block and cell,
+beyond every band (the 26.3 2-CPU wall band carries one slow duplicate run); wall to
+first login falls 7-15 % likewise. CPU to Done does not rise in any cell (0.990-0.992
+at 2 CPUs, 0.899-0.900 at 4 CPUs, where the base's own ring threads contended on SMT
+siblings). The spawn spiral segment falls from 1.30 s to 0.45 s at 4 CPUs and from
+2.12 s to 1.17 s at 2 CPUs; the asset segment (jar verify, language, cold template
+conversion) stretches under the sharing (1.36 s to 1.69 s at 4 CPUs) and is now the
+critical path before the spiral - the next fresh-start item, not changed here.
+
+Peak RSS sampled to Done (medians): 26.4 2 CPU BASE 89,664 KiB, S 93,400 (BASE2 84,788);
+26.4 4 CPU BASE 89,752, S 92,668 (BASE2 84,696); 26.3 2 CPU BASE 82,128, S 92,072 (BASE2
+89,816); 26.3 4 CPU BASE 89,476, S 91,340 (BASE2 89,740). The candidate runs sit in the
+high mode (91-93 MiB in every run) while the two base arms of the same binary spread
+82-91 MiB between runs, so the median rise (2-12 % by cell) is inside the same-binary
+spread at 2 of 4 cells and above it at the 26.3 2-CPU cell; the retained memory is the
+prefetch thread's transient settings and biome tables plus allocator arenas held while
+it runs beside the template conversion, all dropped when the searches finish.
