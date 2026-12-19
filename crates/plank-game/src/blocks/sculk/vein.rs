@@ -222,17 +222,15 @@ pub fn can_spread_from(state: u16, face: Direction) -> bool {
 /// `MultifaceBlock.isValidStateForPlacement`.
 pub fn is_valid_state_for_placement(
     world: &dyn BlockWorld,
-    old_state: u16,
-    placement_pos: BlockPos,
-    placement_direction: Direction,
+    existing: u16,
+    cell: BlockPos,
+    face: Direction,
 ) -> bool {
-    if state::same_block(old_state, default_vein_state())
-        && has_face(old_state, placement_direction)
-    {
-        return false;
-    }
-    let neighbour_pos = relative(placement_pos, placement_direction);
-    tier2_multiface::can_attach_to(world.state(neighbour_pos), placement_direction)
+    // A vein that already carries this face refuses a second one; the supporting
+    // neighbour in the placement direction is only read when the face is free
+    // (short-circuit), and its attach test decides.
+    let face_taken = state::same_block(existing, default_vein_state()) && has_face(existing, face);
+    !face_taken && tier2_multiface::can_attach_to(world.state(relative(cell, face)), face)
 }
 
 /// `MultifaceBlock.getStateForPlacement(oldState, level, placementPos, placementDirection)`.
