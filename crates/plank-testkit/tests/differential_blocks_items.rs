@@ -4,12 +4,16 @@
 //!
 //! * [`archaeology_brushing`]: a seeded suspicious sand is brushed from the
 //!   `use_item_on` on: the first attempt (elapsed tick 5) rolls the loot table and
-//!   shows the item, stages advance, the tenth attempt drops the item, fires level
-//!   event 3008 and turns the block to sand, and later attempts sound generic.
+//!   shows the item, stages advance, the tenth attempt drops the item (pickup delay
+//!   0), fires level event 3008 and turns the block to sand, and later attempts sound
+//!   generic; a pig on the view ray and a range attribute of 1 both keep the brush
+//!   from starting, and no dust particle packets are sent.
 //! * [`bookshelf_and_pot`]: a book goes into the hit slot by hand and comes back
 //!   out, a hopper below pulls it to a chest, a comparator reads the bookshelf's
 //!   last slot, stones go into the pot by hand (positive wobble, fill pitch) and by
-//!   the hopper above, and a wrong item wobbles it negative.
+//!   the hopper above, a wrong item wobbles it negative, the inserts award their
+//!   used statistics (read off scoreboard objectives), and a hand click unpacks a
+//!   loot pot's table.
 //! * [`cauldrons`]: buckets and bottles in and out of every cauldron kind (with the
 //!   under-water refusal for lava and powder snow), and washing dyed leather, a
 //!   banner and a dyed shulker box in water, one level at a time.
@@ -213,12 +217,79 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
         "saved sand state".to_owned(),
         states.get(&SAND).cloned().unwrap_or_default(),
     );
+    // The dropped archaeology item keeps the default pickup delay of 0.
+    let entities = s.saved_entity_list(&chunks_of(&[SAND])).await?;
+    let delay = entities
+        .iter()
+        .find(|e| e.string("id") == Some("minecraft:item"))
+        .and_then(|e| e.short("PickupDelay"))
+        .map_or_else(|| "none".to_owned(), |v| v.to_string());
+    report.put("dropped item pickup delay".to_owned(), delay);
+
+    // A pig on the view ray: the brush never starts, the block is untouched.
+    s.commands(&[
+        "setblock 0 -60 0 minecraft:suspicious_sand{LootTable:\"minecraft:archaeology/desert_pyramid\",LootTableSeed:42L}",
+        "summon minecraft:pig 0.5 -60 1.5 {Silent:1b,NoAI:1b}",
+    ])
+    .await?;
+    s.steps("settle pig", 3).await?;
+    s.use_on_step("brush behind pig", ALPHA, SAND, SOUTH)
+        .await?;
+    s.steps("brush behind pig ticks", 15).await?;
+    saved_row(&mut s, &mut report, "saved brushable behind pig", SAND).await;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: SAND,
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.end("release pig", &marks).await?;
+
+    // The range attribute at 1: the sand is out of reach, the brush never starts.
+    s.commands(&[
+        "kill @e[type=minecraft:pig]",
+        "attribute Alpha minecraft:block_interaction_range base set 1",
+    ])
+    .await?;
+    s.steps("settle range", 2).await?;
+    s.use_on_step("brush out of range", ALPHA, SAND, SOUTH)
+        .await?;
+    s.steps("brush out of range ticks", 15).await?;
+    saved_row(&mut s, &mut report, "saved brushable out of range", SAND).await;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: SAND,
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.end("release range", &marks).await?;
+
+    // The server sends no brush dust particles (the client draws its own).
+    let particles_id = match s.server().version {
+        plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::LEVEL_PARTICLES,
+        _ => plank_protocol::ids_26_3::play::clientbound::LEVEL_PARTICLES,
+    };
+    let sent = s
+        .session(ALPHA)?
+        .trace()
+        .packets
+        .iter()
+        .filter(|packet| packet.id == particles_id && packet.state == plank_protocol::State::Play)
+        .count();
+    report.put("brush particle packets".to_owned(), sent.to_string());
     s.finish().await
 }
 
 const SHELF: BlockPos = BlockPos::new(0, -60, 0);
 const COMPARATOR: BlockPos = BlockPos::new(1, -60, 0);
 const POT: BlockPos = BlockPos::new(2, -60, 0);
+const LOOT_POT: BlockPos = BlockPos::new(3, -60, 0);
 const CHEST: BlockPos = BlockPos::new(0, -62, 0);
 const HOPPER_ABOVE: BlockPos = BlockPos::new(2, -59, 0);
 
@@ -237,6 +308,9 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
         "setblock 0 -61 0 minecraft:hopper[facing=down]",
         "setblock 0 -62 0 minecraft:chest",
         "setblock 2 -59 0 minecraft:hopper[facing=down]{Items:[{Slot:0b,id:\"minecraft:stone\",count:5}]}",
+        "setblock 3 -60 0 minecraft:decorated_pot[facing=south]{LootTable:\"minecraft:archaeology/desert_pyramid\",LootTableSeed:42L}",
+        "scoreboard objectives add usedbook minecraft.used:minecraft.book",
+        "scoreboard objectives add usedstone minecraft.used:minecraft.stone",
     ])
     .await?;
     s.steps("settle", 5).await?;
@@ -284,6 +358,27 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     )
     .await;
     saved_row(&mut s, &mut report, "saved shelf at end", SHELF).await;
+
+    // A hand click on the loot pot unpacks its table (with no player as looter).
+    s.session(ALPHA)?.set_carried_item(0).await?;
+    s.use_on_step("loot pot click", ALPHA, LOOT_POT, SOUTH)
+        .await?;
+    s.steps("after loot pot", 2).await?;
+    saved_row(&mut s, &mut report, "saved loot pot", LOOT_POT).await;
+
+    // The used statistics the inserts awarded, read back off the scoreboard.
+    for (label, objective) in [
+        ("used book score", "usedbook"),
+        ("used stone score", "usedstone"),
+    ] {
+        let answer = s.query(&format!("scoreboard players get Alpha {objective}"))?;
+        let score = answer
+            .split_whitespace()
+            .filter_map(|word| word.parse::<i32>().ok())
+            .last()
+            .map_or_else(|| "?".to_owned(), |value| value.to_string());
+        report.put(label.to_owned(), score);
+    }
     s.finish().await
 }
 
@@ -448,4 +543,31 @@ fn bookshelf_and_pot() {
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn cauldrons() {
     differential("cauldrons", &setup(), cauldrons_run);
+}
+
+fn setup_26_4() -> TickSetup {
+    TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..setup()
+    }
+}
+
+/// Archaeology brushing against Paper 26.4.
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn archaeology_brushing_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential("archaeology_brushing_26_4", &setup_26_4(), archaeology_run);
+}
+
+/// The bookshelf and pot against Paper 26.4.
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn bookshelf_and_pot_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential(
+        "bookshelf_and_pot_26_4",
+        &setup_26_4(),
+        bookshelf_and_pot_run,
+    );
 }
