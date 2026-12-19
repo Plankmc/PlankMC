@@ -180,8 +180,9 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
 ///
 /// Owned keys:
 ///
-/// * `Pos`, `Rotation`, `Motion` (always `[0, 0, 0]`: Plank does not simulate velocity),
-///   `OnGround`, `fall_distance` (0), `Dimension` (the level's name), `UUID`, `DataVersion`
+/// * `Pos`, `Rotation`, `Motion` and `fall_distance` as given (vanilla stores the current
+///   delta movement and fall distance), `OnGround`, `Dimension` (the level's name), `UUID`,
+///   `DataVersion`
 ///   (5023), `SelectedItemSlot`, `playerGameType` and `previousPlayerGameType` (removed when
 ///   `None`, as vanilla's `storeNullable` does, so a stale value cannot linger);
 /// * the 7 `abilities` keys, as the application derived them from the game mode (other keys in
@@ -209,12 +210,12 @@ pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
     let loaded_pos: Option<[f64; 3]> = exactly(doc.numbers("Pos"));
 
     doc.insert("Pos", doubles(fields.pos));
-    doc.insert("Motion", doubles([0.0; 3]));
+    doc.insert("Motion", doubles(fields.motion));
     doc.insert(
         "Rotation",
         Tag::List(fields.rotation.iter().map(|&v| Tag::Float(v)).collect()),
     );
-    doc.insert("fall_distance", 0.0f64);
+    doc.insert("fall_distance", fields.fall_distance);
     doc.insert("OnGround", fields.on_ground);
     doc.insert("UUID", uuid_ints(uuid));
     if let Some(world) = save.world_uuid {
@@ -774,6 +775,8 @@ mod tests {
             dimension: LevelId::OVERWORLD,
             pos: [1.5, 64.0, -2.5],
             rotation: [90.0, 10.0],
+            motion: [0.0; 3],
+            fall_distance: 0.0,
             on_ground: true,
             game_type: 1,
             previous_game_type: Some(0),
@@ -1363,6 +1366,20 @@ mod tests {
                 "corrupt={corrupt}"
             );
         }
+    }
+
+    /// `Motion` and `fall_distance` are saved as given (vanilla's `Entity.saveWithoutId`
+    /// stores the current delta movement and fall distance) and read back.
+    #[test]
+    fn motion_and_fall_distance_are_saved_as_given() {
+        let mut save = new_player_save();
+        save.fields.motion = [0.25, -1.5, -0.5];
+        save.fields.fall_distance = 17.5;
+        let doc = merge_player(&save, Uuid::from_u128(3), 5);
+        assert_eq!(doc.get("Motion"), Some(&doubles([0.25, -1.5, -0.5])));
+        assert_eq!(doc.get("fall_distance"), Some(&Tag::Double(17.5)));
+        let back = extract_stored(&doc);
+        assert_eq!(back.motion, Some([0.25, -1.5, -0.5]));
     }
 
     #[test]

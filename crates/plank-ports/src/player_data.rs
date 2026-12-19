@@ -175,6 +175,10 @@ pub struct PlayerFields {
     pub pos: [f64; 3],
     /// Yaw and pitch in degrees.
     pub rotation: [f32; 2],
+    /// `Motion`: velocity in blocks per tick (vanilla stores the current delta movement).
+    pub motion: [f64; 3],
+    /// `fall_distance`: the distance fallen since the last reset, in blocks.
+    pub fall_distance: f64,
     /// Whether the player stands on the ground.
     pub on_ground: bool,
     /// The game mode id (`playerGameType`).

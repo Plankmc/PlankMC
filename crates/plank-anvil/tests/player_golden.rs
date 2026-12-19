@@ -156,6 +156,8 @@ fn creative_fields() -> PlayerFields {
         dimension: LevelId::OVERWORLD,
         pos: [100.5, -60.0, 100.5],
         rotation: [45.0, -10.0],
+        motion: [0.0; 3],
+        fall_distance: 0.0,
         on_ground: false,
         game_type: 1,
         previous_game_type: Some(0),

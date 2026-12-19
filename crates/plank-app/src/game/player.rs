@@ -261,9 +261,10 @@ impl Player {
         // `Player.readAdditionalSaveData`: SleepingX/Y/Z put the player back in its bed (the
         // pose follows); the sleep counter itself is not saved and starts at 0.
         let sleeping = sleep_info(spawn.raw.as_deref());
-        // A player from disk went through `Entity.load`: `needsSync` is set (a fresh one is
-        // not loaded).
+        // A player from disk went through `Entity.load`: `needsSync` is set and the stored
+        // motion becomes the body's (a fresh one is not loaded).
         let loaded = spawn.raw.is_some();
+        let saved_motion = spawn.motion;
         let mut player = Self {
             connection: request.connection,
             entity_id,
@@ -359,6 +360,8 @@ impl Player {
         }
         if loaded {
             player.movement.vitals.body.needs_sync = true;
+            player.movement.vitals.body.motion =
+                Vec3::new(saved_motion[0], saved_motion[1], saved_motion[2]);
         }
         player
     }
@@ -703,8 +706,9 @@ impl Player {
     /// The save request for this player (R64), or `None` when their stored file was refused
     /// and must not be written this session (R61).
     ///
-    /// Motion is not tracked (Plank has no physics), so storage writes it as zero, as R64
-    /// says. `world_uuid` is the UUID of the player's level (Paper's `WorldUUID`).
+    /// The motion and fall distance are the body's and the living state's current values, as
+    /// vanilla's `Entity.saveWithoutId` stores them. `world_uuid` is the UUID of the player's
+    /// level (Paper's `WorldUUID`).
     pub fn save_request(&self, world_uuid: Option<Uuid>) -> Option<PlayerSave> {
         if self.persistence == PlayerPersistence::ReadOnly {
             return None;
@@ -769,6 +773,12 @@ impl Player {
                 dimension: self.level,
                 pos: [self.pos.x, self.pos.y, self.pos.z],
                 rotation: [self.yaw, self.pitch],
+                motion: [
+                    self.movement.vitals.body.motion.x,
+                    self.movement.vitals.body.motion.y,
+                    self.movement.vitals.body.motion.z,
+                ],
+                fall_distance: self.living.fall_distance,
                 on_ground: self.on_ground,
                 game_type: i32::from(self.game_mode.id()),
                 previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),

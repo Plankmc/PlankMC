@@ -1035,7 +1035,7 @@ fn player_data(save: &PlayerSave) -> PlayerData {
         stored: StoredPlayer {
             pos: Some(fields.pos),
             rotation: Some(fields.rotation),
-            motion: Some([0.0; 3]),
+            motion: Some(fields.motion),
             on_ground: fields.on_ground,
             dimension: Some("minecraft:overworld".to_owned()),
             world_uuid: save.world_uuid,
@@ -1160,6 +1160,8 @@ mod tests {
             dimension: crate::LevelId::OVERWORLD,
             pos: [1.5, -60.0, 2.5],
             rotation: [90.0, 10.0],
+            motion: [0.0; 3],
+            fall_distance: 0.0,
             on_ground: true,
             game_type: 1,
             previous_game_type: None,

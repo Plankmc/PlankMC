@@ -667,6 +667,43 @@ fn quitting_saves_and_a_rejoin_is_processed_after_the_save() {
     );
 }
 
+/// The save carries the player's motion and fall distance (vanilla stores both in
+/// `Entity.saveWithoutId`), and a loaded motion reaches the player's body.
+#[test]
+fn motion_and_fall_distance_round_trip_through_the_save() {
+    let (mut state, storage, rx) = state(2);
+    let mut stored = stored_player();
+    stored.motion = Some([0.1, -0.08, 0.0]);
+    let mut raw_doc = plank_nbt::Compound::new();
+    raw_doc.insert("fall_distance", plank_nbt::Tag::Double(17.5));
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored,
+            raw: Arc::new(raw_doc),
+        })),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let player = &state.players[&1];
+    assert_eq!(
+        player.vitals().body.motion,
+        plank_types::Vec3::new(0.1, -0.08, 0.0),
+        "the loaded motion"
+    );
+    assert_eq!(
+        player.living().fall_distance,
+        17.5,
+        "the loaded fall distance"
+    );
+
+    let falling = state.players.get_mut(&1).unwrap();
+    falling.living_mut().fall_distance = 17.5;
+    falling.vitals_mut().body.motion = plank_types::Vec3::new(0.25, -1.5, -0.5);
+    let save = state.players[&1].save_request(None).unwrap();
+    assert_eq!(save.fields.motion, [0.25, -1.5, -0.5]);
+    assert_eq!(save.fields.fall_distance, 17.5);
+}
+
 #[test]
 fn a_riding_player_saves_root_vehicle_and_reattaches_on_rejoin() {
     let (mut state, storage, rx) = state(2);
