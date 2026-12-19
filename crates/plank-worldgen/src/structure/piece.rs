@@ -346,28 +346,38 @@ pub trait PieceExt: Piece {
         &self,
         level: &mut FeatureLevel<'_>,
         chunk_box: &BoundingBox,
-        (x0, y0, z0): (i32, i32, i32),
-        (x1, y1, z1): (i32, i32, i32),
+        (near_x, near_y, near_z): (i32, i32, i32),
+        (far_x, far_y, far_z): (i32, i32, i32),
         fill: u16,
         skip_air: bool,
     ) {
-        let diag_x = (x1 - x0 + 1) as f32;
-        let diag_y = (y1 - y0 + 1) as f32;
-        let diag_z = (z1 - z0 + 1) as f32;
-        let cx = x0 as f32 + diag_x / 2.0;
-        let cz = z0 as f32 + diag_z / 2.0;
-        for y in y0..=y1 {
-            let ny = (y - y0) as f32 / diag_y;
-            for x in x0..=x1 {
-                let nx = (x as f32 - cx) / (diag_x * 0.5);
-                for z in z0..=z1 {
-                    let nz = (z as f32 - cz) / (diag_z * 0.5);
-                    if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
+        // The normalised offset of every column and row is worked out once, before
+        // the loops. The squared-distance sum keeps its x, y, z term order and the
+        // 1.05 threshold, so the same cells fall inside.
+        let span_x = (far_x - near_x + 1) as f32;
+        let span_y = (far_y - near_y + 1) as f32;
+        let span_z = (far_z - near_z + 1) as f32;
+        let centre_x = near_x as f32 + span_x / 2.0;
+        let centre_z = near_z as f32 + span_z / 2.0;
+        let half_span_x = span_x / 2.0;
+        let half_span_z = span_z / 2.0;
+        let column_offsets: Vec<f32> = (near_x..=far_x)
+            .map(|column_x| (column_x as f32 - centre_x) / half_span_x)
+            .collect();
+        let row_offsets: Vec<f32> = (near_z..=far_z)
+            .map(|row_z| (row_z as f32 - centre_z) / half_span_z)
+            .collect();
+        for level_y in near_y..=far_y {
+            let level_offset = (level_y - near_y) as f32 / span_y;
+            for (column_x, &across) in (near_x..=far_x).zip(column_offsets.iter()) {
+                for (row_z, &along) in (near_z..=far_z).zip(row_offsets.iter()) {
+                    if skip_air
+                        && is_air(self.get_block(level, column_x, level_y, row_z, chunk_box))
+                    {
                         continue;
                     }
-                    let distance = nx * nx + ny * ny + nz * nz;
-                    if distance <= 1.05 {
-                        self.place_block(level, fill, x, y, z, chunk_box);
+                    if across * across + level_offset * level_offset + along * along <= 1.05 {
+                        self.place_block(level, fill, column_x, level_y, row_z, chunk_box);
                     }
                 }
             }
