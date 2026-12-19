@@ -519,17 +519,15 @@ impl GossipContainer {
         self.add(target, kind, amount.wrapping_neg());
     }
 
-    /// `remove(target, type)`: drops one entry and the subject when it becomes empty.
-    pub fn remove_type(&mut self, target: u128, kind: GossipType) {
-        let empty = match self.subjects.get_mut(&target) {
-            Some(gossips) => {
-                gossips.remove(kind);
-                gossips.is_empty()
-            }
+    /// `GossipContainer.remove(target, type)`: drops one entry from the subject's
+    /// record, and the subject itself when that was its last entry.
+    pub fn remove_type(&mut self, subject: u128, gossip_type: GossipType) {
+        let drained = match self.subjects.get_mut(&subject) {
+            Some(record) => record.remove(gossip_type),
             None => false,
         };
-        if empty {
-            self.subjects.remove(&target);
+        if drained {
+            self.subjects.remove(&subject);
         }
     }
 
