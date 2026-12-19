@@ -274,10 +274,6 @@ impl Tracking {
         self.broadcast_range_percentage = percentage;
     }
 
-    pub(in crate::game) fn broadcast_range_percentage(&self) -> i32 {
-        self.broadcast_range_percentage
-    }
-
     /// The game now works on `level` (`ServerState::enter_level`).
     pub(in crate::game) fn set_level(&mut self, level: LevelId) {
         self.level = level;

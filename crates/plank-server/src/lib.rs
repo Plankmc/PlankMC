@@ -269,16 +269,7 @@ impl LaunchConfig {
             command_spam_threshold_seconds: props.command_spam_threshold_seconds,
             chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
             bug_report_link: validated_bug_link(&props.bug_report_link),
-            resource_pack: props
-                .resource_pack
-                .as_ref()
-                .map(|pack| plank_app::ServerResourcePack {
-                    id: pack.id,
-                    url: pack.url.clone(),
-                    hash: pack.hash.clone(),
-                    required: pack.required,
-                    prompt: pack.prompt.clone(),
-                }),
+            resource_pack: server_resource_pack(props),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -294,33 +285,7 @@ impl LaunchConfig {
             log_ips: props.log_ips,
             enable_status: props.enable_status,
         };
-        // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
-        // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
-        // password is refused when the listener starts.
-        let rcon = match (props.enable_rcon, props.rcon_port) {
-            (false, _) => None,
-            (true, 0) => {
-                warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
-                None
-            }
-            (true, port) => match resolve_bind_ip(&props.rcon_ip) {
-                Ok(rcon_ip) => Some(RconSettings {
-                    bind: SocketAddr::new(rcon_ip, port),
-                    password: props.rcon_password.clone(),
-                }),
-                Err(error) => {
-                    // Vanilla resolves the RCON address inside its listener's try block: a
-                    // failure warns and disables RCON, and the server still starts.
-                    let shown = if props.rcon_ip.is_empty() {
-                        "0.0.0.0"
-                    } else {
-                        props.rcon_ip.as_str()
-                    };
-                    warn!("Unable to initialise RCON on {shown}:{port}: {error}");
-                    None
-                }
-            },
-        };
+        let rcon = rcon_settings(props);
         let world = WorldConfig {
             level_name: props.level_name.clone(),
             level_type: props.level_type.clone(),
@@ -436,6 +401,50 @@ fn resolve_bind_ip_with(
             .map(|addr| addr.ip())
             .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses")),
         Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
+    }
+}
+
+/// The configured server resource pack as the application setting.
+fn server_resource_pack(props: &ServerProperties) -> Option<plank_app::ServerResourcePack> {
+    props
+        .resource_pack
+        .as_ref()
+        .map(|pack| plank_app::ServerResourcePack {
+            id: pack.id,
+            url: pack.url.clone(),
+            hash: pack.hash.clone(),
+            required: pack.required,
+            prompt: pack.prompt.clone(),
+        })
+}
+
+/// The RCON listener settings: RCON listens on `rcon.ip` (which is `server-ip` when that
+/// key is absent) and refuses port 0; an empty RCON password is refused when the listener
+/// starts. An unresolvable address warns and disables RCON only.
+fn rcon_settings(props: &ServerProperties) -> Option<RconSettings> {
+    match (props.enable_rcon, props.rcon_port) {
+        (false, _) => None,
+        (true, 0) => {
+            warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
+            None
+        }
+        (true, port) => match resolve_bind_ip(&props.rcon_ip) {
+            Ok(rcon_ip) => Some(RconSettings {
+                bind: SocketAddr::new(rcon_ip, port),
+                password: props.rcon_password.clone(),
+            }),
+            Err(error) => {
+                // Vanilla resolves the RCON address inside its listener's try block: a
+                // failure warns and disables RCON, and the server still starts.
+                let shown = if props.rcon_ip.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    props.rcon_ip.as_str()
+                };
+                warn!("Unable to initialise RCON on {shown}:{port}: {error}");
+                None
+            }
+        },
     }
 }
 

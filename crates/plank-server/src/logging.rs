@@ -108,7 +108,7 @@ impl RollingWriter {
         roll_latest(&self.dir, today)?;
         prune_rolled(&self.dir, MAX_ROLLED_LOGS)?;
         self.file = Some(std::fs::File::create(self.dir.join("latest.log"))?);
-        self.date = today.to_owned();
+        today.clone_into(&mut self.date);
         Ok(())
     }
 }
@@ -157,10 +157,34 @@ where
     }
 }
 
+/// Installs console logging plus `logs/latest.log` under `dir`. Returns a guard that must be
+/// kept alive for the file writer to flush.
+pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::WorkerGuard> {
+    let logs = dir.join("logs");
+    std::fs::create_dir_all(&logs)?;
+    // Paper's startup roll: the previous run's latest.log becomes the next dated gz,
+    // instead of replacing an older one.
+    let _ = roll_latest(&logs, &today());
+    let _ = prune_rolled(&logs, MAX_ROLLED_LOGS);
+    let (file, guard) = tracing_appender::non_blocking(RollingWriter::new(&logs, &today())?);
+
+    let filter = EnvFilter::try_from_env("PLANK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().event_format(PaperFormat))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .event_format(PaperFormat)
+                .with_ansi(false)
+                .with_writer(file),
+        )
+        .init();
+    Ok(guard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     fn tempdir(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -246,29 +270,4 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// Installs console logging plus `logs/latest.log` under `dir`. Returns a guard that must be
-/// kept alive for the file writer to flush.
-pub fn init(dir: &Path) -> std::io::Result<tracing_appender::non_blocking::WorkerGuard> {
-    let logs = dir.join("logs");
-    std::fs::create_dir_all(&logs)?;
-    // Paper's startup roll: the previous run's latest.log becomes the next dated gz,
-    // instead of replacing an older one.
-    let _ = roll_latest(&logs, &today());
-    let _ = prune_rolled(&logs, MAX_ROLLED_LOGS);
-    let (file, guard) = tracing_appender::non_blocking(RollingWriter::new(&logs, &today())?);
-
-    let filter = EnvFilter::try_from_env("PLANK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(tracing_subscriber::fmt::layer().event_format(PaperFormat))
-        .with(
-            tracing_subscriber::fmt::layer()
-                .event_format(PaperFormat)
-                .with_ansi(false)
-                .with_writer(file),
-        )
-        .init();
-    Ok(guard)
 }

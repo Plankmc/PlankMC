@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use plank_ports::{
-    AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
-    LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
+    AuthOutcome, AuthenticatedProfile, ConfigurationPlan, ConnectionId, ForwardedPlayer,
+    GameGateway, JoinRequest, LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate,
+    SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{
@@ -385,16 +386,7 @@ pub(crate) async fn handle(
     }
 
     match intention.intent {
-        Intent::Status if !shared.settings.enable_status => {
-            // `enable-status=false`: vanilla drops status requests without answering.
-            Ok(())
-        }
-        Intent::Status => {
-            conn.set_state(State::Status);
-            conn.set_deadline(None);
-            conn.state = State::Status;
-            status_phase(&mut conn, &shared).await
-        }
+        Intent::Status => status_intent(&mut conn, &shared).await,
         Intent::Login | Intent::Transfer => {
             conn.set_state(State::Login);
             let game_version = shared.settings.game_version;
@@ -446,6 +438,18 @@ pub(crate) async fn handle(
 // =============================================================================================
 // Status
 // =============================================================================================
+
+/// The status handshake intent: dropped without an answer when `enable-status` is off
+/// (vanilla ignores the request), answered through [`status_phase`] otherwise.
+async fn status_intent(conn: &mut Conn, shared: &Shared) -> Result<()> {
+    if !shared.settings.enable_status {
+        return Ok(());
+    }
+    conn.set_state(State::Status);
+    conn.set_deadline(None);
+    conn.state = State::Status;
+    status_phase(conn, shared).await
+}
 
 async fn status_phase(conn: &mut Conn, shared: &Shared) -> Result<()> {
     let mut answered = false;
@@ -1133,6 +1137,73 @@ async fn configuration_phase(
     result
 }
 
+/// One resource pack answer in configuration: declining a required pack disconnects (the
+/// common listener's rule); a terminal answer finishes the pack task, a non-terminal one
+/// (`ACCEPTED`, `DOWNLOADED`) leaves it running. Returns whether the task is done.
+async fn handle_pack_answer(
+    conn: &mut Conn,
+    plan: &ConfigurationPlan,
+    spawn: &SpawnRequestFor<'_>,
+    response: &cfg::ResourcePackResponse,
+) -> Result<bool> {
+    let action = response.action.0;
+    if action == cfg::resource_pack_action::DECLINED && plan.resource_pack_required {
+        info!(
+            "Disconnecting {} due to resource pack {} rejection",
+            spawn.profile.name, response.id
+        );
+        return config_disconnect(
+            conn,
+            TextComponent::translatable("multiplayer.requiredTexturePrompt.disconnect", vec![]),
+        )
+        .await;
+    }
+    Ok(cfg::resource_pack_action::is_terminal(action))
+}
+
+/// Sends the registry packets for a known-packs answer: data-free when the client echoed
+/// the offer exactly, full data otherwise (vanilla's `SynchronizeRegistriesTask`).
+async fn send_registries(
+    conn: &mut Conn,
+    plan: &ConfigurationPlan,
+    response: &cfg::SelectKnownPacksResponse,
+) -> Result<()> {
+    let registries = if response.packs == plan.known_packs {
+        &plan.registries
+    } else {
+        let packs: Vec<String> = response
+            .packs
+            .iter()
+            .map(|p| format!("{}:{}:{}", p.namespace, p.id, p.version))
+            .collect();
+        info!(
+            "Client answered known packs {packs:?} instead of the core pack; \
+             sending full registry data"
+        );
+        &plan.registries_with_data
+    };
+    for packet in registries {
+        conn.send_raw(packet).await?;
+    }
+    Ok(())
+}
+
+/// Asks the game to prepare the spawn (`PrepareSpawnTask`) and stores the answer gate.
+fn ask_prepare_spawn(
+    shared: &Shared,
+    spawn: &SpawnRequestFor<'_>,
+    gate: &mut Option<flume::Receiver<SpawnGate>>,
+) {
+    let (tx, rx) = flume::bounded(1);
+    shared.ports.game.prepare_spawn(SpawnRequest {
+        connection: spawn.connection,
+        profile: spawn.profile.clone(),
+        address: Some(spawn.address),
+        gate: tx,
+    });
+    *gate = Some(rx);
+}
+
 async fn configuration_loop(
     conn: &mut Conn,
     shared: &Shared,
@@ -1168,24 +1239,7 @@ async fn configuration_loop(
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
                 cfg::Serverbound::SelectKnownPacks(response) => {
-                    // Like vanilla's `SynchronizeRegistriesTask`: only an exact echo of the
-                    // offer lets us omit entry data; anything else gets full data.
-                    let registries = if response.packs == plan.known_packs {
-                        &plan.registries
-                    } else {
-                        let packs: Vec<String> = response
-                            .packs
-                            .iter()
-                            .map(|p| format!("{}:{}:{}", p.namespace, p.id, p.version))
-                            .collect();
-                        info!(
-                            "Client answered known packs {packs:?} instead of the core pack;                              sending full registry data"
-                        );
-                        &plan.registries_with_data
-                    };
-                    for packet in registries {
-                        conn.send_raw(packet).await?;
-                    }
+                    send_registries(conn, &plan, &response).await?;
                     registries_sent = true;
                     if let Some(push) = &plan.resource_pack_push
                         && !pack_sent
@@ -1195,23 +1249,7 @@ async fn configuration_loop(
                     }
                 }
                 cfg::Serverbound::ResourcePack(response) => {
-                    let action = response.action.0;
-                    if action == cfg::resource_pack_action::DECLINED && plan.resource_pack_required
-                    {
-                        info!(
-                            "Disconnecting {} due to resource pack {} rejection",
-                            spawn.profile.name, response.id
-                        );
-                        return config_disconnect(
-                            conn,
-                            TextComponent::translatable(
-                                "multiplayer.requiredTexturePrompt.disconnect",
-                                vec![],
-                            ),
-                        )
-                        .await;
-                    }
-                    if cfg::resource_pack_action::is_terminal(action) {
+                    if handle_pack_answer(conn, &plan, spawn, &response).await? {
                         pack_done = true;
                     }
                 }
@@ -1233,15 +1271,8 @@ async fn configuration_loop(
             // `PrepareSpawnTask` starts once the registries are sent and the resource pack
             // task is done (immediately when no pack is configured).
             if registries_sent && pack_done && !*asked {
-                let (tx, rx) = flume::bounded(1);
-                shared.ports.game.prepare_spawn(SpawnRequest {
-                    connection: spawn.connection,
-                    profile: spawn.profile.clone(),
-                    address: Some(spawn.address),
-                    gate: tx,
-                });
+                ask_prepare_spawn(shared, spawn, &mut gate);
                 *asked = true;
-                gate = Some(rx);
             }
         }
 

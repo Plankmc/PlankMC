@@ -538,12 +538,6 @@ impl ServerState {
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let player_idle_timeout = settings.player_idle_timeout;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
-        // `max-world-size`: the overworld border's absolute maximum (Paper applies it to
-        // the overworld only; other levels keep the default).
-        world
-            .chunks
-            .world_border
-            .set_absolute_max_size(settings.max_world_size);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
         world.chunks.set_light_settings(settings.light);
         // Vanilla's `isDebug` belongs to the world: every level of a debug world is one.
@@ -614,9 +608,7 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
-        state.tracking.set_broadcast_range_percentage(
-            i32::try_from(state.settings.entity_broadcast_range_percentage).unwrap_or(100),
-        );
+        state.apply_server_settings();
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
             if level == LevelId::OVERWORLD || info.generator_of(level).is_none() {
@@ -634,6 +626,18 @@ impl ServerState {
             state.add_level(world);
         }
         state
+    }
+
+    /// Applies the settings the world setup reads at load: the broadcast range
+    /// percentage on the tracker and `max-world-size` as the overworld border's
+    /// absolute maximum (Paper applies it to the overworld only).
+    fn apply_server_settings(&mut self) {
+        self.tracking
+            .set_broadcast_range_percentage(self.settings.broadcast_range_percentage());
+        self.world
+            .chunks
+            .world_border
+            .set_absolute_max_size(self.settings.max_world_size);
     }
 
     /// Starts the generation workers (ADR 0004) when a level's generator is slow

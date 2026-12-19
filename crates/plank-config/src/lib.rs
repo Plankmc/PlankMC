@@ -444,14 +444,11 @@ fn read_resource_pack(props: &Properties) -> Option<ResourcePackInfo> {
         let id = name_uuid(url.as_bytes());
         warn!("resource-pack-id missing, using default of {id}");
         id
+    } else if let Ok(id) = uuid::Uuid::parse_str(id_raw) {
+        id
     } else {
-        match uuid::Uuid::parse_str(id_raw) {
-            Ok(id) => id,
-            Err(_) => {
-                warn!("Failed to parse '{id_raw}' into UUID");
-                return None;
-            }
-        }
+        warn!("Failed to parse '{id_raw}' into UUID");
+        return None;
     };
     Some(ResourcePackInfo {
         id,
@@ -462,6 +459,44 @@ fn read_resource_pack(props: &Properties) -> Option<ResourcePackInfo> {
             .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         prompt: raw("resource-pack-prompt").to_owned(),
     })
+}
+
+/// The Plank-only pregeneration radius: strict (it is not a vanilla key), so an
+/// unparsable or out-of-range value is a configuration error.
+fn read_pregen_radius(props: &Properties) -> Result<Option<u32>, ConfigError> {
+    match props.get(PREGEN_RADIUS_KEY) {
+        None => Ok(None),
+        Some(value) => value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|radius| *radius <= MAX_PREGEN_RADIUS)
+            .map(Some)
+            .ok_or_else(|| ConfigError::InvalidValue {
+                key: PREGEN_RADIUS_KEY.to_owned(),
+                value: value.to_owned(),
+            }),
+    }
+}
+
+/// `gamemode` by `dispatchNumberOrString`: a number is read by id (out of range falls to
+/// survival, as its `byId` map does), anything else by lowercase name, unknown names fall
+/// back to survival.
+fn parse_game_mode(raw: &str) -> GameMode {
+    match raw.trim().parse::<i32>() {
+        Ok(id) => GameMode::from_id(u8::try_from(id).unwrap_or(0xff)).unwrap_or(GameMode::Survival),
+        Err(_) => GameMode::from_name(raw.trim()).unwrap_or(GameMode::Survival),
+    }
+}
+
+/// `difficulty` by `dispatchNumberOrString`: a number wraps by id modulo 4, anything else
+/// by lowercase name, unknown names fall back to easy.
+fn parse_difficulty(raw: &str) -> Difficulty {
+    match raw.trim().parse::<i32>() {
+        Ok(id) => Difficulty::from_id(u8::try_from(id.rem_euclid(4)).unwrap_or(0))
+            .unwrap_or(Difficulty::Easy),
+        Err(_) => Difficulty::from_name(raw.trim()).unwrap_or(Difficulty::Easy),
+    }
 }
 
 impl ServerProperties {
@@ -548,40 +583,17 @@ impl ServerProperties {
             let value = num(key);
             u16::try_from(value).map_err(|_| invalid(key, &value.to_string()))
         };
-        let pregen_radius = match props.get(PREGEN_RADIUS_KEY) {
-            None => None,
-            Some(value) => Some(
-                value
-                    .trim()
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|radius| *radius <= MAX_PREGEN_RADIUS)
-                    .ok_or_else(|| invalid(PREGEN_RADIUS_KEY, value))?,
-            ),
+        let i32_key = |key: &str, fallback: i32| -> i32 {
+            i32::try_from(num(key).clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
+                .unwrap_or(fallback)
         };
+        let pregen_radius = read_pregen_radius(props)?;
         // `PermissionLevel.byId` clamps out-of-range levels; an unparsable level falls
         // back to the key's default (the deserializer returns null, like the numbers).
         let permission_level =
             |key: &str| -> u8 { u8::try_from(num(key).clamp(0, 4)).unwrap_or(4) };
-        // `dispatchNumberOrString`: a number is read by id (gamemode out-of-range falls
-        // to survival, difficulty wraps modulo 4, as their `byId` maps do), anything
-        // else by name, and unknown names fall back to the default.
-        let game_mode = {
-            let raw = get("gamemode");
-            match raw.trim().parse::<i32>() {
-                Ok(id) => GameMode::from_id(u8::try_from(id).unwrap_or(0xff))
-                    .unwrap_or(GameMode::Survival),
-                Err(_) => GameMode::from_name(raw.trim()).unwrap_or(GameMode::Survival),
-            }
-        };
-        let difficulty = {
-            let raw = get("difficulty");
-            match raw.trim().parse::<i32>() {
-                Ok(id) => Difficulty::from_id(u8::try_from(id.rem_euclid(4)).unwrap_or(0))
-                    .unwrap_or(Difficulty::Easy),
-                Err(_) => Difficulty::from_name(raw.trim()).unwrap_or(Difficulty::Easy),
-            }
-        };
+        let game_mode = parse_game_mode(&get("gamemode"));
+        let difficulty = parse_difficulty(&get("difficulty"));
         let generator_settings = read_generator_settings(props)?;
         Ok(Self {
             server_ip: get("server-ip"),
@@ -604,11 +616,7 @@ impl ServerProperties {
             level_type: get("level-type"),
             generator_settings,
             generate_structures: java_bool("generate-structures"),
-            network_compression_threshold: i32::try_from(
-                num("network-compression-threshold")
-                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(256),
+            network_compression_threshold: i32_key("network-compression-threshold", 256),
             region_file_compression: get("region-file-compression"),
             allow_flight: java_bool("allow-flight"),
             sync_chunk_writes: java_bool("sync-chunk-writes"),
@@ -625,37 +633,18 @@ impl ServerProperties {
             rcon_ip: props
                 .get("rcon.ip")
                 .map_or_else(|| get("server-ip"), str::to_owned),
-            spawn_protection: i32::try_from(
-                num("spawn-protection").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(16),
-            player_idle_timeout: i32::try_from(
-                num("player-idle-timeout").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(0),
-            max_chained_neighbor_updates: i32::try_from(
-                num("max-chained-neighbor-updates").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(1_000_000),
+            spawn_protection: i32_key("spawn-protection", 16),
+            player_idle_timeout: i32_key("player-idle-timeout", 0),
+            max_chained_neighbor_updates: i32_key("max-chained-neighbor-updates", 1_000_000),
             max_world_size: num("max-world-size").clamp(1, 29_999_984) as i32,
             log_ips: java_bool("log-ips"),
             max_tick_time: num("max-tick-time"),
             enable_status: java_bool("enable-status"),
-            pause_when_empty_seconds: i32::try_from(
-                num("pause-when-empty-seconds").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(-1),
+            pause_when_empty_seconds: i32_key("pause-when-empty-seconds", -1),
             entity_broadcast_range_percentage: num("entity-broadcast-range-percentage")
                 .clamp(10, 1000) as i32,
-            command_spam_threshold_seconds: i32::try_from(
-                num("command-spam-threshold-seconds")
-                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(10),
-            chat_spam_threshold_seconds: i32::try_from(
-                num("chat-spam-threshold-seconds").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap_or(10),
+            command_spam_threshold_seconds: i32_key("command-spam-threshold-seconds", 10),
+            chat_spam_threshold_seconds: i32_key("chat-spam-threshold-seconds", 10),
             bug_report_link: get("bug-report-link"),
             pregen_radius,
             allow_nether: props

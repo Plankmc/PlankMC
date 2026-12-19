@@ -181,7 +181,7 @@ impl ServerState {
                 stack: crate::game::inventory::equipment::sanitized(stack),
             }],
         };
-        let percentage = self.settings.entity_broadcast_range_percentage as i32;
+        let percentage = self.settings.broadcast_range_percentage();
         let mut viewers: Vec<ConnectionId> = self
             .players
             .values()

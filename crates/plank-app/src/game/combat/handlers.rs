@@ -1339,7 +1339,7 @@ impl ServerState {
         equipment::detect_changes(
             &mut self.players,
             connection,
-            self.settings.entity_broadcast_range_percentage as i32,
+            self.settings.broadcast_range_percentage(),
         );
     }
 

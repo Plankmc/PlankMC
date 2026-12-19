@@ -156,7 +156,7 @@ pub enum ServerLinkType {
     /// A known link type (`ServerLinks.KnownLinkType` id; bug report is 0).
     Known(VarInt),
     /// A custom link shown under this component.
-    Custom(TextComponent),
+    Custom(Box<TextComponent>),
 }
 
 impl Encode for ServerLinkType {
@@ -181,7 +181,7 @@ impl Decode for ServerLinkType {
         if known {
             Ok(Self::Known(Decode::decode(input)?))
         } else {
-            Ok(Self::Custom(Decode::decode(input)?))
+            Ok(Self::Custom(Box::new(Decode::decode(input)?)))
         }
     }
 }
@@ -367,7 +367,7 @@ mod tests {
                     link: "https://example.com/bugs".to_owned(),
                 },
                 ServerLinkEntry {
-                    link_type: ServerLinkType::Custom(TextComponent::text("site")),
+                    link_type: ServerLinkType::Custom(Box::new(TextComponent::text("site"))),
                     link: "https://example.com".to_owned(),
                 },
             ],

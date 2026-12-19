@@ -524,7 +524,7 @@ impl ServerState {
             return;
         };
         let entity_id = player.entity_id();
-        let percentage = self.settings.entity_broadcast_range_percentage as i32;
+        let percentage = self.settings.broadcast_range_percentage();
         let mut targets: Vec<ConnectionId> = self
             .players
             .values()

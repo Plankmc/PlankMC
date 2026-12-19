@@ -28,7 +28,9 @@ pub(crate) struct Watchdog {
 /// The thread handle; dropping it (the game loop ending) stops the watchdog thread.
 pub(crate) struct WatchdogHandle {
     running: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    // The thread handle itself: dropping the handle signals stop through `running`, and
+    // the thread ends when it observes the flag; nobody joins it.
+    _thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WatchdogHandle {
@@ -89,9 +91,11 @@ impl Watchdog {
                         .unwrap_or(u64::MAX);
                     let next = watchdog.next_tick_millis.load(Ordering::SeqCst);
                     if overdue(next, now_millis, max) {
-                        let took = (now_millis - next) as f64 / 1000.0;
-                        let period =
-                            watchdog.period_millis.load(Ordering::SeqCst) as f64 / 1000.0;
+                        let took = Duration::from_millis(now_millis - next).as_secs_f64();
+                        let period = Duration::from_millis(
+                            watchdog.period_millis.load(Ordering::SeqCst),
+                        )
+                        .as_secs_f64();
                         error!(
                             "A single server tick took {took:.2} seconds (should be max {period:.2})"
                         );
@@ -109,7 +113,7 @@ impl Watchdog {
             .ok()?;
         Some(WatchdogHandle {
             running,
-            thread: Some(thread),
+            _thread: Some(thread),
         })
     }
 }

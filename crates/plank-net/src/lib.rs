@@ -64,6 +64,10 @@ pub enum NetError {
 
 /// Network settings (from `server.properties`; the login deadline is a Plank default).
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the independent boolean keys of server.properties"
+)]
 pub struct NetSettings {
     /// Address to listen on.
     pub bind: SocketAddr,

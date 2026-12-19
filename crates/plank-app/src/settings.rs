@@ -147,6 +147,14 @@ pub struct ServerResourcePack {
     pub prompt: String,
 }
 
+impl ServerSettings {
+    /// `entity-broadcast-range-percentage` as the tracking arithmetic's `i32` (the reader
+    /// already clamps it to 10..=1000; 100 when a hand-built settings value overflows).
+    pub fn broadcast_range_percentage(&self) -> i32 {
+        i32::try_from(self.entity_broadcast_range_percentage).unwrap_or(100)
+    }
+}
+
 impl Default for ServerSettings {
     /// Vanilla's `server.properties` defaults (Spigot's and Paper's for their settings).
     fn default() -> Self {
