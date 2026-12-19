@@ -1372,6 +1372,28 @@ pub fn update_or_destroy(
     }
 }
 
+/// `LevelEvent.playParticlesAndSoundDestroyBlock`: the destroy particles and sound (2001)
+/// for everyone, except that a silent entity in 26.4 sends the particles-only event (2014).
+pub fn destroy_particles_event(
+    world: &mut dyn BlockWorld,
+    silent: bool,
+    pos: BlockPos,
+    state: u16,
+) {
+    let event = if silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        2014
+    } else {
+        2001
+    };
+    world.context().events.push(WorldEvent::LevelEvent {
+        event,
+        pos,
+        data: i32::from(state),
+        global: false,
+        except: None,
+    });
+}
+
 /// `Level.destroyBlock`: break particles and sound for everyone (level event 2001, none for
 /// fire and soul fire: [`crate::fire::place::spawns_destroy_particles`]), the drops when
 /// `drop` ([`WorldEvent::DropResources`]), then the block becomes its fluid (or air) with
