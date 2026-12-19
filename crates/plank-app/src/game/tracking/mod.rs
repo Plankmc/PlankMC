@@ -214,9 +214,14 @@ pub(super) fn can_see(viewer: &Player, entity: &Player) -> bool {
     let dx = viewer.pos().x - entity.pos().x;
     let dz = viewer.pos().z - entity.pos().z;
     let range = f64::from(range);
-    // `ServerPlayer.broadcastToPlayer`: spectators see everyone (their camera is themselves);
-    // everyone else does not see spectators.
-    let broadcast = viewer.is_spectator() || !entity.is_spectator();
+    // `ServerPlayer.broadcastToPlayer`: a spectator viewer sees a player only when that
+    // player's camera is itself (nobody spectating through another entity); everyone else
+    // does not see spectators.
+    let broadcast = if viewer.is_spectator() {
+        entity.camera().is_none()
+    } else {
+        !entity.is_spectator()
+    };
     dx * dx + dz * dz <= range * range && broadcast && viewer.is_chunk_sent(chunk_of(entity.pos()))
 }
 

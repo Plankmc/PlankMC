@@ -2467,3 +2467,36 @@ fn a_framed_map_updates_only_the_players_tracking_the_frame() {
         "only the player tracking the frame carries its map"
     );
 }
+
+#[test]
+fn a_spectator_looking_through_another_entity_is_not_seen_by_spectators() {
+    // `ServerPlayer.broadcastToPlayer`: a spectator viewer sees a player only when that
+    // player's camera is itself; a spectator looking through another entity has no head
+    // to show the other spectators.
+    let mut game = game(2);
+    game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    let mut spectator = stored_at([9.5, -60.0, 8.5], true);
+    spectator.game_type = Some(3);
+    game.join(2, "Bravo", Some(spectator.clone()), 10);
+    game.join(3, "Charlie", Some(spectator), 10);
+    game.ticks(10);
+    assert!(
+        game.state.tracking.viewers(2).contains(&3),
+        "with his own camera Bravo is seen by the other spectator"
+    );
+    let alpha_id = game.entity_id(1);
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .set_camera_entity(Some(alpha_id));
+    game.ticks(3);
+    assert!(
+        !game.state.tracking.viewers(2).contains(&3),
+        "spectating Alpha through his camera, Bravo is not seen by Charlie"
+    );
+    assert!(
+        game.state.tracking.viewers(1).contains(&3),
+        "Alpha's own camera is himself, so Charlie still sees Alpha"
+    );
+}

@@ -857,7 +857,6 @@ impl Player {
     }
 
     /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
-    #[cfg(test)]
     pub(in crate::game) fn camera(&self) -> Option<i32> {
         self.camera
     }
