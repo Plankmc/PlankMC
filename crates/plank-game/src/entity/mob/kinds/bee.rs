@@ -265,25 +265,61 @@ pub const MOVE_MAX_TURN: i32 = 20;
 /// goes off before the gap is measured. Idle, only the inputs clear; gravity is left
 /// exactly as it was. The bee's own tiny-distance limit keeps its widened
 /// single-precision form.
-#[allow(clippy::cast_precision_loss, reason = "a small constant")]
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut crate::entity::ai::control::MoveControl,
     _jump: &mut crate::entity::ai::control::JumpControl,
     _nav_done: bool,
 ) -> bool {
+    use crate::entity::ai::goal::flying::clear_flight_inputs;
+
+    match classify_flight_request(cx, moves) {
+        FlightRequest::NotABee => false,
+        FlightRequest::DriftIdle => {
+            clear_flight_inputs(cx);
+            true
+        }
+        FlightRequest::FlyToWanted => {
+            fly_toward_wanted(cx, moves);
+            true
+        }
+    }
+}
+
+/// What one move-control tick is asked to do: not a bee, an idle drift, or a
+/// flight toward the wanted position.
+enum FlightRequest {
+    NotABee,
+    DriftIdle,
+    FlyToWanted,
+}
+
+/// Classify the request from the species and the operation alone (no writes,
+/// so the flying path keeps its consume-then-gravity order afterwards).
+fn classify_flight_request(
+    cx: &MobCtx<'_>,
+    moves: &crate::entity::ai::control::MoveControl,
+) -> FlightRequest {
+    use crate::entity::ai::control::MoveOperation;
+
+    match (is_bee(&cx.mob().species), moves.operation) {
+        (false, _) => FlightRequest::NotABee,
+        (true, MoveOperation::MoveTo) => FlightRequest::FlyToWanted,
+        (true, _) => FlightRequest::DriftIdle,
+    }
+}
+
+/// Fly toward the wanted position: consume the operation and lift gravity
+/// before the gap is even measured, then steer with the bee's own limits (a
+/// twenty-degree turn, the widened tiny-distance limit) or just clear the
+/// inputs when the wanted point is that tiny distance away.
+#[allow(clippy::cast_precision_loss, reason = "a small constant")]
+fn fly_toward_wanted(cx: &mut MobCtx<'_>, moves: &mut crate::entity::ai::control::MoveControl) {
     use crate::entity::ai::control::MoveOperation;
     use crate::entity::ai::goal::flying::{
         HorizontalSpan, apply_flight_plan, clear_flight_inputs, plan_flight_steer,
     };
 
-    if !matches!(cx.mob().species, Species::Bee(_)) {
-        return false;
-    }
-    if moves.operation != MoveOperation::MoveTo {
-        clear_flight_inputs(cx);
-        return true;
-    }
     moves.operation = MoveOperation::Wait;
     cx.base_mut().no_gravity = true;
     let plan = plan_flight_steer(
@@ -298,7 +334,6 @@ pub fn move_control_tick(
         Some(plan) => apply_flight_plan(cx, &plan, true),
         None => clear_flight_inputs(cx),
     }
-    true
 }
 
 /// `Bee`'s hooks: BE overrides only the hooks it implements.
