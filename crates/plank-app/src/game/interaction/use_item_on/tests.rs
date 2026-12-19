@@ -640,6 +640,67 @@ fn set_command_block_packet_refuses_without_the_rights() {
     );
 }
 
+/// Opening a command block (`CommandBlock.useWithoutItem`): a creative operator gets
+/// the block entity's `saveCustomOnly` tag in a `block_entity_data` packet (the client
+/// opens its editor from it); without the rights nothing is sent.
+#[test]
+fn opening_a_command_block_sends_its_data() {
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    place_impulse(&mut state, target);
+    // Empty main hand: the block's own use runs.
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::default())
+    );
+    clear(&recorder);
+
+    // Creative but no operator level: no packet.
+    place_on_top(&mut state, target, 1);
+    assert!(
+        sent::<BlockEntityData>(&recorder).is_empty(),
+        "a non-operator opens nothing"
+    );
+
+    // A creative operator gets the saved fields.
+    assert!(
+        state
+            .admin
+            .op(NameAndId::of(&GameProfile::offline("Placer")))
+    );
+    clear(&recorder);
+    place_on_top(&mut state, target, 2);
+    let data = sent::<BlockEntityData>(&recorder);
+    assert_eq!(data.len(), 1, "one block entity packet opens the editor");
+    assert_eq!(data[0].pos, target);
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .unwrap()
+        .id_of("minecraft:command_block")
+        .unwrap();
+    assert_eq!(data[0].kind.0, i32::try_from(kind).unwrap());
+    let Some(plank_nbt::Tag::Compound(tag)) = data[0].data.0.as_ref() else {
+        panic!("command block data is a compound");
+    };
+    assert_eq!(tag.string("Command"), Some("old"));
+    assert_eq!(tag.int("SuccessCount"), Some(4));
+    assert_eq!(tag.byte("TrackOutput"), Some(1));
+    assert_eq!(tag.byte("auto"), Some(0));
+    assert_eq!(tag.byte("powered"), Some(0));
+    assert_eq!(tag.byte("conditionMet"), Some(0));
+    assert!(!tag.contains_key("LastOutput"));
+    assert!(!tag.contains_key("CustomName"));
+    assert!(!tag.contains_key("id"), "saveCustomOnly has no metadata");
+}
+
 #[test]
 fn build_limit_sends_two_overlays() {
     let Setup {
@@ -1606,24 +1667,32 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
         );
     }
     // Game-master screens: only for a creative op (level 2) with the block entity there.
-    let command_block = state("minecraft:command_block");
+    // Command blocks leave this list: their screen data goes through BlockMenu::CommandBlock.
+    let structure_block = state("minecraft:structure_block");
     let game_master = placer(GameMode::Creative, 2);
     assert_eq!(
-        menu_outside_m7(&world, &game_master, pos, command_block),
+        menu_outside_m7(&world, &game_master, pos, structure_block),
         None
     );
-    assert!(world.set_block_default(pos, command_block, UpdateFlags::ALL));
+    assert!(world.set_block_default(pos, structure_block, UpdateFlags::ALL));
     assert_eq!(
-        menu_outside_m7(&world, &game_master, pos, command_block),
+        menu_outside_m7(&world, &game_master, pos, structure_block),
         success
     );
     assert_eq!(
-        menu_outside_m7(&world, &placer(GameMode::Creative, 1), pos, command_block),
+        menu_outside_m7(&world, &placer(GameMode::Creative, 1), pos, structure_block),
         None
     );
     assert_eq!(
-        menu_outside_m7(&world, &placer(GameMode::Survival, 4), pos, command_block),
+        menu_outside_m7(&world, &placer(GameMode::Survival, 4), pos, structure_block),
         None
+    );
+    let command_block = state("minecraft:command_block");
+    assert!(world.set_block_default(pos, command_block, UpdateFlags::ALL));
+    assert_eq!(
+        menu_outside_m7(&world, &game_master, pos, command_block),
+        None,
+        "command blocks open through their own menu"
     );
 }
 
