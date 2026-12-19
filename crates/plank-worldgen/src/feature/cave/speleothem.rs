@@ -154,20 +154,30 @@ fn available_speleothem_height(
     available
 }
 
-/// `getSpeleothemHeight`.
-fn speleothem_height(distance: f64, radius: f64, scale: f64, bluntness: f64) -> f64 {
-    let distance = if distance < bluntness {
-        bluntness
-    } else {
-        distance
-    };
-    let r = distance / radius * 0.384;
-    let part1 = 0.75 * r.powf(1.333_333_333_333_333_3);
-    let part2 = r.powf(0.666_666_666_666_666_6);
-    let part3 = 0.333_333_333_333_333_3 * r.ln();
-    let height = scale * (part1 - part2 - part3);
-    let height = height.max(0.0);
-    height / 0.384 * radius
+/// The tapered profile of a wide dripstone column: a reach below the blunt
+/// tip is read at the tip itself, the curve terms are the flare, the shoulder
+/// and the logarithmic falloff of the normalised reach, and a negative result
+/// reads as zero height. Term order matters as written.
+fn dripstone_profile_height(
+    reach: f64,
+    full_radius: f64,
+    height_scale: f64,
+    blunt_tip: f64,
+) -> f64 {
+    let working_reach = if reach < blunt_tip { blunt_tip } else { reach };
+    let normalised = working_reach / full_radius * 0.384;
+    let (flare, shoulder, falloff) = profile_curve_terms(normalised);
+    let raised = height_scale * (flare - shoulder - falloff);
+    raised.max(0.0) / 0.384 * full_radius
+}
+
+/// The three terms of the taper curve at a normalised reach: the growing
+/// flare, the shoulder it grows against, and the logarithmic falloff.
+fn profile_curve_terms(normalised_reach: f64) -> (f64, f64, f64) {
+    let flare = 0.75 * normalised_reach.powf(1.333_333_333_333_333_3);
+    let shoulder = normalised_reach.powf(0.666_666_666_666_666_6);
+    let falloff = 0.333_333_333_333_333_3 * normalised_reach.ln();
+    (flare, shoulder, falloff)
 }
 
 /// `isCircleMostlyEmbeddedInStone`.
@@ -954,7 +964,7 @@ struct Dripstone {
 impl Dripstone {
     #[allow(clippy::cast_possible_truncation, reason = "Java's (int) cast")]
     fn height_at_radius(&self, radius: f32) -> i32 {
-        speleothem_height(
+        dripstone_profile_height(
             f64::from(radius),
             f64::from(self.radius),
             self.scale,
@@ -1209,7 +1219,7 @@ mod tests {
         ];
         for ((distance, radius, scale, bluntness), bits) in cases {
             assert_eq!(
-                speleothem_height(distance, radius, scale, bluntness).to_bits(),
+                dripstone_profile_height(distance, radius, scale, bluntness).to_bits(),
                 bits,
                 "distance={distance} radius={radius} scale={scale} bluntness={bluntness}"
             );
