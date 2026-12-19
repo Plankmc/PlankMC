@@ -1681,6 +1681,62 @@ mod tests {
         );
     }
 
+    /// The dampened spring pins its arithmetic: the torque comes from the undampened
+    /// displacement (even when the pull is then scaled by the widened `0.3F`), the
+    /// dampening test is the sign of the motion along the displacement, and a pair
+    /// exactly at the slack length still answers with a zero pull.
+    #[test]
+    fn dampened_spring_pins_torque_dampening_and_slack() {
+        let pivot = Vec3::new(10.0, 0.0, 0.0);
+        let object = Vec3::ZERO;
+        let lever = Vec3::new(0.0, 0.0, 2.0);
+        // Moving along the pull: the force is scaled by the widened float factor,
+        // the torque keeps the full undampened displacement.
+        let (force, torque) =
+            dampened_spring(pivot, object, 4.0, Vec3::new(1.0, 0.0, 0.0), lever).expect("taut");
+        #[allow(clippy::float_cmp, reason = "the widened factor is pinned exactly")]
+        {
+            assert_eq!(force.x, 6.0 * f64::from(0.3_f32));
+            assert_eq!(force.y, 0.0);
+            assert_eq!(force.z, 0.0);
+            assert_eq!(torque, 12.0);
+        }
+        // Moving against the pull: no scaling, same torque.
+        let (force, torque) =
+            dampened_spring(pivot, object, 4.0, Vec3::new(-1.0, 0.0, 0.0), lever).expect("taut");
+        #[allow(clippy::float_cmp, reason = "exact spring values")]
+        {
+            assert_eq!(force, Vec3::new(6.0, 0.0, 0.0));
+            assert_eq!(torque, 12.0);
+        }
+        // Torque subtraction order on the z displacement: `lever.z * x - lever.x * z`.
+        let (force, torque) = dampened_spring(
+            Vec3::new(0.0, 0.0, 10.0),
+            object,
+            4.0,
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(2.0, 0.0, 5.0),
+        )
+        .expect("taut");
+        #[allow(clippy::float_cmp, reason = "exact spring values")]
+        {
+            assert_eq!(force, Vec3::new(0.0, 0.0, 6.0));
+            assert_eq!(torque, -12.0);
+        }
+        // Slack guard: shorter than the slack length is `None`, exactly at it is zero.
+        assert!(
+            dampened_spring(pivot, object, 11.0, Vec3::ZERO, lever).is_none(),
+            "slack"
+        );
+        let (force, torque) =
+            dampened_spring(pivot, object, 10.0, Vec3::ZERO, lever).expect("at the slack length");
+        #[allow(clippy::float_cmp, reason = "exact spring values")]
+        {
+            assert_eq!(force, Vec3::ZERO);
+            assert_eq!(torque, 0.0);
+        }
+    }
+
     #[test]
     fn snap_distance_breaks_the_leash_with_a_drop() {
         let mut world = flat();

@@ -430,3 +430,50 @@ pub fn capture_inventory_drops(
         out.push(stack.clone());
     }
 }
+
+#[cfg(test)]
+mod offspring_tests {
+    use super::create_offspring_attribute;
+
+    /// Runs the offspring rule on scripted draws, returning the value and the draw count.
+    fn scripted(parent_a: f64, parent_b: f64, min: f64, max: f64, draws: [f64; 3]) -> (f64, usize) {
+        let mut taken = 0;
+        let mut next = draws.iter().copied();
+        let value = create_offspring_attribute(parent_a, parent_b, min, max, || {
+            taken += 1;
+            next.next().unwrap_or(0.0)
+        });
+        (value, taken)
+    }
+
+    /// The offspring rule pins its float order: both parents clamp first, then the
+    /// margin and spread, the left-associated three-draw sum, and the high-side
+    /// reflection before the low-side one.
+    #[test]
+    fn offspring_pins_clamps_draws_and_reflections() {
+        #[allow(clippy::float_cmp, reason = "the pinned float order is exact")]
+        {
+            // Both parents outside the range clamp to its ends; a neutral quality
+            // (three middling draws) lands on the average.
+            let (value, taken) = scripted(100.0, -100.0, 10.0, 20.0, [0.5, 0.5, 0.5]);
+            assert_eq!(taken, 3);
+            assert_eq!(value, 15.0);
+
+            // Draw sum order: (1e16 + -1e16) + 1 keeps the last draw, any regrouping
+            // loses it. Parents equal at 10 in 0..=20: spread is twice the margin.
+            let (value, taken) = scripted(10.0, 10.0, 0.0, 20.0, [1.0e16, -1.0e16, 1.0]);
+            assert_eq!(taken, 3);
+            let margin = 0.15 * (20.0 - 0.0);
+            let spread = (10.0f64 - 10.0).abs() + margin * 2.0;
+            let quality = (1.0e16 + -1.0e16 + 1.0) / 3.0 - 0.5;
+            assert_eq!(value, 10.0 + spread * quality);
+
+            // High overshoot mirrors back below the top.
+            let (value, _) = scripted(20.0, 20.0, 10.0, 20.0, [1.0, 1.0, 1.0]);
+            assert_eq!(value, 18.5);
+            // Low overshoot mirrors back above the bottom.
+            let (value, _) = scripted(10.0, 10.0, 10.0, 20.0, [0.0, 0.0, 0.0]);
+            assert_eq!(value, 11.5);
+        }
+    }
+}

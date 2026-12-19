@@ -956,6 +956,60 @@ fn universal_anger_angers_at_every_player() {
     assert!(angry_at(&mut world));
 }
 
+/// `isAngryAt` pins its guard order: an unattackable player (creative, spectator, or a
+/// peaceful world) is never angry-at, and the universal shortcut needs anger with no
+/// stored target; a stored target must match by UUID.
+#[test]
+fn angry_at_guards_unattackable_players_and_matches_the_target() {
+    let (mut world, piglin, player) = player_world(9);
+    world.set_game_time(100);
+    world.context().rules.universal_anger = true;
+    if let Some(anger) = anger::anger_mut(mob_mut(&mut world, piglin)) {
+        anger.end_time = 500;
+    }
+    let angry_at_facts = |world: &mut MemoryWorld, creative: bool, spectator: bool| {
+        with_cx(world, piglin, |cx| {
+            let mut facts = cx.living(EntityRef::Player(player)).unwrap();
+            facts.creative = creative;
+            facts.spectator = spectator;
+            anger::is_angry_at(cx, &facts)
+        })
+    };
+    assert!(
+        angry_at_facts(&mut world, false, false),
+        "universal anger, no target"
+    );
+    assert!(
+        !angry_at_facts(&mut world, true, false),
+        "creative: the can-attack guard answers first"
+    );
+    assert!(
+        !angry_at_facts(&mut world, false, true),
+        "spectator: the can-attack guard answers first"
+    );
+    world.context().environment.difficulty = 0;
+    assert!(
+        !angry_at_facts(&mut world, false, false),
+        "peaceful: a player cannot be attacked"
+    );
+    world.context().environment.difficulty = 2;
+    // A stored target defeats the universal shortcut, whatever it is.
+    if let Some(anger) = anger::anger_mut(mob_mut(&mut world, piglin)) {
+        anger.angry_at = Some(8);
+    }
+    assert!(
+        !angry_at_facts(&mut world, false, false),
+        "stored target of another player: no universal anger"
+    );
+    if let Some(anger) = anger::anger_mut(mob_mut(&mut world, piglin)) {
+        anger.angry_at = Some(9);
+    }
+    assert!(
+        angry_at_facts(&mut world, false, false),
+        "the stored target itself"
+    );
+}
+
 /// `forgive_dead_players`: a dying player's neutral mobs stop being angry at it.
 #[test]
 fn forgive_dead_players_ends_the_anger() {
