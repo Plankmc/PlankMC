@@ -331,9 +331,17 @@ fn resolved_profile_from_body(body: &[u8]) -> Option<ResolvedProfile> {
 }
 
 /// Percent-encodes `value` as a single URL path segment (unreserved
-/// characters pass through, everything else becomes `%XX`).
+/// characters pass through, everything else becomes `%XX`). A value that
+/// is exactly `.` or `..` is encoded anyway: those are dot segments, and
+/// a client normalizing them would reshape the request.
 fn encode_path_segment(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    if value == "." {
+        return "%2E".to_owned();
+    }
+    if value == ".." {
+        return "%2E%2E".to_owned();
+    }
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -720,6 +728,19 @@ mod tests {
             server_hash: "-".to_owned(),
             ip,
         }
+    }
+
+    /// `.` and `..` are valid player names, but as a whole path segment
+    /// they are dot segments: an HTTP client normalizing them would
+    /// reshape the lookup request. They are percent-encoded; dots inside
+    /// a name pass through.
+    #[test]
+    fn dot_segments_are_escaped_in_lookup_names() {
+        assert_eq!(encode_path_segment("."), "%2E");
+        assert_eq!(encode_path_segment(".."), "%2E%2E");
+        assert_eq!(encode_path_segment("a.b"), "a.b");
+        assert_eq!(encode_path_segment("Steve_1"), "Steve_1");
+        assert_eq!(encode_path_segment("a/b?c"), "a%2Fb%3Fc");
     }
 
     fn profile_server(body: &'static str) -> FakeServer {
