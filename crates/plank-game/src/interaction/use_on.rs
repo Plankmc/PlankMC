@@ -742,6 +742,11 @@ fn block_use_without_item(
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
+            if let Some(outcome) =
+                crate::blocks::flower_pot::use_without_item(world, context, state, hit)
+            {
+                return outcome;
+            }
             if let Some(outcome) = redstone::interact::use_without_item(world, context, state, hit)
             {
                 return outcome;
