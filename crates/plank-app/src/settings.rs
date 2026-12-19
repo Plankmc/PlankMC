@@ -106,6 +106,26 @@ pub struct ServerSettings {
     /// `status-contact-details`: contact text in the status answer; empty or absent leaves
     /// the `contact` field out.
     pub status_contact_details: Option<String>,
+    /// The server resource pack (`resource-pack` and friends), pushed during configuration;
+    /// `None` when no pack is configured.
+    pub resource_pack: Option<ServerResourcePack>,
+}
+
+/// The server resource pack to offer in the configuration phase. The prompt is the raw
+/// component JSON from `resource-pack-prompt` (empty when unset), parsed where the
+/// configuration plan is built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerResourcePack {
+    /// Pack id.
+    pub id: uuid::Uuid,
+    /// Pack URL.
+    pub url: String,
+    /// Pack SHA-1 as configured (empty when none).
+    pub hash: String,
+    /// `require-resource-pack`: declining disconnects, in configuration and in play.
+    pub required: bool,
+    /// `resource-pack-prompt` as raw JSON text.
+    pub prompt: String,
 }
 
 impl Default for ServerSettings {
@@ -147,6 +167,7 @@ impl Default for ServerSettings {
             lockstep: None,
             game_version: GameVersion::default(),
             status_contact_details: None,
+            resource_pack: None,
         }
     }
 }

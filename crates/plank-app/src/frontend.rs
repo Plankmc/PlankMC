@@ -37,8 +37,12 @@ impl Frontend {
     ) -> Self {
         // Every packet in the plan is built from generated data and bounded strings; failure
         // would be a bug in code generation, not a runtime condition.
-        let plan = build_plan(&settings.brand, settings.game_version)
-            .unwrap_or_else(|e| panic!("cannot encode the configuration plan: {e}"));
+        let plan = build_plan(
+            &settings.brand,
+            settings.game_version,
+            settings.resource_pack.as_ref(),
+        )
+        .unwrap_or_else(|e| panic!("cannot encode the configuration plan: {e}"));
         Self {
             settings,
             shared,

@@ -93,6 +93,8 @@ impl ConfigurationSource for Control {
             known_packs: Vec::new(),
             registries: Vec::new(),
             registries_with_data: Vec::new(),
+            resource_pack_push: None,
+            resource_pack_required: false,
             finish: self.finish.clone().into(),
         })
     }

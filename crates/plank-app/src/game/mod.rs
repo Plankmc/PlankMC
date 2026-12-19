@@ -677,6 +677,7 @@ impl ServerState {
             | S::MovePlayerStatusOnly(_)
             | S::ClientTickEnd(_)
             | S::KeepAlive(_)
+            | S::ResourcePack(_)
             // A respawn may cross levels (`player::respawn`).
             | S::ClientCommand(_) => false,
             _ => true,
@@ -765,6 +766,32 @@ impl ServerState {
                 );
             }
             S::ChatAck(ack) => chat::handle_ack(&mut self.players, connection, &ack),
+            // The common listener's pack answer, in play as in configuration: declining a
+            // required pack disconnects; every other answer only logs nothing and passes.
+            S::ResourcePack(response)
+                if response.action.0
+                    == plank_protocol::packets::configuration::resource_pack_action::DECLINED
+                    && self
+                        .settings
+                        .resource_pack
+                        .as_ref()
+                        .is_some_and(|pack| pack.required) =>
+            {
+                if let Some(player) = self.players.get(&connection) {
+                    info!(
+                        "Disconnecting {} due to resource pack {} rejection",
+                        player.name(),
+                        response.id
+                    );
+                }
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "multiplayer.requiredTexturePrompt.disconnect",
+                        vec![],
+                    ));
+                }
+            }
+            S::ResourcePack(_) => {}
             S::ChatSessionUpdate(update) => {
                 let authority = Arc::clone(&self.ports.profile_keys);
                 chat::handle_session_update(

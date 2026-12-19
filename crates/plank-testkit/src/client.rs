@@ -45,7 +45,7 @@ use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
 use plank_protocol::ids_26_3 as ids;
 use plank_protocol::packets::configuration::{
     ClientInformation, ClientInformationPacket, FinishConfigurationAck, KeepAliveResponse,
-    SelectKnownPacksRequest, SelectKnownPacksResponse,
+    ResourcePackPush, ResourcePackResponse, SelectKnownPacksRequest, SelectKnownPacksResponse,
 };
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::login::{
@@ -159,6 +159,9 @@ pub struct LoginOptions {
     /// `proxies.proxy-protocol` on. Build one with [`proxy_v1_header`] or [`proxy_v2_header`];
     /// malformed headers can be passed as is.
     pub proxy_header: Option<Vec<u8>>,
+    /// The resource pack action ordinal answered to a server pack push in configuration
+    /// (`ServerboundResourcePackPacket.Action`); `None` answers `SUCCESSFULLY_LOADED`.
+    pub resource_pack_action: Option<i32>,
 }
 
 impl LoginOptions {
@@ -703,6 +706,8 @@ pub struct TestClient {
     pending_compression: Option<usize>,
     /// The player name sent in `hello`, used as the client's peer name in 26.4's key derivation.
     player_name: String,
+    /// The action ordinal answered to a configuration resource pack push (0 = loaded).
+    resource_pack_action: i32,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -736,6 +741,7 @@ impl TestClient {
             pending_keys: None,
             pending_compression: None,
             player_name: String::new(),
+            resource_pack_action: 0,
         })
     }
 
@@ -1077,6 +1083,7 @@ impl TestClient {
             })
             .await?;
         client.login_with_observer(trace, login, observer).await?;
+        client.resource_pack_action = login.resource_pack_action.unwrap_or(0);
         client.configure(trace, known_packs).await?;
         Ok(client)
     }
@@ -1410,6 +1417,15 @@ impl TestClient {
                         KnownPacks::None => Vec::new(),
                     };
                     client.send(&SelectKnownPacksResponse { packs }).await?;
+                }
+                Some("minecraft:resource_pack_push") => {
+                    let push: ResourcePackPush = decode_exact(&body)?;
+                    client
+                        .send(&ResourcePackResponse {
+                            id: push.id,
+                            action: VarInt(client.resource_pack_action),
+                        })
+                        .await?;
                 }
                 Some("minecraft:keep_alive") => {
                     let id: i64 = decode_exact(&body)?;

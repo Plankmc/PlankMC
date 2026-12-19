@@ -7,11 +7,14 @@ use plank_data::tags::network_tags;
 use plank_ports::ConfigurationPlan;
 use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
-    SelectKnownPacksRequest, TagEntries, UpdateEnabledFeatures, UpdateTags,
+    ResourcePackPush, SelectKnownPacksRequest, TagEntries, UpdateEnabledFeatures, UpdateTags,
 };
-use plank_protocol::types::{Nbt, RawBytes, VarInt};
+use plank_protocol::types::{BoundedString, Nbt, RawBytes, VarInt};
 use plank_protocol::{Encode, EncodeError, Packet, encode_packet};
-use plank_types::Identifier;
+use plank_types::{Identifier, TextComponent};
+use tracing::warn;
+
+use crate::settings::ServerResourcePack;
 
 /// The vanilla core data pack, which every vanilla client of the same version knows.
 pub fn core_pack(game_version: GameVersion) -> KnownPack {
@@ -32,10 +35,13 @@ fn id(text: &str) -> Identifier {
     Identifier::parse(text).unwrap_or_else(|e| panic!("generated identifier {text}: {e}"))
 }
 
-/// Builds the plan once at startup; every connection shares it.
+/// Builds the plan once at startup; every connection shares it. `pack` is the configured
+/// server resource pack, pushed after the registries; its prompt JSON is parsed here (a
+/// prompt that does not parse warns and is dropped, as vanilla's pack info builder does).
 pub fn build_plan(
     brand: &str,
     game_version: GameVersion,
+    pack: Option<&ServerResourcePack>,
 ) -> Result<ConfigurationPlan, EncodeError> {
     let mut brand_data = Vec::new();
     brand.encode(&mut brand_data)?;
@@ -78,13 +84,61 @@ pub fn build_plan(
     }
     registries_with_data.push(tags);
 
+    let (resource_pack_push, resource_pack_required) = match pack {
+        None => (None, false),
+        Some(pack) => {
+            let packet = ResourcePackPush {
+                id: pack.id,
+                url: pack.url.clone(),
+                hash: BoundedString(pack.hash.clone()),
+                required: pack.required,
+                prompt: parse_prompt(&pack.prompt),
+            };
+            match encode(&packet) {
+                Ok(bytes) => (Some(bytes), pack.required),
+                Err(error) => {
+                    // A hash longer than 40 characters is the reachable case: vanilla's
+                    // packet constructor throws when a client connects. Plank refuses the
+                    // pack at startup instead of failing every join.
+                    warn!("Not offering the server resource pack: {error}");
+                    (None, false)
+                }
+            }
+        }
+    };
+
     Ok(ConfigurationPlan {
         initial,
         known_packs,
         registries,
         registries_with_data,
+        resource_pack_push,
+        resource_pack_required,
         finish: encode(&FinishConfiguration)?,
     })
+}
+
+/// Parses a `resource-pack-prompt` JSON text into a component, warning like vanilla's pack
+/// info builder when it does not parse. Empty text means no prompt.
+fn parse_prompt(raw: &str) -> Option<TextComponent> {
+    if raw.is_empty() {
+        return None;
+    }
+    let fail = |error: String| {
+        warn!("Failed to parse resource pack prompt '{raw}': {error}");
+        None
+    };
+    let value: serde_json::Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(error) => return fail(error.to_string()),
+    };
+    let Some(tag) = plank_nbt::from_json(&value) else {
+        return fail("null is not a text component".to_owned());
+    };
+    match plank_protocol::text::from_nbt(&tag) {
+        Ok(component) => Some(component),
+        Err(error) => fail(error.to_string()),
+    }
 }
 
 /// A registry with every entry's data, converted from the vanilla JSON to NBT. Vanilla's
@@ -148,7 +202,7 @@ mod tests {
 
     #[test]
     fn plan_sends_every_synced_registry_then_tags() {
-        let plan = build_plan("Plank", GameVersion::V26_3).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
         assert_eq!(plan.initial.len(), 3);
         let synced = synced_registries(GameVersion::V26_3).len();
         assert_eq!(plan.registries.len(), synced + 1);
@@ -167,7 +221,7 @@ mod tests {
 
     #[test]
     fn full_registry_data_carries_nbt_for_every_entry() {
-        let plan = build_plan("Plank", GameVersion::V26_3).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
         assert_eq!(plan.registries_with_data.len(), plan.registries.len());
         let synced = synced_registries(GameVersion::V26_3).len();
         for packet in &plan.registries_with_data[..synced] {
@@ -197,7 +251,7 @@ mod tests {
     #[test]
     fn registry_entries_follow_the_session_version() {
         let entries = |version: GameVersion, name: &str| -> Vec<String> {
-            let plan = build_plan("Plank", version).unwrap();
+            let plan = build_plan("Plank", version, None).unwrap();
             let data = plan
                 .registries
                 .iter()
@@ -234,7 +288,7 @@ mod tests {
         );
         // A version's data-fill entries are that version's, not the canonical tables'.
         let data_entries = |version: GameVersion| -> Vec<String> {
-            let plan = build_plan("Plank", version).unwrap();
+            let plan = build_plan("Plank", version, None).unwrap();
             let packet = plan
                 .registries_with_data
                 .iter()
@@ -257,8 +311,47 @@ mod tests {
     }
 
     #[test]
+    fn plan_carries_the_resource_pack_push() {
+        use plank_protocol::packets::configuration::ResourcePackPush;
+        let pack = ServerResourcePack {
+            id: uuid::Uuid::from_u128(7),
+            url: "https://example.com/pack.zip".to_owned(),
+            hash: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            required: true,
+            prompt: "{\"text\":\"hi\"}".to_owned(),
+        };
+        let plan = build_plan("Plank", GameVersion::V26_3, Some(&pack)).unwrap();
+        let push = plan.resource_pack_push.expect("push");
+        assert!(plan.resource_pack_required);
+        let (id, body) = split_packet_id(&push).unwrap();
+        assert_eq!(id, cb::RESOURCE_PACK_PUSH);
+        let decoded: ResourcePackPush = decode_exact(body).unwrap();
+        assert_eq!(decoded.id, pack.id);
+        assert_eq!(decoded.url, pack.url);
+        assert_eq!(decoded.hash.0, pack.hash);
+        assert!(decoded.required);
+        assert_eq!(
+            decoded.prompt,
+            Some(TextComponent::text("hi")),
+            "the JSON prompt parses to a component"
+        );
+        // Without a pack the plan pushes nothing and requires nothing.
+        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
+        assert!(plan.resource_pack_push.is_none());
+        assert!(!plan.resource_pack_required);
+        // An unparsable prompt is dropped, the pack still offered.
+        let mut bad = pack.clone();
+        bad.prompt = "not json".to_owned();
+        let plan = build_plan("Plank", GameVersion::V26_3, Some(&bad)).unwrap();
+        let push = plan.resource_pack_push.unwrap();
+        let (_, body) = split_packet_id(&push).unwrap();
+        let decoded: ResourcePackPush = decode_exact(body).unwrap();
+        assert_eq!(decoded.prompt, None);
+    }
+
+    #[test]
     fn brand_payload_is_a_string() {
-        let plan = build_plan("Plank", GameVersion::V26_3).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
         let (id, body) = split_packet_id(&plan.initial[0]).unwrap();
         assert_eq!(id, cb::CUSTOM_PAYLOAD);
         // "minecraft:brand" then String "Plank".

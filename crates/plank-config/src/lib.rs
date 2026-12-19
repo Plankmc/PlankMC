@@ -30,8 +30,9 @@ mod writer;
 use std::fs;
 use std::path::Path;
 
+use md5::Digest;
 use plank_types::{Difficulty, GameMode};
-use tracing::info;
+use tracing::{info, warn};
 
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LevelsConfig,
@@ -216,6 +217,26 @@ pub struct ServerProperties {
     /// `status-contact-details`: contact text in the status answer; empty means no
     /// `contact` field (26.4's `ServerStatus`).
     pub status_contact_details: String,
+    /// The server resource pack (`resource-pack` and friends): `None` when no URL is
+    /// configured or the id cannot be parsed, as vanilla's pack info builder.
+    pub resource_pack: Option<ResourcePackInfo>,
+}
+
+/// The server resource pack from `server.properties`, as vanilla's pack info record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackInfo {
+    /// Pack id: `resource-pack-id`, or the name-based UUID of the URL when absent.
+    pub id: uuid::Uuid,
+    /// `resource-pack`: the pack URL.
+    pub url: String,
+    /// `resource-pack-sha1` (or the legacy `resource-pack-hash` when that is empty);
+    /// empty when neither is set. Kept as written, even when it is not a SHA-1.
+    pub hash: String,
+    /// `require-resource-pack`: declining the pack disconnects the client.
+    pub required: bool,
+    /// `resource-pack-prompt`: the raw component JSON, empty when unset. Parsed where the
+    /// configuration plan is built.
+    pub prompt: String,
 }
 
 /// The nether switch. Vanilla 26.3 no longer has this key and Paper moves it into its global
@@ -262,6 +283,11 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("op-permission-level", "4"),
     ("player-idle-timeout", "0"),
     ("prevent-proxy-connections", "false"),
+    ("require-resource-pack", "false"),
+    ("resource-pack", ""),
+    ("resource-pack-id", ""),
+    ("resource-pack-prompt", ""),
+    ("resource-pack-sha1", ""),
     ("rcon.password", ""),
     ("rcon.port", "25575"),
     ("region-file-compression", "deflate"),
@@ -292,6 +318,76 @@ fn read_generator_settings(props: &Properties) -> Result<String, ConfigError> {
         });
     }
     Ok(text)
+}
+
+/// Java's `UUID.nameUUIDFromBytes`: an MD5 digest with the version (3) and variant bits set.
+fn name_uuid(bytes: &[u8]) -> uuid::Uuid {
+    let mut digest = md5::Md5::digest(bytes).to_vec();
+    digest[6] = (digest[6] & 0x0f) | 0x30;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    let mut raw = [0u8; 16];
+    raw.copy_from_slice(&digest);
+    uuid::Uuid::from_bytes(raw)
+}
+
+/// Builds the server pack info from the raw properties, with vanilla's warnings and rules:
+/// no URL means no pack; the legacy `resource-pack-hash` is used only when
+/// `resource-pack-sha1` is empty (with a deprecation warning either way); an id that does not
+/// parse drops the pack.
+fn read_resource_pack(props: &Properties) -> Option<ResourcePackInfo> {
+    let raw = |key: &str| props.get(key).unwrap_or_default();
+    let url = raw("resource-pack");
+    if url.is_empty() {
+        return None;
+    }
+    let sha1 = raw("resource-pack-sha1");
+    let legacy = raw("resource-pack-hash");
+    let hash = if !sha1.is_empty() {
+        if !legacy.is_empty() {
+            warn!(
+                "resource-pack-hash is deprecated and found along side resource-pack-sha1. \
+                 resource-pack-hash will be ignored."
+            );
+        }
+        sha1.to_owned()
+    } else if !legacy.is_empty() {
+        warn!("resource-pack-hash is deprecated. Please use resource-pack-sha1 instead.");
+        legacy.to_owned()
+    } else {
+        String::new()
+    };
+    let is_sha1 = hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit());
+    if hash.is_empty() {
+        warn!(
+            "You specified a resource pack without providing a sha1 hash. Pack will be \
+             updated on the client only if you change the name of the pack."
+        );
+    } else if !is_sha1 {
+        warn!("Invalid sha1 for resource-pack-sha1");
+    }
+    let id_raw = raw("resource-pack-id");
+    let id = if id_raw.is_empty() {
+        let id = name_uuid(url.as_bytes());
+        warn!("resource-pack-id missing, using default of {id}");
+        id
+    } else {
+        match uuid::Uuid::parse_str(id_raw) {
+            Ok(id) => id,
+            Err(_) => {
+                warn!("Failed to parse '{id_raw}' into UUID");
+                return None;
+            }
+        }
+    };
+    Some(ResourcePackInfo {
+        id,
+        url: url.to_owned(),
+        hash,
+        required: props
+            .get("require-resource-pack")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        prompt: raw("resource-pack-prompt").to_owned(),
+    })
 }
 
 impl ServerProperties {
@@ -440,6 +536,7 @@ impl ServerProperties {
                 .is_none_or(|value| value == "true"),
             allowed_connection_ids: get("allowed-connection-ids"),
             status_contact_details: get("status-contact-details"),
+            resource_pack: read_resource_pack(props),
         })
     }
 
@@ -897,6 +994,64 @@ region-file-compression=lz4
         // An existing value is never touched.
         fs::write(&path, "white-list=true\n").unwrap();
         assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+    }
+
+    #[test]
+    fn resource_pack_keys_build_the_pack_info() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // No URL: no pack, whatever the other keys say.
+        assert!(parse("").resource_pack.is_none());
+        assert!(
+            parse("resource-pack-id=not-a-uuid\n")
+                .resource_pack
+                .is_none()
+        );
+        // Full set.
+        let props = parse(
+            "resource-pack=https://example.com/pack.zip\n\
+             resource-pack-sha1=0123456789abcdef0123456789abcdef01234567\n\
+             resource-pack-id=123e4567-e89b-12d3-a456-426614174000\n\
+             require-resource-pack=true\n\
+             resource-pack-prompt={\"text\":\"hi\"}\n",
+        );
+        let pack = props.resource_pack.expect("pack");
+        assert_eq!(pack.url, "https://example.com/pack.zip");
+        assert_eq!(pack.hash, "0123456789abcdef0123456789abcdef01234567");
+        assert_eq!(pack.id.to_string(), "123e4567-e89b-12d3-a456-426614174000");
+        assert!(pack.required);
+        assert_eq!(pack.prompt, "{\"text\":\"hi\"}");
+        // Missing id: the name-based UUID of the URL (Java `nameUUIDFromBytes`).
+        let props = parse("resource-pack=test\n");
+        let pack = props.resource_pack.expect("pack");
+        assert_eq!(pack.id.to_string(), "098f6bcd-4621-3373-8ade-4e832627b4f6");
+        assert_eq!(pack.hash, "");
+        assert!(!pack.required);
+        assert_eq!(pack.prompt, "");
+        // The legacy hash is used when the sha1 key is empty, and ignored beside it.
+        let props = parse("resource-pack=test\nresource-pack-hash=legacyhash\n");
+        assert_eq!(props.resource_pack.expect("pack").hash, "legacyhash");
+        let props =
+            parse("resource-pack=test\nresource-pack-sha1=abcdef\nresource-pack-hash=legacyhash\n");
+        assert_eq!(props.resource_pack.expect("pack").hash, "abcdef");
+        // An unparsable id drops the whole pack.
+        let props = parse("resource-pack=test\nresource-pack-id=not-a-uuid\n");
+        assert!(props.resource_pack.is_none());
+        // A fresh file carries the keys with empty defaults.
+        let dir = TempDir::new("resourcepack");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for line in [
+            "resource-pack=",
+            "resource-pack-sha1=",
+            "resource-pack-id=",
+            "resource-pack-prompt=",
+            "require-resource-pack=false",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+        assert!(!text.contains("resource-pack-hash"), "{text}");
     }
 
     #[test]

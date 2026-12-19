@@ -1101,6 +1101,18 @@ impl ServerboundPlayerAbilities {
 #[packet(id = sb::PUNCH)]
 pub struct Punch;
 
+/// `minecraft:resource_pack` (serverbound): resource pack status, answered in play to a pack
+/// pushed outside the configuration phase. The action ordinals are
+/// [`crate::packets::configuration::resource_pack_action`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::RESOURCE_PACK)]
+pub struct ResourcePackResponse {
+    /// Pack id.
+    pub id: Uuid,
+    /// Status action ordinal.
+    pub action: VarInt,
+}
+
 serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
@@ -1144,6 +1156,7 @@ serverbound_enum! {
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
         RenameItem(RenameItem),
+        ResourcePack(ResourcePackResponse),
         SelectTrade(SelectTrade),
         SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),

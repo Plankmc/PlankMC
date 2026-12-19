@@ -475,6 +475,89 @@ fn first<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Option<P> {
     })
 }
 
+#[test]
+fn declining_a_required_pack_in_play_disconnects() {
+    use plank_protocol::packets::configuration::resource_pack_action;
+    use plank_protocol::types::VarInt;
+
+    let answer = |action: i32| Inbound::Packet {
+        connection: 1,
+        packet: play::Serverbound::ResourcePack(play::ResourcePackResponse {
+            id: uuid::Uuid::from_u128(7),
+            action: VarInt(action),
+        }),
+    };
+    let required =
+        TextComponent::translatable("multiplayer.requiredTexturePrompt.disconnect", vec![]);
+    let pack = |required: bool| crate::ServerResourcePack {
+        id: uuid::Uuid::from_u128(7),
+        url: "https://example.com/pack.zip".to_owned(),
+        hash: String::new(),
+        required,
+        prompt: String::new(),
+    };
+
+    // A required pack declined in play kicks with the official reason.
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.resource_pack = Some(crate::ServerResourcePack {
+                id: uuid::Uuid::from_u128(7),
+                url: "https://example.com/pack.zip".to_owned(),
+                hash: String::new(),
+                required: true,
+                prompt: String::new(),
+            });
+        },
+        test_ports(),
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(
+        answer(resource_pack_action::SUCCESSFULLY_LOADED),
+        Instant::now(),
+    );
+    assert!(
+        !client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+    state.handle(answer(resource_pack_action::DECLINED), Instant::now());
+    assert!(
+        kicked_with(&client, required.clone()),
+        "declined required pack kicks"
+    );
+
+    // An optional pack declined in play does nothing.
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.resource_pack = Some(pack(false));
+        },
+        test_ports(),
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(answer(resource_pack_action::DECLINED), Instant::now());
+    assert!(
+        !client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+
+    // Without a configured pack nothing is required.
+    let (mut state, storage, rx) = state_full(2, |_| {}, info(), |_| {}, test_ports());
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(answer(resource_pack_action::DECLINED), Instant::now());
+    assert!(
+        !client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+}
+
 /// Whether the recorder's last two messages are a `Disconnect` with `reason` and `Close`.
 fn kicked_with(recorder: &Recorder, reason: TextComponent) -> bool {
     let expected = Bytes::from(encode_packet(&play::Disconnect { reason }).unwrap());

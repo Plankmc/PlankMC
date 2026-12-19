@@ -258,6 +258,16 @@ impl LaunchConfig {
             game_version: plank.world.game_version,
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
+            resource_pack: props
+                .resource_pack
+                .as_ref()
+                .map(|pack| plank_app::ServerResourcePack {
+                    id: pack.id,
+                    url: pack.url.clone(),
+                    hash: pack.hash.clone(),
+                    required: pack.required,
+                    prompt: pack.prompt.clone(),
+                }),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

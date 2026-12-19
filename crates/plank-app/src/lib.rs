@@ -25,7 +25,7 @@ pub use frontend::Frontend;
 pub use game::light::LightSettings;
 pub use game::{GameLoop, Inbound};
 pub use inbox::GameInbox;
-pub use settings::{ServerSettings, StorageTuning};
+pub use settings::{ServerResourcePack, ServerSettings, StorageTuning};
 
 /// The byte length of one component value at the start of `value` (the
 /// [`plank_protocol::types::ComponentValueLength`] measure), read with the component's

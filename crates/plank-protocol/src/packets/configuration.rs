@@ -81,6 +81,49 @@ pub struct KeepAlive {
     pub id: i64,
 }
 
+/// `minecraft:resource_pack_push` (clientbound): offer the server resource pack. The hash
+/// is capped at 40 characters, as vanilla's packet constructor enforces.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::RESOURCE_PACK_PUSH)]
+pub struct ResourcePackPush {
+    /// Pack id.
+    pub id: Uuid,
+    /// Pack URL.
+    pub url: String,
+    /// Pack SHA-1 (empty when none was configured).
+    pub hash: BoundedString<40>,
+    /// Whether declining the pack disconnects the client.
+    pub required: bool,
+    /// Prompt shown with the pack offer, when configured.
+    pub prompt: Option<TextComponent>,
+}
+
+/// The resource pack answer actions (`ServerboundResourcePackPacket.Action` ordinals).
+pub mod resource_pack_action {
+    /// The pack loaded successfully.
+    pub const SUCCESSFULLY_LOADED: i32 = 0;
+    /// The player refused the pack.
+    pub const DECLINED: i32 = 1;
+    /// The download failed.
+    pub const FAILED_DOWNLOAD: i32 = 2;
+    /// The player accepted; the download is still running (not terminal).
+    pub const ACCEPTED: i32 = 3;
+    /// The pack downloaded; applying it is still pending (not terminal).
+    pub const DOWNLOADED: i32 = 4;
+    /// The pack URL was invalid.
+    pub const INVALID_URL: i32 = 5;
+    /// Reloading with the pack failed.
+    pub const FAILED_RELOAD: i32 = 6;
+    /// The pack was discarded.
+    pub const DISCARDED: i32 = 7;
+
+    /// Whether the action ends the configuration-phase pack task: every action except
+    /// `ACCEPTED` and `DOWNLOADED`.
+    pub const fn is_terminal(action: i32) -> bool {
+        action != ACCEPTED && action != DOWNLOADED
+    }
+}
+
 /// `minecraft:registry_data` (clientbound): the entries of one synchronized registry.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
 #[packet(id = cb::REGISTRY_DATA)]
@@ -232,6 +275,34 @@ mod tests {
         let decoded: RegistryData = decode_exact(&bytes[1..]).unwrap();
         assert_eq!(decoded, packet);
         assert_eq!(*bytes.last().unwrap(), 0); // `has data` = false
+    }
+
+    #[test]
+    fn resource_pack_push_roundtrip() {
+        let packet = ResourcePackPush {
+            id: Uuid::from_u128(1),
+            url: "https://example.com/pack.zip".to_owned(),
+            hash: BoundedString("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            required: true,
+            prompt: Some(TextComponent::text("hi")),
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], 9); // resource_pack_push id in 26.4
+        let decoded: ResourcePackPush = decode_exact(&bytes[1..]).unwrap();
+        assert_eq!(decoded, packet);
+        // Answer actions: only accepted and downloaded are not terminal.
+        assert!(resource_pack_action::is_terminal(
+            resource_pack_action::DECLINED
+        ));
+        assert!(!resource_pack_action::is_terminal(
+            resource_pack_action::ACCEPTED
+        ));
+        assert!(!resource_pack_action::is_terminal(
+            resource_pack_action::DOWNLOADED
+        ));
+        assert!(resource_pack_action::is_terminal(
+            resource_pack_action::DISCARDED
+        ));
     }
 
     #[test]

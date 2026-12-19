@@ -1143,6 +1143,11 @@ async fn configuration_loop(
     );
     // The spawn preparation's answer, while the game prepares it.
     let mut gate: Option<flume::Receiver<SpawnGate>> = None;
+    // The resource pack task (vanilla's `ServerResourcePackConfigurationTask`): after the
+    // registries the pack is pushed, and the spawn preparation waits for a terminal answer.
+    let mut registries_sent = false;
+    let mut pack_sent = false;
+    let mut pack_done = plan.resource_pack_push.is_none();
 
     loop {
         // Drain every complete packet before waiting for more bytes.
@@ -1169,17 +1174,33 @@ async fn configuration_loop(
                     for packet in registries {
                         conn.send_raw(packet).await?;
                     }
-                    if !*asked {
-                        // `PrepareSpawnTask`, then `JoinWorldTask` (finish) once it is ready.
-                        let (tx, rx) = flume::bounded(1);
-                        shared.ports.game.prepare_spawn(SpawnRequest {
-                            connection: spawn.connection,
-                            profile: spawn.profile.clone(),
-                            address: Some(spawn.address),
-                            gate: tx,
-                        });
-                        *asked = true;
-                        gate = Some(rx);
+                    registries_sent = true;
+                    if let Some(push) = &plan.resource_pack_push
+                        && !pack_sent
+                    {
+                        conn.send_raw(push).await?;
+                        pack_sent = true;
+                    }
+                }
+                cfg::Serverbound::ResourcePack(response) => {
+                    let action = response.action.0;
+                    if action == cfg::resource_pack_action::DECLINED && plan.resource_pack_required
+                    {
+                        info!(
+                            "Disconnecting {} due to resource pack {} rejection",
+                            spawn.profile.name, response.id
+                        );
+                        return config_disconnect(
+                            conn,
+                            TextComponent::translatable(
+                                "multiplayer.requiredTexturePrompt.disconnect",
+                                vec![],
+                            ),
+                        )
+                        .await;
+                    }
+                    if cfg::resource_pack_action::is_terminal(action) {
+                        pack_done = true;
                     }
                 }
                 cfg::Serverbound::FinishConfiguration(_) => return Ok(client_info),
@@ -1196,6 +1217,19 @@ async fn configuration_loop(
                     }
                 }
                 other => trace!("ignoring configuration packet {other:?}"),
+            }
+            // `PrepareSpawnTask` starts once the registries are sent and the resource pack
+            // task is done (immediately when no pack is configured).
+            if registries_sent && pack_done && !*asked {
+                let (tx, rx) = flume::bounded(1);
+                shared.ports.game.prepare_spawn(SpawnRequest {
+                    connection: spawn.connection,
+                    profile: spawn.profile.clone(),
+                    address: Some(spawn.address),
+                    gate: tx,
+                });
+                *asked = true;
+                gate = Some(rx);
             }
         }
 
