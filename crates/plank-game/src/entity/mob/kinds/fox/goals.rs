@@ -468,21 +468,23 @@ impl StalkGoal {
         }
     }
 
-    /// Gaze on the prey first, then close in by distance: inside six blocks the
-    /// fox drops into the stalk posture at a halt, outside them it keeps walking,
-    /// and a prey that no longer resolves ends the tick after the gaze.
+    /// Gaze on the prey first, then close in by reach: inside six blocks the fox
+    /// drops into the stalk posture at a halt, outside them it keeps walking, and
+    /// a prey that no longer resolves ends the tick after the gaze.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = cx.mob.target() else {
+        let Some(prey) = cx.mob.target() else {
             return;
         };
-        look_at_target(cx, target);
-        match cx.mob.living(target) {
-            Some(facts) if dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0 => {
-                stalk_posture(cx.mob, true);
-                cx.nav.stop();
-            }
-            Some(_) => cx.nav.move_to_entity(cx.mob, target, 1.5),
-            None => {}
+        look_at_target(cx, prey);
+        let seen_prey = cx.mob.living(prey);
+        let within_reach = seen_prey
+            .as_ref()
+            .is_some_and(|facts| dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0);
+        if within_reach {
+            stalk_posture(cx.mob, true);
+            cx.nav.stop();
+        } else if seen_prey.is_some() {
+            cx.nav.move_to_entity(cx.mob, prey, 1.5);
         }
     }
 
@@ -750,10 +752,10 @@ impl SeekShelterGoal {
         if fox(cx.mob).is_some_and(|data| data.sleeping()) || cx.mob.target().is_some() {
             return false;
         }
-        let pos = cx.mob.base().block_pos();
-        let storm_overhead =
-            cx.mob.environment().thundering && can_see_sky(cx.mob.world.as_dyn(), pos);
-        match (storm_overhead, self.interval > 0) {
+        let fox_block = cx.mob.base().block_pos();
+        let storm_ahead =
+            cx.mob.environment().thundering && can_see_sky(cx.mob.world.as_dyn(), fox_block);
+        match (storm_ahead, self.interval > 0) {
             (true, _) => self.set_wanted_pos(cx),
             (_, true) => {
                 self.interval -= 1;
@@ -762,7 +764,7 @@ impl SeekShelterGoal {
             (false, false) => {
                 self.interval = 100;
                 is_bright_outside(cx.mob)
-                    && can_see_sky(cx.mob.world.as_dyn(), pos)
+                    && can_see_sky(cx.mob.world.as_dyn(), fox_block)
                     && self.set_wanted_pos(cx)
             }
         }
