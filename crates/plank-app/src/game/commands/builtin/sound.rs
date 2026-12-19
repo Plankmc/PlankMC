@@ -1,8 +1,12 @@
 //! `/playsound` and `/stopsound` (level 2; vanilla `PlaySoundCommand`, `StopSoundCommand`).
 //!
-//! A sound is a `minecraft:sound_event` registry entry sent to every target player at the
-//! source position (or a given one), with a source category, volume and pitch. Stopping
-//! removes every sound, one category, one sound, or one sound of one category.
+//! A sound is a `minecraft:sound_event` registry entry sent to every target player who can
+//! hear it (same level as the source, within 16 blocks per volume unit), at the source
+//! position (or a given one), with a source category, volume and pitch; past the range a
+//! player hears the min-volume clamp 2 blocks toward the sound, or nothing when no min
+//! volume was given. Only hearers are tracked, and none hearing is
+//! `commands.playsound.failed`. Stopping removes every sound, one category, one sound, or
+//! one sound of one category.
 //!
 //! The tree follows vanilla exactly: the `sound` argument is executable and has one literal
 //! per sound source (each executable, with the `targets` → `pos` → `volume` → `pitch` →
@@ -20,12 +24,14 @@ use plank_types::{Identifier, TextComponent};
 use super::admin_common::players;
 use crate::game::commands::arguments::{
     Coordinates, EntityArgument, IdentifierArgument, Vec3Argument, suggest_resources,
-    world::CommandWorld,
+    world::{CommandWorld, PlayerView},
 };
+use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::tree::named_provider;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
-    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    command_error_key_with,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -251,45 +257,75 @@ fn play_at(
         })
         .transpose()?
         .unwrap_or_else(|| exec.source().pos);
-    let mut played = 0;
+    // `SoundEvent.getRange(volume)` of the variable-range event the command builds.
+    let range = if volume > 1.0 {
+        16.0 * f64::from(volume)
+    } else {
+        16.0
+    };
+    let max_dist_sqr = range * range;
+    let source_level = exec.source().level;
+    let mut tracker: ResponseTracker<PlayerView> = ResponseTracker::new();
     for target in &targets {
+        if target.level != source_level {
+            continue;
+        }
         let Some(player) = exec.state().players.get_mut(&target.connection) else {
             continue;
         };
-        // A target farther than one block from the source hears at least `minVolume`.
-        let distance = player.pos().distance_squared(pos).sqrt();
-        let heard = if distance > 1.0 {
-            volume.max(min_volume)
+        let here = player.pos();
+        let (delta_x, delta_y, delta_z) = (pos.x - here.x, pos.y - here.y, pos.z - here.z);
+        let dist_sqr = delta_x * delta_x + delta_y * delta_y + delta_z * delta_z;
+        let (at, heard) = if dist_sqr > max_dist_sqr {
+            if min_volume <= 0.0 {
+                continue;
+            }
+            let distance = dist_sqr.sqrt();
+            (
+                Vec3::new(
+                    here.x + delta_x / distance * 2.0,
+                    here.y + delta_y / distance * 2.0,
+                    here.z + delta_z / distance * 2.0,
+                ),
+                min_volume,
+            )
         } else {
-            volume
+            (pos, volume)
         };
         player.send(&Sound {
             sound: sound_ref.clone(),
             source: VarInt(source),
-            x: sound_coord(pos.x),
-            y: sound_coord(pos.y),
-            z: sound_coord(pos.z),
+            x: sound_coord(at.x),
+            y: sound_coord(at.y),
+            z: sound_coord(at.z),
             volume: heard,
             pitch,
             seed: 0,
         });
-        played += 1;
+        tracker.track(target.clone(), 1);
     }
-    let message = match targets.as_slice() {
-        [only] => TextComponent::translatable(
+    if tracker.changed() == 0 {
+        return Err(command_error_key("commands.playsound.failed", Vec::new()));
+    }
+    let message = if let Some(only) = tracker.only_changed() {
+        TextComponent::translatable(
             "commands.playsound.success.single",
             vec![
                 TextComponent::text(sound.to_string()),
                 only.display_name.clone(),
             ],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             "commands.playsound.success.multiple",
-            vec![TextComponent::text(sound.to_string()).into(), played.into()],
-        ),
+            vec![
+                TextComponent::text(sound.to_string()).into(),
+                i32::try_from(tracker.changed()).unwrap_or(i32::MAX).into(),
+            ],
+        )
     };
     exec.success(message, true);
-    Ok(played.into())
+    Ok(tracker.total().into())
 }
 
 fn stop(
@@ -349,6 +385,10 @@ fn source_name(id: i32) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use plank_protocol::packets::play::Sound;
+
+    use super::super::kill::tests::{decoded, two};
+    use super::super::setblock::test_support::{args, key, server};
     use super::*;
 
     /// `/playsound` takes every identifier in both versions and sends it as a direct
@@ -370,5 +410,88 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// Only players who can hear the sound are tracked: the return, the success
+    /// count and the failure are the hearers' (volume 1 reaches 16 blocks; the far
+    /// player hears nothing without a min volume and the clamped sound with one).
+    #[test]
+    fn only_hearers_are_counted() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, bravo) = two();
+                let stored = |server: &super::super::setblock::test_support::Server| {
+                    server
+                        .state
+                        .scoreboard
+                        .board
+                        .score("result", "#res")
+                        .map(|score| score.value)
+                };
+                server.run("scoreboard objectives add result dummy");
+                server.run("teleport Bravo 100 -60 0");
+                server.chats();
+                bravo.0.lock().unwrap().clear();
+                // Bravo is 100 blocks away: only Alex hears it, so the single form
+                // names him and the stored result is 1.
+                server.run("execute store result score #res result run playsound minecraft:entity.generic.explode master @a ~ ~ ~ 1 1");
+                let alex_sounds = decoded::<Sound>(&server.alex).len();
+                let bravo_sounds = decoded::<Sound>(&bravo).len();
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.playsound.success.single",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:entity.generic.explode", "Alex"],
+                    "{version}"
+                );
+                assert_eq!(stored(&server), Some(1), "{version}");
+                assert_eq!(alex_sounds, 1, "{version}");
+                assert_eq!(bravo_sounds, 0, "{version}");
+                // Nobody in range of a far source: the too-far failure, success 0.
+                server.run("execute store success score #res result run playsound minecraft:entity.generic.explode master @a ~-100 ~ ~ 1 1");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.playsound.failed",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(stored(&server), Some(0), "{version}");
+                server.chats();
+                // With a min volume the far player hears the clamped sound at his
+                // position, at that volume: both players count.
+                server
+                    .run("playsound minecraft:entity.generic.explode master @a ~-100 ~ ~ 1 1 0.5");
+                let heard = decoded::<Sound>(&bravo);
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.playsound.success.multiple",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:entity.generic.explode", "2"],
+                    "{version}"
+                );
+                assert_eq!(heard.len(), 1, "{version}: {heard:?}");
+                assert!((heard[0].volume - 0.5).abs() < 1e-6, "{version}: {heard:?}");
+            });
+        }
+    }
+
+    /// A sound at the source with no targets argument reaches the source player.
+    #[test]
+    fn near_sound_still_plays() {
+        let mut server = server();
+        server.run("playsound minecraft:entity.generic.explode master");
+        assert_eq!(decoded::<Sound>(&server.alex).len(), 1);
+        assert_eq!(server.only_key(), "commands.playsound.success.single");
     }
 }
