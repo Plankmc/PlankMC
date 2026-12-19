@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
     LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
@@ -1401,9 +1400,13 @@ async fn write_message<W: AsyncWrite + Unpin>(
     // Every clientbound packet of the session passes through the adapter, which maps the
     // packet id and the ids inside the payload to the client's game version. A rejected
     // packet is dropped, without ending the batch.
-    let message = match message {
-        Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
-            Ok(packet) => Outbound::Packet(packet.into()),
+    let is_flush = message == Outbound::Flush;
+    let result = match message {
+        Outbound::Packet(packet) => match adapter.clientbound_cow(State::Play, &packet) {
+            Ok(packet) => {
+                tap::record(State::Play, &packet);
+                encode_into(encoder, &packet, buffer)
+            }
             Err(error) => {
                 let (id, name) = plank_protocol::frame::split_packet_id(&packet).map_or(
                     (-1, "unknown"),
@@ -1423,14 +1426,6 @@ async fn write_message<W: AsyncWrite + Unpin>(
                 return true;
             }
         },
-        other => other,
-    };
-    let is_flush = message == Outbound::Flush;
-    let result = match message {
-        Outbound::Packet(packet) => {
-            tap::record(State::Play, &packet);
-            encode_into(encoder, &packet, buffer)
-        }
         Outbound::Flush => Ok(()),
         Outbound::Close => {
             let _ = flush_writer(writer, buffer, cipher).await;
@@ -1476,7 +1471,7 @@ thread_local! {
 
 fn encode_into(
     encoder: &FrameEncoder,
-    packet: &Bytes,
+    packet: &[u8],
     buffer: &mut Vec<u8>,
 ) -> std::result::Result<(), FrameError> {
     FRAME_COMPRESSOR.with(|compressor| {

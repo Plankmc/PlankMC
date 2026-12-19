@@ -18,6 +18,7 @@ use plank_data::game_version::GameVersion;
 use plank_data::translation;
 use plank_types::Identifier;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -377,12 +378,32 @@ impl VersionAdapter {
 
     /// The bytes to send to the session for a canonical clientbound packet.
     pub fn clientbound(&self, state: State, packet: &[u8]) -> Result<Vec<u8>, TranslateError> {
-        self.rewrite(state, "clientbound", packet, true)
+        Ok(self.clientbound_cow(state, packet)?.into_owned())
+    }
+
+    /// [`Self::clientbound`], borrowing the packet when it needs no payload work and keeps
+    /// its id instead of copying it.
+    pub fn clientbound_cow<'a>(
+        &self,
+        state: State,
+        packet: &'a [u8],
+    ) -> Result<Cow<'a, [u8]>, TranslateError> {
+        self.rewrite_cow(state, "clientbound", packet, true)
     }
 
     /// The canonical packet for bytes the session sent.
     pub fn serverbound(&self, state: State, packet: &[u8]) -> Result<Vec<u8>, TranslateError> {
-        self.rewrite(state, "serverbound", packet, false)
+        Ok(self.serverbound_cow(state, packet)?.into_owned())
+    }
+
+    /// [`Self::serverbound`], borrowing the packet when it needs no payload work and keeps
+    /// its id instead of copying it.
+    pub fn serverbound_cow<'a>(
+        &self,
+        state: State,
+        packet: &'a [u8],
+    ) -> Result<Cow<'a, [u8]>, TranslateError> {
+        self.rewrite_cow(state, "serverbound", packet, false)
     }
 
     /// The bytes a session sends for a canonical serverbound packet (the client side of the
@@ -392,7 +413,17 @@ impl VersionAdapter {
         state: State,
         packet: &[u8],
     ) -> Result<Vec<u8>, TranslateError> {
-        self.rewrite(state, "serverbound", packet, true)
+        Ok(self.serverbound_to_session_cow(state, packet)?.into_owned())
+    }
+
+    /// [`Self::serverbound_to_session`], borrowing the packet when it needs no payload
+    /// work and keeps its id instead of copying it.
+    pub fn serverbound_to_session_cow<'a>(
+        &self,
+        state: State,
+        packet: &'a [u8],
+    ) -> Result<Cow<'a, [u8]>, TranslateError> {
+        self.rewrite_cow(state, "serverbound", packet, true)
     }
 
     /// The canonical form of a clientbound packet the session received (the client side of the
@@ -402,20 +433,32 @@ impl VersionAdapter {
         state: State,
         packet: &[u8],
     ) -> Result<Vec<u8>, TranslateError> {
-        self.rewrite(state, "clientbound", packet, false)
+        Ok(self
+            .clientbound_from_session_cow(state, packet)?
+            .into_owned())
     }
 
-    fn rewrite(
+    /// [`Self::clientbound_from_session`], borrowing the packet when it needs no payload
+    /// work and keeps its id instead of copying it.
+    pub fn clientbound_from_session_cow<'a>(
+        &self,
+        state: State,
+        packet: &'a [u8],
+    ) -> Result<Cow<'a, [u8]>, TranslateError> {
+        self.rewrite_cow(state, "clientbound", packet, false)
+    }
+
+    fn rewrite_cow<'a>(
         &self,
         state: State,
         direction: &'static str,
-        packet: &[u8],
+        packet: &'a [u8],
         to_session: bool,
-    ) -> Result<Vec<u8>, TranslateError> {
+    ) -> Result<Cow<'a, [u8]>, TranslateError> {
         // A same-version session normally forwards bytes untouched, except for packets
         // whose in-process form is a superset of the wire form (`superset_payload`).
         if self.is_identity() && (state != State::Play || direction != "clientbound") {
-            return Ok(packet.to_vec());
+            return Ok(Cow::Borrowed(packet));
         }
         let (id, body) = crate::frame::split_packet_id(packet)?;
         let state_name = state_name(state);
@@ -426,7 +469,7 @@ impl VersionAdapter {
         };
         let mapping = packet_mapping(source, target, state_name, direction, id);
         if self.is_identity() && !matches!(mapping, Some(mapping) if mapping.needs_payload) {
-            return Ok(packet.to_vec());
+            return Ok(Cow::Borrowed(packet));
         }
         let mapping = mapping.ok_or(TranslateError::UnknownPacket {
             direction,
@@ -443,6 +486,19 @@ impl VersionAdapter {
             });
         }
         let name = mapping.name;
+        if !mapping.needs_payload {
+            // An id-only packet: the body crosses unchanged, so it is borrowed when the id
+            // also stays (with a canonical varint prefix, which the re-encoded form below
+            // would produce) and copied once otherwise. Identity packets returned above.
+            let prefix_len = packet.len() - body.len();
+            if mapping.target_id == id && prefix_len == VarInt::size(id) {
+                return Ok(Cow::Borrowed(packet));
+            }
+            let mut out = Vec::with_capacity(VarInt::size(mapping.target_id) + body.len());
+            VarInt(mapping.target_id).encode(&mut out)?;
+            out.extend_from_slice(body);
+            return Ok(Cow::Owned(out));
+        }
         let translator = if to_session {
             self.ids_to_session()
         } else {
@@ -470,7 +526,7 @@ impl VersionAdapter {
         let mut out = Vec::with_capacity(translated.len() + 5);
         VarInt(mapping.target_id).encode(&mut out)?;
         out.extend_from_slice(&translated);
-        Ok(out)
+        Ok(Cow::Owned(out))
     }
 }
 
@@ -3530,6 +3586,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cow_rewrite_borrows_packets_that_keep_their_id() {
+        // A same-version session borrows every packet that is not a superset packet.
+        let identity = VersionAdapter::new(GameVersion::V26_4);
+        let packet = packet_with_id(
+            GameVersion::V26_4,
+            "play",
+            "clientbound",
+            "minecraft:set_entity_motion",
+            &[1, 2, 3],
+        );
+        let rewritten = identity.clientbound_cow(State::Play, &packet).unwrap();
+        assert!(matches!(rewritten, Cow::Borrowed(_)));
+        assert_eq!(&*rewritten, packet.as_slice());
+
+        // A packet whose id is the same in both versions (bundle_delimiter is 0 in both)
+        // and that needs no payload work is borrowed across versions too.
+        let session = VersionAdapter::new(GameVersion::V26_3);
+        let packet = packet_with_id(
+            GameVersion::V26_4,
+            "play",
+            "clientbound",
+            "minecraft:bundle_delimiter",
+            &[9],
+        );
+        let rewritten = session.clientbound_cow(State::Play, &packet).unwrap();
+        assert!(matches!(rewritten, Cow::Borrowed(_)), "same id, borrowed");
+
+        // The same packet with an overlong id prefix is re-encoded (owned), exactly as the
+        // reference rewrite produces it.
+        let mut overlong = vec![0x80, 0x00];
+        overlong.extend_from_slice(&[9]);
+        let rewritten = session.clientbound_cow(State::Play, &overlong).unwrap();
+        assert!(matches!(rewritten, Cow::Owned(_)), "overlong prefix, owned");
+        assert_eq!(
+            &*rewritten,
+            reference_rewrite(&session, State::Play, "clientbound", true, &overlong)
+                .unwrap()
+                .as_slice()
+        );
+
+        // A changed id is owned and matches the reference bytes.
+        let packet = packet_with_id(
+            GameVersion::V26_4,
+            "play",
+            "clientbound",
+            "minecraft:set_entity_motion",
+            &[1, 2, 3],
+        );
+        let rewritten = session.clientbound_cow(State::Play, &packet).unwrap();
+        assert!(matches!(rewritten, Cow::Owned(_)), "changed id, owned");
+        assert_eq!(
+            &*rewritten,
+            reference_rewrite(&session, State::Play, "clientbound", true, &packet)
+                .unwrap()
+                .as_slice()
+        );
     }
 
     fn corpus_body<T: Encode>(packet: &T) -> Vec<u8> {
