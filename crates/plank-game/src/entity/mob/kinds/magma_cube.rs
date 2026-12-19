@@ -84,7 +84,7 @@ pub fn sync_data(type_id: i32, data: &MagmaCubeData, synched: &mut SynchedData) 
     super::slime::sync_data(type_id, &data.cube, synched);
 }
 
-/// The type's spawn rule (its own; none until the kind's package fills it in).
+/// The type's spawn rule (`checkMagmaCubeSpawnRules`).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,

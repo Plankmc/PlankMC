@@ -17,9 +17,6 @@
 //!   [`super::cloud`]);
 //! * [`hurting`], [`wind_charge`], [`firework`] (PH, W2): B26, B27, B30.
 //!
-//! W1a (the lead's seams) gives every type its fields and every entry point its final
-//! signature with a stub body; M10's behaviour is unchanged (no projectile moves yet).
-//!
 //! This module also holds `Projectile`'s shared rules (PC, W1b; B10): the owner resolved by
 //! UUID every time ([`owner`]), the left-owner latch ([`check_left_owner`], run by
 //! [`begin_tick`]), `canHitEntity` ([`can_hit_entity`]), `mayInteract` ([`may_interact`]) and

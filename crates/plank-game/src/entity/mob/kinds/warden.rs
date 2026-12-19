@@ -30,7 +30,7 @@
 //! darkness when they have none, a weaker one, or one ending within 199 ticks.
 //!
 //! **Spawn**: no natural entries (the deep dark has none); a shrieker summons one through
-//! `WardenSummoner` (the GE `ShriekWarden` stub), `/summon` works. `finalizeSpawn` gives
+//! `WardenSummoner` (the GE `ShriekWarden` seam), `/summon` works. `finalizeSpawn` gives
 //! the 1200-tick dig cooldown; a TRIGGERED spawn also emerges (pose, 134 ticks, agitated
 //! sound). It never despawns by distance.
 //!
@@ -1165,7 +1165,7 @@ pub fn darkness_applies(amplifier: i32, duration: i32) -> bool {
 // Spawn from a shrieker
 // =============================================================================================
 
-/// The warden side of the GE [`ShriekWarden`](crate::world::game_event::ShriekWarden) stub:
+/// The warden side of the GE [`ShriekWarden`](crate::world::game_event::ShriekWarden) seam:
 /// finds a free spot near the shrieker and spawns an emerging warden.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WardenSummoner;

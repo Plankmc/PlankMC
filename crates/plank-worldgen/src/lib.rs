@@ -21,7 +21,7 @@
 //! [`structure`] module) are complete for the overworld: with
 //! [`pipeline::NoiseChunkGenerator::with_structures`] the generator beards the
 //! terrain, places starts and pieces during decoration, stores the entities they spawn and
-//! writes each chunk's `structures` compound. The nether and end structures are not ported.
+//! writes each chunk's `structures` compound.
 //!
 //! # Light (M8 D34)
 //!
@@ -612,8 +612,8 @@ impl ChunkGenerator for FlatGenerator {
 
 /// A stand-in generator that produces air-only chunks that must never be saved.
 ///
-/// Used when the world's stored generator cannot run in Plank (noise worlds until M12, or flat
-/// settings with an unknown block). Chunks on disk are served normally; chunks missing from
+/// Used when the world's stored generator cannot run in Plank (for example flat settings with
+/// an unknown block). Chunks on disk are served normally; chunks missing from
 /// disk are served empty and marked volatile by the application (R78).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmptyGenerator {

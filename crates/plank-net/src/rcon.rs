@@ -38,7 +38,8 @@ pub const TYPE_RESPONSE: i32 = 0;
 /// The request id of a refused login or an unauthenticated command.
 pub const AUTH_FAILURE_ID: i32 = -1;
 
-/// RCON settings (`enable-rcon`, `rcon.port`, `rcon.password`; the address is `server-ip`).
+/// RCON settings (`enable-rcon`, `rcon.port`, `rcon.password`; the address is `rcon.ip`,
+/// `server-ip` when that key is absent).
 #[derive(Clone)]
 pub struct RconSettings {
     /// Where to listen.

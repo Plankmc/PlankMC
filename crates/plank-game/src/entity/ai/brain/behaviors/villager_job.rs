@@ -859,9 +859,14 @@ fn profession_for_poi(kind: PoiKind) -> Option<u32> {
 }
 
 /// `Villager.refreshBrain(level)` after a profession change: the source stops every behavior
-/// and rebuilds the brain from the profession's provider. The brain install is BA's and is
-/// not in this base; the call site is kept so it can be filled there.
-fn refresh_brain(_cx: &mut AiCx<'_, '_>) {}
+/// and rebuilds the brain from the profession's provider. A behavior runs inside the brain
+/// it would replace, so this only asks for the rebuild: the next AI step stops the brain and
+/// rebuilds it ([`villager::refresh_needed`] and [`villager::refresh_brain`]).
+fn refresh_brain(cx: &mut AiCx<'_, '_>) {
+    if let Some(state) = villager::state_mut(cx.mob.mob_mut()) {
+        state.brain_refresh = true;
+    }
+}
 
 /// `Villager.setVillagerData`: the record change (a profession change drops the offers).
 fn set_profession(cx: &mut AiCx<'_, '_>, profession: u32) {
