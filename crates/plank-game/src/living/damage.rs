@@ -1166,7 +1166,12 @@ fn actually_hurt(
     }
     let left = (damage - state.absorption).max(0.0);
     state.set_absorption(state.absorption - (reduced - left));
-    if left != 0.0 {
+    // Paper 26.3's health branch runs for a non-player even at zero damage
+    // (`dmg > 0 || !human`): the combat record, the (unchanged) health and the
+    // `entity_damage` game event all happen; vanilla 26.4 and players keep `dmg != 0`.
+    let paper_zero_branch =
+        !player && plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    if left != 0.0 || paper_zero_branch {
         if ctx.is_player() && !ctx.abilities().invulnerable {
             state.food.add_exhaustion(kind.exhaustion);
         }
@@ -2588,6 +2593,49 @@ mod tests {
             log.iter()
                 .any(|line| line == &format!("award:{VICTIM}:Used:minecraft:totem_of_undying:1")),
             "{log:?}"
+        );
+    }
+
+    /// Paper 26.3: a zero-damage hurt of a mob still posts `entity_damage` (a snowball on
+    /// a cow reaches a sculk sensor 3 blocks away); 26.4 vanilla does not.
+    #[test]
+    fn zero_damage_mob_hurt_posts_entity_damage_only_on_paper() {
+        use crate::world::memory::MemoryWorld;
+        fn sensor_phase(version: plank_data::GameVersion) -> Option<String> {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                let pos = plank_types::BlockPos::new(0, 0, 0);
+                let sensor = plank_data::blocks::default_state("minecraft:sculk_sensor").unwrap();
+                world.put(pos, sensor);
+                let kind = plank_items::registry::id_of(
+                    "minecraft:block_entity_type",
+                    "minecraft:sculk_sensor",
+                )
+                .unwrap();
+                world.put_block_entity(
+                    pos,
+                    plank_world::BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap(),
+                );
+                assert!(crate::block_entity::ensure(&mut world, pos).is_some());
+                let cow = world.add_mob("minecraft:cow", Vec3::new(3.5, 0.5, 0.5));
+                let source = DamageSource::of("minecraft:thrown");
+                crate::entity::mob::living::hurt_stored(&mut world, cow, &source, 0.0);
+                for _ in 0..8 {
+                    let now = world.game_time() + 1;
+                    world.set_game_time(now);
+                    crate::block_entity::sculk::ticker(&mut world, pos);
+                }
+                crate::blocks::families::state::get(world.state(pos), "sculk_sensor_phase")
+                    .map(str::to_owned)
+            })
+        }
+        assert_eq!(
+            sensor_phase(plank_data::GameVersion::V26_3).as_deref(),
+            Some("active")
+        );
+        assert_ne!(
+            sensor_phase(plank_data::GameVersion::V26_4).as_deref(),
+            Some("active")
         );
     }
 
