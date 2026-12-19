@@ -622,6 +622,55 @@ mod tests {
         );
     }
 
+    /// Teleports `connection` one block along as Alex (a player's waypoint
+    /// links refresh when its position passes through the tracker, as on a
+    /// movement packet; these harness players never send those).
+    fn nudge(server: &mut super::super::setblock::test_support::Server, connection: u64) {
+        let pos = server.state.players[&connection].pos();
+        let name = server.state.players[&connection].name().to_owned();
+        server.run(&format!("tp {name} {} {} {}", pos.x + 1.0, pos.y, pos.z));
+    }
+
+    /// A player transmits at its `waypoint_transmit_range`: dropping it to
+    /// zero untracks the player for the others, restoring it tracks again.
+    #[test]
+    fn a_player_at_zero_transmit_range_is_untracked() {
+        use plank_protocol::packets::play::{Waypoint, WaypointOperation};
+
+        let (mut server, _bravo) = two();
+        for _ in 0..3 {
+            super::super::kill::tests::tick(&mut server);
+        }
+        // Bravo's link to Alex formed at Bravo's first tick during the join;
+        // from here the range attribute drives it.
+        super::super::kill::tests::clear(&server.alex);
+        server.run("attribute Bravo minecraft:waypoint_transmit_range base set 0");
+        assert_eq!(
+            server.state.players[&2]
+                .living()
+                .attributes
+                .value("minecraft:waypoint_transmit_range"),
+            0.0
+        );
+        server.chats();
+        nudge(&mut server, 2);
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.iter()
+                .any(|p| p.operation == WaypointOperation::Untrack),
+            "Bravo untracked at range zero: {sent:?}"
+        );
+        server.chats();
+        super::super::kill::tests::clear(&server.alex);
+        server.run("attribute Bravo minecraft:waypoint_transmit_range base set 60000000");
+        nudge(&mut server, 2);
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.iter().any(|p| p.operation == WaypointOperation::Track),
+            "Bravo tracked again at the restored range: {sent:?}"
+        );
+    }
+
     /// Without level 2 the command is not in the tree.
     #[test]
     fn level_zero_has_no_waypoint_command() {
