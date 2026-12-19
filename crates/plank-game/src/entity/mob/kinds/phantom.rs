@@ -397,85 +397,205 @@ fn approach_degrees(current: f32, target: f32, increment: f32) -> f32 {
     )
 }
 
-/// The species' own move control (`PhantomMoveControl.tick`): it always runs instead of the
-/// default one.
+/// The glide state before steering: where the marker is, and the tucked-down heading
+/// and pace a collision may have reset.
+struct GlideStart {
+    at: Vec3,
+    velocity: Vec3,
+    marker: Vec3,
+    heading: f32,
+    pace: f32,
+}
+
+/// What steering decided, before anything is written back.
+struct GlideResult {
+    pace: f32,
+    heading: f32,
+    body_heading: Option<f32>,
+    nose_pitch: Option<f32>,
+    blended: Option<Vec3>,
+}
+
+/// The offsets to the marker, rescaled by how much of the span is climb.
+struct ScaledGlide {
+    east: f64,
+    climb: f64,
+    north: f64,
+    flat_span: f64,
+    full_span: f64,
+}
+
+/// The species' own steering: it always runs instead of the default one.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
     jump: &mut JumpControl,
     nav_done: bool,
 ) -> bool {
-    let _ = (moves, jump, nav_done);
+    glide_toward_marker(cx, moves, jump, nav_done)
+}
+
+/// Snapshot, steer, then commit. The collision reversal and pace reset happen inside
+/// the snapshot, before any distance is measured.
+fn glide_toward_marker(
+    cx: &mut MobCtx<'_>,
+    moves: &mut MoveControl,
+    jump: &mut JumpControl,
+    travelled: bool,
+) -> bool {
+    let _ = (moves, jump, travelled);
     if !is_phantom(&cx.mob().species) {
         return false;
     }
-    let base = cx.base();
-    let (pos, motion, collided, mut yaw) =
-        (base.pos, base.motion, base.horizontal_collision, base.yaw);
-    let Some(fields) = phantom_of(cx) else {
+    let Some(start) = GlideStart::snapshot(cx) else {
         return false;
     };
-    let (target, mut speed) = (fields.move_target, fields.move_speed);
-    if collided {
-        yaw += 180.0;
-        speed = 0.1;
-    }
-    let mut tdx = target.x - pos.x;
-    let tdy = target.y - pos.y;
-    let mut tdz = target.z - pos.z;
-    let mut sd = (tdx * tdx + tdz * tdz).sqrt();
-    let mut new_motion = None;
-    let mut pitch = None;
-    let mut body_yaw = None;
-    if sd.abs() > f64::from(1.0e-5_f32) {
-        let y_relative_scale = 1.0 - (tdy * f64::from(0.7_f32)).abs() / sd;
-        tdx *= y_relative_scale;
-        tdz *= y_relative_scale;
-        sd = (tdx * tdx + tdz * tdz).sqrt();
-        let sd2 = (tdx * tdx + tdz * tdz + tdy * tdy).sqrt();
-        let prev = yaw;
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let angle = crate::util::mth::atan2(tdz, tdx) as f32;
-        let a = wrap_degrees(yaw + 90.0);
-        let b = wrap_degrees(angle * (180.0_f32 / PI_F));
-        yaw = approach_degrees(a, b, 4.0) - 90.0;
-        body_yaw = Some(yaw);
-        if degrees_difference(prev, yaw).abs() < 3.0 {
-            speed = approach(speed, 1.8, 0.005 * (1.8 / speed));
-        } else {
-            speed = approach(speed, 0.2, 0.025);
-        }
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`): the
-        // committed oracle trace matches this form, not a double multiply then divide.
-        let x_rot_d = (-(crate::util::mth::atan2(-tdy, sd) * f64::from(180.0_f32 / PI_F))) as f32;
-        pitch = Some(x_rot_d);
-        let move_angle = yaw + 90.0;
-        let txd = f64::from(speed * cos(move_angle * DEG_TO_RAD)) * (tdx / sd2).abs();
-        let tzd = f64::from(speed * sin(move_angle * DEG_TO_RAD)) * (tdz / sd2).abs();
-        let tyd = f64::from(speed * sin(x_rot_d * DEG_TO_RAD)) * (tdy / sd2).abs();
-        new_motion = Some(Vec3::new(
-            motion.x + (txd - motion.x) * 0.2,
-            motion.y + (tyd - motion.y) * 0.2,
-            motion.z + (tzd - motion.z) * 0.2,
-        ));
-    }
-    if let Some(fields) = phantom_of(cx) {
-        fields.move_speed = speed;
-    }
-    if yaw.is_finite() {
-        cx.base_mut().yaw = yaw;
-    }
-    if let Some(body_yaw) = body_yaw.filter(|yaw| yaw.is_finite()) {
-        cx.mob_mut().mob.body.body_yaw = body_yaw;
-    }
-    if let Some(pitch) = pitch.filter(|pitch| pitch.is_finite()) {
-        cx.base_mut().pitch = pitch;
-    }
-    if let Some(motion) = new_motion {
-        cx.base_mut().motion = motion;
-    }
+    let verdict = steer_toward_marker(&start);
+    commit_glide(cx, &verdict);
     true
+}
+
+impl GlideStart {
+    /// Read the live state once; a collision turns the heading around and drops the
+    /// pace before anything else uses them.
+    fn snapshot(cx: &mut MobCtx<'_>) -> Option<Self> {
+        let base = cx.base();
+        let (at, velocity, struck, mut heading) =
+            (base.pos, base.motion, base.horizontal_collision, base.yaw);
+        let (marker, mut pace) = {
+            let fields = phantom_of(cx)?;
+            (fields.move_target, fields.move_speed)
+        };
+        if struck {
+            heading += 180.0;
+            pace = 0.1;
+        }
+        Some(Self {
+            at,
+            velocity,
+            marker,
+            heading,
+            pace,
+        })
+    }
+}
+
+/// Rescale the sideways offsets by the climb share. The span comparisons and the
+/// narrowing order of the taper are pinned.
+fn rescale_offsets(start: &GlideStart) -> Option<ScaledGlide> {
+    let east_raw = start.marker.x - start.at.x;
+    let climb = start.marker.y - start.at.y;
+    let north_raw = start.marker.z - start.at.z;
+    let flat_raw = (east_raw * east_raw + north_raw * north_raw).sqrt();
+    if !(flat_raw.abs() > f64::from(1.0e-5_f32)) {
+        return None;
+    }
+    let taper = 1.0 - (climb * f64::from(0.7_f32)).abs() / flat_raw;
+    let east = east_raw * taper;
+    let north = north_raw * taper;
+    let flat_span = (east * east + north * north).sqrt();
+    let full_span = (east * east + north * north + climb * climb).sqrt();
+    Some(ScaledGlide {
+        east,
+        climb,
+        north,
+        flat_span,
+        full_span,
+    })
+}
+
+/// Turn at most a few degrees toward the marker and ease the pace: full pace only when
+/// already nearly facing it, a crawl otherwise.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the basis angle narrows to single precision"
+)]
+fn turn_and_pace(start: &GlideStart, scaled: &ScaledGlide) -> (f32, f32) {
+    let stem_angle = crate::util::mth::atan2(scaled.north, scaled.east) as f32;
+    let from_side = wrap_degrees(start.heading + 90.0);
+    let toward_side = wrap_degrees(stem_angle * (180.0_f32 / PI_F));
+    let heading = approach_degrees(from_side, toward_side, 4.0) - 90.0;
+    let pace = if degrees_difference(start.heading, heading).abs() < 3.0 {
+        approach(start.pace, 1.8, 0.005 * (1.8 / start.pace))
+    } else {
+        approach(start.pace, 0.2, 0.025)
+    };
+    (heading, pace)
+}
+
+/// The nose pitch, then the blended velocity. The trig order and the single-precision
+/// factors are pinned: east drive, north drive, climb drive, each eased a fifth of the
+/// way from the current velocity.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the pitch narrows to single precision"
+)]
+fn pitch_and_blend(
+    start: &GlideStart,
+    scaled: &ScaledGlide,
+    heading: f32,
+    pace: f32,
+) -> (f32, Vec3) {
+    // The factor is a float constant, not a double multiply then divide: the committed
+    // oracle trace matches this form.
+    let nose_pitch = (-(crate::util::mth::atan2(-scaled.climb, scaled.flat_span)
+        * f64::from(180.0_f32 / PI_F))) as f32;
+    let along = heading + 90.0;
+    let east_drive =
+        f64::from(pace * cos(along * DEG_TO_RAD)) * (scaled.east / scaled.full_span).abs();
+    let north_drive =
+        f64::from(pace * sin(along * DEG_TO_RAD)) * (scaled.north / scaled.full_span).abs();
+    let climb_drive =
+        f64::from(pace * sin(nose_pitch * DEG_TO_RAD)) * (scaled.climb / scaled.full_span).abs();
+    let blended = Vec3::new(
+        start.velocity.x + (east_drive - start.velocity.x) * 0.2,
+        start.velocity.y + (climb_drive - start.velocity.y) * 0.2,
+        start.velocity.z + (north_drive - start.velocity.z) * 0.2,
+    );
+    (nose_pitch, blended)
+}
+
+/// Steer from the snapshot; a marker straight overhead leaves heading and pace as
+/// snapshotted, with nothing else decided.
+fn steer_toward_marker(start: &GlideStart) -> GlideResult {
+    let Some(scaled) = rescale_offsets(start) else {
+        return GlideResult {
+            pace: start.pace,
+            heading: start.heading,
+            body_heading: None,
+            nose_pitch: None,
+            blended: None,
+        };
+    };
+    let (heading, pace) = turn_and_pace(start, &scaled);
+    let (nose_pitch, blended) = pitch_and_blend(start, &scaled, heading, pace);
+    GlideResult {
+        pace,
+        heading,
+        body_heading: Some(heading),
+        nose_pitch: Some(nose_pitch),
+        blended: Some(blended),
+    }
+}
+
+/// Write the verdict back in one sweep: pace, heading, body heading, nose pitch,
+/// velocity, each finite-guarded where it was decided.
+fn commit_glide(cx: &mut MobCtx<'_>, verdict: &GlideResult) {
+    if let Some(fields) = phantom_of(cx) {
+        fields.move_speed = verdict.pace;
+    }
+    if verdict.heading.is_finite() {
+        cx.base_mut().yaw = verdict.heading;
+    }
+    if let Some(body_heading) = verdict.body_heading.filter(|value| value.is_finite()) {
+        cx.mob_mut().mob.body.body_yaw = body_heading;
+    }
+    if let Some(nose_pitch) = verdict.nose_pitch.filter(|value| value.is_finite()) {
+        cx.base_mut().pitch = nose_pitch;
+    }
+    if let Some(blended) = verdict.blended {
+        cx.base_mut().motion = blended;
+    }
 }
 
 /// `isFood`.
