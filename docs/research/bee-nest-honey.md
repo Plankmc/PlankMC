@@ -109,3 +109,135 @@ From `reference/paper/paper-server/patches/sources`:
 * `BeehiveBlock.java.patch`: a shear event and a drops event for the harvest, the
   advancement trigger moved after the drops, target reasons. The honey reset and
   the emergency release keep their order.
+
+## 2. Each path compared with Plank
+
+Plank files: `crates/plank-game/src/block_entity/beehive.rs` (the hive),
+`crates/plank-game/src/entity/mob/kinds/bee.rs` and its `bee/goals.rs` (the bee),
+`crates/plank-game/src/blocks/beehive.rs` (the player's harvest),
+`crates/plank-worldgen/src/feature/tree/decorator.rs` (the nest).
+
+### 2.1 The honey write and its random
+
+* Official: `releaseOccupant`, level random, flower float then `nextInt(100)`,
+  +1 or +2, capped at 5 (BeehiveBlockEntity.java:211-227).
+* Plank: `release_occupant` in `beehive.rs` reads the saved flower from the hive
+  and draws `next_float` from the world's level random, then
+  `next_int_bounded(100) == 0` from the same random, caps with the same
+  `honey + increase > 5` rule and writes the state. The nectar is cleared and the
+  crop counter reset directly (`bee.has_nectar = false;
+  bee.crops_grown_since_pollination = 0`) instead of through `drop_off_nectar`,
+  with the same result. The bee is positioned at the front centre before it is
+  added, as the official `snapTo` does.
+* Verdict: matches. No difference in the draw order or in which random is used.
+
+### 2.2 A bee entering
+
+* Official: capacity 3; `Occupant.of`, min 2400 for `HasNectar` else 600;
+  `flower_pos` taken when the hive has none or on a level `nextBoolean`
+  (BeehiveBlockEntity.java:162-181, 381-390).
+* Plank: `add_occupant` checks the capacity, encodes the bee, removes the same
+  ignored keys, reads `HasNectar` for the minimum (the same constants) and takes
+  the flower with `hive.saved_flower_pos.is_none() || level_random.next(1) != 0`
+  (`LegacyRandom`'s `nextBoolean` is `next(1) != 0`). It then plays the enter
+  sound, removes the bee and counts a change.
+* Verdict: matches.
+
+### 2.3 The wait and the release
+
+* Official: `ticksInHive++ > minTicksInHive` (the old value), one attempt per
+  tick, occupant removed only on a successful release; `serverTick` then draws a
+  level double for the work sound while any occupant stays
+  (BeehiveBlockEntity.java:255-287, 342-344).
+* Plank: `tick_occupants` and `ticker` in `beehive.rs` keep the same post-
+  increment comparison, the same list order, removal on success and the same
+  work-sound draw from the level random. The counters are saved and reloaded
+  unchanged (`m11d_be_a_reload_between_ticks_adds_no_honey`).
+* Verdict: matches.
+
+### 2.4 The bee's nectar flag
+
+* Official: flag 8; set after more than 400 successful pollinating ticks when the
+  goal stops; cleared on delivery; `setHasNectar(true)` resets the no-nectar
+  counter (Bee.java:485-496, 1152-1161, 627-630).
+* Plank: `BeeData::set_has_nectar` and `drop_off_nectar` in `bee.rs`, the same
+  threshold and the same clear in `release_occupant`.
+* Verdict: matches.
+
+### 2.5 Crops grown
+
+* Official: `BeeGrowCropGoal` draws from the bee's random: `nextFloat` in
+  `canBeeUse` (before the nectar test), `nextInt(adjusted 30)` in `tick`, and
+  counts each grown block (Bee.java:941-1000).
+* Plank: `GrowCropGoal` in `goals.rs` draws from the bee random in the same order
+  and with the same guards.
+* Verdict: matches.
+
+### 2.6 The falling-nectar particle
+
+* Official: in `Bee.tick()`, while the bee carries nectar and grew fewer than 10
+  crops, one bee float per tick; below 0.05, `nextInt(2) + 1` particles, each
+  drawing two level doubles (Bee.java:252-265).
+* Plank: no such particle, so neither the bee float nor the level doubles are
+  drawn.
+* Verdict: differs. It does not change the honey formula, but it consumes the
+  level random in the same stream as the honey draw, so the two servers' honey
+  draws are offset whenever bees carry nectar. It is a client-visible particle gap
+  as well (the known-differences document already lists missing particles in
+  other places).
+
+### 2.7 The natural nest
+
+* Official: `bee_nest` with default `honey_level=0`, `2 + nextInt(2)` bees, each
+  `minTicksInHive=600`, `ticks_in_hive` in `0..599`, all from the world-generation
+  random (BeehiveDecorator.java:41-76).
+* Plank: `beehive` in the tree decorator writes `bee_nest[facing=south]` (honey 0),
+  the same bee count, the same ticks and minimum. Its placement order over the
+  spawn directions matches the official iterator order.
+* Verdict: matches.
+
+### 2.8 The player's harvest
+
+* Official: at level 5, shears or a bottle empty the hive; without a campfire the
+  nearby bees are angered and the stored ones released as an emergency, honey
+  reset first; with smoke only the level resets (BeehiveBlock.java:144-214).
+* Plank: `use_item_on` and `harvest` in `blocks/beehive.rs` keep the same order,
+  the same anger draw (one level int per bee without a target) and the same
+  emergency release with the old state.
+* Verdict: matches for the honey path.
+
+### 2.9 Paper's patches
+
+* `exitTickCounter` (`cooldown-failed-beehive-releases`, default on): not in
+  Plank. Paper compares a separate attempt counter and resets it to
+  `minTicksInHive / 2` after a failed release; Plank retries every tick. A
+  release fails at night, in rain or with a blocked front, so in a run with rain
+  Paper can leave a nectar bee inside up to half the minimum longer than Plank,
+  and Plank can deliver honey earlier. The committed hive digest is an oracle of
+  the official server (a failed case with a zero minimum releases on the same
+  tick in both), and adding the back-off changes the `night_day` case by one
+  tick, so it cannot be added without changing the oracle: reported, not changed.
+* Bukkit `maxBees` and the plugin events (`CreatureSpawnEvent`,
+  `EntityChangeBlockEvent`): Plank has no plugin API; the capacity stays 3 and
+  the honey write is unconditional. Not a honey difference for a server without
+  plugins.
+* Paper's chunk-loaded check in the hive lookup: Plank reads the block state of
+  an unloaded position as air, which only matters when the hive is outside the
+  loaded area.
+
+### 2.10 The flower search (found by this audit)
+
+* Official: `BeePollinateGoal.findNearbyFlower` streams
+  `BlockPos.withinBoxByManhattanDistance(beePos, 5)` (Bee.java:1228-1244): every
+  position with each axis within five (the whole 11x11x11 box), in Manhattan-depth
+  order (depth ascending, then x, then y, the positive z before its mirror;
+  BlockPos.java:285-...), filtered to attracting blocks, and the first whose path
+  reaches is taken.
+* Plank: `find_nearby_flower` in `goals.rs` collected only positions with a
+  Manhattan distance of at most five (a diamond of 515 positions instead of the
+  1331 of the box) and sorted them by squared Euclidean distance.
+* Verdict: differs in both the set and the order. Fixed in the commit that adds
+  `box_by_manhattan_distance`, with two tests:
+  `m11d_be_flower_search_scans_the_whole_box` (a flower at Manhattan 10 is
+  found) and `m11d_be_flower_search_follows_the_manhattan_order` (a farther but
+  earlier-visited flower is chosen over a nearer one).
