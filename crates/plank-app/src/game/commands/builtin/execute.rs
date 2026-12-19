@@ -270,14 +270,6 @@ impl StoreKind {
     }
 }
 
-/// The names a `store score` writes to: the holders a selector found, or every holder the
-/// objective has at write time (`*`, resolved when the command result arrives).
-#[derive(Clone)]
-enum ScoreNames {
-    Wildcard,
-    Names(Vec<String>),
-}
-
 /// Where an `execute store` stage writes the nested command's outcome.
 #[derive(Clone)]
 #[allow(
@@ -286,7 +278,9 @@ enum ScoreNames {
 )]
 enum StoreTarget {
     Score {
-        names: ScoreNames,
+        /// The holders resolved when the store stage ran (`*` is the tracked holders at
+        /// that moment, like vanilla's captured collection).
+        names: Vec<String>,
         objective: String,
     },
     Bossbar {
@@ -319,16 +313,7 @@ impl StoreTarget {
         };
         match self {
             Self::Score { names, objective } => {
-                let names: Vec<String> = match names {
-                    ScoreNames::Names(names) => names.clone(),
-                    ScoreNames::Wildcard => state
-                        .scoreboard
-                        .board
-                        .score_holders(objective)
-                        .map(str::to_owned)
-                        .collect(),
-                };
-                for name in names {
+                for name in names.clone() {
                     state.scoreboard_change().set_score(objective, &name, value);
                     state.broadcast_scoreboard(&SetScore {
                         owner: name,
@@ -454,10 +439,7 @@ fn store_node(
                         return Err(objective_not_found(&objective));
                     }
                     let store = Store {
-                        target: StoreTarget::Score {
-                            names: ScoreNames::Names(names),
-                            objective,
-                        },
+                        target: StoreTarget::Score { names, objective },
                         store_result,
                     };
                     Ok(store.source(context.source()))

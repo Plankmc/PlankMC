@@ -1049,6 +1049,30 @@ fn score_holders_include_entities_fake_players_and_tracked_wildcard() {
 }
 
 #[test]
+fn store_score_wildcard_snapshots_the_tracked_holders() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("scoreboard players set #counter points 1");
+    levels.rcon("scoreboard players set #gone points 5");
+    // Bravo is online but tracked nowhere, so `*` must not write to him.
+    levels.rcon("execute store result score * points run scoreboard players reset #gone");
+    let board = &levels.state.scoreboard.board;
+    assert_eq!(
+        board.score("points", "#gone").map(|score| score.value),
+        Some(1),
+        "the snapshot included #gone, so the store recreated it after the reset"
+    );
+    assert_eq!(
+        board.score("points", "#counter").map(|score| score.value),
+        Some(1)
+    );
+    assert!(
+        board.score("points", "Bravo").is_none(),
+        "an untracked online player is not a wildcard holder"
+    );
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");
