@@ -29,8 +29,8 @@ scoreboard display-name keys).
 
 | Command | Return value | Number in the message | Plank |
 |---|---|---|---|
-| `advancement grant\|revoke ... only\|from\|until\|through\|everything` | Sum over players of the advancements changed for that player | Single advancement: the changed players (named when one). Many: the selected advancement count, then the changed players (named when one). Failure (nothing changed) dispatches on all players: the only player named, or the player count | Matches, except the single-advancement failure sends the player count as text where the name belongs |
-| `advancement ... only <advancement> <criterion>` | Changed players (one per newly awarded/revoked criterion) | Named when one changed, else the changed count; failure on all players as above | Matches dispatch; the multiple failure sends the count as text, not a number |
+| `advancement grant\|revoke ... only\|from\|until\|through\|everything` | Sum over players of the advancements changed for that player | Single advancement: the changed players (named when one). Many: the selected advancement count, then the changed players (named when one). Failure (nothing changed) dispatches on all players: the only player named, or the player count | Matches |
+| `advancement ... only <advancement> <criterion>` | Changed players (one per newly awarded/revoked criterion) | Named when one changed, else the changed count; failure on all players as above | Matches |
 | `clear` | Total items removed | Single changed player named, else changed players | Matches (already correct) |
 | `dialog show\|clear` | Players tracked (one each) | Named when one, else the player count (each tracked value is the total too) | Matches |
 | `effect give` | Total effects applied | 26.3: changed targets (named when one), effect and seconds named. 26.4: total applied and changed targets. Failure: plain key in 26.3; single/multiple on all targets in 26.4 | Matches (already uses the shared tracker in both versions) |
@@ -46,7 +46,7 @@ scoreboard display-name keys).
 | `kill` | Targets (one tracked each) | Named when one, else the target count | Matches |
 | `loot` (give/spawn/insert/replace) | Stacks handed out or placed (one tracked per stack) | The only stack's item count and name, else the stack count; the table id joins in the `_with_table` forms | Matches (its own small tracker has the same sums) |
 | `playsound` | Players who actually hear it: same level as the source, within the sound's range for the volume, or clamped to `minVolume` past it | Sound, then the hearers (named when one); failure `playsound.failed` (too far) when none hear it | Matches |
-| `recipe give\|take` | Total display entries changed, summed over players | That total, then the changed players (named when one); failure when the total is 0 | Matches by hand; moved to the shared tracker type with the fixes |
+| `recipe give\|take` | Total display entries changed, summed over players | That total, then the changed players (named when one); failure when the total is 0 | Matches (shared tracker) |
 | `scoreboard players set` | The set value times the number of holders (each holder tracks the value) | Non-zero dispatch on the value: with value 0 the multiple form prints 0 holders; otherwise the named holder or the holder count, with the objective and value | Matches |
 | `scoreboard players add\|remove` | Sum of the holders' resulting scores (each tracks its new score) | Any-target dispatch: named holder with its resulting score when one holder, else the holder count | Matches |
 | `scoreboard players operation` | Sum of the targets' resulting scores, after every source ran | Any-target dispatch: named target with its resulting score, else the target count | Matches |
@@ -60,7 +60,7 @@ scoreboard display-name keys).
 | `tag add\|remove` | Targets changed | Changed targets (named when one); failure when none changed | Matches |
 | `tag list` | Distinct tags across the targets (not the tracker total) | Non-zero dispatch on each target's tag count (an empty union therefore prints the multiple form with 0), the union size, and the tags | Matches |
 | `team join` | Members added (leaving any previous team first, so joining the same team again counts) | Named member or member count, with the team | Matches |
-| `team leave` | Members that were on a team | Changed members (named when one); no zero failure, so none changed prints the multiple form with 0 | Differs: counts every named member, member or not |
+| `team leave` | Members that were on a team | Changed members (named when one); no zero failure, so none changed prints the multiple form with 0 | Matches |
 | `team empty` | Members removed from the team | The removed count and the team; error when already empty | Matches |
 | `teleport` (to entity / to position) | Targets (one tracked each) | Named target(s) and destination; the multiple form prints the target count | Matches |
 | `title clear\|reset\|times\|title\|subtitle\|actionbar` | Players (one tracked each) | Named player or player count | Matches |

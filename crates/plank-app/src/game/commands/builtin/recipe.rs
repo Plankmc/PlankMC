@@ -22,6 +22,7 @@ use plank_types::text::TranslationArg;
 use super::admin_common::players;
 use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{EntityArgument, ResourceKeyArgument, ResourceRef};
+use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
 };
@@ -125,14 +126,15 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     registry.register(node);
 }
 
-/// `giveRecipes` / `takeRecipes`.
+/// `giveRecipes` / `takeRecipes`: each player tracks its display entries changed, so
+/// the result is the total and the message counts the changed players.
 fn run(
     exec: &mut Exec<'_>,
     targets: &[PlayerView],
     list: &[RecipeIdx],
     action: Action,
 ) -> CommandOutcome {
-    let mut results = Vec::with_capacity(targets.len());
+    let mut tracker: ResponseTracker<PlayerView> = ResponseTracker::new();
     for target in targets {
         let value = match exec.state().players.get_mut(&target.connection) {
             Some(player) => match action {
@@ -141,21 +143,10 @@ fn run(
             },
             None => 0,
         };
-        results.push((target, i32::try_from(value).unwrap_or(i32::MAX)));
+        tracker.track(target.clone(), i32::try_from(value).unwrap_or(i32::MAX));
     }
-    let message = report(&results, action)?;
-    exec.success(message, true);
-    Ok(results.iter().map(|(_, v)| *v).sum::<i32>().into())
-}
-
-/// The response tracker: the success message, or the failure when nothing changed.
-fn report(
-    results: &[(&PlayerView, i32)],
-    action: Action,
-) -> Result<TextComponent, CommandSyntaxError> {
-    let total: i32 = results.iter().map(|(_, v)| *v).sum();
     let name = action.name();
-    if total == 0 {
+    if tracker.total() == 0 {
         return Err(command_error_key(
             match action {
                 Action::Give => "commands.recipe.give.failed",
@@ -164,27 +155,26 @@ fn report(
             vec![],
         ));
     }
-    let changed: Vec<&PlayerView> = results
-        .iter()
-        .filter(|(_, v)| *v != 0)
-        .map(|(p, _)| *p)
-        .collect();
-    Ok(match changed.as_slice() {
-        [only] => TextComponent::translatable_with(
+    let total = tracker.total();
+    let message = if let Some(only) = tracker.only_changed() {
+        TextComponent::translatable_with(
             format!("commands.recipe.{name}.success.single"),
             vec![
                 TranslationArg::Int(total),
                 TranslationArg::Component(only.display_name.clone()),
             ],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             format!("commands.recipe.{name}.success.multiple"),
             vec![
                 TranslationArg::Int(total),
-                TranslationArg::Int(i32::try_from(changed.len()).unwrap_or(i32::MAX)),
+                TranslationArg::Int(i32::try_from(tracker.changed()).unwrap_or(i32::MAX)),
             ],
-        ),
-    })
+        )
+    };
+    exec.success(message, true);
+    Ok(total.into())
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use crate::game::commands::arguments::{
     ComponentArgument, ParsedComponent, ScoreHolderArgument, ScoreHolderName, TeamArgument,
     TeamColorArgument, score_holder_names, score_holder_suggestions,
 };
+use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
@@ -375,19 +376,28 @@ fn team_leave_command(exec: &mut Exec<'_>, members: &[ScoreHolderName]) -> Comma
             exec.state().refresh_waypoint_for_name(member);
         }
     }
-    let count = i32::try_from(members.len()).unwrap_or(i32::MAX);
-    let message = match members {
-        [only] => TextComponent::translatable(
+    // Only the members that were on a team are tracked as changed; when none
+    // changed, the multiple form prints 0 (there is no zero failure).
+    let mut tracker: ResponseTracker<ScoreHolderName> = ResponseTracker::new();
+    for member in members {
+        let changed = by_team
+            .values()
+            .any(|names| names.iter().any(|name| name == &member.name));
+        tracker.track_changed(member.clone(), changed);
+    }
+    let message = if let Some(only) = tracker.only_changed() {
+        TextComponent::translatable(
             "commands.team.leave.success.single",
             vec![feedback_member(exec, only)],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             "commands.team.leave.success.multiple",
-            vec![count.into()],
-        ),
+            vec![i32::try_from(tracker.changed()).unwrap_or(i32::MAX).into()],
+        )
     };
     exec.success(message, true);
-    Ok(count.into())
+    Ok(tracker.total().into())
 }
 
 fn team_list(exec: &mut Exec<'_>, name: Option<&str>) -> CommandOutcome {
@@ -769,4 +779,55 @@ fn team_set_display_name(
         true,
     );
     Ok(1.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kill::tests::two;
+    use super::super::setblock::test_support::{Server, args, key};
+
+    /// `team leave` tracks only the members that were on a team: with Alex in the
+    /// team and Bravo out, leaving @a names Alex and returns 1; leaving again (nobody
+    /// changed) is the multiple form with 0 and returns 0 — in both versions.
+    #[test]
+    fn leave_counts_only_members() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                let stored = |server: &Server| {
+                    server
+                        .state
+                        .scoreboard
+                        .board
+                        .score("res", "#res")
+                        .map(|score| score.value)
+                };
+                server.run("scoreboard objectives add res dummy");
+                server.run("team add red");
+                server.run("team join red Alex");
+                server.chats();
+                server.run("execute store result score #res res run team leave @a");
+                assert_eq!(stored(&server), Some(1), "{version}");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.leave.success.single",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(args(&chats[0]), ["Alex"], "{version}");
+                server.run("execute store result score #res res run team leave @a");
+                assert_eq!(stored(&server), Some(0), "{version}");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.leave.success.multiple",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(args(&chats[0]), ["0"], "{version}");
+            });
+        }
+    }
 }
