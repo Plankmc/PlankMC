@@ -289,17 +289,20 @@ fn bury_contribution(dx: f32, dy: f32, dz: f32) -> f32 {
     clippy::cast_possible_truncation,
     reason = "vanilla narrows the double inverse square root to float"
 )]
-fn beard_contribution(dx: i32, dy: i32, dz: i32, y_to_ground: i32) -> f32 {
-    let (xi, yi, zi) = (dx + KERNEL_RADIUS, dy + KERNEL_RADIUS, dz + KERNEL_RADIUS);
-    if !(in_kernel(xi) && in_kernel(yi) && in_kernel(zi)) {
+fn beard_contribution(along_x: i32, up_y: i32, along_z: i32, height_over_ground: i32) -> f32 {
+    let column = along_x + KERNEL_RADIUS;
+    let level = up_y + KERNEL_RADIUS;
+    let row = along_z + KERNEL_RADIUS;
+    if !(in_kernel(column) && in_kernel(level) && in_kernel(row)) {
         return 0.0;
     }
-    let dy_offset = int_f32(y_to_ground) + 0.5;
-    let (fx, fz) = (int_f32(dx), int_f32(dz));
-    let distance_sq = fx * fx + dy_offset * dy_offset + fz * fz;
+    // The half offset and the squared-distance sum keep their x, y, z term order,
+    // and the halving of the distance happens before the inverse square root.
+    let raised = int_f32(height_over_ground) + 0.5;
+    let distance_sq =
+        int_f32(along_x) * int_f32(along_x) + raised * raised + int_f32(along_z) * int_f32(along_z);
     let inverse = fast_inv_sqrt(f64::from(distance_sq / 2.0)) as f32;
-    let value = -dy_offset * inverse / 2.0;
-    value * KERNEL[kernel_index(xi, yi, zi)]
+    (-raised * inverse / 2.0) * KERNEL[kernel_index(column, level, row)]
 }
 
 const fn in_kernel(index: i32) -> bool {
