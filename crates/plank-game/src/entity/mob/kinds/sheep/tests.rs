@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use plank_items::ItemId;
+use plank_items::{ItemId, ItemStack};
 use plank_nbt::Tag;
 use plank_types::{BlockPos, Vec3};
 
@@ -556,4 +556,122 @@ fn death_loot_by_colour() {
         !drops.iter().any(|name| name.ends_with("_wool")),
         "{drops:?}"
     );
+}
+
+/// The shearing drops' motion: each spawn draws its constructor values first, then two
+/// floats for the sideways push, one up and two sideways again leave `E` in that order.
+#[test]
+fn shearing_drop_motion_follows_the_spawn_draws() {
+    let wool = ItemStack::of(ItemId::from_name("minecraft:white_wool").unwrap(), 1);
+    let mut h = harness();
+    h.world.context().entity_random = JavaRandom::new(99);
+    let mut reference = JavaRandom::new(99);
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        crate::util::uuid::insecure_uuid(&mut reference);
+        crate::entity::item::constructor_yaw(&mut reference);
+        let base = crate::entity::item::default_motion(&mut reference);
+        let push_x = f64::from((reference.next_float() - reference.next_float()) * 0.1);
+        let push_y = f64::from(reference.next_float() * 0.05);
+        let push_z = f64::from((reference.next_float() - reference.next_float()) * 0.1);
+        expected.push(Vec3::new(
+            base[0] + push_x,
+            base[1] + push_y,
+            base[2] + push_z,
+        ));
+    }
+    h.mob(|cx| {
+        super::spawn_shearing_drops(cx, vec![wool.clone(), wool]);
+    });
+    let motions: Vec<Vec3> = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(_) => Some(entity.base.motion),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(motions, expected);
+    assert_eq!(
+        h.world.context().entity_random.next_int_unbounded(),
+        reference.next_int_unbounded()
+    );
+}
+
+/// A cancelled drop spawn consumes only the spawn's own draws: no motion jitter follows.
+#[test]
+fn shearing_drops_without_a_spawn_draw_no_jitter() {
+    let wool = ItemStack::of(ItemId::from_name("minecraft:white_wool").unwrap(), 1);
+    let mut h = harness();
+    let hooks = hooked(&mut h);
+    hooks.answer(HookId::EntityDropItem, Answer::Cancel);
+    h.world.context().entity_random = JavaRandom::new(99);
+    let mut reference = JavaRandom::new(99);
+    for _ in 0..2 {
+        crate::util::uuid::insecure_uuid(&mut reference);
+        crate::entity::item::constructor_yaw(&mut reference);
+        crate::entity::item::default_motion(&mut reference);
+    }
+    h.mob(|cx| {
+        super::spawn_shearing_drops(cx, vec![wool.clone(), wool]);
+    });
+    assert!(wool_items(&h).is_empty());
+    assert_eq!(
+        h.world.context().entity_random.next_int_unbounded(),
+        reference.next_int_unbounded(),
+        "only the two spawn attempts drew"
+    );
+}
+
+/// Eating regrows the wool first, and only then ages a lamb by the same sixty seconds;
+/// a cancelled regrow hook leaves the sheep untouched.
+#[test]
+fn eating_regrows_then_ages_only_a_lamb() {
+    use crate::entity::mob::breeding::BABY_START_AGE;
+
+    let mut h = harness();
+    set_sheep(
+        &mut h,
+        SheepData {
+            color: 0,
+            sheared: true,
+        },
+    );
+    mob(&mut h).mob.ageable.as_mut().unwrap().age = BABY_START_AGE;
+    h.mob(super::ate);
+    assert!(!sheep(&mut h).sheared);
+    assert_eq!(
+        mob(&mut h).mob.ageable.unwrap().age,
+        BABY_START_AGE + 1200,
+        "sixty seconds of growth, unforced"
+    );
+
+    // An adult only regrows.
+    set_sheep(
+        &mut h,
+        SheepData {
+            color: 0,
+            sheared: true,
+        },
+    );
+    mob(&mut h).mob.ageable.as_mut().unwrap().age = 0;
+    h.mob(super::ate);
+    assert!(!sheep(&mut h).sheared);
+    assert_eq!(mob(&mut h).mob.ageable.unwrap().age, 0);
+
+    let hooks = hooked(&mut h);
+    hooks.answer(HookId::SheepRegrowWool, Answer::Cancel);
+    set_sheep(
+        &mut h,
+        SheepData {
+            color: 0,
+            sheared: true,
+        },
+    );
+    mob(&mut h).mob.ageable.as_mut().unwrap().age = BABY_START_AGE;
+    h.mob(super::ate);
+    assert!(sheep(&mut h).sheared, "a cancel changes nothing");
+    assert_eq!(mob(&mut h).mob.ageable.unwrap().age, BABY_START_AGE);
 }

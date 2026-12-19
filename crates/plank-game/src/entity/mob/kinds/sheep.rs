@@ -244,19 +244,22 @@ pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
 /// callback's motion jitter (`Sheep.shear`'s drop consumer).
 fn spawn_shearing_drops(cx: &mut MobCtx<'_>, drops: Vec<ItemStack>) {
     for stack in drops {
-        if let Some(id) = spawn_above(cx, stack) {
-            let e = cx.e();
-            let x = (e.next_float() - e.next_float()) * 0.1;
-            let y = e.next_float() * 0.05;
-            let z = (e.next_float() - e.next_float()) * 0.1;
-            if let Some(entity) = cx.world.context().entities.get_mut(id) {
-                let motion = entity.base.motion;
-                entity.base.motion = Vec3::new(
-                    motion.x + f64::from(x),
-                    motion.y + f64::from(y),
-                    motion.z + f64::from(z),
-                );
-            }
+        let Some(spawned_id) = spawn_above(cx, stack) else {
+            continue;
+        };
+        // Draw order matters per drop: a sideways pair, the rise, then sideways
+        // again. A failed spawn draws none of these.
+        let entity_random = cx.e();
+        let sideways_x = (entity_random.next_float() - entity_random.next_float()) * 0.1;
+        let upward_push = entity_random.next_float() * 0.05;
+        let sideways_z = (entity_random.next_float() - entity_random.next_float()) * 0.1;
+        if let Some(dropped) = cx.world.context().entities.get_mut(spawned_id) {
+            let motion = dropped.base.motion;
+            dropped.base.motion = Vec3::new(
+                motion.x + f64::from(sideways_x),
+                motion.y + f64::from(upward_push),
+                motion.z + f64::from(sideways_z),
+            );
         }
     }
 }
@@ -404,16 +407,24 @@ pub fn dye(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
 
 /// `ate()` of a sheep: see the module documentation.
 pub fn ate(cx: &mut MobCtx<'_>) {
-    let event = SheepRegrowWool { entity: cx.id };
-    let hooks = cx.hooks();
-    let scope = cx.world.context_ref().hook_scope();
-    if hooks
-        .ask(|hooks| hooks.sheep_regrow_wool(scope, &event))
-        .is_cancelled()
-    {
-        return;
+    let regrow_event = SheepRegrowWool { entity: cx.id };
+    let hook_port = cx.hooks();
+    let world_scope = cx.world.context_ref().hook_scope();
+    // The hook is asked before anything mutates; a cancel leaves the sheep as it was.
+    match hook_port.ask(|port| port.sheep_regrow_wool(world_scope, &regrow_event)) {
+        Decision::Cancel => return,
+        Decision::Allow | Decision::Modify(()) => {}
     }
-    update(cx, |sheep| sheep.sheared = false);
+    let sheep_type_id = cx.type_id();
+    let regrown = if let Species::Sheep(record) = &mut cx.mob_mut().species {
+        record.sheared = false;
+        Some(*record)
+    } else {
+        None
+    };
+    if let Some(record) = regrown {
+        sync_wool(sheep_type_id, record, &mut cx.base_mut().data);
+    }
     if super::super::breeding::can_age_up(cx.mob()) {
         super::super::breeding::age_up(cx, 60, false);
     }
