@@ -199,9 +199,10 @@ pub trait PieceExt: Piece {
         fill: u16,
         skip_air: bool,
     ) {
-        // One cursor walks the inclusive box, x fastest, then z, then y; the cells
-        // are distinct, so this visit order cannot be observed. A cell strictly
-        // inside all six faces takes the fill state, every shell cell the edge one.
+        // One cursor walks the inclusive box, z fastest, then x, then y — the same
+        // visit order the nested loops gave, which the write traces record. A cell
+        // strictly inside all six faces takes the fill state, every shell cell the
+        // edge one.
         let low_corner = BlockPos::new(near_x, near_y, near_z);
         let high_corner = BlockPos::new(far_x, far_y, far_z);
         let mut cursor = low_corner;
@@ -223,12 +224,12 @@ pub trait PieceExt: Piece {
                     chunk_box,
                 );
             }
-            cursor = step(cursor, Direction::East);
-            if cursor.x > high_corner.x {
-                cursor = BlockPos::new(low_corner.x, cursor.y, cursor.z);
-                cursor = step(cursor, Direction::South);
-                if cursor.z > high_corner.z {
-                    cursor = BlockPos::new(low_corner.x, cursor.y, low_corner.z);
+            cursor = step(cursor, Direction::South);
+            if cursor.z > high_corner.z {
+                cursor = BlockPos::new(cursor.x, cursor.y, low_corner.z);
+                cursor = step(cursor, Direction::East);
+                if cursor.x > high_corner.x {
+                    cursor = BlockPos::new(low_corner.x, cursor.y, cursor.z);
                     cursor = step(cursor, Direction::Up);
                 }
             }
