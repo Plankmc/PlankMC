@@ -988,209 +988,278 @@ impl<'r> PiecePlacer<'r> {
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "mirrors the vanilla method step by step"
-    )]
+    /// Builds the whole mansion from a finished plan: the outer wall walks
+    /// (entrance first, then the raised second walk derived from it), the
+    /// third-floor walk from the first house cell found scanning rows from the
+    /// top, each cell in reverse, the two roofs, then per floor the corridor
+    /// floors and carpets followed by the rooms.
     fn create_mansion(&mut self, origin: BlockPos, rotation: Rotation, mansion: &MansionGrid) {
-        let mut data = WallWalk {
+        let (mut ground_walk, mut upper_walk) = self.begin_wall_walks(origin, rotation);
+        self.walk_outlines(&mut ground_walk, &mut upper_walk, rotation, mansion);
+        self.create_roof(
+            offset(origin, 0, 16, 0),
             rotation,
-            position: origin,
-            wall: "wall_flat",
-        };
-        self.entrance(&mut data);
-        let mut second = WallWalk {
-            rotation: data.rotation,
-            position: offset(data.position, 0, 8, 0),
-            wall: "wall_window",
-        };
-        let base = &mansion.base;
-        let third = &mansion.third;
-        self.start_x = mansion.entrance_x + 1;
-        self.start_y = mansion.entrance_y + 1;
-        let (end_x, end_y) = (mansion.entrance_x + 1, mansion.entrance_y);
-        let (sx, sy) = (self.start_x, self.start_y);
-        self.traverse_outer_walls(&mut data, base, sx, sy, end_x, end_y);
-        self.traverse_outer_walls(&mut second, base, sx, sy, end_x, end_y);
-        let mut third_walk = WallWalk {
-            rotation: data.rotation,
-            position: offset(data.position, 0, 19, 0),
-            wall: "wall_window",
-        };
-        'search: for y in 0..third.height {
-            for x in (0..third.width).rev() {
-                if is_house(third, x, y) {
-                    third_walk.position = rel(
-                        third_walk.position,
-                        rotation.rotate_direction(Direction::South),
-                        8 + (y - self.start_y) * 8,
-                    );
-                    third_walk.position = rel(
-                        third_walk.position,
-                        rotation.rotate_direction(Direction::East),
-                        (x - self.start_x) * 8,
-                    );
-                    self.traverse_wall_piece(&mut third_walk);
-                    self.traverse_outer_walls(&mut third_walk, third, x, y, x, y);
-                    break 'search;
-                }
-            }
-        }
-        self.create_roof(offset(origin, 0, 16, 0), rotation, base, Some(third));
-        self.create_roof(offset(origin, 0, 27, 0), rotation, third, None);
+            &mansion.base,
+            Some(&mansion.third),
+        );
+        self.create_roof(offset(origin, 0, 27, 0), rotation, &mansion.third, None);
 
-        let south = |r: Rotation| r.rotate_direction(Direction::South);
-        let east = |r: Rotation| r.rotate_direction(Direction::East);
-        let west = |r: Rotation| r.rotate_direction(Direction::West);
-        let north = |r: Rotation| r.rotate_direction(Direction::North);
         for floor_num in 0..3usize {
             let floor_y =
                 8 * i32::try_from(floor_num).unwrap_or(0) + if floor_num == 2 { 3 } else { 0 };
             let floor_origin = offset(origin, 0, floor_y, 0);
-            let rooms = &mansion.rooms[floor_num];
-            let grid = if floor_num == 2 { third } else { base };
-            let collection = if floor_num == 0 {
-                Floor::First
-            } else {
-                Floor::Upper
-            };
-            let south_piece = if floor_num == 0 {
-                "carpet_south_1"
-            } else {
-                "carpet_south_2"
-            };
-            let west_piece = if floor_num == 0 {
-                "carpet_west_1"
-            } else {
-                "carpet_west_2"
-            };
-            let joins = |x: i32, y: i32| {
-                grid.get(x, y) == CORRIDOR
-                    || rooms.get(x, y) & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG
-            };
-            for y in 0..grid.height {
-                for x in 0..grid.width {
-                    if grid.get(x, y) != CORRIDOR {
-                        continue;
-                    }
-                    let pos = self.cell(floor_origin, rotation, x, y, 0);
-                    self.add("corridor_floor", pos, rotation);
-                    if joins(x, y - 1) {
-                        self.add(
-                            "carpet_north",
-                            offset(rel(pos, east(rotation), 1), 0, 1, 0),
-                            rotation,
-                        );
-                    }
-                    if joins(x + 1, y) {
-                        let p = rel(rel(pos, south(rotation), 1), east(rotation), 5);
-                        self.add("carpet_east", offset(p, 0, 1, 0), rotation);
-                    }
-                    if joins(x, y + 1) {
-                        let p = rel(rel(pos, south(rotation), 5), west(rotation), 1);
-                        self.add(south_piece, p, rotation);
-                    }
-                    if joins(x - 1, y) {
-                        let p = rel(rel(pos, west(rotation), 1), north(rotation), 1);
-                        self.add(west_piece, p, rotation);
-                    }
+            self.lay_corridor_floor(floor_num, floor_origin, rotation, mansion);
+            self.lay_room_floor(floor_num, floor_origin, rotation, mansion);
+        }
+    }
+
+    /// Places the entrance, then derives the raised second-floor walk from
+    /// where that leaves the first walk: eight blocks up, window walls. The
+    /// entrance must come first because the second walk reads its result.
+    fn begin_wall_walks(&mut self, origin: BlockPos, rotation: Rotation) -> (WallWalk, WallWalk) {
+        let mut ground = WallWalk {
+            rotation,
+            position: origin,
+            wall: "wall_flat",
+        };
+        self.entrance(&mut ground);
+        let upper = WallWalk {
+            rotation: ground.rotation,
+            position: offset(ground.position, 0, 8, 0),
+            wall: "wall_window",
+        };
+        (ground, upper)
+    }
+
+    /// Runs both outer walks over the base plan, then finds the first house
+    /// cell of the third-floor plan (rows from the top, each row scanned in
+    /// reverse) and walks that outline from there.
+    fn walk_outlines(
+        &mut self,
+        ground: &mut WallWalk,
+        upper: &mut WallWalk,
+        rotation: Rotation,
+        mansion: &MansionGrid,
+    ) {
+        self.start_x = mansion.entrance_x + 1;
+        self.start_y = mansion.entrance_y + 1;
+        let finish = (mansion.entrance_x + 1, mansion.entrance_y);
+        let start = (self.start_x, self.start_y);
+        self.traverse_outer_walls(
+            &mut *ground,
+            &mansion.base,
+            start.0,
+            start.1,
+            finish.0,
+            finish.1,
+        );
+        self.traverse_outer_walls(
+            &mut *upper,
+            &mansion.base,
+            start.0,
+            start.1,
+            finish.0,
+            finish.1,
+        );
+        let mut third_walk = WallWalk {
+            rotation: ground.rotation,
+            position: offset(ground.position, 0, 19, 0),
+            wall: "wall_window",
+        };
+        'search: for row in 0..mansion.third.height {
+            for col in (0..mansion.third.width).rev() {
+                if is_house(&mansion.third, col, row) {
+                    third_walk.position = rel(
+                        third_walk.position,
+                        rotation.rotate_direction(Direction::South),
+                        8 + (row - self.start_y) * 8,
+                    );
+                    third_walk.position = rel(
+                        third_walk.position,
+                        rotation.rotate_direction(Direction::East),
+                        (col - self.start_x) * 8,
+                    );
+                    self.traverse_wall_piece(&mut third_walk);
+                    self.traverse_outer_walls(&mut third_walk, &mansion.third, col, row, col, row);
+                    break 'search;
                 }
             }
+        }
+    }
 
-            let wall_piece = if floor_num == 0 {
-                "indoors_wall_1"
-            } else {
-                "indoors_wall_2"
-            };
-            let door_piece = if floor_num == 0 {
-                "indoors_door_1"
-            } else {
-                "indoors_door_2"
-            };
-            for y in 0..grid.height {
-                for x in 0..grid.width {
-                    let mut third_start = floor_num == 2 && grid.get(x, y) == START_ROOM;
-                    if grid.get(x, y) != ROOM && !third_start {
-                        continue;
-                    }
-                    let room_data = rooms.get(x, y);
-                    let room_type = room_data & ROOM_TYPE_MASK;
-                    let room_id = room_data & ROOM_ID_MASK;
-                    third_start =
-                        third_start && room_data & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG;
-                    let mut door_dirs = Vec::new();
-                    if room_data & ROOM_DOOR_FLAG == ROOM_DOOR_FLAG {
-                        for direction in HORIZONTAL {
-                            if grid.get(x + step_x(direction), y + step_z(direction)) == CORRIDOR {
-                                door_dirs.push(direction);
-                            }
-                        }
-                    }
-                    let door_dir = if door_dirs.is_empty() {
-                        (room_data & ROOM_ORIGIN_FLAG == ROOM_ORIGIN_FLAG).then_some(Direction::Up)
+    /// Lays one floor's corridor floors and the carpets joining neighbouring
+    /// corridor cells, scanning the plan row by row.
+    fn lay_corridor_floor(
+        &mut self,
+        floor_num: usize,
+        floor_origin: BlockPos,
+        rotation: Rotation,
+        mansion: &MansionGrid,
+    ) {
+        let grid = if floor_num == 2 {
+            &mansion.third
+        } else {
+            &mansion.base
+        };
+        let rooms = &mansion.rooms[floor_num];
+        let east = rotation.rotate_direction(Direction::East);
+        let south = rotation.rotate_direction(Direction::South);
+        let west = rotation.rotate_direction(Direction::West);
+        let north = rotation.rotate_direction(Direction::North);
+        let (south_carpet, west_carpet) = if floor_num == 0 {
+            ("carpet_south_1", "carpet_west_1")
+        } else {
+            ("carpet_south_2", "carpet_west_2")
+        };
+        let joins = |x: i32, y: i32| {
+            grid.get(x, y) == CORRIDOR || rooms.get(x, y) & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG
+        };
+        for row in 0..grid.height {
+            for col in 0..grid.width {
+                if grid.get(col, row) != CORRIDOR {
+                    continue;
+                }
+                let pos = self.cell(floor_origin, rotation, col, row, 0);
+                self.add("corridor_floor", pos, rotation);
+                if joins(col, row - 1) {
+                    self.add("carpet_north", offset(rel(pos, east, 1), 0, 1, 0), rotation);
+                }
+                if joins(col + 1, row) {
+                    let p = rel(rel(pos, south, 1), east, 5);
+                    self.add("carpet_east", offset(p, 0, 1, 0), rotation);
+                }
+                if joins(col, row + 1) {
+                    let p = rel(rel(pos, south, 5), west, 1);
+                    self.add(south_carpet, p, rotation);
+                }
+                if joins(col - 1, row) {
+                    let p = rel(rel(pos, west, 1), north, 1);
+                    self.add(west_carpet, p, rotation);
+                }
+            }
+        }
+    }
+
+    /// Chooses a room cell's door side: a random horizontal neighbour that is a
+    /// corridor, when the room has a door; a doorless room's origin cell reports
+    /// the up side. The draw is spent only when there is a choice to make.
+    fn pick_room_door(
+        &mut self,
+        grid: &SimpleGrid,
+        room_data: i32,
+        x: i32,
+        y: i32,
+    ) -> Option<Direction> {
+        let mut options = Vec::new();
+        if room_data & ROOM_DOOR_FLAG == ROOM_DOOR_FLAG {
+            for direction in HORIZONTAL {
+                if grid.get(x + step_x(direction), y + step_z(direction)) == CORRIDOR {
+                    options.push(direction);
+                }
+            }
+        }
+        if options.is_empty() {
+            return (room_data & ROOM_ORIGIN_FLAG == ROOM_ORIGIN_FLAG).then_some(Direction::Up);
+        }
+        let pick = self
+            .random
+            .next_int_bounded(i32::try_from(options.len()).unwrap_or(i32::MAX));
+        Some(options[usize::try_from(pick).unwrap_or(0)])
+    }
+
+    /// Lays one floor's rooms: the wall and door pieces around each room cell,
+    /// then the room piece itself. Door directions are drawn per room cell.
+    fn lay_room_floor(
+        &mut self,
+        floor_num: usize,
+        floor_origin: BlockPos,
+        rotation: Rotation,
+        mansion: &MansionGrid,
+    ) {
+        let grid = if floor_num == 2 {
+            &mansion.third
+        } else {
+            &mansion.base
+        };
+        let rooms = &mansion.rooms[floor_num];
+        let collection = if floor_num == 0 {
+            Floor::First
+        } else {
+            Floor::Upper
+        };
+        let east = rotation.rotate_direction(Direction::East);
+        let south = rotation.rotate_direction(Direction::South);
+        let north = rotation.rotate_direction(Direction::North);
+        let (wall_piece, door_piece) = if floor_num == 0 {
+            ("indoors_wall_1", "indoors_door_1")
+        } else {
+            ("indoors_wall_2", "indoors_door_2")
+        };
+        for y in 0..grid.height {
+            for x in 0..grid.width {
+                let mut third_start = floor_num == 2 && grid.get(x, y) == START_ROOM;
+                if grid.get(x, y) != ROOM && !third_start {
+                    continue;
+                }
+                let room_data = rooms.get(x, y);
+                let room_type = room_data & ROOM_TYPE_MASK;
+                let room_id = room_data & ROOM_ID_MASK;
+                third_start = third_start && room_data & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG;
+                let door_dir = self.pick_room_door(grid, room_data, x, y);
+                let room_pos = self.cell(floor_origin, rotation, x, y, -1);
+                let pick = |side: Direction| {
+                    if door_dir == Some(side) {
+                        door_piece
                     } else {
-                        let pick = self
-                            .random
-                            .next_int_bounded(i32::try_from(door_dirs.len()).unwrap_or(i32::MAX));
-                        Some(door_dirs[usize::try_from(pick).unwrap_or(0)])
-                    };
-                    let room_pos = self.cell(floor_origin, rotation, x, y, -1);
-                    let pick = |side: Direction| {
-                        if door_dir == Some(side) {
-                            door_piece
-                        } else {
-                            wall_piece
+                        wall_piece
+                    }
+                };
+                if is_house(grid, x - 1, y) && !mansion.is_room_id(x - 1, y, floor_num, room_id) {
+                    self.add(pick(Direction::West), room_pos, rotation);
+                }
+                if grid.get(x + 1, y) == CORRIDOR && !third_start {
+                    let p = rel(room_pos, east, 8);
+                    self.add(pick(Direction::East), p, rotation);
+                }
+                if is_house(grid, x, y + 1) && !mansion.is_room_id(x, y + 1, floor_num, room_id) {
+                    let p = rel(rel(room_pos, south, 7), east, 7);
+                    self.add(
+                        pick(Direction::South),
+                        p,
+                        rotation.then(Rotation::Clockwise90),
+                    );
+                }
+                if grid.get(x, y - 1) == CORRIDOR && !third_start {
+                    let p = rel(rel(room_pos, north, 1), east, 7);
+                    self.add(
+                        pick(Direction::North),
+                        p,
+                        rotation.then(Rotation::Clockwise90),
+                    );
+                }
+                match (room_type, door_dir) {
+                    (ROOM_1X1, _) => self.room_1x1(room_pos, rotation, door_dir, collection),
+                    (ROOM_1X2, Some(door)) => {
+                        let room_dir = mansion.room_1x2_direction(x, y, floor_num, room_id);
+                        let stairs = room_data & ROOM_STAIRS_FLAG == ROOM_STAIRS_FLAG;
+                        self.room_1x2(room_pos, rotation, room_dir, door, collection, stairs);
+                    }
+                    (ROOM_2X2, Some(Direction::Up)) => {
+                        self.room_2x2_secret(room_pos, rotation);
+                    }
+                    (ROOM_2X2, Some(door)) => {
+                        let mut room_dir = clockwise(door);
+                        if !mansion.is_room_id(
+                            x + step_x(room_dir),
+                            y + step_z(room_dir),
+                            floor_num,
+                            room_id,
+                        ) {
+                            room_dir = room_dir.opposite();
                         }
-                    };
-                    if is_house(grid, x - 1, y) && !mansion.is_room_id(x - 1, y, floor_num, room_id)
-                    {
-                        self.add(pick(Direction::West), room_pos, rotation);
+                        self.room_2x2(room_pos, rotation, room_dir, door, collection);
                     }
-                    if grid.get(x + 1, y) == CORRIDOR && !third_start {
-                        let p = rel(room_pos, east(rotation), 8);
-                        self.add(pick(Direction::East), p, rotation);
-                    }
-                    if is_house(grid, x, y + 1) && !mansion.is_room_id(x, y + 1, floor_num, room_id)
-                    {
-                        let p = rel(rel(room_pos, south(rotation), 7), east(rotation), 7);
-                        self.add(
-                            pick(Direction::South),
-                            p,
-                            rotation.then(Rotation::Clockwise90),
-                        );
-                    }
-                    if grid.get(x, y - 1) == CORRIDOR && !third_start {
-                        let p = rel(rel(room_pos, north(rotation), 1), east(rotation), 7);
-                        self.add(
-                            pick(Direction::North),
-                            p,
-                            rotation.then(Rotation::Clockwise90),
-                        );
-                    }
-                    match (room_type, door_dir) {
-                        (ROOM_1X1, _) => self.room_1x1(room_pos, rotation, door_dir, collection),
-                        (ROOM_1X2, Some(door)) => {
-                            let room_dir = mansion.room_1x2_direction(x, y, floor_num, room_id);
-                            let stairs = room_data & ROOM_STAIRS_FLAG == ROOM_STAIRS_FLAG;
-                            self.room_1x2(room_pos, rotation, room_dir, door, collection, stairs);
-                        }
-                        (ROOM_2X2, Some(Direction::Up)) => {
-                            self.room_2x2_secret(room_pos, rotation);
-                        }
-                        (ROOM_2X2, Some(door)) => {
-                            let mut room_dir = clockwise(door);
-                            if !mansion.is_room_id(
-                                x + step_x(room_dir),
-                                y + step_z(room_dir),
-                                floor_num,
-                                room_id,
-                            ) {
-                                room_dir = room_dir.opposite();
-                            }
-                            self.room_2x2(room_pos, rotation, room_dir, door, collection);
-                        }
-                        _ => {}
-                    }
+                    _ => {}
                 }
             }
         }
