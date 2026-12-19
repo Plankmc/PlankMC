@@ -24,49 +24,96 @@ const XP_LATER: i32 = 500;
 /// The experience of the first kill.
 const XP_FIRST: i32 = 12000;
 
-/// The dragon's own death tick, `Some` when it took over (with whether it was removed). Called
-/// from the shared death tick.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "vanilla's (int) of a floored float"
-)]
+/// The climb's snapshot: the experience total for this kill, whether drops pay out,
+/// and where the dragon stood when the tick began.
+struct ClimbFacts {
+    total_xp: i32,
+    drops_allowed: bool,
+    dragon_at: Vec3,
+}
+
+/// The dragon's own climb tick, `Some` when it took over (with whether it was removed).
+/// Called from the shared tick.
 pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> Option<bool> {
-    let mut data = record::take(world, id)?;
-    data.death_time += 1;
-    let time = data.death_time;
-    if (PARTICLES_FROM..=DEATH_TICKS).contains(&time) {
-        let random = &mut world.context().entity_random;
-        let _ = random.next_float();
-        let _ = random.next_float();
-        let _ = random.next_float();
+    advance_final_climb(world, id)
+}
+
+/// One climb tick in phase order: spark draws, the periodic share and first-tick ring,
+/// the upward move of body and parts, then the finish. The record goes back only when
+/// the climb continues.
+fn advance_final_climb(world: &mut dyn BlockWorld, id: i32) -> Option<bool> {
+    let mut climb_record = record::take(world, id)?;
+    climb_record.death_time += 1;
+    let moment = climb_record.death_time;
+    let facts = climb_facts(world, id, &climb_record, moment);
+    settle_mid_climb(world, id, &facts, moment);
+    super::move_by(world, id, Vec3::new(0.0, 0.1, 0.0));
+    super::parts::move_by(world, id, Vec3::new(0.0, 0.1, 0.0));
+    if moment >= DEATH_TICKS {
+        finish_climb(world, id, &facts);
+        return Some(true);
     }
-    let xp_count = if data.fight.is_some_and(|fight| !fight.previously_killed) {
+    record::put(world, id, climb_record);
+    Some(false)
+}
+
+/// The spark draws come first (three floats inside the particle window), then the
+/// snapshot reads: the total depends on whether the fight already paid a first kill.
+fn climb_facts(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    climb_record: &record::EnderDragonData,
+    moment: i32,
+) -> ClimbFacts {
+    if (PARTICLES_FROM..=DEATH_TICKS).contains(&moment) {
+        let stream = &mut world.context().entity_random;
+        let _ = stream.next_float();
+        let _ = stream.next_float();
+        let _ = stream.next_float();
+    }
+    let total_xp = if climb_record
+        .fight
+        .is_some_and(|link| !link.previously_killed)
+    {
         XP_FIRST
     } else {
         XP_LATER
     };
-    let mob_drops = world.context_ref().rules.mob_drops;
-    let pos = world
+    let drops_allowed = world.context_ref().rules.mob_drops;
+    let dragon_at = world
         .context_ref()
         .entities
         .get(id)
         .map_or(Vec3::ZERO, |entity| entity.base.pos);
-    if time > 150 && time % 5 == 0 && mob_drops {
-        #[allow(clippy::cast_precision_loss, reason = "experience counts")]
-        let amount = (xp_count as f32 * 0.08).floor() as i32;
-        crate::entity::orb::award(world, pos, amount);
+    ClimbFacts {
+        total_xp,
+        drops_allowed,
+        dragon_at,
     }
-    if time == 1 {
-        let silent = world
+}
+
+/// Mid-climb: the periodic share late in the climb, and the ring on the first tick.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "experience share floors to a count"
+)]
+fn settle_mid_climb(world: &mut dyn BlockWorld, id: i32, facts: &ClimbFacts, moment: i32) {
+    if moment > 150 && moment % 5 == 0 && facts.drops_allowed {
+        let share = (facts.total_xp as f32 * 0.08).floor() as i32;
+        crate::entity::orb::award(world, facts.dragon_at, share);
+    }
+    if moment == 1 {
+        let hushed = world
             .context_ref()
             .entities
             .get(id)
             .is_some_and(|entity| entity.base.silent);
-        if !silent {
+        if !hushed {
             let block = plank_types::BlockPos::new(
-                super::flight::mth_floor_double(pos.x),
-                super::flight::mth_floor_double(pos.y),
-                super::flight::mth_floor_double(pos.z),
+                super::flight::mth_floor_double(facts.dragon_at.x),
+                super::flight::mth_floor_double(facts.dragon_at.y),
+                super::flight::mth_floor_double(facts.dragon_at.z),
             );
             world
                 .context()
@@ -79,41 +126,42 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> Option<bool> {
                 });
         }
     }
-    // `move(SELF, (0, 0.1, 0))` and the parts with it.
-    super::move_by(world, id, Vec3::new(0.0, 0.1, 0.0));
-    super::parts::move_by(world, id, Vec3::new(0.0, 0.1, 0.0));
-    if time >= DEATH_TICKS {
-        if mob_drops {
-            #[allow(clippy::cast_precision_loss, reason = "experience counts")]
-            let amount = (xp_count as f32 * 0.2).floor() as i32;
-            crate::entity::orb::award(world, pos, amount);
-        }
-        let entity_type = world
-            .context_ref()
-            .entities
-            .get(id)
-            .and_then(|entity| crate::entity::types::type_name(entity.base.type_id))
-            .unwrap_or("");
-        world
-            .context()
-            .observe(|| crate::hooks::Observed::EntityDied {
-                entity: id,
-                entity_type,
-                cause: "minecraft:player_attack".to_owned(),
-            });
-        // The fight manager (DF) activates the exit portal, the egg and the next gateway.
-        let uuid = world
-            .context_ref()
-            .entities
-            .get(id)
-            .map_or(0, |entity| entity.base.uuid);
-        world
-            .context()
-            .end_fight_events
-            .push(crate::world::EndFightEvent::DragonKilled { id, uuid });
-        mob::remove_mob(world, id, RemovalReason::Killed);
-        return Some(true);
+}
+
+/// The finish: the last share, the death observation, the fight notification, and
+/// only then the removal.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "experience share floors to a count"
+)]
+fn finish_climb(world: &mut dyn BlockWorld, id: i32, facts: &ClimbFacts) {
+    if facts.drops_allowed {
+        let share = (facts.total_xp as f32 * 0.2).floor() as i32;
+        crate::entity::orb::award(world, facts.dragon_at, share);
     }
-    record::put(world, id, data);
-    Some(false)
+    let kind_name = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| crate::entity::types::type_name(entity.base.type_id))
+        .unwrap_or("");
+    world
+        .context()
+        .observe(|| crate::hooks::Observed::EntityDied {
+            entity: id,
+            entity_type: kind_name,
+            cause: "minecraft:player_attack".to_owned(),
+        });
+    // The fight manager activates the exit portal, the egg and the next gateway.
+    let uuid = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(0, |entity| entity.base.uuid);
+    world
+        .context()
+        .end_fight_events
+        .push(crate::world::EndFightEvent::DragonKilled { id, uuid });
+    mob::remove_mob(world, id, RemovalReason::Killed);
 }

@@ -720,65 +720,114 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// `GuardianMoveControl.tick` (see the module documentation), with the navigation's
-/// `isDone()` and the look control it eases.
+/// The wanted point seen from the guardian: the gap to it, its length and the unit
+/// vector along it.
+struct SwimAim {
+    /// The wanted point minus the guardian's position.
+    gap: Vec3,
+    /// The length of `gap`.
+    span: f64,
+    /// `gap` divided component-wise by `span`.
+    unit: Vec3,
+}
+
+fn swim_aim(cx: &MobCtx<'_>, moves: &MoveControl) -> SwimAim {
+    let here = cx.base().pos;
+    let there = moves.wanted;
+    let gap = Vec3::new(there.x - here.x, there.y - here.y, there.z - here.z);
+    let span = (gap.x * gap.x + gap.y * gap.y + gap.z * gap.z).sqrt();
+    SwimAim {
+        unit: Vec3::new(gap.x / span, gap.y / span, gap.z / span),
+        gap,
+        span,
+    }
+}
+
+/// The heading facing along `gap`, turned from `current` by at most a quarter turn.
+/// The degree value narrows to a single-precision float before the quarter turn comes
+/// off; that grouping is part of the behaviour.
+#[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+fn turned_heading(current: f32, gap: Vec3) -> f32 {
+    let wanted = (crate::util::mth::atan2(gap.z, gap.x) * 180.0 / f64::from(std::f32::consts::PI))
+        as f32
+        - 90.0;
+    rotlerp(current, wanted, 90.0)
+}
+
+/// The swim pace eased one eighth of the way from the current pace toward the speed
+/// goal. The goal narrows from double to single precision first, then the easing is
+/// single-precision; both groupings are pinned.
+#[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+fn eased_pace(cx: &MobCtx<'_>, moves: &MoveControl) -> f32 {
+    let goal = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
+    let current = cx.mob().mob.body.speed;
+    current + 0.125 * (goal - current)
+}
+
+/// The motion for one tick with the bobbing folded in: a sway along the heading and a
+/// lift, both sine waves of the tick count plus the entity id, plus the pace along the
+/// unit vertical. The term order and groupings (the lift times the sum of the heading
+/// sines, a quarter, added before the pace term) are pinned, so the current motion is
+/// folded in here rather than added to a precomputed drift afterwards.
+fn bobbed_motion(cx: &MobCtx<'_>, heading: f32, pace: f32, unit_y: f64, motion: Vec3) -> Vec3 {
+    let phase = f64::from(cx.base().tick_count.wrapping_add(cx.id));
+    let sway = (phase * 0.5).sin() * 0.05;
+    let lift = (phase * 0.75).sin() * 0.05;
+    let radians = f64::from(heading * (std::f32::consts::PI / 180.0));
+    let (sine, cosine) = (radians.sin(), radians.cos());
+    Vec3::new(
+        motion.x + sway * cosine,
+        motion.y + lift * (sine + cosine) * 0.25 + f64::from(pace) * unit_y * 0.1,
+        motion.z + sway * sine,
+    )
+}
+
+/// The point the gaze eases toward: two blocks ahead of the feet, at the eye height
+/// moved by the unit vertical over the span.
+fn gaze_point(pos: Vec3, eye_y: f64, aim: &SwimAim) -> Vec3 {
+    Vec3::new(
+        pos.x + aim.unit.x * 2.0,
+        eye_y + aim.unit.y / aim.span,
+        pos.z + aim.unit.z * 2.0,
+    )
+}
+
+/// Swim toward the wanted point (see the module documentation), easing the look control
+/// after the motion update. Idle (no move order, or the navigation is done): the pace
+/// stops and the moving flag clears.
 pub fn move_control(
     cx: &mut MobCtx<'_>,
     moves: &MoveControl,
     look: &mut LookControl,
     nav_done: bool,
 ) {
-    if moves.operation != MoveOperation::MoveTo || nav_done {
+    let swimming = moves.operation == MoveOperation::MoveTo && !nav_done;
+    if !swimming {
         set_speed(cx, 0.0);
         set_moving(cx.world, cx.id, false);
         return;
     }
-    let pos = cx.base().pos;
-    let delta = Vec3::new(
-        moves.wanted.x - pos.x,
-        moves.wanted.y - pos.y,
-        moves.wanted.z - pos.z,
-    );
-    let length = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
-    let (xd, yd, zd) = (delta.x / length, delta.y / length, delta.z / length);
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let wanted_yaw = (crate::util::mth::atan2(delta.z, delta.x) * 180.0
-        / f64::from(std::f32::consts::PI)) as f32
-        - 90.0;
-    let yaw = rotlerp(cx.base().yaw, wanted_yaw, 90.0);
-    cx.base_mut().yaw = yaw;
-    cx.mob_mut().mob.body.body_yaw = yaw;
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let target = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
-    let current = cx.mob().mob.body.speed;
-    let speed = current + 0.125 * (target - current);
-    set_speed(cx, speed);
-    let phase = f64::from(cx.base().tick_count.wrapping_add(cx.id));
-    let push = (phase * 0.5).sin() * 0.05;
-    let radians = f64::from(yaw * (std::f32::consts::PI / 180.0));
-    let (cos, sin) = (radians.cos(), radians.sin());
-    let y_push = (phase * 0.75).sin() * 0.05;
-    {
-        let base = cx.base_mut();
-        let m = base.motion;
-        base.motion = Vec3::new(
-            m.x + push * cos,
-            m.y + y_push * (sin + cos) * 0.25 + f64::from(speed) * yd * 0.1,
-            m.z + push * sin,
-        );
-    }
+    let aim = swim_aim(cx, moves);
+    let heading = turned_heading(cx.base().yaw, aim.gap);
+    cx.base_mut().yaw = heading;
+    cx.mob_mut().mob.body.body_yaw = heading;
+    let pace = eased_pace(cx, moves);
+    set_speed(cx, pace);
+    let motion = cx.base().motion;
+    let bobbed = bobbed_motion(cx, heading, pace, aim.unit.y, motion);
+    cx.base_mut().motion = bobbed;
     let eye_y = cx.eye_pos().y;
-    let new_look = Vec3::new(pos.x + xd * 2.0, eye_y + yd / length, pos.z + zd * 2.0);
-    let old_look = if look.is_looking_at_target() {
+    let anchor = gaze_point(cx.base().pos, eye_y, &aim);
+    let previous = if look.is_looking_at_target() {
         look.wanted
     } else {
-        new_look
+        anchor
     };
-    let lerp = |a: f64, b: f64| a + 0.125 * (b - a);
+    let step = |from: f64, to: f64| from + 0.125 * (to - from);
     look.set_look_at(
-        lerp(old_look.x, new_look.x),
-        lerp(old_look.y, new_look.y),
-        lerp(old_look.z, new_look.z),
+        step(previous.x, anchor.x),
+        step(previous.y, anchor.y),
+        step(previous.z, anchor.z),
         10.0,
         40.0,
     );

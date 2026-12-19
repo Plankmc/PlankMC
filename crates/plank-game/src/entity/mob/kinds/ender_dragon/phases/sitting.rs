@@ -137,67 +137,89 @@ impl ScanningPhase {
         self.scanning_time = 0;
     }
 
-    /// `doServerTick`.
+    /// One scanning spell; the watching itself is in `watch_passersby`.
     pub fn tick(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
+        self.watch_passersby(cx)
+    }
+
+    /// Advance the clock first (it decides both exits), then watch: a close passerby is
+    /// seen and turned toward, an absent one ends the spell after the long idle.
+    fn watch_passersby(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
         self.scanning_time += 1;
-        let target = nearest_player_below(
+        let passerby = nearest_player_below(
             cx,
             cx.body.pos,
             SITTING_ATTACK_RANGE,
             SITTING_ATTACK_Y_RANGE,
         );
-        if let Some(target) = target {
-            if self.scanning_time > 25 {
-                return PhaseOutcome::to(DragonPhase::SittingAttacking);
-            }
-            let aim = crate::entity::mob::kinds::ender_dragon::movement::normalize(
-                plank_types::Vec3::new(target.x - cx.body.pos.x, 0.0, target.z - cx.body.pos.z),
-            );
-            let yaw_rad = cx.body.yaw * (std::f32::consts::PI / 180.0);
-            let dir = crate::entity::mob::kinds::ender_dragon::movement::normalize(
-                plank_types::Vec3::new(
-                    f64::from(mth_sin(f64::from(yaw_rad))),
-                    0.0,
-                    -f64::from(mth_cos(f64::from(yaw_rad))),
-                ),
-            );
-            let dot = (dir.x * aim.x + dir.y * aim.y + dir.z * aim.z) as f32;
-            let angle =
-                (f64::from(dot).acos() * 180.0 / f64::from(std::f32::consts::PI)) as f32 + 0.5;
-            if !(0.0..=10.0).contains(&angle) {
-                let head = cx.body.head_pos;
-                let x_attack_dist = target.x - head.x;
-                let z_attack_dist = target.z - head.z;
-                let y_rot_delta =
-                    crate::entity::mob::kinds::ender_dragon::movement::wrap_degrees_f64(
-                        180.0
-                            - crate::util::mth::atan2(x_attack_dist, z_attack_dist) * 180.0
-                                / f64::from(std::f32::consts::PI)
-                            - f64::from(cx.body.yaw),
-                    )
-                    .clamp(-100.0, 100.0) as f32;
-                let mut y_rot_a = cx.body.y_rot_a * 0.8;
-                let mut dist = (x_attack_dist * x_attack_dist + z_attack_dist * z_attack_dist)
-                    .sqrt() as f32
-                    + 1.0;
-                let rot_speed = dist;
-                if dist > 40.0 {
-                    dist = 40.0;
+        match passerby {
+            Some(close_visitor) => {
+                if self.scanning_time > 25 {
+                    return PhaseOutcome::to(DragonPhase::SittingAttacking);
                 }
-                y_rot_a += y_rot_delta * (0.7 / dist / rot_speed);
-                cx.body.y_rot_a = y_rot_a;
-                cx.body.yaw += y_rot_a;
+                if !(0.0..=10.0).contains(&Self::bearing_gap(cx, close_visitor)) {
+                    Self::nudge_head_toward(cx, close_visitor);
+                }
+                PhaseOutcome::NONE
             }
-        } else if self.scanning_time >= SITTING_SCANNING_IDLE_TICKS {
-            let charge = nearest_player_below(cx, cx.body.pos, SITTING_CHARGE_RANGE, f64::MAX);
-            let mut outcome = PhaseOutcome::to(DragonPhase::Takeoff);
-            if let Some(target) = charge {
-                outcome.then = Some(DragonPhase::ChargingPlayer);
-                outcome.charge_target = Some(target);
+            None if self.scanning_time >= SITTING_SCANNING_IDLE_TICKS => {
+                let far_visitor =
+                    nearest_player_below(cx, cx.body.pos, SITTING_CHARGE_RANGE, f64::MAX);
+                let mut verdict = PhaseOutcome::to(DragonPhase::Takeoff);
+                if let Some(charger) = far_visitor {
+                    verdict.then = Some(DragonPhase::ChargingPlayer);
+                    verdict.charge_target = Some(charger);
+                }
+                verdict
             }
-            return outcome;
+            None => PhaseOutcome::NONE,
         }
-        PhaseOutcome::NONE
+    }
+
+    /// The sideways gap between facing and the passerby, in degrees. The arithmetic
+    /// grouping is pinned: single-precision facing, alignment narrowed before the
+    /// arccosine, then the half-degree allowance added last.
+    fn bearing_gap(cx: &PhaseCx<'_>, passerby: plank_types::Vec3) -> f32 {
+        let sight_line = crate::entity::mob::kinds::ender_dragon::movement::normalize(
+            plank_types::Vec3::new(passerby.x - cx.body.pos.x, 0.0, passerby.z - cx.body.pos.z),
+        );
+        let facing_rad = cx.body.yaw * (std::f32::consts::PI / 180.0);
+        let facing_line =
+            crate::entity::mob::kinds::ender_dragon::movement::normalize(plank_types::Vec3::new(
+                f64::from(mth_sin(f64::from(facing_rad))),
+                0.0,
+                -f64::from(mth_cos(f64::from(facing_rad))),
+            ));
+        let alignment = (facing_line.x * sight_line.x
+            + facing_line.y * sight_line.y
+            + facing_line.z * sight_line.z) as f32;
+        (f64::from(alignment).acos() * 180.0 / f64::from(std::f32::consts::PI)) as f32 + 0.5
+    }
+
+    /// Nudge the head toward the passerby. The turn terms stay in their pinned order:
+    /// decay, then the clamped bearing error scaled by the span divisions, then the yaw
+    /// gains the whole velocity.
+    fn nudge_head_toward(cx: &mut PhaseCx<'_>, passerby: plank_types::Vec3) {
+        let cranium = cx.body.head_pos;
+        let sideways_span = passerby.x - cranium.x;
+        let depth_span = passerby.z - cranium.z;
+        let bearing_error = crate::entity::mob::kinds::ender_dragon::movement::wrap_degrees_f64(
+            180.0
+                - crate::util::mth::atan2(sideways_span, depth_span) * 180.0
+                    / f64::from(std::f32::consts::PI)
+                - f64::from(cx.body.yaw),
+        )
+        .clamp(-100.0, 100.0) as f32;
+        let mut turn_velocity = cx.body.y_rot_a * 0.8;
+        let mut span_length =
+            (sideways_span * sideways_span + depth_span * depth_span).sqrt() as f32 + 1.0;
+        let full_span = span_length;
+        if span_length > 40.0 {
+            span_length = 40.0;
+        }
+        turn_velocity += bearing_error * (0.7 / span_length / full_span);
+        cx.body.y_rot_a = turn_velocity;
+        cx.body.yaw += turn_velocity;
     }
 }
 

@@ -48,6 +48,7 @@ mod secure_chat;
 mod spawn_prep;
 mod spawning;
 mod stats;
+mod stopwatches;
 mod tick_history;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
@@ -195,6 +196,7 @@ impl GameLoop {
         ports: AppPorts,
     ) -> Self {
         let mut state = ServerState::with_admin(settings, shared, world, admin, ports);
+        state.io_sink = Some(Arc::clone(io_sink));
         // ADR 0004: slow generators run on workers whose results come back through the inbox.
         state.offload_generation(io_sink);
         Self { state, inbox }
@@ -390,6 +392,9 @@ pub(crate) struct ServerState {
     storage: Arc<dyn WorldStorage>,
     /// The auth adapters (profile-key set and name cache) and the plugin host's hooks.
     ports: AppPorts,
+    /// Where off-thread completions go (the game loop's inbox sink), for the
+    /// commands that ask a worker: `/fetchprofile`'s lookups. Set by the loop.
+    io_sink: Option<Arc<dyn IoCompletionSink>>,
     players: FxHashMap<ConnectionId, Player>,
     /// Joins waiting for their player data, by UUID (at most one per UUID).
     pending: FxHashMap<Uuid, PendingJoin>,
@@ -445,6 +450,8 @@ pub(crate) struct ServerState {
     awards: advancements::SharedAwards,
     /// Objectives, scores, display slots and teams (v1 scoreboard).
     scoreboard: scoreboard::ScoreboardState,
+    /// The server's stopwatches (`/stopwatch`, `execute if stopwatch`).
+    stopwatches: stopwatches::Stopwatches,
     /// The command storage (`/data ... storage`).
     command_storage: command_storage::CommandStorage,
     /// Custom boss bars (`/bossbar`), keyed by identifier.
@@ -493,6 +500,8 @@ impl ServerState {
         // The root `scoreboard.dat` is global, not per level: read it before the world moves
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
+        // The stopwatches are global too: timers re-anchor at this start.
+        let stopwatches = stopwatches::Stopwatches::from_saved(info.stopwatches.as_ref(), now_ms());
         let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
         let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
@@ -523,6 +532,7 @@ impl ServerState {
             settings,
             shared,
             ports,
+            io_sink: None,
             players: FxHashMap::default(),
             pending: FxHashMap::default(),
             pending_by_conn: FxHashMap::default(),
@@ -560,6 +570,7 @@ impl ServerState {
             channels,
             awards,
             scoreboard,
+            stopwatches,
             command_storage,
             custom_bossbars,
             lockstep,
@@ -878,6 +889,15 @@ impl ServerState {
             {
                 riding::on_open_inventory(self, connection);
             }
+            // Vanilla's server only logs a custom click action
+            // (`MinecraftServer.handleCustomClickAction` at debug).
+            S::CustomClickAction(action) => {
+                debug!(
+                    "Received custom click action {} with payload {:?}",
+                    action.id,
+                    action.payload.as_ref()
+                );
+            }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {
@@ -982,6 +1002,10 @@ impl ServerState {
             // M6 D18: `/save-all flush` waits for this (the flush token is its pending token).
             IoCompletion::Flushed { token } => {
                 self.complete_command(commands::PendingToken(token), Box::new(()));
+            }
+            // `/fetchprofile` by name or id: the lookup finished off-thread.
+            IoCompletion::ProfileFetched { token, result } => {
+                self.complete_command(commands::PendingToken(token), Box::new(result));
             }
             _ => {}
         }
@@ -1328,6 +1352,7 @@ impl ServerState {
         );
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
+        self.tracking.set_team_colors(&self.scoreboard.board);
         self.tracking.add_player(&mut player, &self.players);
         // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
         self.scoreboard.send_all(&mut player);
@@ -1731,7 +1756,10 @@ impl ServerState {
         // the chunk batches, so a chunk sent this tick can pair its players at once. The
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
-        self.tracking.tick(&mut self.players, &self.world.chunks);
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        let mob_waypoints = self.mob_waypoint_views();
+        self.tracking
+            .tick(&mut self.players, &self.world.chunks, &mob_waypoints);
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
@@ -1808,6 +1836,14 @@ impl ServerState {
         }
     }
 
+    /// `/waypoint modify` on a player: every receiver's link to them is
+    /// remade with the new icon (`ServerWaypointManager.remakeConnections`
+    /// after the untrack/track of the mutate).
+    pub(crate) fn remake_player_waypoint(&mut self, connection: ConnectionId) {
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        self.tracking.remake_waypoint(connection, &mut self.players);
+    }
+
     /// Hands the level values to storage (R54); `GameType` is the server's default mode.
     ///
     /// M12: every loaded level is saved, in vanilla's order: the overworld with the server's
@@ -1816,6 +1852,8 @@ impl ServerState {
         // The root `scoreboard.dat` is global: taken before the world is borrowed and carried
         // by the overworld's save only.
         let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
+        // The root `stopwatches` saved data is global, like the scoreboard.
+        let mut stopwatches = self.stopwatches.take_changes(now_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
         // Maps are their own saved-data files, per level; the id counter is the overworld's.
         let last_map_id = self.map_index.last();
@@ -1855,6 +1893,7 @@ impl ServerState {
             // The root `scoreboard.dat` is global: only the overworld's save carries it.
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
+                save.stopwatches = stopwatches.take();
                 save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,

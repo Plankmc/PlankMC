@@ -639,6 +639,126 @@ impl ArgumentType<CommandSource> for FeatureArgument {
     }
 }
 
+/// A dialog named by an argument (`ResourceOrIdArgument.dialog` in 26.3,
+/// `DialogArgument` in 26.4; both wire as `minecraft:dialog`): a registered
+/// dialog id, or an inline dialog definition as SNBT.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DialogValue {
+    /// A dialog of the `minecraft:dialog` registry.
+    Reference(Identifier),
+    /// An inline dialog definition.
+    Inline(plank_nbt::Tag),
+}
+
+/// `dialog` (`ResourceOrIdArgument.dialog` / `DialogArgument.dialog()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DialogArgument;
+
+impl ArgumentType<CommandSource> for DialogArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        if reader.can_read() && !is_allowed_in_identifier(reader.peek()) {
+            let remaining = &reader.units()[start..];
+            let failed = |reader: &StringReader| {
+                command_error(
+                    "argument.resource_or_id.failed_to_parse",
+                    vec![text_arg(reader.substring(start, reader.total_length()))],
+                )
+                .with_context(reader)
+            };
+            let (tag, used) =
+                plank_nbt::snbt::parse_prefix(remaining, 0).map_err(|_| failed(reader))?;
+            // The dialog codec dispatches on the `type` field over the
+            // `minecraft:dialog_type` registry; anything else does not parse.
+            let kind = match &tag {
+                plank_nbt::Tag::Compound(compound) => compound
+                    .string("type")
+                    .and_then(|kind| Identifier::parse(kind).ok()),
+                _ => None,
+            };
+            match kind {
+                Some(kind)
+                    if plank_data::registry::name_in_version(
+                        "minecraft:dialog_type",
+                        kind.as_str(),
+                    ) => {}
+                Some(kind) => {
+                    reader.set_cursor(start + used);
+                    return Err(command_error(
+                        "argument.resource_or_id.failed_to_parse",
+                        vec![text_arg(format!(
+                            "Unknown registry key in ResourceKey[minecraft:root / minecraft:dialog_type]: {kind}"
+                        ))],
+                    )
+                    .with_context(reader));
+                }
+                None => return Err(failed(reader)),
+            }
+            reader.set_cursor(start + used);
+            return Ok(ArgumentValue::new(DialogValue::Inline(
+                collapse_text_components(tag),
+            )));
+        }
+        let id = read_identifier(reader)?;
+        if !resource_exists("minecraft:dialog", id.as_str()) {
+            return Err(command_error(
+                "argument.resource_or_id.no_such_element",
+                vec![
+                    text_arg(id.to_string()),
+                    text_arg("minecraft:dialog".to_owned()),
+                ],
+            )
+            .with_context(reader));
+        }
+        Ok(ArgumentValue::new(DialogValue::Reference(id)))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        if let Some(entries) = registry_entries("minecraft:dialog") {
+            suggest_resources(entries.iter().copied(), &mut builder);
+        }
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["minecraft:custom_options", "{}", "true"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:dialog"))
+    }
+}
+
+/// The inline dialog as vanilla's codec re-encodes it: a component that is
+/// only literal text (`{text:"Hi"}`) collapses to the string itself
+/// (`ComponentSerialization`'s collapse), recursively. Other fields keep
+/// their parsed form.
+fn collapse_text_components(tag: plank_nbt::Tag) -> plank_nbt::Tag {
+    use plank_nbt::Tag;
+    match tag {
+        Tag::Compound(compound) => {
+            if compound.len() == 1
+                && let Some(Tag::String(text)) = compound.get("text").cloned()
+            {
+                return Tag::String(text);
+            }
+            let mut rebuilt = plank_nbt::Compound::new();
+            for (key, value) in compound.iter() {
+                rebuilt.insert(key, collapse_text_components(value.clone()));
+            }
+            Tag::Compound(rebuilt)
+        }
+        Tag::List(items) => Tag::List(items.into_iter().map(collapse_text_components).collect()),
+        other => other,
+    }
+}
+
 /// A context number provider named by an argument (`ResourceOrIdArgument.floatProvider` and
 /// `intProvider`): a registry id, or an inline definition as SNBT.
 #[derive(Debug, Clone, PartialEq)]

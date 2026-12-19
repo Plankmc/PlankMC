@@ -152,6 +152,7 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     living.hurt_time = i32::from(stored.short("HurtTime").unwrap_or(0));
     living.death_time = i32::from(stored.short("DeathTime").unwrap_or(0));
     living.fall_flying = stored.boolean("FallFlying").unwrap_or(false);
+    load_waypoint_icon(living, stored);
     living.impulse = ImpulseContext::from_nbt(stored);
     // `LivingEntity.readAdditionalSaveData`: the sleeping position (the pose and the bed
     // check of the first tick are not modelled, a known difference).
@@ -249,6 +250,12 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     }
 }
 
+/// `LivingEntity.readAdditionalSaveData`'s `locator_bar_icon`.
+fn load_waypoint_icon(living: &mut crate::living::LivingState, stored: &Compound) {
+    living.waypoint_icon =
+        crate::living::WaypointIcon::from_compound(stored.compound("locator_bar_icon"));
+}
+
 /// Writes the mob's keys (`addAdditionalSaveData`) after the common keys of `base`.
 pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     let _ = base;
@@ -261,6 +268,7 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     living.attributes.write_nbt(out);
     living.effects.write_nbt(out);
     out.insert("FallFlying", living.fall_flying);
+    living.waypoint_icon.write_into(out);
     if let Some(pos) = mob.mob.sleeping_pos {
         out.insert("sleeping_pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
     }

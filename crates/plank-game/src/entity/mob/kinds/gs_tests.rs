@@ -458,6 +458,73 @@ fn guardian_move_control_bobs_and_sets_moving() {
     assert_eq!(guardian::travel_swim(&h.world, h.id, &m), Some(false));
 }
 
+/// The exact heading, eased pace, bobbing motion and eased gaze of one swim tick: the
+/// wanted heading is -90 (the target is due east), the 90-degree turn limit leaves -80
+/// from a yaw of 10 (wrapped to 280), and the gaze eases from the previous wanted point
+/// by 1/8.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "expected pace narrows the same way"
+)]
+fn guardian_move_control_keeps_yaw_pace_bob_and_gaze_values() {
+    let mut h = Harness::new("minecraft:guardian", AT);
+    base(&mut h.world, h.id).yaw = 10.0;
+    base(&mut h.world, h.id).tick_count = 7;
+    base(&mut h.world, h.id).motion = Vec3::new(0.1, 0.2, 0.3);
+    mob(&mut h.world, h.id).mob.body.speed = 0.13;
+    let eye_y = h.mob(|cx| cx.eye_pos().y);
+    let walk = h.mob(|cx| cx.attribute("minecraft:movement_speed"));
+    let mut moves = MoveControl::default();
+    moves.set_wanted_position(10.5, 66.0, 0.5, 1.0);
+    let mut look = LookControl {
+        wanted: Vec3::new(1.0, 70.0, 3.0),
+        look_at_cooldown: 3,
+        ..Default::default()
+    };
+    h.mob(|cx| guardian::move_control(cx, &moves, &mut look, false));
+
+    let gap = Vec3::new(10.0, 2.0, 0.0);
+    let span = (gap.x * gap.x + gap.y * gap.y + gap.z * gap.z).sqrt();
+    let unit = Vec3::new(gap.x / span, gap.y / span, gap.z / span);
+    let heading = 280.0_f32;
+    let pace_target = (1.0 * walk) as f32;
+    let pace = 0.13_f32 + 0.125 * (pace_target - 0.13);
+    let body = mob(&mut h.world, h.id).mob.body;
+    assert_eq!(body.speed.to_bits(), pace.to_bits());
+    assert_eq!(body.zza.to_bits(), pace.to_bits());
+    assert_eq!(base(&mut h.world, h.id).yaw.to_bits(), heading.to_bits());
+    assert_eq!(body.body_yaw.to_bits(), heading.to_bits());
+
+    let phase = f64::from(7_i32.wrapping_add(h.id));
+    let push = (phase * 0.5).sin() * 0.05;
+    let radians = f64::from(heading * (std::f32::consts::PI / 180.0));
+    let (sine, cosine) = (radians.sin(), radians.cos());
+    let lift = (phase * 0.75).sin() * 0.05;
+    let expected_motion = Vec3::new(
+        0.1 + push * cosine,
+        0.2 + lift * (sine + cosine) * 0.25 + f64::from(pace) * unit.y * 0.1,
+        0.3 + push * sine,
+    );
+    let motion = base(&mut h.world, h.id).motion;
+    assert_eq!(motion.x.to_bits(), expected_motion.x.to_bits());
+    assert_eq!(motion.y.to_bits(), expected_motion.y.to_bits());
+    assert_eq!(motion.z.to_bits(), expected_motion.z.to_bits());
+
+    let gaze = Vec3::new(
+        AT.x + unit.x * 2.0,
+        eye_y + unit.y / span,
+        AT.z + unit.z * 2.0,
+    );
+    let eased = |from: f64, to: f64| from + 0.125 * (to - from);
+    let expected_look = Vec3::new(eased(1.0, gaze.x), eased(70.0, gaze.y), eased(3.0, gaze.z));
+    assert_eq!(look.wanted.x.to_bits(), expected_look.x.to_bits());
+    assert_eq!(look.wanted.y.to_bits(), expected_look.y.to_bits());
+    assert_eq!(look.wanted.z.to_bits(), expected_look.z.to_bits());
+    assert_eq!(look.y_max_rot_speed.to_bits(), 10.0_f32.to_bits());
+    assert_eq!(look.x_max_rot_angle.to_bits(), 40.0_f32.to_bits());
+}
+
 #[test]
 fn guardian_walk_target_prefers_water() {
     let mut h = Harness::new("minecraft:guardian", AT);

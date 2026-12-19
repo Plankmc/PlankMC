@@ -414,31 +414,118 @@ const DELTA_CANNOT_REPLACE: [&str; 7] = [
 /// magma blocks, on spots that are solid on five sides and open above.
 #[derive(Debug)]
 struct Delta {
-    contents: u16,
-    rim: u16,
-    size: IntProvider,
-    rim_size: IntProvider,
+    core: u16,
+    skirt: u16,
+    disc: IntProvider,
+    skirt_size: IntProvider,
+}
+
+/// How one ring spot of the pool walk ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolVisit {
+    BeyondCutoff,
+    Stamped,
+    Missed,
 }
 
 impl Delta {
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         Ok(Self {
-            contents: state_field(object, "contents")?,
-            rim: state_field(object, "rim")?,
-            size: int_provider(object, "size")?,
-            rim_size: int_provider(object, "rim_size")?,
+            core: state_field(object, "contents")?,
+            skirt: state_field(object, "rim")?,
+            disc: int_provider(object, "size")?,
+            skirt_size: int_provider(object, "rim_size")?,
         })
     }
 
     fn is_clear(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
         let state = level.block(pos);
-        if same_block(state, self.contents) || DELTA_CANNOT_REPLACE.contains(&block_name(state)) {
+        if same_block(state, self.core) || DELTA_CANNOT_REPLACE.contains(&block_name(state)) {
             return false;
         }
         Direction::ALL.into_iter().all(|direction| {
             let air = blocks::is_air(level.block(step(pos, direction)));
             air == (direction == Direction::Up)
         })
+    }
+
+    /// The roll for this pool's skirt: sampled ground-plane offset plus whether a
+    /// skirt is grown at all. Draw order matters: the coin first, and only on a hit
+    /// the east span and then the south span. The sampled offset shifts the core
+    /// even when no skirt grows (a zero span on either axis), so the two are
+    /// reported separately.
+    fn skirt_roll(&self, random: &mut Random) -> (i32, i32, bool) {
+        if random.next_double() >= 0.9 {
+            return (0, 0, false);
+        }
+        let east_span = self.skirt_size.sample(random);
+        let south_span = self.skirt_size.sample(random);
+        (east_span, south_span, east_span != 0 && south_span != 0)
+    }
+
+    /// The pool disc's two spans. Draw order matters: east span first, then south.
+    fn disc_spans(&self, random: &mut Random) -> (i32, i32) {
+        let east_span = self.disc.sample(random);
+        let south_span = self.disc.sample(random);
+        (east_span, south_span)
+    }
+
+    /// One ring spot's verdict in the pool walk.
+    ///
+    /// Placement order matters inside a spot: its skirt block lands before its
+    /// core block is even considered, and the core's own clearance test reads
+    /// the level after that skirt placement.
+    fn stamp_spot(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        origin: BlockPos,
+        spot: BlockPos,
+        skirt: (i32, i32, bool),
+        cutoff: i32,
+    ) -> PoolVisit {
+        if manhattan(spot, origin) > cutoff {
+            return PoolVisit::BeyondCutoff;
+        }
+        if !self.is_clear(level, spot) {
+            return PoolVisit::Missed;
+        }
+        let mut stamped = false;
+        if skirt.2 {
+            stamped = true;
+            level.set_block(spot, self.skirt, UPDATE_ALL);
+        }
+        let core_spot = offset(spot, skirt.0, 0, skirt.1);
+        if self.is_clear(level, core_spot) {
+            stamped = true;
+            level.set_block(core_spot, self.core, UPDATE_ALL);
+        }
+        if stamped {
+            PoolVisit::Stamped
+        } else {
+            PoolVisit::Missed
+        }
+    }
+
+    /// Walks the disc in Manhattan ring order, stopping at the first spot past
+    /// the cutoff distance.
+    fn stamp_pool(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        origin: BlockPos,
+        skirt: (i32, i32, bool),
+        spans: (i32, i32),
+    ) -> bool {
+        let cutoff = spans.0.max(spans.1);
+        let mut stamped_any = false;
+        let ring = ManhattanBox::new(origin, spans.0, 0, spans.1);
+        for spot in ring {
+            match self.stamp_spot(level, origin, spot, skirt, cutoff) {
+                PoolVisit::BeyondCutoff => break,
+                PoolVisit::Stamped => stamped_any = true,
+                PoolVisit::Missed => {}
+            }
+        }
+        stamped_any
     }
 }
 
@@ -449,40 +536,11 @@ impl Placer for Delta {
         random: &mut Random,
         origin: BlockPos,
     ) -> bool {
-        let level = &mut *context.level;
-        let mut placed = false;
-        let spawn_rim = random.next_double() < 0.9;
-        let rim_x = if spawn_rim {
-            self.rim_size.sample(random)
-        } else {
-            0
-        };
-        let rim_z = if spawn_rim {
-            self.rim_size.sample(random)
-        } else {
-            0
-        };
-        let has_rim = spawn_rim && rim_x != 0 && rim_z != 0;
-        let radius_x = self.size.sample(random);
-        let radius_z = self.size.sample(random);
-        let limit = radius_x.max(radius_z);
-        for pos in ManhattanBox::new(origin, radius_x, 0, radius_z) {
-            if manhattan(pos, origin) > limit {
-                break;
-            }
-            if self.is_clear(level, pos) {
-                if has_rim {
-                    placed = true;
-                    level.set_block(pos, self.rim, UPDATE_ALL);
-                }
-                let shifted = offset(pos, rim_x, 0, rim_z);
-                if self.is_clear(level, shifted) {
-                    placed = true;
-                    level.set_block(shifted, self.contents, UPDATE_ALL);
-                }
-            }
-        }
-        placed
+        // Draw order matters across the helpers: skirt coin and spans first, then
+        // the disc spans, then placement.
+        let skirt = self.skirt_roll(random);
+        let spans = self.disc_spans(random);
+        self.stamp_pool(&mut *context.level, origin, skirt, spans)
     }
 }
 

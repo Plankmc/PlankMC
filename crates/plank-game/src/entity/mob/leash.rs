@@ -1914,6 +1914,11 @@ mod tests {
         assert_eq!(base(&world, mob).vehicle, None);
         assert!(base(&world, boat).passenger_ids.is_empty());
 
+        // Wait out the 60-tick boarding cooldown the dismount set
+        // (`Entity.BOARDING_COOLDOWN`), then board again.
+        world.step(60);
+        assert!(leash_of(&world, mob).is_some());
+
         // A leash that snaps does not dismount: the mob stays in its boat.
         assert!(crate::entity::mount::mount(&mut world, mob, boat));
         relocate(&mut world, other, Vec3::new(40.0, 64.0, 0.5));

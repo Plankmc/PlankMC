@@ -923,7 +923,7 @@ fn entity_phase_marks_wait_for_the_travel() {
     let before = motions(&rig).len();
     rig.state
         .tracking
-        .tick(&mut rig.state.players, &rig.state.world.chunks);
+        .tick(&mut rig.state.players, &rig.state.world.chunks, &[]);
     assert_eq!(motions(&rig).len(), before, "nothing at the tracker pass");
     assert_eq!(
         rig.state.players[&1]
@@ -953,7 +953,7 @@ fn entity_phase_marks_wait_for_the_travel() {
     assert!((sent.last().unwrap().velocity.0.x - 0.4).abs() < 1e-3);
     rig.state
         .tracking
-        .tick(&mut rig.state.players, &rig.state.world.chunks);
+        .tick(&mut rig.state.players, &rig.state.world.chunks, &[]);
     assert_eq!(motions(&rig).len(), before + 1);
 }
 

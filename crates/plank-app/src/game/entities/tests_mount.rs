@@ -6,9 +6,11 @@ use std::time::Instant;
 
 use plank_game::entity::mount;
 use plank_game::entity::nbt::{self, Decoded};
+use plank_game::world::BlockWorld as _;
+use plank_game::world::flags::UpdateFlags;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::SetPassengers;
-use plank_types::{ChunkPos, Vec3};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::ServerState;
 use super::super::tests::Recorder;
@@ -111,6 +113,135 @@ fn a_paired_jockey_pairs_its_passengers() {
         "{sent:?}"
     );
     assert!(sent.len() >= 2, "{sent:?}");
+}
+
+#[test]
+fn dismount_sends_one_empty_set_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let (chicken, zombie) = jockey(&mut state);
+    state.tick(Instant::now());
+    clear(&recorder);
+    assert!(mount::dismount(&mut state.level_blocks(), zombie));
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    let sent = set_passengers(&recorder);
+    let for_chicken: Vec<_> = sent.iter().filter(|p| p.vehicle.0 == chicken).collect();
+    assert_eq!(for_chicken.len(), 1, "{sent:?}");
+    assert!(for_chicken[0].passengers.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn a_cow_dismounting_a_boat_sends_one_empty_set_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let boat = state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 4.0, at.y, at.z + 4.0),
+            None,
+        )
+        .unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+    state.tick(Instant::now());
+    clear(&recorder);
+    // The command path: dismount on the level blocks, then refresh records.
+    assert!(mount::dismount(&mut state.level_blocks(), cow));
+    state.refresh_store_records();
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    let sent = set_passengers(&recorder);
+    let for_boat: Vec<_> = sent.iter().filter(|p| p.vehicle.0 == boat).collect();
+    assert_eq!(for_boat.len(), 1, "{sent:?}");
+    assert!(for_boat[0].passengers.is_empty(), "{sent:?}");
+    // The cow does not climb straight back onto the boat: after leaving it
+    // its boarding cooldown (60 ticks) blocks the boat's automatic mount,
+    // even when it falls back onto the deck on flat ground (where the
+    // beside-the-boat dismount spot has no valid floor and vanilla falls
+    // back to on top too).
+    let cow_record = state
+        .block_changes
+        .context
+        .entities
+        .get(cow)
+        .expect("the cow");
+    assert_eq!(cow_record.base.vehicle, None);
+    assert!(cow_record.base.boarding_cooldown > 0);
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger` beside the boat: only
+/// water below the spot blocks the beside spots (`isWaterAt`); lava below
+/// still yields the slab spot beside the boat.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's floor to int for block positions"
+)]
+fn a_cow_dismounts_beside_a_boat_even_with_lava_below_the_spot() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+
+    let boat_pos = state
+        .block_changes
+        .context
+        .entities
+        .get(boat)
+        .unwrap()
+        .base
+        .pos;
+    let boat_top = state
+        .block_changes
+        .context
+        .entities
+        .get(boat)
+        .unwrap()
+        .base
+        .bounding_box()[4];
+    let block = |pos: plank_types::Vec3| {
+        BlockPos::new(
+            pos.x.floor() as i32,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        )
+    };
+    // The escape spot for a yaw-0 passenger is one block +z of the boat:
+    // a slab there (its floor is a valid dismount spot), lava under it.
+    let spot = BlockPos::new(
+        block(boat_pos).x,
+        boat_top.floor() as i32,
+        block(boat_pos).z + 1,
+    );
+    let slab = plank_data::blocks::default_state("minecraft:stone_slab").unwrap();
+    let lava = plank_data::blocks::default_state("minecraft:lava").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(spot, slab, UpdateFlags::CLIENTS)
+    );
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(spot.x, spot.y - 1, spot.z),
+        lava,
+        UpdateFlags::CLIENTS,
+    ));
+
+    assert!(mount::dismount(&mut state.level_blocks(), cow));
+    let cow_pos = state
+        .block_changes
+        .context
+        .entities
+        .get(cow)
+        .unwrap()
+        .base
+        .pos;
+    assert!(
+        cow_pos.z > boat_pos.z + 1.0 && (cow_pos.y - (f64::from(spot.y) + 0.5)).abs() < 1e-9,
+        "beside the boat on the slab: cow at {cow_pos:?}, spot {spot:?}"
+    );
 }
 
 #[test]
