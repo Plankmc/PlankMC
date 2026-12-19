@@ -217,25 +217,26 @@ impl PalettedContainer {
             "more values than a container holds"
         );
         let first = values[0];
-        let value_at = |index: usize| values.get(index).copied().unwrap_or(first);
+        // One pass over the values: the first-occurrence palette and each cell's position in
+        // it. Cells past `values` are `first`, whose position is 0.
         let mut palette: Vec<u32> = Vec::new();
+        let mut indices: Vec<u32> = Vec::with_capacity(kind.size());
         for &value in values {
-            if !palette.contains(&value) {
+            let index = if let Some(index) = palette.iter().position(|&id| id == value) {
+                index
+            } else {
                 palette.push(value);
-            }
+                palette.len() - 1
+            };
+            indices.push(u32::try_from(index).unwrap_or_default());
         }
+        indices.resize(kind.size(), 0);
         let (palette_type, bits) = kind.configuration(palette.len());
         match palette_type {
             PaletteType::Single => Self::filled(kind, first),
             PaletteType::Linear | PaletteType::HashMap => {
                 let mut storage = BitStorage::new(bits, kind.size());
-                for index in 0..kind.size() {
-                    let at = palette
-                        .iter()
-                        .position(|&id| id == value_at(index))
-                        .unwrap_or_default();
-                    storage.set(index, u32::try_from(at).unwrap_or_default());
-                }
+                storage.repack_reusing(bits, &indices, false);
                 Self {
                     kind,
                     palette: Palette::Indirect(palette),
@@ -243,10 +244,13 @@ impl PalettedContainer {
                 }
             }
             PaletteType::Global => {
-                let mut storage = BitStorage::new(bits, kind.size());
-                for index in 0..kind.size() {
-                    storage.set(index, value_at(index));
+                // A global storage holds ids, not positions: map the recorded positions
+                // through the palette in place, then pack.
+                for index in &mut indices {
+                    *index = palette.get(*index as usize).copied().unwrap_or_default();
                 }
+                let mut storage = BitStorage::new(bits, kind.size());
+                storage.repack_reusing(bits, &indices, false);
                 Self {
                     kind,
                     palette: Palette::Global,
