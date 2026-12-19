@@ -197,3 +197,245 @@ impl Placer for RootSystem {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustc_hash::FxHashMap;
+
+    use plank_world::Chunk;
+
+    use super::*;
+    use crate::feature::FeatureCompiler;
+    use crate::feature::level::ProtoChunk;
+    use crate::feature::provider::{HeightContext, Weighted};
+
+    fn test_system() -> RootSystem {
+        let features = FeatureCompiler::overworld().unwrap();
+        let tree = features
+            .placed_arc("minecraft:trees_birch")
+            .expect("a placed birch tree");
+        let replaceable = BlockSet::decode(&Value::String("minecraft:air".to_owned())).unwrap();
+        RootSystem {
+            tree_feature: tree,
+            required_vertical_space_for_tree: 1,
+            level_test_distance: 0,
+            max_level_deviation: 0,
+            root_radius: 3,
+            root_replaceable: replaceable,
+            root_state_provider: BlockStateProvider::Simple(
+                plank_data::blocks::default_state("minecraft:rooted_dirt").unwrap(),
+            ),
+            root_placement_attempts: 5,
+            root_column_max_height: 10,
+            hanging_root_radius: 2,
+            hanging_roots_vertical_span: 2,
+            hanging_root_state_provider: BlockStateProvider::Weighted(vec![
+                Weighted {
+                    value: BlockStateProvider::Simple(
+                        plank_data::blocks::default_state("minecraft:hanging_roots").unwrap(),
+                    ),
+                    weight: 1,
+                },
+                Weighted {
+                    value: BlockStateProvider::Simple(
+                        plank_data::blocks::default_state("minecraft:hanging_roots").unwrap(),
+                    ),
+                    weight: 1,
+                },
+            ]),
+            hanging_root_placement_attempts: 40,
+            allowed_vertical_water_for_tree: 0,
+            allowed_tree_position: BlockPredicate::True,
+        }
+    }
+
+    fn with_level(run: impl FnOnce(&mut FeatureLevel<'_>, &RootSystem)) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let chunk = plank_types::ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+        run(&mut level, &test_system());
+    }
+
+    fn state(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    #[test]
+    fn space_for_tree_scans_upward_then_tests_the_four_corners() {
+        with_level(|level, _system| {
+            let mut system = test_system();
+            system.required_vertical_space_for_tree = 2;
+            system.level_test_distance = 2;
+            system.max_level_deviation = 1;
+            let stone = state("minecraft:stone");
+            // A floor one below the position, at the corners too.
+            for x in 0..16 {
+                for z in 0..16 {
+                    level.set_block(BlockPos::new(x, 9, z), stone, UPDATE_CLIENTS);
+                }
+            }
+            let pos = BlockPos::new(8, 10, 8);
+            assert!(system.space_for_tree(level, pos));
+
+            // The upward scan refuses first: a block two above the position.
+            level.set_block(BlockPos::new(8, 12, 8), stone, UPDATE_CLIENTS);
+            assert!(!system.space_for_tree(level, pos));
+            level.set_block(BlockPos::new(8, 12, 8), 0, UPDATE_CLIENTS);
+
+            // Then the corners: open air above one corner (two south of the position).
+            level.set_block(BlockPos::new(8, 11, 10), stone, UPDATE_CLIENTS);
+            assert!(!system.space_for_tree(level, pos));
+            level.set_block(BlockPos::new(8, 11, 10), 0, UPDATE_CLIENTS);
+
+            // And air below one corner.
+            level.set_block(BlockPos::new(6, 9, 8), 0, UPDATE_CLIENTS);
+            assert!(!system.space_for_tree(level, pos));
+        });
+    }
+
+    #[test]
+    fn rooted_dirt_draws_offsets_first_and_the_provider_only_for_replaceable_cells() {
+        // Nothing replaceable (the set holds only stone, the chunk is air): nothing is
+        // placed and the provider is never drawn; only the offset pairs are consumed.
+        with_level(|level, _system| {
+            let mut system = test_system();
+            system.root_replaceable =
+                BlockSet::decode(&Value::String("minecraft:stone".to_owned())).unwrap();
+            let mut random = Random::worldgen(11);
+            system.place_rooted_dirt(level, &mut random, BlockPos::new(8, 10, 8));
+            assert_eq!(level.block(BlockPos::new(8, 10, 8)), 0);
+            let mut reference = Random::worldgen(11);
+            for _ in 0..5 {
+                let _ = reference.next_int_bounded(3) - reference.next_int_bounded(3);
+                let _ = reference.next_int_bounded(3) - reference.next_int_bounded(3);
+            }
+            assert_eq!(random.next_long(), reference.next_long());
+        });
+        // Every cell replaceable: each attempt draws its offsets and then the provider,
+        // in x then z pair order.
+        with_level(|level, _system| {
+            let system = test_system();
+            let mut reference = Random::worldgen(11);
+            let mut occupied = std::collections::HashSet::new();
+            for _ in 0..5 {
+                let dx = reference.next_int_bounded(3) - reference.next_int_bounded(3);
+                let dz = reference.next_int_bounded(3) - reference.next_int_bounded(3);
+                let pos = offset(BlockPos::new(8, 10, 8), dx, 0, dz);
+                if !occupied.contains(&pos) && system.root_replaceable.contains(level.block(pos)) {
+                    let _ = system.root_state_provider.state(level, &mut reference, pos);
+                    occupied.insert(pos);
+                }
+            }
+            let mut random = Random::worldgen(11);
+            system.place_rooted_dirt(level, &mut random, BlockPos::new(8, 10, 8));
+            assert_eq!(random.next_long(), reference.next_long());
+        });
+    }
+
+    #[test]
+    fn hanging_roots_draw_the_provider_only_for_empty_cells() {
+        with_level(|level, _system| {
+            let system = test_system();
+            let stone = state("minecraft:stone");
+            // A two-thick ceiling: roots can only hang from its underside.
+            for x in 4..12 {
+                for z in 4..12 {
+                    for y in [64, 65] {
+                        level.set_block(BlockPos::new(x, y, z), stone, UPDATE_CLIENTS);
+                    }
+                }
+            }
+            let base = BlockPos::new(8, 64, 8);
+            let mut reference = Random::worldgen(5);
+            // Roots placed by an earlier attempt occupy their cell for the later ones.
+            let mut occupied = std::collections::HashSet::new();
+            for _ in 0..40 {
+                let dx = reference.next_int_bounded(2) - reference.next_int_bounded(2);
+                let dy = reference.next_int_bounded(2) - reference.next_int_bounded(2);
+                let dz = reference.next_int_bounded(2) - reference.next_int_bounded(2);
+                let pos = offset(base, dx, dy, dz);
+                if level.is_empty(pos) && !occupied.contains(&pos) {
+                    let drawn =
+                        system
+                            .hanging_root_state_provider
+                            .state(level, &mut reference, pos);
+                    if level.can_survive(drawn, pos)
+                        && face_sturdy(level.block(offset(pos, 0, 1, 0)), Direction::Down)
+                    {
+                        occupied.insert(pos);
+                    }
+                }
+            }
+            assert!(!occupied.is_empty(), "some roots hang from the ceiling");
+            let mut random = Random::worldgen(5);
+            system.place_roots(level, &mut random, base);
+            assert_eq!(random.next_long(), reference.next_long());
+            let roots = state("minecraft:hanging_roots");
+            assert!(
+                (6..=10).any(|x| (62..=66)
+                    .any(|y| (6..=10).any(|z| level.block(BlockPos::new(x, y, z)) == roots))),
+                "some roots hang from the ceiling"
+            );
+        });
+    }
+
+    #[test]
+    fn dirt_and_tree_stops_at_the_surface_height_before_any_draw() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let chunk = plank_types::ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+        let system = test_system();
+        let mut context = FeatureContext {
+            level: &mut level,
+            heights: HeightContext {
+                min_y: -64,
+                height: 384,
+                sea_level: 63,
+            },
+        };
+        // An all-air chunk: the surface height is the world bottom, below the first
+        // climbed position, so the ascent stops at once and nothing is drawn.
+        let mut random = Random::worldgen(3);
+        assert!(!system.place_dirt_and_tree(&mut context, &mut random, BlockPos::new(8, 10, 8),));
+        assert_eq!(random.next_long(), Random::worldgen(3).next_long());
+    }
+
+    #[test]
+    fn dirt_and_tree_refuses_an_open_or_lava_seat_before_the_tree_draws() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let chunk = plank_types::ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+        // A floating block makes the surface height 30; the first climbed cell has air
+        // below it, so the placement refuses before the tree (and its draws) are touched.
+        level.set_block(
+            BlockPos::new(8, 30, 8),
+            state("minecraft:stone"),
+            UPDATE_CLIENTS,
+        );
+        let system = test_system();
+        let mut context = FeatureContext {
+            level: &mut level,
+            heights: HeightContext {
+                min_y: -64,
+                height: 384,
+                sea_level: 63,
+            },
+        };
+        let mut random = Random::worldgen(3);
+        assert!(!system.place_dirt_and_tree(&mut context, &mut random, BlockPos::new(8, 10, 8),));
+        assert_eq!(random.next_long(), Random::worldgen(3).next_long());
+        assert_eq!(context.level.block(BlockPos::new(8, 11, 8)), 0);
+    }
+}

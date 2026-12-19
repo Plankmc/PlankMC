@@ -557,6 +557,315 @@ mod tests {
         assert_eq!(header.world_pos(1, 2, 3), BlockPos::new(13, 66, 21));
     }
 
+    // --- pins for the box, sphere, column and dispenser helper orders ---
+
+    use rustc_hash::FxHashMap;
+
+    use plank_world::Chunk;
+
+    use crate::feature::level::{FeatureLevel, ProtoChunk};
+    use crate::structure::PostProcessContext;
+
+    #[derive(Debug)]
+    struct StubPiece {
+        header: PieceHeader,
+    }
+
+    impl Piece for StubPiece {
+        fn header(&self) -> &PieceHeader {
+            &self.header
+        }
+
+        fn header_mut(&mut self) -> &mut PieceHeader {
+            &mut self.header
+        }
+
+        fn post_process(&mut self, _context: &mut PostProcessContext<'_, '_>) {}
+
+        fn save(&self, _tag: &mut plank_nbt::Compound) {}
+    }
+
+    fn chunk_box() -> BoundingBox {
+        BoundingBox::new(0, -64, 0, 15, 100, 15)
+    }
+
+    fn stub_piece() -> StubPiece {
+        StubPiece {
+            header: PieceHeader::new(
+                "minecraft:test",
+                0,
+                BoundingBox::new(0, -64, 0, 15, 127, 15),
+            ),
+        }
+    }
+
+    fn with_level(run: impl FnOnce(&mut FeatureLevel<'_>, &StubPiece)) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let chunk = plank_types::ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+        run(&mut level, &stub_piece());
+    }
+
+    fn state(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    fn fill_cube(level: &mut FeatureLevel<'_>, state: u16, lo: i32, hi: i32) {
+        for x in lo..=hi {
+            for y in lo..=hi {
+                for z in lo..=hi {
+                    level.set_block(BlockPos::new(x, y, z), state, UPDATE_CLIENTS);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn air_box_clears_exactly_the_inclusive_box() {
+        with_level(|level, piece| {
+            fill_cube(level, state("minecraft:stone"), 8, 12);
+            piece.generate_air_box(level, &chunk_box(), 9, 11, 9, 11, 12, 11);
+            for x in 9..=11 {
+                for y in 11..=12 {
+                    for z in 9..=11 {
+                        assert_eq!(level.block(BlockPos::new(x, y, z)), 0, "{x} {y} {z}");
+                    }
+                }
+            }
+            let stone = state("minecraft:stone");
+            for pos in [
+                BlockPos::new(8, 11, 9),
+                BlockPos::new(12, 12, 11),
+                BlockPos::new(9, 10, 9),
+                BlockPos::new(12, 11, 9),
+                BlockPos::new(9, 11, 8),
+                BlockPos::new(9, 11, 12),
+            ] {
+                assert_eq!(level.block(pos), stone, "{pos:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn box_fill_picks_fill_inside_edge_on_the_shell_and_skips_air() {
+        with_level(|level, piece| {
+            fill_cube(level, state("minecraft:stone"), 8, 12);
+            level.set_block(BlockPos::new(10, 10, 10), 0, UPDATE_CLIENTS);
+            piece.generate_box(
+                level,
+                &chunk_box(),
+                (8, 8, 8),
+                (12, 12, 12),
+                state("minecraft:dirt"),
+                state("minecraft:sand"),
+                true,
+            );
+            assert_eq!(
+                level.block(BlockPos::new(10, 10, 10)),
+                0,
+                "skipped air stays air"
+            );
+            assert_eq!(
+                level.block(BlockPos::new(9, 10, 10)),
+                state("minecraft:sand")
+            );
+            assert_eq!(
+                level.block(BlockPos::new(8, 10, 10)),
+                state("minecraft:dirt")
+            );
+            assert_eq!(level.block(BlockPos::new(8, 8, 8)), state("minecraft:dirt"));
+        });
+    }
+
+    #[test]
+    fn maybe_box_draws_once_per_cell_even_when_every_cell_is_skipped() {
+        with_level(|level, piece| {
+            let mut random = Random::worldgen(42);
+            piece.generate_maybe_box(
+                level,
+                &chunk_box(),
+                &mut random,
+                1.0,
+                (8, 8, 8),
+                (10, 10, 10),
+                state("minecraft:dirt"),
+                state("minecraft:sand"),
+                true,
+                false,
+            );
+            assert_eq!(level.block(BlockPos::new(9, 9, 9)), 0);
+            let mut reference = Random::worldgen(42);
+            for _ in 0..27 {
+                reference.next_float();
+            }
+            assert_eq!(random.next_long(), reference.next_long());
+        });
+    }
+
+    #[test]
+    fn maybe_box_placement_follows_draws_in_y_x_z_order() {
+        with_level(|level, piece| {
+            fill_cube(level, state("minecraft:stone"), 8, 10);
+            // The expected pattern, built with the pinned order: one draw per cell in
+            // y, then x, then z order, the draw compared against the probability before
+            // any other test, fill inside and edge on the shell.
+            let mut reference = Random::worldgen(7);
+            let probability = 0.5_f32;
+            let mut expected = Vec::new();
+            for y in 8..=10 {
+                for x in 8..=10 {
+                    for z in 8..=10 {
+                        let placed = if reference.next_float() > probability {
+                            state("minecraft:stone")
+                        } else if x == 9 && y == 9 && z == 9 {
+                            state("minecraft:sand")
+                        } else {
+                            state("minecraft:dirt")
+                        };
+                        expected.push((BlockPos::new(x, y, z), placed));
+                    }
+                }
+            }
+            let mut random = Random::worldgen(7);
+            piece.generate_maybe_box(
+                level,
+                &chunk_box(),
+                &mut random,
+                probability,
+                (8, 8, 8),
+                (10, 10, 10),
+                state("minecraft:dirt"),
+                state("minecraft:sand"),
+                false,
+                false,
+            );
+            for (pos, want) in expected {
+                assert_eq!(level.block(pos), want, "{pos:?}");
+            }
+            assert_eq!(random.next_long(), reference.next_long());
+        });
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the expected pattern uses the same float casts as the sphere fill"
+    )]
+    fn half_sphere_fills_the_cells_inside_its_normalised_radius() {
+        with_level(|level, piece| {
+            piece.generate_upper_half_sphere(
+                level,
+                &chunk_box(),
+                (8, 8, 8),
+                (12, 10, 12),
+                state("minecraft:stone"),
+                false,
+            );
+            // Expected cells from the same normalised offsets and the same sum order
+            // (x term, then y term, then z term) against the 1.05 threshold.
+            let (diag_x, diag_y, diag_z) = (5.0_f32, 3.0_f32, 5.0_f32);
+            let centre_x = 8.0_f32 + diag_x / 2.0;
+            let centre_z = 8.0_f32 + diag_z / 2.0;
+            for y in 8..=10 {
+                let ny = (y - 8) as f32 / diag_y;
+                for x in 8..=12 {
+                    let nx = (x as f32 - centre_x) / (diag_x * 0.5);
+                    for z in 8..=12 {
+                        let nz = (z as f32 - centre_z) / (diag_z * 0.5);
+                        let inside = nx * nx + ny * ny + nz * nz <= 1.05;
+                        let want = if inside { state("minecraft:stone") } else { 0 };
+                        assert_eq!(level.block(BlockPos::new(x, y, z)), want, "{x} {y} {z}");
+                    }
+                }
+            }
+            assert_eq!(level.block(BlockPos::new(7, 9, 10)), 0);
+        });
+    }
+
+    #[test]
+    fn column_fill_descends_to_one_above_the_world_bottom() {
+        with_level(|level, piece| {
+            piece.fill_column_down(level, state("minecraft:dirt"), 8, 5, 8, &chunk_box());
+            let dirt = state("minecraft:dirt");
+            assert_eq!(level.block(BlockPos::new(8, 5, 8)), dirt);
+            assert_eq!(level.block(BlockPos::new(8, -62, 8)), dirt);
+            assert_eq!(level.block(BlockPos::new(8, -63, 8)), 0);
+            assert_eq!(level.block(BlockPos::new(8, -64, 8)), 0);
+        });
+        with_level(|level, piece| {
+            level.set_block(
+                BlockPos::new(8, 3, 8),
+                state("minecraft:stone"),
+                UPDATE_CLIENTS,
+            );
+            piece.fill_column_down(level, state("minecraft:dirt"), 8, 5, 8, &chunk_box());
+            assert_eq!(level.block(BlockPos::new(8, 4, 8)), state("minecraft:dirt"));
+            assert_eq!(
+                level.block(BlockPos::new(8, 3, 8)),
+                state("minecraft:stone")
+            );
+            assert_eq!(level.block(BlockPos::new(8, 2, 8)), 0);
+        });
+        with_level(|level, piece| {
+            // A start outside the chunk box fills nothing at all.
+            piece.fill_column_down(level, state("minecraft:dirt"), 8, 101, 8, &chunk_box());
+            assert_eq!(level.block(BlockPos::new(8, 101, 8)), 0);
+            assert_eq!(level.block(BlockPos::new(8, 100, 8)), 0);
+        });
+    }
+
+    #[test]
+    fn dispenser_draws_its_loot_seed_only_when_it_is_placed() {
+        with_level(|level, piece| {
+            let pos = BlockPos::new(8, 50, 8);
+            let mut rejected = Random::worldgen(99);
+            assert!(!piece.create_dispenser(
+                level,
+                &chunk_box(),
+                &mut rejected,
+                (20, 50, 8),
+                Direction::East,
+                "minecraft:chests/simple_dungeon",
+            ));
+            assert_eq!(rejected.next_long(), Random::worldgen(99).next_long());
+
+            let mut random = Random::worldgen(123);
+            let seed = Random::worldgen(123).next_long();
+            assert!(piece.create_dispenser(
+                level,
+                &chunk_box(),
+                &mut random,
+                (8, 50, 8),
+                Direction::East,
+                "minecraft:chests/simple_dungeon",
+            ));
+            assert_eq!(block_of(level.block(pos)), known().dispenser_block);
+            assert_eq!(
+                property(level.block(pos), "facing"),
+                Some(direction_name(Direction::East))
+            );
+            let entity = level.block_entity_mut(pos).expect("a dispenser entity");
+            assert_eq!(entity.nbt.long("LootTableSeed"), Some(seed));
+            assert!(entity.nbt.get("LootTable").is_some());
+
+            // Already a dispenser: refused, and no seed is drawn.
+            let mut refused = Random::worldgen(7);
+            assert!(!piece.create_dispenser(
+                level,
+                &chunk_box(),
+                &mut refused,
+                (8, 50, 8),
+                Direction::South,
+                "minecraft:chests/simple_dungeon",
+            ));
+            assert_eq!(refused.next_long(), Random::worldgen(7).next_long());
+        });
+    }
+
     #[test]
     fn make_bounding_box_swaps_width_and_depth_on_x() {
         plank_mojang::testing::install_templates().expect("official server jar");
