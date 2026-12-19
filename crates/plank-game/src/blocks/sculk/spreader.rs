@@ -149,22 +149,19 @@ impl FaceSet {
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    reason = "vanilla works in floats and truncates the penalty"
+    reason = "the penalty is worked out in floats and truncated"
 )]
-pub fn decay_penalty(
-    spreader: &SculkSpreader,
-    pos: BlockPos,
-    origin: BlockPos,
-    charge: i32,
-) -> i32 {
-    let no_growth_radius = spreader.no_growth_radius;
-    let outer = f64::from(dist_sqr(pos, origin)).sqrt() as f32 - no_growth_radius as f32;
-    let outer_distance_squared = outer * outer;
-    let max_reach = (MAX_GROWTH_RATE_RADIUS - no_growth_radius) as f32;
-    let max_reach_squared = max_reach * max_reach;
-    let distance_factor = (outer_distance_squared / max_reach_squared).min(1.0);
-    let penalty = (charge as f32 * distance_factor * MAX_DECAY_FACTOR) as i32;
-    penalty.max(1)
+pub fn decay_penalty(spread: &SculkSpreader, at: BlockPos, catalyst: BlockPos, charge: i32) -> i32 {
+    // The outer span is settled first (it does not depend on the distance); then the
+    // float order matters: the root is narrowed to f32 before the calm radius comes
+    // off, both spans are squared as f32, the share is capped at one, the charge is
+    // scaled by it and the result truncates toward zero, never below one.
+    let calm_edge = spread.no_growth_radius;
+    let outer_span = (MAX_GROWTH_RATE_RADIUS - calm_edge) as f32;
+    let travelled = f64::from(dist_sqr(at, catalyst)).sqrt() as f32;
+    let beyond_calm = travelled - calm_edge as f32;
+    let share = ((beyond_calm * beyond_calm) / (outer_span * outer_span)).min(1.0);
+    ((charge as f32 * share * MAX_DECAY_FACTOR) as i32).max(1)
 }
 
 /// `SculkSpreader`.
