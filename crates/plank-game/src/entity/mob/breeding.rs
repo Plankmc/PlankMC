@@ -302,12 +302,12 @@ fn player_with_uuid(cx: &MobCtx<'_>, uuid: u128) -> Option<i32> {
 /// its remaining time (`SUCCESS`); a golden dandelion on a baby (not of
 /// `#minecraft:cannot_be_age_locked`, cooldown over) toggles the age lock after Paper's
 /// `player.toggle_age_lock` hook. See the module documentation for the item.
-pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    let Some(facts) = cx
+pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, hand: Hand) -> InteractionResult {
+    let Some(player_facts) = cx
         .world
         .players()
         .iter()
-        .find(|facts| facts.entity_id == player)
+        .find(|facts| facts.entity_id == player_id)
         .copied()
     else {
         return InteractionResult::Pass;
@@ -315,27 +315,40 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if cx.mob().mob.ageable.is_none() {
         return InteractionResult::Pass;
     }
-    let item = facts.hands[match hand {
+    let held_item = player_facts.hands[match hand {
         Hand::Main => 0,
         Hand::Off => 1,
     }];
-    if super::kinds::is_food(cx.type_id(), item) {
-        let current = age(cx.mob());
-        if current == 0 && super::kinds::can_fall_in_love(cx.mob()) {
-            set_in_love(cx, Some(player));
-            super::kinds::play_eating_sound(cx);
-            return InteractionResult::Success(SwingSource::Server);
-        }
-        if can_age_up(cx.mob()) {
-            age_up(cx, speed_up_seconds_when_feeding(-current), true);
-            super::kinds::play_eating_sound(cx);
-            return InteractionResult::Success(SwingSource::Client);
-        }
+    let current_age = age(cx.mob());
+    if super::kinds::is_food(cx.type_id(), held_item)
+        && let Some(outcome) = feeding_outcome(cx, player_id, current_age)
+    {
+        return outcome;
     }
-    if can_use_golden_dandelion(cx, item) {
-        return toggle_age_lock(cx, player);
+    if can_use_golden_dandelion(cx, held_item) {
+        return toggle_age_lock(cx, player_id);
     }
     InteractionResult::Pass
+}
+
+/// Whether feeding the held food makes this mob fall in love or grow (the love case
+/// first), with the eating sound played either way.
+fn feeding_outcome(
+    cx: &mut MobCtx<'_>,
+    player_id: i32,
+    current_age: i32,
+) -> Option<InteractionResult> {
+    if current_age == 0 && super::kinds::can_fall_in_love(cx.mob()) {
+        set_in_love(cx, Some(player_id));
+        super::kinds::play_eating_sound(cx);
+        return Some(InteractionResult::Success(SwingSource::Server));
+    }
+    if can_age_up(cx.mob()) {
+        age_up(cx, speed_up_seconds_when_feeding(-current_age), true);
+        super::kinds::play_eating_sound(cx);
+        return Some(InteractionResult::Success(SwingSource::Client));
+    }
+    None
 }
 
 /// `AgeableMob.canUseGoldenDandelion`.
