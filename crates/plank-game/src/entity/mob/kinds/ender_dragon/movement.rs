@@ -411,12 +411,13 @@ pub(super) fn vertical_push(clamped_y: f64) -> f64 {
     }
 }
 
-/// Adds the vertical push to `motion_y`: 26.4's `addDeltaMovement` refuses a momentum with a
-/// non-finite component, 26.3's `setDeltaMovement(getDeltaMovement().add(...))` keeps it.
+/// Adds the vertical push to `motion_y`. Both versions refuse a non-finite result: 26.4's
+/// `addDeltaMovement` refuses a non-finite momentum, and 26.3's
+/// `setDeltaMovement(getDeltaMovement().add(...))` refuses a non-finite vector.
 pub(super) fn apply_vertical_push(motion_y: &mut f64, clamped_y: f64) {
-    let push = vertical_push(clamped_y);
-    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 || push.is_finite() {
-        *motion_y += push;
+    let next = *motion_y + vertical_push(clamped_y);
+    if next.is_finite() {
+        *motion_y = next;
     }
 }
 
