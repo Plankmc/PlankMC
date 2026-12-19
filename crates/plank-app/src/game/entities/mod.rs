@@ -623,6 +623,18 @@ fn generic_view(entity: &Entity, range: i32) -> EntityView {
     }
 }
 
+/// The leash knot entity hanging at `pos` in `store`, for a pairing's leash link.
+fn leash_knot_id(store: &plank_game::entity::store::EntityStore, pos: BlockPos) -> Option<i32> {
+    store
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, EntityKind::Static(stored)
+                if stored.kind() == Some(plank_game::entity::static_entity::StaticKind::LeashKnot)
+                    && stored.block_pos() == Some(pos))
+        })
+        .map(Entity::id)
+}
+
 /// The tracker view and extras of a record (D8, D12), `None` for a type that is never
 /// tracked. The extras carry no dirty data: the tracker pass packs it.
 fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
@@ -862,13 +874,23 @@ impl ServerState {
                     .find(|e| e.base.uuid == uuid && e.base.is_alive())
                     .map(Entity::id)
             };
+            let knot_of = |pos: BlockPos| leash_knot_id(&self.block_changes.context.entities, pos);
             if self.entities.store_tracked.insert(id) {
-                self.tracking
-                    .add_entity_with(&view, &extras, &mut self.players, &owner_of);
+                self.tracking.add_entity_with(
+                    &view,
+                    &extras,
+                    &mut self.players,
+                    &owner_of,
+                    &knot_of,
+                );
             }
-            let updated =
-                self.tracking
-                    .tick_entity_with(&view, &extras, &mut self.players, &owner_of);
+            let updated = self.tracking.tick_entity_with(
+                &view,
+                &extras,
+                &mut self.players,
+                &owner_of,
+                &knot_of,
+            );
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
@@ -1229,9 +1251,10 @@ impl ServerState {
                 .find(|e| e.base.uuid == uuid && e.base.is_alive())
                 .map(Entity::id)
         };
+        let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
         if self.entities.store_tracked.insert(id) {
             self.tracking
-                .add_entity_with(&view, &extras, &mut self.players, &owner_of);
+                .add_entity_with(&view, &extras, &mut self.players, &owner_of, &knot_of);
         }
     }
 
@@ -1725,6 +1748,8 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_leash;
 #[cfg(test)]
 mod tests_m10;
 #[cfg(test)]

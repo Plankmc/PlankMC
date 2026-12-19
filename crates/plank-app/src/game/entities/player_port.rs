@@ -1008,9 +1008,17 @@ impl GamePlayers<'_> {
                         .find(|e| e.base.uuid == uuid && e.base.is_alive())
                         .map(plank_game::entity::Entity::id)
                 };
+                let knot_of = |pos: plank_types::BlockPos| {
+                    super::leash_knot_id(&world.context_ref().entities, pos)
+                };
                 if self.entities.store_tracked.insert(id) {
-                    self.tracking
-                        .add_entity_with(&view, &extras, self.players, &owner_of);
+                    self.tracking.add_entity_with(
+                        &view,
+                        &extras,
+                        self.players,
+                        &owner_of,
+                        &knot_of,
+                    );
                 }
             }
             EntityEvent::Removed { id, .. } => {
