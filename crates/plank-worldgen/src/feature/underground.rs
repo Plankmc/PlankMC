@@ -920,36 +920,63 @@ fn place_disk(
     random: &mut Random,
     origin: BlockPos,
 ) -> bool {
-    let top = origin.y + config.half_height;
-    let bottom = origin.y - config.half_height - 1;
-    let radius = config.radius.sample(random);
-    let mut placed_any = false;
-    for z in origin.z - radius..=origin.z + radius {
-        for x in origin.x - radius..=origin.x + radius {
-            let dx = x - origin.x;
-            let dz = z - origin.z;
-            if dx * dx + dz * dz > radius * radius {
+    let highest_layer = origin.y + config.half_height;
+    let lowest_excluded = origin.y - config.half_height - 1;
+    let disk_radius = config.radius.sample(random);
+    let mut wrote_anything = false;
+    for row_z in origin.z - disk_radius..=origin.z + disk_radius {
+        for column_x in origin.x - disk_radius..=origin.x + disk_radius {
+            let across = column_x - origin.x;
+            let along = row_z - origin.z;
+            if across * across + along * along > disk_radius * disk_radius {
                 continue;
             }
-            let mut placed_above = false;
-            for y in (bottom + 1..=top).rev() {
-                let pos = BlockPos::new(x, y, z);
-                if config.target.test(region, pos) {
-                    if let Some(state) = config.state_provider.optional_state(region, random, pos) {
-                        region.set_block(pos, state, 2);
-                        if !placed_above {
-                            mark_above_for_post_processing(region, pos);
-                        }
-                        placed_any = true;
-                        placed_above = true;
-                    }
-                } else {
-                    placed_above = false;
-                }
+            if fill_disk_column(
+                config,
+                region,
+                random,
+                column_x,
+                row_z,
+                lowest_excluded,
+                highest_layer,
+            ) {
+                wrote_anything = true;
             }
         }
     }
-    placed_any
+    wrote_anything
+}
+
+/// Fills one vertical disk column from the top layer down: a cell the target accepts takes
+/// the provider's state (one draw per accepted cell, in that downward order), the first
+/// filled cell of a run marks the blocks above it, and a rejected cell breaks the run.
+fn fill_disk_column(
+    config: &DiskConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    column_x: i32,
+    column_z: i32,
+    lowest_excluded: i32,
+    highest_layer: i32,
+) -> bool {
+    let mut filled_column = false;
+    let mut run_marked_above = false;
+    for layer_y in (lowest_excluded + 1..=highest_layer).rev() {
+        let cell = BlockPos::new(column_x, layer_y, column_z);
+        if config.target.test(region, cell) {
+            if let Some(state) = config.state_provider.optional_state(region, random, cell) {
+                region.set_block(cell, state, 2);
+                if !run_marked_above {
+                    mark_above_for_post_processing(region, cell);
+                }
+                filled_column = true;
+                run_marked_above = true;
+            }
+        } else {
+            run_marked_above = false;
+        }
+    }
+    filled_column
 }
 
 /// `Feature.markAboveForPostProcessing`: marks the non-air blocks above `pos`, up to two.
