@@ -132,6 +132,15 @@ pub(crate) struct EntityTargetView {
     pub tags: Vec<String>,
     /// `isAlive`.
     pub alive: bool,
+    /// The scoreboard team name (`""` when teamless), for the `team=` selector option.
+    pub team_name: String,
+    /// The entity's scores by objective (only the objectives holding one), for `scores=`.
+    /// The holder name is the entity's UUID string.
+    pub scores: std::collections::BTreeMap<String, i32>,
+    /// The entity's saved NBT without the id, for `nbt=`.
+    pub nbt: Option<plank_nbt::Compound>,
+    /// Eye height above the feet (`getEyeHeight` at the type's dimensions).
+    pub eye_height: f64,
 }
 
 /// One result of an entity selector evaluated over players and the entity store (M10 D43).
@@ -1628,13 +1637,17 @@ impl ServerState {
                 let name = plain_name(entity, info.name);
                 let inner = name_component(entity, info.name);
                 let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
-                let shown = match crate::game::scoreboard::team_for_holder(
-                    &self.scoreboard.board,
-                    &Uuid::from_u128(entity.base.uuid).to_string(),
-                ) {
-                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, &team),
+                let holder = Uuid::from_u128(entity.base.uuid).to_string();
+                let team =
+                    crate::game::scoreboard::team_for_holder(&self.scoreboard.board, &holder);
+                let shown = match &team {
+                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, team),
                     None => shown,
                 };
+                let mut nbt = plank_game::entity::nbt::encode(entity);
+                if let Some(data) = &mut nbt {
+                    data.remove("id");
+                }
                 Some(EntityTargetView {
                     id: entity.base.id,
                     uuid: Uuid::from_u128(entity.base.uuid),
@@ -1648,6 +1661,10 @@ impl ServerState {
                     level,
                     tags: entity.base.tags.clone(),
                     alive: entity.base.is_alive(),
+                    team_name: team.map_or_else(String::new, |team| team.name.clone()),
+                    scores: self.scoreboard.board.scores_of(&holder),
+                    nbt,
+                    eye_height: f64::from(info.eye_height),
                 })
             })
             .collect();

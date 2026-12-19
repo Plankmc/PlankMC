@@ -296,6 +296,32 @@ impl PlayerAdvancements {
         text
     }
 
+    /// The selector view of the progress (`advancements={...}`): for every advancement with
+    /// progress, its id, whether it is done, and its done criterion names.
+    pub fn selector_progress(&self) -> Vec<(String, bool, Vec<String>)> {
+        let manager = AdvancementManager::vanilla();
+        let mut out = Vec::new();
+        for (index, progress) in self.progress.iter().enumerate() {
+            let (Some(progress), Some(advancement)) = (progress, manager.get(index)) else {
+                continue;
+            };
+            let done_criteria = progress
+                .criteria
+                .iter()
+                .enumerate()
+                .filter(|&(_, obtained)| obtained.is_some())
+                .filter_map(|(slot, _)| advancement.criteria.get(slot))
+                .map(|criterion| criterion.name.clone())
+                .collect();
+            out.push((
+                advancement.id.clone(),
+                advancement.is_done(&done_flags(progress)),
+                done_criteria,
+            ));
+        }
+        out
+    }
+
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {

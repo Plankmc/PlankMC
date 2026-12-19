@@ -7,13 +7,11 @@
 //!
 //! * `type`, `distance`, `x`/`y`/`z`, `dx`/`dy`/`dz`, `x_rotation`, `y_rotation`, `limit`,
 //!   `sort`, `name`, `gamemode` and `level` work as in vanilla.
-//! * `team` and `tag` follow vanilla with no teams and no command tags: every player's team
-//!   name and tag set are empty, so `team=`/`tag=` and the negated forms with a name match
-//!   everyone, and `team=!`/`tag=!` and a positive name match no one.
-//! * `nbt`, `scores` (when not empty), `advancements` (when not empty) and `predicate` parse
-//!   fully but match nothing: Plank has no entity NBT view, scoreboard, advancements or loot
-//!   predicates yet (for `predicate` this is vanilla's own behaviour for an unknown
-//!   predicate).
+//! * `team`, `tag`, `scores`, `nbt` and `advancements` (when not empty) read the snapshot the
+//!   world view carries (the player's or entity's team, scores, saved NBT and advancement
+//!   progress), as vanilla reads the live scoreboard and entities. `advancements` never
+//!   matches a non-player, as in vanilla; a loot `predicate` still matches nothing (vanilla's
+//!   own behaviour for an unknown predicate).
 //! * `@e` and `@n` return players; their order is join order (vanilla walks entity storage).
 //!
 //! M10 (design D43): [`EntitySelector::find_targets`] (with [`EntitySelector::targets`] and
@@ -125,7 +123,7 @@ pub enum SelectorPredicate {
         /// Negated.
         inverted: bool,
     },
-    /// `team=[!]name`; players have no team (name `""`).
+    /// `team=[!]name` (`""` is "no team").
     Team {
         /// The team name (`""` for "no team").
         name: String,
@@ -153,16 +151,18 @@ pub enum SelectorPredicate {
         /// Negated.
         inverted: bool,
     },
-    /// `nbt=[!]{...}`: parsed, matches nothing (no entity NBT view yet).
+    /// `nbt=[!]{...}`: the entity's saved NBT compared as a subset.
     Nbt {
         /// The compound to match.
         compound: Compound,
         /// Negated.
         inverted: bool,
     },
-    /// `scores={...}` (not empty): parsed, matches nothing (no scoreboard yet).
+    /// `scores={...}` (not empty): every named objective holds the holder and its score is
+    /// in range (a missing objective or score never matches).
     Scores(Vec<(String, IntBounds)>),
-    /// `advancements={...}` (not empty): parsed, matches nothing (no advancements yet).
+    /// `advancements={...}` (not empty): every named advancement exists and its progress
+    /// matches (players only).
     Advancements(Vec<(Identifier, AdvancementCheck)>),
     /// `predicate=[!]id`: parsed, matches nothing (no loot predicates yet).
     LootPredicate {
@@ -214,6 +214,42 @@ fn entity_type_id(id: &str) -> Option<u32> {
     plank_data::registry::static_registry(ENTITY_TYPE_REGISTRY)?.id_of(id)
 }
 
+/// Whether every `scores={...}` entry matches the holder's scores (a holder with no score
+/// in an objective, or an objective that does not exist, never matches).
+fn scores_match(
+    scores: &std::collections::BTreeMap<String, i32>,
+    expected: &[(String, IntBounds)],
+) -> bool {
+    expected
+        .iter()
+        .all(|(objective, bounds)| scores.get(objective).is_some_and(|v| bounds.matches(*v)))
+}
+
+/// Whether the player's advancement progress matches `advancements={...}`: every named
+/// advancement must exist in the manager, and its progress (untouched advancements read as
+/// not done, with no criterion done) must match each check; a criterion the advancement does
+/// not have never matches.
+fn advancements_match(player: &PlayerView, expected: &[(Identifier, AdvancementCheck)]) -> bool {
+    use plank_game::advancement::AdvancementManager;
+    let manager = AdvancementManager::vanilla();
+    expected.iter().all(|(id, check)| {
+        let Some(index) = manager.by_id(id.as_str()) else {
+            return false;
+        };
+        let Some(advancement) = manager.get(index) else {
+            return false;
+        };
+        let progress = player.advancements.get(id);
+        match check {
+            AdvancementCheck::Done(want) => progress.is_some_and(|p| p.done) == *want,
+            AdvancementCheck::Criteria(criteria) => criteria.iter().all(|(name, want)| {
+                advancement.criterion(name).is_some()
+                    && progress.is_some_and(|p| p.done_criteria.contains(name)) == *want
+            }),
+        }
+    })
+}
+
 impl SelectorPredicate {
     /// Whether `player` passes this filter.
     pub fn test(&self, player: &PlayerView) -> bool {
@@ -221,8 +257,7 @@ impl SelectorPredicate {
             Self::Alive => player.alive,
             Self::Name { name, inverted } => (player.name == *name) != *inverted,
             Self::GameMode { mode, inverted } => (player.game_mode == *mode) != *inverted,
-            // Players have no team: their team name is empty.
-            Self::Team { name, inverted } => name.is_empty() != *inverted,
+            Self::Team { name, inverted } => (player.team_name == *name) != *inverted,
             Self::Type { id, inverted } => (id.as_str() == PLAYER_TYPE) != *inverted,
             Self::TypeTag { tag, inverted } => {
                 let contains = plank_data::tags::registry_tag(ENTITY_TYPE_REGISTRY, tag.as_str())
@@ -238,10 +273,18 @@ impl SelectorPredicate {
                 };
                 found != *inverted
             }
-            Self::Nbt { .. }
-            | Self::Scores(_)
-            | Self::Advancements(_)
-            | Self::LootPredicate { .. } => false,
+            Self::Nbt { compound, inverted } => {
+                let matched = player.nbt.as_ref().is_some_and(|nbt| {
+                    plank_game::interaction::rules::compare_nbt(
+                        &plank_nbt::Tag::Compound(compound.clone()),
+                        &plank_nbt::Tag::Compound(nbt.clone()),
+                    )
+                });
+                matched != *inverted
+            }
+            Self::Scores(expected) => scores_match(&player.scores, expected),
+            Self::Advancements(expected) => advancements_match(player, expected),
+            Self::LootPredicate { .. } => false,
             Self::Level(bounds) => bounds.matches(player.experience_level),
             Self::PitchRange { min, max } => in_wrapped_range(player.rot.0, *min, *max),
             Self::YawRange { min, max } => in_wrapped_range(player.rot.1, *min, *max),
@@ -259,8 +302,7 @@ impl SelectorPredicate {
         match self {
             Self::Alive => entity.alive,
             Self::Name { name, inverted } => (entity.name == *name) != *inverted,
-            // No teams.
-            Self::Team { name, inverted } => name.is_empty() != *inverted,
+            Self::Team { name, inverted } => (entity.team_name == *name) != *inverted,
             Self::Type { id, inverted } => (*id == entity.type_id) != *inverted,
             Self::TypeTag { tag, inverted } => {
                 let contains = plank_data::tags::registry_tag(ENTITY_TYPE_REGISTRY, tag.as_str())
@@ -276,11 +318,20 @@ impl SelectorPredicate {
                 };
                 found != *inverted
             }
-            // `gamemode` and `level`: a non-player never matches, inverted or not.
+            Self::Nbt { compound, inverted } => {
+                let matched = entity.nbt.as_ref().is_some_and(|nbt| {
+                    plank_game::interaction::rules::compare_nbt(
+                        &plank_nbt::Tag::Compound(compound.clone()),
+                        &plank_nbt::Tag::Compound(nbt.clone()),
+                    )
+                });
+                matched != *inverted
+            }
+            Self::Scores(expected) => scores_match(&entity.scores, expected),
+            // `gamemode`, `level` and `advancements`: a non-player never matches, inverted or
+            // not.
             Self::GameMode { .. }
             | Self::Level(_)
-            | Self::Nbt { .. }
-            | Self::Scores(_)
             | Self::Advancements(_)
             | Self::LootPredicate { .. } => false,
             Self::PitchRange { min, max } => in_wrapped_range(entity.rot.0, *min, *max),

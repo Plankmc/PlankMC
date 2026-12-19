@@ -2,10 +2,22 @@
 //! random source), so that selectors, coordinates and selector parts of messages and
 //! components can be resolved without borrowing the whole game state.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::text::TextComponent;
 use plank_types::{GameMode, Identifier, Vec3};
 use uuid::Uuid;
+
+/// One advancement's progress as a selector sees it: whether it is done, and its done
+/// criteria.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvancementProgressView {
+    /// Whether the whole advancement is done.
+    pub done: bool,
+    /// The criteria that are done.
+    pub done_criteria: BTreeSet<String>,
+}
 
 use super::selector::Aabb;
 
@@ -46,6 +58,14 @@ pub struct PlayerView {
     pub eye_height: f64,
     /// Bounding box height (1.8 standing); the box is 0.6 wide.
     pub height: f64,
+    /// The scoreboard team name (`""` when teamless), for the `team=` selector option.
+    pub team_name: String,
+    /// The player's scores by objective (only the objectives holding one), for `scores=`.
+    pub scores: BTreeMap<String, i32>,
+    /// Advancement progress by id (only advancements with progress), for `advancements=`.
+    pub advancements: BTreeMap<Identifier, AdvancementProgressView>,
+    /// The player's saved NBT without the id (with `SelectedItem`), for `nbt=`.
+    pub nbt: Option<plank_nbt::Compound>,
 }
 
 impl PlayerView {
@@ -66,6 +86,10 @@ impl PlayerView {
             tags: Vec::new(),
             eye_height: PLAYER_EYE_HEIGHT,
             height: PLAYER_HEIGHT,
+            team_name: String::new(),
+            scores: BTreeMap::new(),
+            advancements: BTreeMap::new(),
+            nbt: None,
         }
     }
 

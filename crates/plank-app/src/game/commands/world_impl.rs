@@ -40,6 +40,42 @@ impl<'a> StateWorld<'a> {
     }
 }
 
+/// A player's saved NBT without the id, with the live position, rotation and dimension and
+/// the selected item (`NbtPredicate.getEntityTagToCompare`), for the `nbt=` selector option
+/// and `nbt` text components.
+fn player_nbt(player: &crate::game::player::Player) -> plank_nbt::Compound {
+    use plank_nbt::Tag;
+    let mut data = player
+        .living_save_raw()
+        .map_or_default(std::sync::Arc::unwrap_or_clone);
+    data.remove("id");
+    player.write_sleeping(&mut data);
+    let pos = player.pos();
+    data.insert(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(pos.x),
+            Tag::Double(pos.y),
+            Tag::Double(pos.z),
+        ]),
+    );
+    data.insert(
+        "Rotation",
+        Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
+    );
+    if let Some(name) = player.level().name() {
+        data.insert("Dimension", name.to_owned());
+    }
+    data.insert("playerGameType", i32::from(player.game_mode().id()));
+    let selected = player.main_hand_stack();
+    if !selected.is_empty()
+        && let Ok(tag) = selected.to_nbt()
+    {
+        data.insert("SelectedItem", Tag::Compound(tag));
+    }
+    data
+}
+
 impl CommandWorld for StateWorld<'_> {
     fn players(&self) -> Vec<PlayerView> {
         let mut players: Vec<_> = self.state.players.iter().collect();
@@ -65,6 +101,28 @@ impl CommandWorld for StateWorld<'_> {
                 view.game_mode = player.game_mode();
                 view.level = player.level();
                 view.tags = player.tags().to_vec();
+                let board = &self.state.scoreboard.board;
+                view.team_name = board
+                    .player_team(player.name())
+                    .map_or_else(String::new, |team| team.name.clone());
+                view.scores = board.scores_of(player.name());
+                view.advancements = player
+                    .advancements()
+                    .selector_progress()
+                    .into_iter()
+                    .filter_map(|(id, done, done_criteria)| {
+                        Identifier::parse(&id).ok().map(|id| {
+                            (
+                                id,
+                                super::arguments::world::AdvancementProgressView {
+                                    done,
+                                    done_criteria: done_criteria.into_iter().collect(),
+                                },
+                            )
+                        })
+                    })
+                    .collect();
+                view.nbt = Some(player_nbt(player));
                 view
             })
             .collect()

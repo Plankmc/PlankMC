@@ -862,6 +862,17 @@ impl Scoreboard {
         reset
     }
 
+    /// The scores of `holder` by objective (only the objectives holding one).
+    pub fn scores_of(&self, holder: &str) -> BTreeMap<String, i32> {
+        let mut scores = BTreeMap::new();
+        for (objective, holders) in &self.scores {
+            if let Some(score) = holders.get(holder) {
+                scores.insert(objective.clone(), score.value);
+            }
+        }
+        scores
+    }
+
     /// Every tracked holder (`Scoreboard.getTrackedPlayers`): any name with a score in some
     /// objective, sorted.
     pub fn tracked_holders(&self) -> Vec<String> {
