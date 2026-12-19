@@ -1101,6 +1101,233 @@ mod tests {
         assert!((-2.0..=2.0).contains(&a));
     }
 
+    /// The pre-optimisation volume loop, kept as the oracle for
+    /// [`GradientNoise::add_to_volume_with`]: the Y inputs precomputed into a vector, the
+    /// eight corner gradients split into X/Z and Y parts, and the trilinear lerp written
+    /// out in the original operation order. A difference in any sample's bits is a
+    /// behaviour change, whatever the loop shape becomes.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "the oracle mirrors the loop it pins"
+    )]
+    fn reference_add_to_volume(
+        gradient: &GradientNoise,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+        fudge: &dyn Fn(f64, f64) -> f32,
+    ) {
+        fn reference_lerp(alpha: f32, a: f32, b: f32) -> f32 {
+            a + alpha * (b - a)
+        }
+        fn reference_lerp2(
+            alpha1: f32,
+            alpha2: f32,
+            x00: f32,
+            x10: f32,
+            x01: f32,
+            x11: f32,
+        ) -> f32 {
+            reference_lerp(
+                alpha2,
+                reference_lerp(alpha1, x00, x10),
+                reference_lerp(alpha1, x01, x11),
+            )
+        }
+        let ys: Vec<(i32, f32, f32)> = (0..volume.size_y())
+            .map(|index_y| {
+                let original_y = f64::from(volume.block_y(index_y)) * y_scale;
+                let y = wrap(original_y) + gradient.offset_y;
+                let floor_y = floor(y);
+                let relative_y = y - f64::from(floor_y);
+                #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+                let alpha_y = smoothstep(relative_y as f32);
+                (floor_y, alpha_y, fudge(original_y, relative_y))
+            })
+            .collect();
+        let mut gradients = CellGradients::default();
+        let mut index = 0;
+        for index_z in 0..volume.size_z() {
+            let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + gradient.offset_z;
+            let floor_z = floor(z);
+            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+            let rz = (z - f64::from(floor_z)) as f32;
+            let alpha_z = smoothstep(rz);
+            for index_x in 0..volume.size_x() {
+                let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + gradient.offset_x;
+                let floor_x = floor(x);
+                #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+                let rx = (x - f64::from(floor_x)) as f32;
+                let x0 = gradient.permute(floor_x);
+                let x1 = gradient.permute(floor_x + 1);
+                let alpha_x = smoothstep(rx);
+                let mut last_floor_y = i32::MIN;
+                for index_y in 0..volume.size_y() {
+                    #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+                    let (floor_y, alpha_y, ry) = ys[index_y as usize];
+                    if last_floor_y != floor_y {
+                        // The corner gradients, recomputed from the table here so the
+                        // oracle shares no helper with the code under test.
+                        let xy00 = gradient.permute(x0 + floor_y);
+                        let xy01 = gradient.permute(x0 + floor_y + 1);
+                        let xy10 = gradient.permute(x1 + floor_y);
+                        let xy11 = gradient.permute(x1 + floor_y + 1);
+                        let corners = [
+                            (xy00 + floor_z, rx, rz),
+                            (xy10 + floor_z, rx - 1.0, rz),
+                            (xy01 + floor_z, rx, rz),
+                            (xy11 + floor_z, rx - 1.0, rz),
+                            (xy00 + floor_z + 1, rx, rz - 1.0),
+                            (xy10 + floor_z + 1, rx - 1.0, rz - 1.0),
+                            (xy01 + floor_z + 1, rx, rz - 1.0),
+                            (xy11 + floor_z + 1, rx - 1.0, rz - 1.0),
+                        ];
+                        gradients = CellGradients::default();
+                        for (corner, (hash, dx, dz)) in corners.into_iter().enumerate() {
+                            let [gx, gy, gz] =
+                                GRADIENT[(gradient.permute(hash) & 15).cast_unsigned() as usize];
+                            #[allow(
+                                clippy::cast_precision_loss,
+                                reason = "components are -1, 0, 1"
+                            )]
+                            let (gx, gy, gz) = (gx as f32, gy as f32, gz as f32);
+                            gradients.xz[corner] = gx * dx + gz * dz;
+                            gradients.y[corner] = gy;
+                        }
+                        last_floor_y = floor_y;
+                    }
+                    let g = &gradients;
+                    let value = reference_lerp(
+                        alpha_z,
+                        reference_lerp2(
+                            alpha_x,
+                            alpha_y,
+                            g.xz[0] + g.y[0] * ry,
+                            g.xz[1] + g.y[1] * ry,
+                            g.xz[2] + g.y[2] * (ry - 1.0),
+                            g.xz[3] + g.y[3] * (ry - 1.0),
+                        ),
+                        reference_lerp2(
+                            alpha_x,
+                            alpha_y,
+                            g.xz[4] + g.y[4] * ry,
+                            g.xz[5] + g.y[5] * ry,
+                            g.xz[6] + g.y[6] * (ry - 1.0),
+                            g.xz[7] + g.y[7] * (ry - 1.0),
+                        ),
+                    );
+                    buffer[index] += amplitude * value;
+                    index += 1;
+                }
+            }
+        }
+    }
+
+    struct VolumeLcg(u64);
+
+    impl VolumeLcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 32) as u32
+        }
+
+        fn range(&mut self, min: i32, max: i32) -> i32 {
+            let span = (max - min + 1).cast_unsigned();
+            min + (self.next() % span).cast_signed()
+        }
+    }
+
+    /// Perlin and smeared perlin volumes must stay bit-identical to the reference loop
+    /// above for stepped and unstepped volumes, negative origins, zero and negative
+    /// scales and several amplitudes, starting from a non-zero buffer.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "test buffers and Java float narrowing"
+    )]
+    fn add_to_volume_matches_the_reference_loop() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let scales = [
+            (0.0, 0.0),
+            (0.25, 0.125),
+            (1.0, 1.0),
+            (0.013, -0.7),
+            (3.5, 0.031),
+            (-0.013, 0.007),
+        ];
+        let amplitudes = [1.0f32, -2.5, 0.375, 1.0];
+        let mut rng = VolumeLcg(0x1234_5678_9abc_def0);
+        for case in 0..72u32 {
+            let seed = i64::from(rng.range(-1_000_000, 1_000_000));
+            let size = [rng.range(1, 9), rng.range(1, 13), rng.range(1, 9)];
+            let min = [rng.range(-80, 80), rng.range(-100, 100), rng.range(-80, 80)];
+            let step = if rng.next().is_multiple_of(3) {
+                [1, 1, 1]
+            } else {
+                [rng.range(1, 5), rng.range(1, 9), rng.range(1, 5)]
+            };
+            let volume = DensityVolume::with_steps(size, min, step);
+            let (xz_scale, y_scale) = scales[usize::try_from(case % 6).unwrap_or(0)];
+            let amplitude = amplitudes[usize::try_from(case % 4).unwrap_or(0)];
+            let initial: Vec<f32> = (0..volume.size())
+                .map(|i| (i as f32) * 0.031 - 1.0)
+                .collect();
+            let mut random = Random::xoroshiro(seed);
+            let perlin = PerlinNoise::new(&mut random);
+            let mut got = initial.clone();
+            perlin.add_to_volume(&mut got, &volume, xz_scale, y_scale, amplitude);
+            let mut expected = initial.clone();
+            reference_add_to_volume(
+                &perlin.gradient,
+                &mut expected,
+                &volume,
+                xz_scale,
+                y_scale,
+                amplitude,
+                &|_, relative_y| relative_y as f32,
+            );
+            for (i, (got, expected)) in got.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "perlin case {case} seed {seed} size {size:?} min {min:?} step {step:?} \
+                     scale ({xz_scale}, {y_scale}) sample {i}"
+                );
+            }
+            let mut random = Random::xoroshiro(seed ^ 0x5eed);
+            let smeared = SmearedPerlinNoise::new(&mut random, 37.5);
+            let mut got = initial.clone();
+            smeared.add_to_volume(&mut got, &volume, xz_scale, y_scale, amplitude);
+            let mut expected = initial;
+            reference_add_to_volume(
+                &smeared.gradient,
+                &mut expected,
+                &volume,
+                xz_scale,
+                y_scale,
+                amplitude,
+                &|original_y, relative_y| {
+                    (relative_y - smeared.compute_fudge_y(original_y, relative_y)) as f32
+                },
+            );
+            for (i, (got, expected)) in got.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "smeared case {case} seed {seed} size {size:?} min {min:?} step {step:?} \
+                     scale ({xz_scale}, {y_scale}) sample {i}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn normal_and_blended_build_without_panicking() {
         plank_mojang::testing::install_templates().expect("official server jar");
