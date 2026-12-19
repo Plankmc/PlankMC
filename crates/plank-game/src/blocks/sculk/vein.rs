@@ -314,24 +314,27 @@ fn default_state_can_be_replaced(
 pub fn regrow(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
-    existing: u16,
+    replaced_state: u16,
     faces: super::FaceSet,
 ) -> bool {
-    let mut at_least_one = false;
-    let mut new_state = default_vein_state();
-    for face in faces.iter() {
-        if tier2_multiface::can_attach_to(world.state(relative(pos, face)), face) {
-            new_state = state::with_bool(new_state, state::dir_name(face), true);
-            at_least_one = true;
-        }
-    }
-    if !at_least_one {
+    // Which faces attach is settled first, in the given face order; only then is the
+    // regrown state built from them (building it is pure, so settling the tests up
+    // front changes nothing observable). When none attach, nothing is placed.
+    let attachable: Vec<Direction> = faces
+        .iter()
+        .filter(|face| tier2_multiface::can_attach_to(world.state(relative(pos, *face)), *face))
+        .collect();
+    if attachable.is_empty() {
         return false;
     }
-    if !state::fluid_empty(existing) {
-        new_state = state::with_bool(new_state, "waterlogged", true);
+    let mut grown_state = default_vein_state();
+    for face in attachable {
+        grown_state = state::with_bool(grown_state, state::dir_name(face), true);
     }
-    world.set_block_default(pos, new_state, UpdateFlags::ALL)
+    if !state::fluid_empty(replaced_state) {
+        grown_state = state::with_bool(grown_state, "waterlogged", true);
+    }
+    world.set_block_default(pos, grown_state, UpdateFlags::ALL)
 }
 
 /// `SculkVeinBlock.hasSubstrateAccess`: a vein with a face towards a replaceable block.
