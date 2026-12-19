@@ -17,7 +17,8 @@ use plank_types::{GameProfile, TextComponent};
 use crate::configuration::build_plan;
 use crate::{AppPorts, Inbound, ServerSettings, SharedState};
 
-/// The application as seen by adapters. Cheap to clone; all methods are non-blocking.
+/// The application as seen by adapters. Cheap to clone; queueing a packet never blocks
+/// the caller (a join waits once for a network credit).
 #[derive(Clone)]
 pub struct Frontend {
     settings: Arc<ServerSettings>,
@@ -191,12 +192,27 @@ impl GameGateway for Frontend {
         let _ = self.inbox.send(Inbound::Join(request));
     }
 
-    fn packet(&self, connection: ConnectionId, packet: play::Serverbound) {
+    fn packet(
+        &self,
+        connection: ConnectionId,
+        packet: play::Serverbound,
+    ) -> Result<(), play::Serverbound> {
         // Take a network credit first: at most a bounded number of packets may be
-        // queued ahead of the game thread. Everything else (storage, console, kicks,
-        // leaves) uses the inbox directly and never waits on this.
-        let _ = self.credit_rx.recv();
-        let _ = self.inbox.send(Inbound::Packet { connection, packet });
+        // queued ahead of the game thread. Taking one never blocks: with no credit
+        // free the packet comes back so the async forwarder can wait and retry.
+        // Everything else (storage, console, kicks, leaves) uses the inbox directly
+        // and never waits on this.
+        if self.credit_rx.try_recv().is_err() {
+            return Err(packet);
+        }
+        match self.inbox.send(Inbound::Packet { connection, packet }) {
+            Ok(()) => Ok(()),
+            Err(error) => match error.into_inner() {
+                Inbound::Packet { packet, .. } => Err(packet),
+                // The send above only ever queues a packet.
+                _ => Ok(()),
+            },
+        }
     }
 
     fn kick(&self, connection: ConnectionId, reason: TextComponent) {
@@ -306,6 +322,27 @@ mod tests {
             address: None,
             sink: Box::new(sink),
         }
+    }
+
+    #[test]
+    fn a_packet_without_a_credit_comes_back_instead_of_blocking() {
+        // The network forwarder is an async task: queueing a packet must never block
+        // its thread. With no credit free the packet is handed back for a later retry.
+        let (tx, rx) = flume::unbounded();
+        let frontend = Frontend::new(
+            Arc::new(ServerSettings::default()),
+            Arc::new(SharedState::default()),
+            tx,
+            credits(1),
+            test_ports(),
+        );
+        let packet = play::Serverbound::Punch(play::Punch);
+        assert!(frontend.packet(7, packet.clone()).is_ok());
+        assert!(matches!(rx.try_recv(), Ok(Inbound::Packet { .. })));
+        assert!(
+            matches!(frontend.packet(7, packet), Err(play::Serverbound::Punch(_))),
+            "the second packet queued without a credit instead of coming back"
+        );
     }
 
     #[test]

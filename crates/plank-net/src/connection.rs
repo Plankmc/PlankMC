@@ -1396,9 +1396,19 @@ async fn play_phase(
     let forwarder_stop = Arc::clone(&stop);
     let forwarder_game = Arc::clone(&shared.ports.game);
     let forwarder = tokio::spawn(async move {
-        while let Ok(packet) = inbound_rx.recv_async().await {
-            if !forwarder_stop.is_stopped() {
-                forwarder_game.packet(id, packet);
+        while let Ok(mut packet) = inbound_rx.recv_async().await {
+            // Queueing never blocks this task: when the game's network credits are all
+            // in use the packet comes back and the forwarder waits (asynchronously)
+            // for the loop to receive one and hand a credit back. The reader pauses
+            // behind its bounded queue meanwhile, not a runtime thread.
+            while !forwarder_stop.is_stopped() {
+                match forwarder_game.packet(id, packet) {
+                    Ok(()) => break,
+                    Err(returned) => {
+                        packet = returned;
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
             }
         }
     });
@@ -1778,7 +1788,13 @@ mod tests {
 
     impl GameGateway for LeaveRecorder {
         fn join(&self, _request: JoinRequest) {}
-        fn packet(&self, _connection: ConnectionId, _packet: play::Serverbound) {}
+        fn packet(
+            &self,
+            _connection: ConnectionId,
+            _packet: play::Serverbound,
+        ) -> std::result::Result<(), play::Serverbound> {
+            Ok(())
+        }
         fn leave(&self, connection: ConnectionId) {
             self.0.lock().unwrap().push(connection);
         }

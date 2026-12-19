@@ -266,11 +266,16 @@ mod tests {
             }
         }
 
-        fn packet(&self, _connection: u64, packet: plank_protocol::packets::play::Serverbound) {
+        fn packet(
+            &self,
+            _connection: u64,
+            packet: plank_protocol::packets::play::Serverbound,
+        ) -> Result<(), plank_protocol::packets::play::Serverbound> {
             match self.packets.lock() {
                 Ok(mut packets) => packets.push(packet),
                 Err(poisoned) => poisoned.into_inner().push(packet),
             }
+            Ok(())
         }
 
         fn kick(&self, connection: u64, reason: TextComponent) {

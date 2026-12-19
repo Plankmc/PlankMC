@@ -105,7 +105,9 @@ impl GameGateway for Control {
         self.sent.store(sent, Ordering::SeqCst);
     }
 
-    fn packet(&self, _connection: ConnectionId, _packet: Serverbound) {}
+    fn packet(&self, _connection: ConnectionId, _packet: Serverbound) -> Result<(), Serverbound> {
+        Ok(())
+    }
 
     fn leave(&self, _connection: ConnectionId) {}
 }
