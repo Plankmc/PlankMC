@@ -1042,6 +1042,82 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
 }
 
 #[test]
+fn paddle_boat_only_applies_for_the_controlling_rider() {
+    // `handlePaddleBoat`: only the player controlling the boat (its first passenger)
+    // sets the paddles; a bystander's and a second passenger's packets change nothing.
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let at = game.player(2).pos();
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_boat", at, None)
+        .unwrap();
+    fn paddles(game: &mut Game, boat: i32) -> Option<(bool, bool)> {
+        plank_game::entity::vehicle::boat::paddle_state(&game.state.level_blocks(), boat)
+    }
+    assert_eq!(paddles(&mut game, boat), Some((false, false)));
+    // Alpha (connection 1) does not ride the boat.
+    game.send(
+        1,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: true,
+            right: true,
+        }),
+    );
+    assert_eq!(
+        paddles(&mut game, boat),
+        Some((false, false)),
+        "a bystander paddled"
+    );
+    let rider = game.player(2).entity_id();
+    let second = game.player(1).entity_id();
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            rider,
+            boat
+        ));
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            second,
+            boat
+        ));
+    }
+    // The second passenger does not control the boat.
+    game.send(
+        1,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: true,
+            right: true,
+        }),
+    );
+    assert_eq!(
+        paddles(&mut game, boat),
+        Some((false, false)),
+        "the second passenger paddled"
+    );
+    // The controlling rider (the first passenger) does.
+    game.send(
+        2,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: true,
+            right: false,
+        }),
+    );
+    assert_eq!(paddles(&mut game, boat), Some((true, false)));
+    game.send(
+        2,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: false,
+            right: false,
+        }),
+    );
+    assert_eq!(paddles(&mut game, boat), Some((false, false)));
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();

@@ -862,6 +862,8 @@ impl ServerState {
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
+            // The controlling rider's paddle report for its boat.
+            S::PaddleBoat(packet) => riding::on_paddle_boat(self, connection, &packet),
             // Leaving a bed: the client's "Leave Bed" button.
             S::PlayerCommand(command)
                 if command.action.0 == play::player_command_action::STOP_SLEEPING =>

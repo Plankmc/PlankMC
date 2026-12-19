@@ -121,6 +121,27 @@ pub fn is_boat(world: &dyn BlockWorld, id: i32) -> bool {
     matches!(kind(world, id), Some(VehicleKind::Boat { .. }))
 }
 
+/// The boats synched paddle states (`DATA_ID_PADDLE_LEFT` and `DATA_ID_PADDLE_RIGHT`).
+pub fn paddle_state(world: &dyn BlockWorld, id: i32) -> Option<(bool, bool)> {
+    boat(world, id).map(|data| (data.paddle_left, data.paddle_right))
+}
+
+/// `AbstractBoat.setPaddleState(left, right)`: sets both synched paddle values (they sync
+/// to the viewers when they changed). Returns whether `id` is a boat.
+pub fn set_paddle_state(world: &mut dyn BlockWorld, id: i32, left: bool, right: bool) -> bool {
+    let Some(data) = boat_mut(world, id) else {
+        return false;
+    };
+    if (data.paddle_left, data.paddle_right) != (left, right) {
+        data.paddle_left = left;
+        data.paddle_right = right;
+        if let Some(entity) = world.context().entities.get_mut(id) {
+            entity.base.needs_sync = true;
+        }
+    }
+    true
+}
+
 /// The boat's maximum passengers.
 pub fn capacity(entity: &crate::entity::Entity) -> Option<usize> {
     match &entity.kind {

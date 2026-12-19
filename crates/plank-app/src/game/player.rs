@@ -1331,7 +1331,11 @@ impl Player {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             // Combat and respawn packets are dispatched by the game loop (M10).
-            S::Attack(_) | S::Interact(_) | S::SpectatorAction(_) | S::ClientCommand(_) => {
+            S::Attack(_)
+            | S::Interact(_)
+            | S::SpectatorAction(_)
+            | S::ClientCommand(_)
+            | S::PaddleBoat(_) => {
                 trace!(
                     "{}: combat packet handled by the game loop",
                     self.profile.name

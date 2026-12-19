@@ -1014,6 +1014,17 @@ pub struct MoveVehicle {
     pub on_ground: bool,
 }
 
+/// `minecraft:paddle_boat` (serverbound): the paddles of the boat the sender controls
+/// (`ServerboundPaddleBoatPacket`: the left and right paddle states).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PADDLE_BOAT)]
+pub struct PaddleBoat {
+    /// Whether the left paddle is rowing.
+    pub left: bool,
+    /// Whether the right paddle is rowing.
+    pub right: bool,
+}
+
 /// `minecraft:player_loaded` (empty): the client finished loading the world.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::PLAYER_LOADED)]
@@ -1132,6 +1143,7 @@ serverbound_enum! {
         MovePlayerRot(MovePlayerRot),
         MovePlayerStatusOnly(MovePlayerStatusOnly),
         MoveVehicle(MoveVehicle),
+        PaddleBoat(PaddleBoat),
         PickItemFromBlock(PickItemFromBlock),
         PickItemFromEntity(PickItemFromEntity),
         PlaceRecipe(PlaceRecipe),
@@ -1211,6 +1223,21 @@ mod tests {
         let bytes = encode_packet(&packet).unwrap();
         assert_eq!(bytes[0], u8::try_from(sb::MOVE_VEHICLE).unwrap());
         assert_eq!(decode_exact::<MoveVehicle>(&bytes[1..]).unwrap(), packet);
+    }
+
+    #[test]
+    fn paddle_boat_round_trips() {
+        let packet = PaddleBoat {
+            left: true,
+            right: false,
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::PADDLE_BOAT).unwrap());
+        assert_eq!(decode_exact::<PaddleBoat>(&bytes[1..]).unwrap(), packet);
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::PaddleBoat(packet)
+        );
     }
 
     #[test]
