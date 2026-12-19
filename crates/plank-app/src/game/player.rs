@@ -431,6 +431,11 @@ impl Player {
         self.profile.id
     }
 
+    /// The login profile (`gameProfile`).
+    pub fn game_profile(&self) -> &GameProfile {
+        &self.profile
+    }
+
     /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH).
     pub(in crate::game) fn time_since_rest(&self) -> i32 {
         self.rest.ticks()
@@ -1368,6 +1373,13 @@ impl Player {
             | S::RenameItem(_)
             | S::SetBeacon(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
+            }
+            S::CustomClickAction(action) => {
+                debug!(
+                    "Received custom click action {} with payload {:?}",
+                    action.id,
+                    action.payload.as_ref()
+                );
             }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }

@@ -47,6 +47,8 @@ pub(crate) struct SuggestionData {
     pub bossbars: Vec<String>,
     /// The command storage identifiers, sorted.
     pub storages: Vec<String>,
+    /// The stopwatch identifiers, sorted.
+    pub stopwatches: Vec<String>,
     /// The online players as selector views (with their tags), in join order.
     pub player_views: Vec<PlayerView>,
     /// The stored entities of every loaded level as selector views (with their tags).
@@ -104,6 +106,7 @@ pub(crate) fn with_suggestion_data<R>(
             .into_iter()
             .map(|id| id.to_string())
             .collect(),
+        stopwatches: state.stopwatches.ids(),
         player_views: StateWorld::new(state).players(),
         entity_views,
         level_ids: state

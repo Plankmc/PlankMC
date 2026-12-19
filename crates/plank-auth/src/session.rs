@@ -11,8 +11,10 @@
 
 use std::sync::Mutex;
 
-use plank_ports::{AuthOutcome, AuthenticatedProfile, Authenticator, SessionQuery};
-use plank_types::ProfileProperty;
+use plank_ports::{
+    AuthOutcome, AuthenticatedProfile, Authenticator, ProfileLookup, ResolvedProfile, SessionQuery,
+};
+use plank_types::{ProfileProperty, offline_uuid};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -33,7 +35,32 @@ pub struct AuthClient {
     settings: AuthSettings,
     agent: ureq::Agent,
     discovery: Mutex<Option<Discovery>>,
+    /// Whether an unknown name resolves to its offline UUID (a server that
+    /// does not use authentication, vanilla's `resolveOfflineUsers`).
+    offline_fallback: bool,
+    /// The resolver caches (`ProfileResolver.Cached`): name and id lookups
+    /// with a ten-minute access expiry and 256 entries, plus the name-to-id
+    /// cache (a month, like the user cache file's entries).
+    caches: Mutex<ProfileCaches>,
 }
+
+#[derive(Default)]
+struct ProfileCaches {
+    by_name: std::collections::HashMap<String, (Option<ResolvedProfile>, std::time::Instant)>,
+    by_id: std::collections::HashMap<Uuid, (Option<ResolvedProfile>, std::time::Instant)>,
+    name_to_id: std::collections::HashMap<String, (Uuid, std::time::Instant)>,
+}
+
+/// How long a resolver cache entry lives without an access (vanilla's
+/// `expireAfterAccess(Duration.ofMinutes(10))`).
+const PROFILE_CACHE_TTL: std::time::Duration = std::time::Duration::from_mins(10);
+/// How long a name-to-id entry lives (the user cache's one month).
+const NAME_CACHE_TTL: std::time::Duration = std::time::Duration::from_hours(24 * 30);
+/// The resolver caches' size (vanilla's `maximumSize(256)`).
+const PROFILE_CACHE_MAX: usize = 256;
+/// The production profile name-lookup endpoint template.
+const PROFILE_LOOKUP_URL: &str =
+    "https://api.minecraftservices.com/minecraft/profile/lookup/name/{name}";
 
 impl AuthClient {
     /// Creates a client with the production HTTP limits.
@@ -42,7 +69,17 @@ impl AuthClient {
             settings,
             agent: crate::http::agent(),
             discovery: Mutex::new(None),
+            offline_fallback: false,
+            caches: Mutex::new(ProfileCaches::default()),
         }
+    }
+
+    /// Sets whether unknown names resolve to their offline UUID (vanilla's
+    /// `resolveOfflineUsers(!usesAuthentication())`).
+    #[must_use]
+    pub fn with_offline_fallback(mut self, offline: bool) -> Self {
+        self.offline_fallback = offline;
+        self
     }
 
     #[cfg(test)]
@@ -51,6 +88,8 @@ impl AuthClient {
             settings,
             agent,
             discovery: Mutex::new(None),
+            offline_fallback: false,
+            caches: Mutex::new(ProfileCaches::default()),
         }
     }
 
@@ -86,6 +125,226 @@ impl Authenticator for AuthClient {
             _ => AuthOutcome::Unverified,
         }
     }
+}
+
+/// Vanilla's `StringUtil.isValidPlayerName`.
+fn valid_player_name(name: &str) -> bool {
+    name.chars().count() <= 16 && name.chars().all(|c| c > ' ' && (c as u32) < 127)
+}
+
+/// A cache lookup's answer: a hit (which may still be an empty profile) or a miss.
+enum CacheHit {
+    Hit(Option<ResolvedProfile>),
+    Miss,
+}
+
+fn cache_get<T>(
+    map: &mut std::collections::HashMap<T, (Option<ResolvedProfile>, std::time::Instant)>,
+    key: &T,
+    ttl: std::time::Duration,
+) -> CacheHit
+where
+    T: Clone + Eq + std::hash::Hash,
+{
+    let now = std::time::Instant::now();
+    match map.get_mut(key) {
+        Some((value, accessed)) if now.duration_since(*accessed) <= ttl => {
+            *accessed = now;
+            CacheHit::Hit(value.clone())
+        }
+        Some(_) => {
+            map.remove(key);
+            CacheHit::Miss
+        }
+        None => CacheHit::Miss,
+    }
+}
+
+fn cache_put<T: Eq + std::hash::Hash + Clone>(
+    map: &mut std::collections::HashMap<T, (Option<ResolvedProfile>, std::time::Instant)>,
+    key: T,
+    value: Option<ResolvedProfile>,
+) {
+    if map.len() >= PROFILE_CACHE_MAX {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, (_, accessed))| *accessed)
+            .map(|(key, _)| <T as Clone>::clone(key));
+        if let Some(oldest) = oldest {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, (value, std::time::Instant::now()));
+}
+
+impl AuthClient {
+    fn locks(&self) -> std::sync::MutexGuard<'_, ProfileCaches> {
+        match self.caches.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// The name-to-id step of vanilla's cached resolver: the name cache, then
+    /// the profile repository's name lookup, then (when the server does not
+    /// authenticate) the offline UUID.
+    fn lookup_name_to_id(&self, name: &str) -> Option<Uuid> {
+        let key = name.to_lowercase();
+        {
+            let mut caches = self.locks();
+            let now = std::time::Instant::now();
+            match caches.name_to_id.get_mut(&key) {
+                Some((id, accessed)) if now.duration_since(*accessed) <= NAME_CACHE_TTL => {
+                    *accessed = now;
+                    return Some(*id);
+                }
+                Some(_) => {
+                    caches.name_to_id.remove(&key);
+                }
+                None => {}
+            }
+        }
+        let template = self
+            .settings
+            .profile_lookup_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .unwrap_or(PROFILE_LOOKUP_URL);
+        // The name goes in as one path segment: a greedy command argument
+        // may carry `/`, `?`, `#` or `%`, none of which may reshape the
+        // request (the official repository lookup encodes the segment too).
+        let url = template.replace("{name}", &encode_path_segment(&key));
+        let found = crate::http::get(&self.agent, &url)
+            .ok()
+            .and_then(|response| {
+                if !(200..300).contains(&response.status) {
+                    return None;
+                }
+                let document: LookupNameDocument = serde_json::from_slice(&response.body).ok()?;
+                document.id.as_deref().and_then(parse_profile_id)
+            });
+        let id = found.or_else(|| self.offline_fallback.then(|| offline_uuid(&key)))?;
+        self.locks()
+            .name_to_id
+            .insert(key, (id, std::time::Instant::now()));
+        Some(id)
+    }
+
+    /// The profile document of `id` from the session server (`signed=true`
+    /// like the cached resolver's `fetchProfile(id, true)`).
+    fn fetch_profile_document(&self, id: Uuid) -> Option<ResolvedProfile> {
+        let discovery = self.discover()?;
+        let base = discovery
+            .verify
+            .strip_suffix("/hasJoined")
+            .unwrap_or_else(|| match discovery.verify.rfind('/') {
+                Some(index) => &discovery.verify[..index],
+                None => &discovery.verify,
+            });
+        let url = format!("{base}/profile/{}?signed=true", id.simple());
+        let response = crate::http::get(&self.agent, &url).ok()?;
+        if !(200..300).contains(&response.status) {
+            return None;
+        }
+        resolved_profile_from_body(&response.body)
+    }
+}
+
+impl ProfileLookup for AuthClient {
+    fn fetch_by_name(&self, name: &str) -> Option<ResolvedProfile> {
+        if !valid_player_name(name) {
+            return None;
+        }
+        if let CacheHit::Hit(hit) = cache_get(
+            &mut self.locks().by_name,
+            &name.to_owned(),
+            PROFILE_CACHE_TTL,
+        ) {
+            return hit;
+        }
+        let result = self
+            .lookup_name_to_id(name)
+            .and_then(|id| self.fetch_by_id(id));
+        cache_put(&mut self.locks().by_name, name.to_owned(), result.clone());
+        result
+    }
+
+    fn fetch_by_id(&self, id: Uuid) -> Option<ResolvedProfile> {
+        if let CacheHit::Hit(hit) = cache_get(&mut self.locks().by_id, &id, PROFILE_CACHE_TTL) {
+            return hit;
+        }
+        let result = self.fetch_profile_document(id);
+        cache_put(&mut self.locks().by_id, id, result.clone());
+        result
+    }
+}
+
+#[derive(Deserialize)]
+struct LookupNameDocument {
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProfileDocument {
+    id: Option<String>,
+    name: Option<String>,
+    properties: Option<Vec<SessionProperty>>,
+}
+
+/// Parses a profile document keeping the reported name (the session server's
+/// profile answer; the `hasJoined` answer's name is the request's, not read).
+fn resolved_profile_from_body(body: &[u8]) -> Option<ResolvedProfile> {
+    if body.is_empty() {
+        return None;
+    }
+    let document: ProfileDocument = serde_json::from_slice(body).ok()?;
+    let id = document.id.as_deref().and_then(parse_profile_id)?;
+    let properties = document.properties.unwrap_or_default();
+    if properties.len() > MAX_PROFILE_PROPERTIES {
+        return None;
+    }
+    let mut accepted = Vec::with_capacity(properties.len());
+    for property in properties {
+        let (Some(name), Some(value)) = (property.name, property.value) else {
+            return None;
+        };
+        if name.len() > MAX_PROPERTY_NAME
+            || value.len() > MAX_PROPERTY_VALUE
+            || property
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.len() > MAX_PROPERTY_SIGNATURE)
+        {
+            return None;
+        }
+        accepted.push(ProfileProperty {
+            name,
+            value,
+            signature: property.signature,
+        });
+    }
+    Some(ResolvedProfile {
+        id,
+        name: document.name.unwrap_or_default(),
+        properties: accepted,
+    })
+}
+
+/// Percent-encodes `value` as a single URL path segment (unreserved
+/// characters pass through, everything else becomes `%XX`).
+fn encode_path_segment(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0xF)]));
+        }
+    }
+    out
 }
 
 fn session_url(base: &str, query: &SessionQuery) -> String {
@@ -451,6 +710,7 @@ mod tests {
     fn settings(discovery: &FakeServer) -> AuthSettings {
         AuthSettings {
             discovery_url: Some(discovery.url("/minecraft/client")),
+            profile_lookup_url: None,
         }
     }
 
@@ -844,5 +1104,126 @@ mod tests {
         let client = AuthClient::new(settings(&discovery));
 
         assert_eq!(client.has_joined(&query(None)), AuthOutcome::Unavailable);
+    }
+
+    // --- the profile resolver -------------------------------------------------
+
+    fn resolver_settings(discovery: &FakeServer, target: &FakeServer) -> AuthSettings {
+        AuthSettings {
+            discovery_url: Some(discovery.url("/minecraft/client")),
+            profile_lookup_url: Some(target.url("/lookup/name/{name}")),
+        }
+    }
+
+    /// One fake services server: discovery, name lookup by canned id, and the
+    /// profile document by id.
+    fn resolver_server(lookup_id: Option<&'static str>) -> FakeServer {
+        FakeServer::start(move |request| {
+            if request.path == "/session/hasJoined" {
+                FakeResponse::json(PROFILE)
+            } else if request.path.starts_with("/lookup/name/") {
+                match lookup_id {
+                    Some(id) => FakeResponse::json(&format!(r#"{{"id":"{id}","name":"Notch"}}"#)),
+                    None => FakeResponse::new(404, Vec::new()),
+                }
+            } else if let Some(id) = request
+                .path
+                .split("/profile/")
+                .nth(1)
+                .filter(|_| request.path.starts_with("/session/"))
+            {
+                FakeResponse::json(&format!(
+                    r#"{{"id":"{id}","name":"Notch","properties":[{{"name":"textures","value":"dg=="}}]}}"#
+                ))
+            } else {
+                FakeResponse::new(404, Vec::new())
+            }
+        })
+    }
+
+    #[test]
+    fn fetch_by_id_maps_the_profile_and_caches_it() {
+        let target = resolver_server(None);
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(resolver_settings(&discovery, &target));
+        let id = Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid");
+        let profile = client.fetch_by_id(id).expect("profile");
+        assert_eq!(profile.name, "Notch");
+        assert_eq!(profile.properties.len(), 1);
+        let again = client.fetch_by_id(id).expect("cached profile");
+        assert_eq!(again, profile);
+        assert_eq!(
+            target.requests_for("/session/profile/069a79f444e94726a5befca90e38aaf5"),
+            1
+        );
+    }
+
+    #[test]
+    fn fetch_by_name_looks_up_then_fetches_and_caches() {
+        let target = resolver_server(Some("069a79f444e94726a5befca90e38aaf5"));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(resolver_settings(&discovery, &target));
+        let profile = client.fetch_by_name("Notch").expect("profile");
+        assert_eq!(
+            profile.id.to_string(),
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+        );
+        assert!(client.fetch_by_name("Notch").is_some());
+        assert_eq!(
+            target.requests_for("/lookup/name/Notch"),
+            0,
+            "the name is lowercased first"
+        );
+        assert_eq!(target.requests_for("/lookup/name/notch"), 1);
+        assert_eq!(
+            target.requests_for("/session/profile/069a79f444e94726a5befca90e38aaf5"),
+            1
+        );
+    }
+
+    #[test]
+    fn fetch_by_name_rejects_invalid_names_without_asking() {
+        let target = resolver_server(Some("069a79f444e94726a5befca90e38aaf5"));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(resolver_settings(&discovery, &target));
+        assert_eq!(client.fetch_by_name("seventeen_chars_x"), None);
+        assert_eq!(client.fetch_by_name("has space"), None);
+        assert_eq!(target.requests().len(), 0);
+    }
+
+    #[test]
+    fn a_name_with_reserved_characters_is_encoded_as_one_path_segment() {
+        let target = resolver_server(None);
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(resolver_settings(&discovery, &target));
+        // A valid player name per the official check, but its `/?%` must not
+        // reshape the lookup path.
+        assert_eq!(client.fetch_by_name("a/b?x#%"), None);
+        let requests = target.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].path, "/lookup/name/a%2Fb%3Fx%23%25");
+    }
+
+    #[test]
+    fn an_unknown_name_falls_back_to_the_offline_uuid_only_when_allowed() {
+        let target = resolver_server(None);
+        let discovery = discovery_for(&target);
+        let settings = resolver_settings(&discovery, &target);
+        let online = AuthClient::new(settings.clone());
+        assert_eq!(online.fetch_by_name("Steve"), None);
+        let offline = AuthClient::new(settings).with_offline_fallback(true);
+        // The profile endpoint answers the canned document for any id here, so
+        // the offline path resolves through the offline UUID of the lowercased name.
+        let profile = offline.fetch_by_name("Steve").expect("offline profile");
+        assert_eq!(profile.id, offline_uuid("steve"));
+    }
+
+    #[test]
+    fn a_server_error_is_no_profile() {
+        let target = FakeServer::start(|_| FakeResponse::new(500, Vec::new()));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(resolver_settings(&discovery, &target));
+        let id = Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid");
+        assert_eq!(client.fetch_by_id(id), None);
     }
 }

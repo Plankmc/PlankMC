@@ -247,6 +247,28 @@ impl TeamColor {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|color| color.name() == name)
     }
+
+    /// The color's RGB value (`TeamColor.rgb()`, its `TextColor` value).
+    pub const fn rgb(self) -> u32 {
+        match self {
+            Self::Black => 0x00_0000,
+            Self::DarkBlue => 0x00_00AA,
+            Self::DarkGreen => 0x00_AA00,
+            Self::DarkAqua => 0x00_AAAA,
+            Self::DarkRed => 0xAA_0000,
+            Self::DarkPurple => 0xAA_00AA,
+            Self::Gold => 0xFF_AA00,
+            Self::Gray => 0xAA_AAAA,
+            Self::DarkGray => 0x55_5555,
+            Self::Blue => 0x55_55FF,
+            Self::Green => 0x55_FF55,
+            Self::Aqua => 0x55_FFFF,
+            Self::Red => 0xFF_5555,
+            Self::LightPurple => 0xFF_55FF,
+            Self::Yellow => 0xFF_FF55,
+            Self::White => 0xFF_FFFF,
+        }
+    }
 }
 
 /// A team visibility rule (`NameTagVisibility`/`DeathMessageVisibility`).

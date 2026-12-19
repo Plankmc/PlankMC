@@ -49,6 +49,7 @@ pub(super) fn test_ports() -> AppPorts {
         user_cache: Arc::new(EmptyUserCache),
         hooks: Arc::new(plank_game::hooks::NoHooks),
         plugins: Arc::new(plank_ports::NoPlugins),
+        profile_resolver: Arc::new(plank_ports::NoNetworkProfileLookup),
     }
 }
 
