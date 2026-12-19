@@ -1244,22 +1244,6 @@ fn all_26_4_feature_graphs_compile_and_resolve() {
     });
 }
 
-/// Sets one block in a filled test region (probe helper for the cave draw-order tests).
-fn set_region_block(
-    region: &mut FxHashMap<ChunkPos, ProtoChunk>,
-    x: i32,
-    y: i32,
-    z: i32,
-    state: u16,
-) {
-    let local = |v: i32| usize::try_from(v & 15).unwrap();
-    region
-        .get_mut(&ChunkPos::new(x >> 4, z >> 4))
-        .unwrap()
-        .chunk
-        .set_block(local(x), y, local(z), state);
-}
-
 #[test]
 fn lake_in_stone_keeps_its_draw_order_and_result() {
     plank_mojang::testing::install_templates().expect("official server jar");

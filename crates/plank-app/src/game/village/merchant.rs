@@ -1210,6 +1210,7 @@ pub(crate) fn sync_live_offers(
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: plank_game::menu::TakeCraft::Removed,
             };
             let Some(merchant) = menu.logic.as_merchant() else {
                 return false;
