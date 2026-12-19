@@ -253,29 +253,46 @@ impl Speleothem {
         }
     }
 
-    fn patch_of_base_blocks(
+    /// One arm of the base patch past its first step: the second-step chance,
+    /// then a random direction and a placement, then the third-step chance,
+    /// then a random direction and a placement. Draw order matters exactly as
+    /// written; a failed chance ends the arm.
+    fn extend_patch_arm(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
-        pos: BlockPos,
+        first_step: BlockPos,
     ) {
-        self.blocks.place_base(level, pos);
-        for direction in HORIZONTAL {
+        if random.next_float() > self.chance_of_spread_radius2 {
+            return;
+        }
+        let second_step = step(first_step, random_direction(random));
+        self.blocks.place_base(level, second_step);
+        if random.next_float() > self.chance_of_spread_radius3 {
+            return;
+        }
+        let third_step = step(second_step, random_direction(random));
+        self.blocks.place_base(level, third_step);
+    }
+
+    /// The patch of base blocks around one spike root: the centre first, then
+    /// one arm per horizontal direction in order. Draw order matters: each
+    /// arm's directional chance is drawn before its first placement, and a
+    /// failed chance skips the rest of that arm.
+    fn spread_base_patch(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        patch_centre: BlockPos,
+    ) {
+        self.blocks.place_base(level, patch_centre);
+        for arm_direction in HORIZONTAL {
             if random.next_float() > self.chance_of_directional_spread {
                 continue;
             }
-            let pos1 = step(pos, direction);
-            self.blocks.place_base(level, pos1);
-            if random.next_float() > self.chance_of_spread_radius2 {
-                continue;
-            }
-            let pos2 = step(pos1, random_direction(random));
-            self.blocks.place_base(level, pos2);
-            if random.next_float() > self.chance_of_spread_radius3 {
-                continue;
-            }
-            let pos3 = step(pos2, random_direction(random));
-            self.blocks.place_base(level, pos3);
+            let first_step = step(patch_centre, arm_direction);
+            self.blocks.place_base(level, first_step);
+            self.extend_patch_arm(level, random, first_step);
         }
     }
 }
@@ -292,7 +309,7 @@ impl Placer for Speleothem {
             return false;
         };
         let root = step(origin, tip.opposite());
-        self.patch_of_base_blocks(level, random, root);
+        self.spread_base_patch(level, random, root);
         let taller = random.next_float() < self.chance_of_taller_generation
             && is_empty_or_water(level.block(step(origin, tip)));
         self.blocks.grow(
@@ -1354,7 +1371,7 @@ mod tests {
             let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
             let feature = air_patch_speleothem(directional, radius2, radius3);
             let mut random = Random::legacy(seed);
-            feature.patch_of_base_blocks(&mut level, &mut random, BlockPos::new(8, 10, 8));
+            feature.spread_base_patch(&mut level, &mut random, BlockPos::new(8, 10, 8));
             let base = state("minecraft:dripstone_block");
             let mut placed = Vec::new();
             for y in 6..=14 {
