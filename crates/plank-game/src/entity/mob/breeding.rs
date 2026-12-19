@@ -320,7 +320,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, hand: Hand) -> InteractionR
         Hand::Off => 1,
     }];
     let current_age = age(cx.mob());
-    if super::kinds::is_food(cx.type_id(), held_item)
+    if super::kinds::is_food_for_mob(cx.mob(), cx.type_id(), held_item)
         && let Some(outcome) = feeding_outcome(cx, player_id, current_age)
     {
         return outcome;

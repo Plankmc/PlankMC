@@ -879,6 +879,17 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     }
 }
 
+/// `isFood` of one mob: the nautilus family's food depends on its tame and baby
+/// state ([`abstract_nautilus::is_food_for`]); every other kind reads its tag.
+pub fn is_food_for_mob(mob: &Mob, type_id: i32, item: ItemId) -> bool {
+    match &mob.species {
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => {
+            abstract_nautilus::is_food_for(mob, item)
+        }
+        _ => is_food(type_id, item),
+    }
+}
+
 /// `isFood`: whether `item` is food for mobs of type `type_id`.
 pub fn is_food(type_id: i32, item: ItemId) -> bool {
     match crate::entity::types::type_name(type_id) {

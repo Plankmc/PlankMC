@@ -116,6 +116,22 @@ pub fn is_food(item: ItemId) -> bool {
     item_tagged(item, "minecraft:nautilus_food")
 }
 
+/// Whether `item` is a `#minecraft:nautilus_taming_items` item.
+pub fn is_taming_item(item: ItemId) -> bool {
+    item_tagged(item, "minecraft:nautilus_taming_items")
+}
+
+/// `AbstractNautilus.isFood` for one mob: a wild adult accepts only its taming
+/// items; a tame mob or a baby takes the whole `#minecraft:nautilus_food`.
+pub fn is_food_for(mob: &Mob, item: ItemId) -> bool {
+    let tame = nautilus_base(mob).is_some_and(NautilusBase::is_tame);
+    if !tame && !mob.is_baby() {
+        is_taming_item(item)
+    } else {
+        is_food(item)
+    }
+}
+
 /// Whether `item` is a `#minecraft:nautilus_bucket_food` item (its use leaves a water bucket).
 pub fn is_bucket_food(item: ItemId) -> bool {
     item_tagged(item, "minecraft:nautilus_bucket_food")
@@ -149,7 +165,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             try_to_tame(cx, player);
             return InteractionResult::Success(SwingSource::Server);
         }
-        if is_food(item) && cx.mob().living.health < cx.mob().living.max_health() {
+        if is_food_for(cx.mob(), item) && cx.mob().living.health < cx.mob().living.max_health() {
             feed(cx, item);
             return InteractionResult::Success(SwingSource::Server);
         }
@@ -167,7 +183,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             return InteractionResult::Success(SwingSource::Client);
         }
     }
-    if tame && !sneaking && !is_food(item) {
+    if tame && !sneaking && !is_food_for(cx.mob(), item) {
         do_player_ride(cx, player);
         return InteractionResult::Success(SwingSource::Client);
     }

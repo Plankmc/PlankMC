@@ -419,6 +419,66 @@ fn m11d_nt_nautilus_armour_equips_in_the_body_slot() {
     );
 }
 
+/// A wild adult nautilus accepts only its taming items: cod neither heals it nor
+/// puts it in love. A tame adult and a baby still take the whole `#nautilus_food`.
+#[test]
+fn m11d_nt_a_wild_adult_refuses_plain_nautilus_food() {
+    let (mut world, id) = world_with(item("minecraft:cod"));
+    let mut players = MemoryPlayers::new();
+    // Full health first: no love from cod.
+    let result = run_interact(&mut world, &mut players, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Pass, "wild adult refuses cod");
+    {
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("not a mob")
+        };
+        assert_eq!(
+            mob.mob.ageable.map_or(-1, |ageable| ageable.in_love),
+            0,
+            "no love from cod"
+        );
+    }
+    // Hurt: no heal either.
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.health = 5.0;
+    }
+    let result = run_interact(&mut world, &mut players, id, Hand::Main);
+    assert_eq!(
+        result,
+        InteractionResult::Pass,
+        "wild adult refuses cod hurt"
+    );
+    {
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("not a mob")
+        };
+        assert_eq!(mob.living.health, 5.0, "cod did not heal the wild adult");
+    }
+
+    // Tame: cod puts it in love as before.
+    let (mut world, id) = world_with(item("minecraft:cod"));
+    let mut players = MemoryPlayers::new();
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind
+        && let Species::Nautilus(data) = &mut mob.species
+    {
+        data.base.tame.tame = true;
+        data.base
+            .tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+    }
+    let result = run_interact(&mut world, &mut players, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    {
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("not a mob")
+        };
+        assert!(
+            mob.mob.ageable.is_some_and(|ageable| ageable.in_love > 0),
+            "the tame adult falls in love"
+        );
+    }
+}
+
 #[test]
 fn m11d_nt_the_dash_launches_from_the_pending_jump() {
     use plank_items::components::equippable::EquipmentSlot;
