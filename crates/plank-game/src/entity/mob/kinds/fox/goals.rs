@@ -412,6 +412,22 @@ impl PounceGoal {
     }
 }
 
+/// The stalk posture: interest and crouch together, the interest written first.
+fn stalk_posture(mob: &mut MobCtx<'_>, engaged: bool) {
+    set(mob, |data| {
+        data.set_interested(engaged);
+        data.set_crouching(engaged);
+    });
+}
+
+/// The prey with an open way to it, when the stalk ends: the target exists, is
+/// living, and the sampled line to its feet is unblocked.
+fn reachable_prey(mob: &mut MobCtx<'_>) -> Option<EntityRef> {
+    let target = mob.target()?;
+    let facts = mob.living(target)?;
+    is_path_clear(mob, facts.pos).then_some(target)
+}
+
 /// `StalkPreyGoal`: crouches and stalks a chicken or rabbit target further than six blocks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StalkGoal {}
@@ -471,24 +487,15 @@ impl StalkGoal {
         });
     }
 
-    /// `stop`: a visible target leaves the fox interested and crouched.
+    /// Ending the stalk: a prey with an open way crouches the fox interested at a
+    /// halt, gaze on the prey; anything else clears both poses.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let target = cx.mob.target();
-        let clear = target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| is_path_clear(cx.mob, facts.pos));
-        if clear && let Some(target) = target {
-            set(cx.mob, |data| {
-                data.set_interested(true);
-                data.set_crouching(true);
-            });
+        if let Some(target) = reachable_prey(cx.mob) {
+            stalk_posture(cx.mob, true);
             cx.nav.stop();
             look_at_target(cx, target);
         } else {
-            set(cx.mob, |data| {
-                data.set_interested(false);
-                data.set_crouching(false);
-            });
+            stalk_posture(cx.mob, false);
         }
     }
 
