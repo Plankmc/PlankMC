@@ -39,7 +39,8 @@ unpacks every section with that version's own `LevelChunkSection`: block states,
 (64 cells of 4x4x4 in 26.3, one per block, 4096, in 26.4). Every palette value is resolved, so
 an id the registry does not have fails, and so does any byte left over after the dimension's
 section count (read from the login or respawn packet; the section count of another connection's
-dimension is accepted because one tap file holds every connection). Before the frames, a self-test writes a section with the
+dimension is accepted because one tap file holds every connection). A `chunks_biomes` payload is
+read the same way, as biomes only. Before the frames, a self-test writes a section with the
 official writer, reads it back and requires that one extra byte, a truncation, an unknown block
 state and an unknown biome are rejected, so a reader that stopped checking fails the run. Before each version a control
 (`dropped-packet`) lets the real connection writer drop one packet; the check fails unless its search

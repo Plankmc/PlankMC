@@ -120,6 +120,7 @@ import net.minecraft.network.protocol.common.custom.PropertyMap; // 26.4 only
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundChunksBiomesPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
@@ -658,6 +659,16 @@ public final class PacketOracle {
   static String sections(final Packet<?> packet) {
     if (packet instanceof ClientboundLevelChunkWithLightPacket chunk) {
       return readChunk(chunk.chunkData().getReadBuffer(), false);
+    }
+    if (packet instanceof ClientboundChunksBiomesPacket biomes) {
+      StringBuilder text = new StringBuilder();
+      for (ClientboundChunksBiomesPacket.ChunkBiomeData data : biomes.chunkBiomeData()) {
+        String problem = readChunk(data.getReadBuffer(), true);
+        if (problem != null) {
+          text.append(text.length() == 0 ? "" : "; ").append(data.pos()).append(": ").append(problem);
+        }
+      }
+      return text.length() == 0 ? null : text.toString();
     }
     return null;
   }
