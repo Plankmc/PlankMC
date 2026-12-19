@@ -35,6 +35,10 @@ base64.workspace = true
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
 
+# glibc malloc tuning at start-up (see `tune_allocator` in main.rs); Linux/glibc only.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 plank-testkit.workspace = true

@@ -1210,6 +1210,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "libc",
  "plank-anvil",
  "plank-app",
  "plank-auth",
