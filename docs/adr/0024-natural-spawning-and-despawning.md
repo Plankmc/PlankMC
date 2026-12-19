@@ -73,7 +73,11 @@ creatures 5, water creatures 5, water ambient 20.
 
 A successful spawn adds one to the counts of every owner of the candidate's chunk at once. A
 cancelled or aborted pre-spawn adds one to their backoff, and backoff decays by one at the next
-rebuild. Entity counts come from the one store pass of `SpawnState::build` and then from the
+rebuild. That backoff is Paper's own per-player mob count backoff (its cancelling-pre-spawn
+improvement): a cancelled or aborted `PreCreatureSpawnEvent` charges every tick-view owner of
+the candidate chunk once, the charge counts exactly like a mob in `getMobCountNear`, and it
+bleeds off one per tick — so a plugin cancelling every spawn throttles natural spawning for
+that player instead of letting it retry at full rate. Entity counts come from the one store pass of `SpawnState::build` and then from the
 running increments, never from a scan per candidate; players are looked up through the buckets.
 Persistent mobs do not count toward a cap, and neither do mobs Paper does not count for spawning
 (spawner, split, converted, patrol, raid, portal and bred spawns, and mobs requiring custom
