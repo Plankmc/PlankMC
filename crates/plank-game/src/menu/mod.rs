@@ -31,6 +31,7 @@ pub mod grindstone;
 pub mod hopper;
 pub mod horse;
 pub mod inventory_menu;
+pub mod jukebox;
 pub mod lectern;
 pub mod loom;
 pub mod merchant;
@@ -139,15 +140,46 @@ pub enum MenuPacket {
     },
 }
 
-/// An equipment sound (`LivingEntity.onEquipItem`), played to everyone near the player.
+/// Where a menu sound is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuSoundPos {
+    /// At the player who acted (vanilla `Entity.playSound`).
+    Player,
+    /// At the centre of the block the player stands in (vanilla `Level.playSound` with a
+    /// block position).
+    Block,
+}
+
+/// The pitch of a menu sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MenuPitch {
+    /// A fixed pitch.
+    Fixed(f32),
+    /// `base + spread × nextFloat` from the level random (vanilla's random pitches).
+    Random {
+        /// The lowest pitch.
+        base: f32,
+        /// The range above it.
+        spread: f32,
+    },
+}
+
+/// A sound a menu operation played (`Entity.playSound` / `Level.playSound`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct EquipSound {
-    /// The slot that changed.
-    pub slot: EquipmentSlot,
-    /// The `equippable` component's sound.
+pub struct MenuSound {
+    /// The sound (a registry entry or an inline holder).
     pub sound: SoundHolder,
+    /// Where it is played.
+    pub pos: MenuSoundPos,
+    /// Volume.
+    pub volume: f32,
+    /// Pitch.
+    pub pitch: MenuPitch,
+    /// The player who acted does not hear it (vanilla `Player.playSound` passes itself as the
+    /// excepted entity; `Level.playSound` passes none).
+    pub except_player: bool,
     /// How many of the operation's packets came before it: vanilla plays the sound while the
-    /// slot is set, before the packets the operation sends afterwards.
+    /// operation runs, before the packets it sends afterwards.
     pub at: usize,
 }
 
@@ -188,8 +220,8 @@ pub struct MenuOutput {
     /// For each drop pushed with [`MenuOutput::push_drop`], how many packets came before it:
     /// vanilla spawns the item during the operation, between those packets and the next.
     pub drop_marks: Vec<usize>,
-    /// Equipment sounds.
-    pub equip_sounds: Vec<EquipSound>,
+    /// Sounds played during the operation (equipment, bundles).
+    pub sounds: Vec<MenuSound>,
     /// A click touched a locked slot (D19) and was refused.
     pub refused_locked: bool,
     /// Advancement awards the operation fired, in order.
@@ -419,6 +451,27 @@ impl Access<'_> {
         }
     }
 
+    /// A stack modified in place without `Slot.set` or `setChanged` (vanilla's
+    /// `ItemStack.set` on the object a slot holds: the bundle's selected entry): the slot gets
+    /// the new value, nothing is notified.
+    pub fn put_silent(&mut self, slot: &Slot, stack: ItemStack) {
+        let value = ItemSlot::from_stack(stack);
+        match slot.source {
+            Source::Inventory => self.inventory.set(slot.index, value),
+            Source::Local => {
+                if let Some(target) = self.local.get_mut(slot.index) {
+                    *target = value;
+                }
+            }
+            Source::External => {
+                if let Some(storage) = self.external.as_deref_mut() {
+                    // The write without the `setChanged` a `Slot.set` would count.
+                    storage.set_in_place(slot.index, value);
+                }
+            }
+        }
+    }
+
     /// `Slot.setChanged` for a slot whose stack was modified in place.
     pub fn set_changed(&mut self, slot: &Slot) {
         if slot.source == Source::External
@@ -446,9 +499,12 @@ pub fn on_equip_item(
         && equippable.slot == slot
         && let Some(sound) = &equippable.equip_sound
     {
-        out.equip_sounds.push(EquipSound {
-            slot,
+        out.sounds.push(MenuSound {
             sound: sound.clone(),
+            pos: MenuSoundPos::Player,
+            volume: 1.0,
+            pitch: MenuPitch::Fixed(1.0),
+            except_player: false,
             at: out.packets.len(),
         });
     }
@@ -1436,7 +1492,7 @@ mod tests {
             );
             let mut out = MenuOutput::default();
             on_equip_item(Slot::Feet, &ItemStack::EMPTY, &stack, &mut out);
-            assert!(out.equip_sounds.is_empty(), "no sound, nothing played");
+            assert!(out.sounds.is_empty(), "no sound, nothing played");
         });
     }
 }

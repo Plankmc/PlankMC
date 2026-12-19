@@ -224,13 +224,32 @@ pub struct ContainerSlotStateChanged {
 }
 
 /// `minecraft:bundle_item_selected`: the entry of a bundle the player scrolled to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Packet)]
 #[packet(id = sb::BUNDLE_ITEM_SELECTED)]
 pub struct BundleItemSelected {
     /// Menu slot of the bundle.
     pub slot_id: VarInt,
     /// Selected entry, -1 for none.
     pub selected_item_index: VarInt,
+}
+
+impl Decode for BundleItemSelected {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let slot_id = VarInt::decode(input)?;
+        let selected_item_index = VarInt::decode(input)?;
+        // The official packet throws for any negative index but -1 (the connection is
+        // closed on a decoding error).
+        if selected_item_index.0 < 0 && selected_item_index.0 != -1 {
+            return Err(DecodeError::InvalidValue {
+                what: "bundle selected item index",
+                value: i64::from(selected_item_index.0),
+            });
+        }
+        Ok(Self {
+            slot_id,
+            selected_item_index,
+        })
+    }
 }
 
 /// `minecraft:select_trade`: the player picked an entry of a merchant's trade list.
@@ -677,6 +696,8 @@ mod tests {
             serverbound(&bundle),
             Serverbound::BundleItemSelected(bundle)
         );
+        // Any negative index but -1 is refused, like the official packet's constructor.
+        assert!(decode_exact::<BundleItemSelected>(&[10, 0xFE, 0xFF, 0xFF, 0xFF, 0x0F]).is_err());
     }
 
     #[test]

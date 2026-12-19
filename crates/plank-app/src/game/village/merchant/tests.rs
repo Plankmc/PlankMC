@@ -565,6 +565,38 @@ fn m11e_me_prepare_interaction_generates_the_offers() {
     );
 }
 
+/// T4: preparing the interaction of a sleeping villager generates nothing (the source
+/// returns before `getOffers`).
+#[test]
+fn m11e_me_prepare_interaction_skips_a_sleeping_villager() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let id = game
+        .state
+        .summon_entity("minecraft:villager", feet, None)
+        .unwrap();
+    {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(id)
+            .unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        mob.mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+    }
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    prepare_interaction(&mut game.state, id, emerald);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert!(
+        villager.offers.is_none(),
+        "no generation for a sleeping villager"
+    );
+}
+
 #[test]
 fn m11e_me_hero_of_the_village_discounts_the_offers() {
     let mut game = Game::new();
@@ -769,6 +801,309 @@ fn m11e_me_modified_trade_uses_the_replacement_and_the_flags() {
         Some(&stack("minecraft:emerald", 1)),
         "the replacement took one emerald, the rest stays in the payment slot"
     );
+}
+
+/// T3: a brain-side restock (the entity's offers change while the menu is open) reaches
+/// the menu and the client as an offers packet, and the next trade counts its use on the
+/// restocked offer instead of copying the stale menu list back over the restock.
+#[test]
+fn m11e_me_restock_reaches_the_open_menu_and_is_not_undone_by_a_trade() {
+    let mut game = Game::new();
+    let mut list = offers(vec![offer(
+        ("minecraft:emerald", 2),
+        ("minecraft:bread", 3),
+        4,
+        2,
+    )]);
+    list.offers_mut().next().unwrap().uses = 4; // sold out
+    let id = open_villager(&mut game, list);
+    game.take();
+    // The brain restocks: uses back, demand updated (as `Villager.restock` leaves it).
+    {
+        let villager = villager_state(&mut game.state, id).unwrap();
+        let offer = villager
+            .offers
+            .as_mut()
+            .unwrap()
+            .offers_mut()
+            .next()
+            .unwrap();
+        offer.uses = 0;
+        offer.demand = 4;
+    }
+    game.ticks(1);
+    let packets = game.take();
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert!(
+        sent.iter().any(|packet| {
+            packet
+                .offers
+                .first()
+                .is_some_and(|offer| offer.uses == 0 && offer.demand == 4)
+        }),
+        "the restock reached the client: {sent:?}"
+    );
+    {
+        let menu = game
+            .state
+            .players
+            .get_mut(&ALEX)
+            .unwrap()
+            .inventory_mut()
+            .menus
+            .open_menu_mut()
+            .unwrap();
+        let merchant = menu.logic.as_merchant().unwrap();
+        assert_eq!(
+            merchant.offers().offers().next().unwrap().uses,
+            0,
+            "the menu sees the restocked offer"
+        );
+    }
+    // Trading now counts the use on the restocked list; the restock's demand survives.
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    let offer = villager.offers.as_ref().unwrap().offers().next().unwrap();
+    assert_eq!(offer.uses, 1, "the trade counted on the restocked offer");
+    assert_eq!(
+        offer.demand, 4,
+        "syncing the trade back did not undo the restock"
+    );
+    assert_eq!(villager.xp, 2, "the restocked offer could be traded");
+}
+
+/// T3: the TRADE reputation gossip from a completed trade refreshes the trading player's
+/// special prices during the same session (reputation 9 -> 11 at multiplier 0.2 crosses
+/// the floor from -1 to -2) and the client gets the new offers packet.
+#[test]
+fn m11e_me_trade_reputation_refreshes_prices_in_the_open_menu() {
+    let mut game = Game::new();
+    let list = offers(vec![{
+        let mut offer = offer(("minecraft:emerald", 2), ("minecraft:bread", 3), 12, 1);
+        offer.price_multiplier = 0.2;
+        offer
+    }]);
+    let id = summon_villager(&mut game, list);
+    {
+        let uuid = game.state.players[&ALEX].uuid().as_u128();
+        let villager = villager_state(&mut game.state, id).unwrap();
+        villager.gossips.add(
+            uuid,
+            plank_game::village::gossip::GossipType::MinorPositive,
+            9,
+        );
+    }
+    open_merchant_screen(&mut game.state, ALEX, id);
+    game.take(); // the open's packet carries special -1 at reputation 9
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    game.ticks(2);
+    let packets = game.take();
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert!(
+        sent.iter().any(|packet| {
+            packet
+                .offers
+                .first()
+                .is_some_and(|offer| offer.special_price_diff == -2)
+        }),
+        "the TRADE gossip refreshed the prices for the client: {sent:?}"
+    );
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .special_price_diff,
+        -2,
+        "floor(11 * 0.2) on the villager too"
+    );
+}
+
+/// The registry ids of the sound packets in `packets`.
+fn sound_ids(packets: &[(i32, Bytes)]) -> Vec<i32> {
+    decode::<plank_protocol::packets::play::Sound>(packets, cb::SOUND)
+        .iter()
+        .filter_map(|sound| match sound.sound {
+            plank_protocol::packets::play::SoundEventRef::Registry(id) => Some(id),
+            plank_protocol::packets::play::SoundEventRef::Direct { .. } => None,
+        })
+        .collect()
+}
+
+/// The villager's `ambientSoundTime`.
+fn ambient_time(game: &Game, id: i32) -> i32 {
+    let entity = game.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    mob.mob.body.ambient_sound_time
+}
+
+/// The registry id of a sound event name.
+fn sound_id(name: &str) -> i32 {
+    i32::try_from(plank_game::entity::mob::sounds::sound_id(name).unwrap()).unwrap()
+}
+
+/// T5: placing matching payment plays the trade-updated yes once (and resets the ambient
+/// timer); the take that follows is silent because `notifyTrade` reset the timer, and
+/// the timer stays reset afterwards.
+#[test]
+fn m11e_me_trade_sounds_follow_the_ambient_timer() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.take();
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(
+        sound_ids(&game.take()),
+        vec![yes],
+        "placing matching payment plays yes once"
+    );
+    // A villager is no `Animal`: its interval is the Mob default 80.
+    assert_eq!(
+        ambient_time(&game, id),
+        -80,
+        "the placement reset the ambient timer"
+    );
+    game.click(2);
+    let after_take = sound_ids(&game.take());
+    assert!(
+        !after_take.contains(&yes),
+        "the trade itself is silent (notifyTrade reset the timer): {after_take:?}"
+    );
+    assert_eq!(ambient_time(&game, id), -80);
+}
+
+/// T5: a second placement inside the 20-tick window after a reset stays silent.
+#[test]
+fn m11e_me_repeated_placement_within_twenty_ticks_stays_silent() {
+    let mut game = Game::new();
+    open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.take();
+    game.set_item(9, stack("minecraft:emerald", 5));
+    // Menu slot 3 is inventory slot 9; slot 0 is the first payment slot.
+    game.click(3);
+    game.click(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(
+        sound_ids(&game.take()),
+        vec![yes],
+        "the first placement sounds"
+    );
+    game.click(0); // pick the payment back up
+    game.click(3); // put it in the inventory
+    game.take();
+    game.click(3);
+    game.click(0);
+    assert!(
+        sound_ids(&game.take()).is_empty(),
+        "the second placement inside the window is silent"
+    );
+}
+
+/// T5: a quick move plays the notify-trade yes per take (not gated), the trade-updated
+/// sound stays silent, and the ambient timer ends reset.
+#[test]
+fn m11e_me_quick_move_plays_notify_sound_once_per_take() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            12,
+            1,
+        )]),
+    );
+    game.take();
+    game.set_item(9, stack("minecraft:emerald", 4));
+    game.select(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(sound_ids(&game.take()), vec![yes], "the placement's yes");
+    game.quick_click(2);
+    assert_eq!(
+        sound_ids(&game.take()),
+        vec![yes, yes],
+        "one notify-trade yes per repeated take, no trade-updated extra"
+    );
+    assert_eq!(
+        ambient_time(&game, id),
+        -80,
+        "each take reset the ambient timer"
+    );
+}
+
+/// The (registry id, pitch) of every sound packet in `packets`.
+fn sound_pitches(packets: &[(i32, Bytes)]) -> Vec<(i32, f32)> {
+    decode::<plank_protocol::packets::play::Sound>(packets, cb::SOUND)
+        .iter()
+        .filter_map(|sound| match sound.sound {
+            plank_protocol::packets::play::SoundEventRef::Registry(id) => Some((id, sound.pitch)),
+            plank_protocol::packets::play::SoundEventRef::Direct { .. } => None,
+        })
+        .collect()
+}
+
+/// Leftover 1: the trade-updated sound draws the voice pitch from the entity random at
+/// the official point (inside the gated `notifyTradeUpdated`), advancing it by exactly
+/// the two pitch floats — the placement's yes carries that pitch, not 1.0.
+#[test]
+fn m11e_me_trade_updated_sound_draws_the_voice_pitch() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.take();
+    let mut reference = game.state.block_changes.context.entity_random.clone();
+    let expected = plank_game::entity::mob::living::voice_pitch(&mut reference, false);
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    let yes = sound_id("minecraft:entity.villager.yes");
+    assert_eq!(
+        sound_pitches(&game.take()),
+        vec![(yes, expected)],
+        "the placement's yes carries the drawn voice pitch"
+    );
+    let mut actual = game.state.block_changes.context.entity_random.clone();
+    assert_eq!(
+        actual.next_int(1000),
+        reference.next_int(1000),
+        "exactly the two pitch floats were drawn"
+    );
+    let _ = ambient_time(&game, id);
 }
 
 #[test]

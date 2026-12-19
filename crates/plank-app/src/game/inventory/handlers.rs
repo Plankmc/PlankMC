@@ -45,13 +45,13 @@ pub(crate) fn handle_packet(
         S::SetCreativeModeSlot(p) => set_creative_mode_slot(state, connection, &p),
         S::ContainerClick(p) => container_click(state, connection, &p),
         S::ContainerClose(_) => container_close(state, connection),
+        S::BundleItemSelected(p) => bundle_item_selected(state, connection, p),
         S::PickItemFromBlock(p) => pick_item_from_block(state, connection, p),
         S::PlayerAction(p) if p.action == PlayerActionKind::SwapItemWithOffhand => {
             swap_hands(state, connection);
         }
         // `pick_item_from_entity`: players are the only entities so far, and picking one gives
-        // nothing. `bundle_item_selected`: bundles are not modelled; the selected entry only
-        // matters to their own clicks.
+        // nothing.
         _ => {}
     }
 }
@@ -243,6 +243,23 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     // M11e ME: a take from a merchant's result slot waits for the trade event and the
     // merchant's own bookkeeping.
     crate::game::village::merchant::process_pending_trade(state, connection);
+}
+
+/// `handleBundleItemSelectedPacket`: the entry of a bundle the player scrolled to, toggled on
+/// the bundle in that slot of the open menu (nothing is sent back: the client did it itself).
+fn bundle_item_selected(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    packet: play::BundleItemSelected,
+) {
+    containers::with_menus(state, connection, |menus, items, external, _| {
+        menus.set_selected_bundle_item_index(
+            items,
+            external,
+            packet.slot_id.0,
+            packet.selected_item_index.0,
+        );
+    });
 }
 
 /// `handleContainerClose`: vanilla ignores the window id and closes the container menu

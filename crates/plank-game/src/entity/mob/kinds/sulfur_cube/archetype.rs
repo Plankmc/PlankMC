@@ -1,7 +1,9 @@
 //! The sulfur cube archetypes (M11c1 CU, `SulfurCubeArchetypes.bootstrap`): what the item in a
 //! cube's body slot makes it do.
 //!
-//! The data pack registry `minecraft:sulfur_cube_archetype` holds twelve entries, each owning an
+//! The data pack registry `minecraft:sulfur_cube_archetype` holds twelve entries in 26.3 and
+//! thirteen in 26.4 (the cold archetype adds a location-based disk effect, applied by
+//! `super::cold_disk`), each owning an
 //! item tag (`#minecraft:sulfur_cube_archetype/<name>`) and these fields, which Plank keeps
 //! as a table because the synced registry only carries the names:
 //!
@@ -103,8 +105,8 @@ const fn sounds(
     }
 }
 
-/// The twelve archetypes in the registry's order.
-pub const ARCHETYPES: [Archetype; 12] = [
+/// The archetypes in the registry's order (twelve in 26.3; 26.4 adds `cold`).
+pub const ARCHETYPES: [Archetype; 13] = [
     Archetype {
         name: "bouncy",
         physics: (2.0, 0.9, 0.3, 0.01),
@@ -264,6 +266,22 @@ pub const ARCHETYPES: [Archetype; 12] = [
             "minecraft:entity.sulfur_cube.slow_sliding.hit",
             "minecraft:entity.sulfur_cube.slow_sliding.push",
             0.02,
+            1.0,
+        ),
+    },
+    Archetype {
+        // 26.4 only (no such tag in 26.3): blue ice, with the cold archetype's location
+        // effect (a Frost-Walker-like disk under the cube; see `super::cold_disk`).
+        name: "cold",
+        physics: (-0.5, 0.1, 0.05, 0.01),
+        buoyant: false,
+        explosion: None,
+        contact: None,
+        knockback: (0.6625, 0.09),
+        sound: sounds(
+            "minecraft:entity.sulfur_cube.fast_sliding.hit",
+            "minecraft:entity.sulfur_cube.fast_sliding.push",
+            0.05,
             1.0,
         ),
     },

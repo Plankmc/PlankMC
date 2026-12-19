@@ -5,7 +5,6 @@
 //! "Blind" clicks report no changed slots and an empty cursor, so the server answers with
 //! every slot it changed (in slot order, one state id each) and the cursor.
 
-use plank_items::components::equippable::EquipmentSlot;
 use plank_items::hash::{HashedStackRef, hash_stack};
 use plank_items::slot::RawStack;
 use plank_items::{Error, ItemId, ItemSlot, ItemStack};
@@ -13,7 +12,8 @@ use plank_nbt::{Compound, Tag};
 
 use super::super::slot::{Slot, SlotKind, Source};
 use super::super::{
-    Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerMenus, PlayerState, Storage,
+    Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, MenuSoundPos, PlayerMenus,
+    PlayerState, Storage,
 };
 use super::{Click, ClickInput, SLOT_CLICKED_OUTSIDE};
 use crate::inventory::player::{ItemDrop, PlayerInventory, SLOT_HEAD, SLOT_OFFHAND};
@@ -457,8 +457,9 @@ fn armor_slot_pickup_resends_slot_and_result() {
         ]
     );
     assert_eq!(h.inv.stack(SLOT_HEAD).unwrap(), item("iron_helmet", 1));
-    assert_eq!(out.equip_sounds.len(), 1);
-    assert_eq!(out.equip_sounds[0].slot, EquipmentSlot::Head);
+    assert_eq!(out.sounds.len(), 1);
+    assert_eq!(out.sounds[0].pos, MenuSoundPos::Player);
+    assert_eq!(out.sounds[0].volume, 1.0);
 }
 
 #[test]
@@ -746,7 +747,7 @@ fn quick_move_armor_goes_to_its_slot() {
     let mut h = Harness::new().with(9, item("iron_helmet", 1));
     let out = h.blind(9, 0, ClickInput::QuickMove);
     assert_eq!(h.inv.stack(SLOT_HEAD).unwrap(), item("iron_helmet", 1));
-    assert_eq!(out.equip_sounds.len(), 1);
+    assert_eq!(out.sounds.len(), 1);
     // With the head slot taken, it moves to the hotbar instead.
     h.inv.set_stack(9, item("iron_helmet", 1));
     h.blind(9, 0, ClickInput::QuickMove);
@@ -1130,8 +1131,9 @@ fn container_counter_cycles_1_to_100() {
 // Bundles
 // ---------------------------------------------------------------------------------------------
 
-/// A bundle holding `items` (as stacks).
+/// A bundle holding `items` (as stacks), with nothing selected.
 fn bundle_with(items: &[ItemStack]) -> ItemStack {
+    use plank_items::components::container::BundleContents;
     use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
     let templates: Vec<ItemStackTemplate> = items
         .iter()
@@ -1140,7 +1142,25 @@ fn bundle_with(items: &[ItemStack]) -> ItemStack {
     let mut bundle = item("bundle", 1);
     bundle.set(
         ComponentType::BUNDLE_CONTENTS,
-        ComponentValue::BundleContents(std::sync::Arc::new(templates)),
+        ComponentValue::BundleContents(std::sync::Arc::new(BundleContents::new(templates))),
+    );
+    bundle
+}
+
+/// `bundle` with entry `selected` selected (as the `bundle_item_selected` packet does).
+fn bundle_selected(bundle: &ItemStack, selected: i32) -> ItemStack {
+    use plank_items::components::container::MutableBundle;
+    use plank_items::{ComponentType, ComponentValue};
+    let mut bundle = bundle.clone();
+    let Some(ComponentValue::BundleContents(contents)) = bundle.get(ComponentType::BUNDLE_CONTENTS)
+    else {
+        panic!("not a bundle");
+    };
+    let mut contents = MutableBundle::from_contents(contents);
+    contents.toggle_selected(selected);
+    bundle.set(
+        ComponentType::BUNDLE_CONTENTS,
+        ComponentValue::BundleContents(std::sync::Arc::new(contents.to_contents())),
     );
     bundle
 }
@@ -1149,11 +1169,21 @@ fn bundle_with(items: &[ItemStack]) -> ItemStack {
 fn bundle_items(stack: &ItemStack) -> Vec<ItemStack> {
     use plank_items::{ComponentType, ComponentValue};
     match stack.get(ComponentType::BUNDLE_CONTENTS) {
-        Some(ComponentValue::BundleContents(items)) => items
+        Some(ComponentValue::BundleContents(contents)) => contents
+            .items()
             .iter()
             .map(plank_items::ItemStackTemplate::create)
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The selected entry index of a bundle (−1 for none).
+fn bundle_selection(stack: &ItemStack) -> i32 {
+    use plank_items::{ComponentType, ComponentValue};
+    match stack.get(ComponentType::BUNDLE_CONTENTS) {
+        Some(ComponentValue::BundleContents(contents)) => contents.selected(),
+        _ => -1,
     }
 }
 
@@ -1214,4 +1244,129 @@ fn bundle_weight_limits_what_goes_in() {
         panic!("the bundle stays");
     };
     assert_eq!(bundle_items(contents), [item("stone", 64)]);
+}
+
+/// The bundle sounds of an operation, in order: their registry names.
+fn bundle_sounds(out: &MenuOutput) -> Vec<&'static str> {
+    out.sounds
+        .iter()
+        .filter_map(|sound| match &sound.sound {
+            plank_items::registry::Holder::Reference(sound) => Some(sound.name()),
+            plank_items::registry::Holder::Direct(_) => None,
+        })
+        .collect()
+}
+
+/// The sound of a named registry entry, as the menu records it.
+fn sound(name: &str) -> plank_items::components::records::SoundHolder {
+    plank_items::registry::Holder::Reference(
+        plank_items::registry::Ref::<plank_items::registry::SoundEvents>::from_name(name).unwrap(),
+    )
+}
+
+#[test]
+fn bundle_insert_and_remove_play_their_sounds() {
+    // Inserting into the slot's bundle: the insert sound at the player, not to them.
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    let out = h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.insert"]);
+    assert_eq!(out.sounds[0].sound, sound("minecraft:item.bundle.insert"));
+    assert_eq!(out.sounds[0].volume, 0.8);
+    assert_eq!(out.sounds[0].pos, MenuSoundPos::Player);
+    assert!(out.sounds[0].except_player);
+    assert!(matches!(
+        out.sounds[0].pitch,
+        super::super::MenuPitch::Random { base: 0.8, .. }
+    ));
+
+    // A full bundle refuses the rest: the insert-fail sound at 1.0, fixed.
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("stone", 64)]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    let out = h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.insert_fail"]);
+    assert_eq!(out.sounds[0].volume, 1.0);
+    assert_eq!(out.sounds[0].pitch, super::super::MenuPitch::Fixed(1.0));
+
+    // Taking one out with an empty cursor: the remove sound.
+    let mut h = Harness::new();
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("dirt", 10)]));
+    let out = h.blind(0, 1, ClickInput::Pickup);
+    assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.remove_one"]);
+    assert_eq!(out.sounds[0].volume, 0.8);
+    assert!(out.sounds[0].except_player);
+}
+
+#[test]
+fn bundle_secondary_takes_the_selected_item() {
+    let mut h = Harness::new();
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_selected(
+        &bundle_with(&[item("dirt", 10), item("stone", 5)]),
+        1,
+    ));
+    h.blind(0, 1, ClickInput::Pickup);
+    assert_eq!(*h.carried(), item("stone", 5));
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_items(contents), [item("dirt", 10)]);
+    assert_eq!(bundle_selection(contents), -1);
+}
+
+#[test]
+fn bundle_clicks_reset_the_selection_like_vanilla() {
+    // A primary click on the bundle with an empty cursor resets the selection, then the
+    // normal pickup runs (the bundle goes to the cursor).
+    let mut h = Harness::new();
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_selected(&bundle_with(&[item("dirt", 10)]), 0));
+    h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(bundle_selection(h.carried()), -1);
+
+    // A secondary click with a non-empty cursor resets it too, then the normal pickup runs.
+    let mut h = Harness::new().with(0, item("stone", 1));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_selected(&bundle_with(&[item("dirt", 10)]), 0));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    h.blind(0, 1, ClickInput::Pickup);
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_selection(contents), -1);
+}
+
+#[test]
+fn bundle_selection_toggles_through_the_packet_handler() {
+    let mut h = Harness::new();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("dirt", 10), item("stone", 5)]));
+    h.open_chest();
+    h.menus
+        .set_selected_bundle_item_index(&mut h.inv, Some(&mut h.chest), 0, 1);
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_selection(contents), 1);
+    // The same index toggles it off again.
+    h.menus
+        .set_selected_bundle_item_index(&mut h.inv, Some(&mut h.chest), 0, 1);
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_selection(contents), -1);
+    // An index out of the bundle's bounds leaves nothing selected.
+    h.menus
+        .set_selected_bundle_item_index(&mut h.inv, Some(&mut h.chest), 0, 7);
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_selection(contents), -1);
+    // A slot that holds no bundle, or no slot at all, changes nothing.
+    h.menus
+        .set_selected_bundle_item_index(&mut h.inv, Some(&mut h.chest), 99, 0);
 }

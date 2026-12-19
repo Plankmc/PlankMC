@@ -751,10 +751,7 @@ fn plan_crossing_box(
 ) -> Option<BoundingBox> {
     let height_draw = draws.next_int_bounded(4);
     // Only a zero draw takes the tall form; every other draw takes the short one.
-    let top_offset = [6, 2, 2, 2]
-        .get(usize::try_from(height_draw).unwrap_or(0))
-        .copied()
-        .unwrap_or(2);
+    let top_offset = if height_draw == 0 { 6 } else { 2 };
     let candidate = at_foot(crossing_relative_span(facing, top_offset), foot);
     (!builder_touches(placed, &candidate)).then_some(candidate)
 }

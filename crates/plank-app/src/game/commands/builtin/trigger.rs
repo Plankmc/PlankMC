@@ -90,7 +90,7 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
     };
     match mode {
         Mode::Simple | Mode::Set => score.value = value,
-        Mode::Add => score.value = score.value.saturating_add(value),
+        Mode::Add => score.value = score.value.wrapping_add(value),
     }
     let current = score.value;
     exec.state().broadcast_scoreboard(&SetScore {

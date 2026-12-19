@@ -463,6 +463,26 @@ fn m11e_tr_restock_hook() {
     assert_eq!(offers.offers().next().map(|offer| offer.uses), Some(0));
 }
 
+/// T7: Paper's replenish event only gates the reset on cancellation — a `Modify` answer
+/// (the deprecated bonus) still resets the uses in full.
+#[test]
+fn m11e_tr_restock_modify_resets_the_uses() {
+    let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
+    let result = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1);
+    let mut offers = MerchantOffers::new();
+    offers.push(Offer::new(buy, None, result, 12, 1, 0.0));
+    offers.offers_mut().next().unwrap().uses = 7;
+
+    let hooks = RecordingHooks::new();
+    hooks.answer(HookId::VillagerReplenishTrade, Answer::Int(2));
+    offers.restock(&hooks, SCOPE, 4);
+    assert_eq!(
+        offers.offers().next().map(|offer| offer.uses),
+        Some(0),
+        "a Modify answer is not a cancel: the uses reset, the bonus is ignored"
+    );
+}
+
 #[test]
 fn m11e_tr_wandering_trader_sets_generate() {
     let data = trade_data();

@@ -257,6 +257,12 @@ pub struct WorldContext {
     /// The omen changes a trial spawner asked for while it saw a player (M11): the
     /// application applies them to the players and clears them.
     pub omen_updates: Vec<OmenUpdate>,
+    /// The last damage source of a removed block-attached entity or armor stand (26.4),
+    /// by entity id with the game time it was recorded: the sculk shrieker resolves such an
+    /// entity to its attacker through it after the record has left the store. Entries older
+    /// than 600 ticks are pruned on insert.
+    pub removed_last_damage:
+        std::collections::HashMap<i32, (crate::living::damage::DamageSource, i64)>,
     /// The equipment a rule with no player port put on a player (a dispenser's equip
     /// behaviour): the application applies them to the players and clears them.
     pub player_equipment_updates: Vec<PlayerEquipmentUpdate>,
@@ -406,6 +412,7 @@ impl WorldContext {
             end_fight_events: Vec::new(),
             warden_tracker_updates: Vec::new(),
             omen_updates: Vec::new(),
+            removed_last_damage: std::collections::HashMap::new(),
             player_equipment_updates: Vec::new(),
         }
     }
@@ -1373,6 +1380,28 @@ pub fn update_or_destroy(
             limit,
         );
     }
+}
+
+/// `LevelEvent.playParticlesAndSoundDestroyBlock`: the destroy particles and sound (2001)
+/// for everyone, except that a silent entity in 26.4 sends the particles-only event (2014).
+pub fn destroy_particles_event(
+    world: &mut dyn BlockWorld,
+    silent: bool,
+    pos: BlockPos,
+    state: u16,
+) {
+    let event = if silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        2014
+    } else {
+        2001
+    };
+    world.context().events.push(WorldEvent::LevelEvent {
+        event,
+        pos,
+        data: i32::from(state),
+        global: false,
+        except: None,
+    });
 }
 
 /// `Level.destroyBlock`: break particles and sound for everyone (level event 2001, none for

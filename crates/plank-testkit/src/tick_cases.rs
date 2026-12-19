@@ -2165,6 +2165,9 @@ pub fn histogram_text(counts: &BTreeMap<String, u32>) -> String {
 }
 
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
+/// Matched by name in the trace's own version table: the wire id differs between 26.3
+/// and 26.4 (a packet was inserted ahead of it), so the 26.3 id alone never matches a
+/// 26.4 trace.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
     trace
         .packets
@@ -2173,7 +2176,7 @@ pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<u
         .skip(from)
         .find(|(_, p)| {
             p.state == State::Play
-                && p.id == cb::TICKING_STEP
+                && p.name_for(trace.version) == "minecraft:ticking_step"
                 && decode_exact::<VarInt>(&p.body).is_ok_and(|v| v.0 == steps)
         })
         .map(|(index, _)| index)
