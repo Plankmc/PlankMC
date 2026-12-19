@@ -572,26 +572,64 @@ impl Piece for EndCityPiece {
 /// `Sentry*` spawns a shulker and `Elytra*` the ship's item frame, when the marker is in the
 /// chunk being decorated.
 fn handle_data_marker(
-    marker: &str,
-    pos: BlockPos,
+    label: &str,
+    marker_pos: BlockPos,
     rotation: Rotation,
-    context: &mut PostProcessContext<'_, '_>,
+    post: &mut PostProcessContext<'_, '_>,
 ) {
-    if marker.starts_with("Chest") {
-        let chest = offset(pos, 0, -1, 0);
-        if context.chunk_box.is_inside(chest) {
-            set_container_loot_table(context.level, context.random, chest, TREASURE);
+    match marker_kind(label) {
+        MarkerKind::ChestBelow => give_below_chest_its_loot(marker_pos, post),
+        MarkerKind::Sentry if marker_reaches_actors(marker_pos, post) => {
+            post.level.add_entity(sentry(marker_pos));
         }
-    } else if context.chunk_box.is_inside(pos) && is_in_spawnable_bounds(pos) {
-        if marker.starts_with("Sentry") {
-            context.level.add_entity(sentry(pos));
-        } else if marker.starts_with("Elytra") {
+        MarkerKind::ElytraFrame if marker_reaches_actors(marker_pos, post) => {
             add_elytra_frame(
-                context.level,
-                pos,
+                post.level,
+                marker_pos,
                 rotation.rotate_direction(Direction::South),
             );
         }
+        _ => {}
+    }
+}
+
+/// What an end city data marker asks for, from its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerKind {
+    /// A treasure chest in the cell below the marker.
+    ChestBelow,
+    /// A sentry shulker at the marker.
+    Sentry,
+    /// The ship's elytra item frame at the marker.
+    ElytraFrame,
+    /// Anything else, which places nothing.
+    Unmarked,
+}
+
+fn marker_kind(label: &str) -> MarkerKind {
+    if label.starts_with("Chest") {
+        MarkerKind::ChestBelow
+    } else if label.starts_with("Sentry") {
+        MarkerKind::Sentry
+    } else if label.starts_with("Elytra") {
+        MarkerKind::ElytraFrame
+    } else {
+        MarkerKind::Unmarked
+    }
+}
+
+/// Whether an actor marker fires here: inside the chunk being decorated and inside the
+/// spawnable bounds.
+fn marker_reaches_actors(marker_pos: BlockPos, post: &PostProcessContext<'_, '_>) -> bool {
+    post.chunk_box.is_inside(marker_pos) && is_in_spawnable_bounds(marker_pos)
+}
+
+/// Gives the chest below a `Chest*` marker the treasure loot table, when that chest is
+/// in the chunk being decorated.
+fn give_below_chest_its_loot(marker_pos: BlockPos, post: &mut PostProcessContext<'_, '_>) {
+    let chest_cell = offset(marker_pos, 0, -1, 0);
+    if post.chunk_box.is_inside(chest_cell) {
+        set_container_loot_table(post.level, post.random, chest_cell, TREASURE);
     }
 }
 
