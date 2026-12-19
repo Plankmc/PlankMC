@@ -964,24 +964,27 @@ impl Travel {
     /// `start`: draws the target offset and stores the travel position.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         let sea_level = cx.mob.environment().sea_level;
-        let pos = cx.mob.base().pos;
-        let xt = cx.mob.e().next_int(1025) - 512;
-        let mut yt = cx.mob.e().next_int(9) - 4;
-        let zt = cx.mob.e().next_int(1025) - 512;
+        let swimmer_pos = cx.mob.base().pos;
+        // Draw order matters: across, then up, then along, each centred on zero.
+        let across_offset = cx.mob.e().next_int(1025) - 512;
+        let drawn_vertical = cx.mob.e().next_int(9) - 4;
+        let along_offset = cx.mob.e().next_int(1025) - 512;
         #[allow(
             clippy::cast_possible_truncation,
             reason = "vanilla's int cast of a coordinate"
         )]
-        let y = pos.y as i32;
-        if yt + y > sea_level - 1 {
-            yt = 0;
-        }
-        let target = containing(Vec3::new(
-            pos.x + f64::from(xt),
-            pos.y + f64::from(yt),
-            pos.z + f64::from(zt),
+        let feet_block_y = swimmer_pos.y as i32;
+        // Above the surface the swimmer stays at its own level instead.
+        let vertical_offset = match (drawn_vertical + feet_block_y).cmp(&(sea_level - 1)) {
+            std::cmp::Ordering::Greater => 0,
+            _ => drawn_vertical,
+        };
+        let far_target = containing(Vec3::new(
+            swimmer_pos.x + f64::from(across_offset),
+            swimmer_pos.y + f64::from(vertical_offset),
+            swimmer_pos.z + f64::from(along_offset),
         ));
-        set(cx.mob, |turtle| turtle.travel_pos = Some(target));
+        set(cx.mob, |turtle| turtle.travel_pos = Some(far_target));
         self.stuck = false;
     }
 
