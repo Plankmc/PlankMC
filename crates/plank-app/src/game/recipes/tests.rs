@@ -534,6 +534,42 @@ fn dying_with_a_crafting_table_open_drops_the_cursor_and_the_grid() {
     }
 }
 
+/// At death the inventory's drops reach the viewers before the open container's
+/// `container_close`: Paper drops the death loot inside its death event, and only then
+/// closes the container (whose own contents drop after the close packet). The menu's
+/// items still drop, as [`dying_with_a_crafting_table_open_drops_the_cursor_and_the_grid`]
+/// checks.
+#[test]
+fn dying_drops_the_inventory_before_closing_the_open_container() {
+    let mut game = survival_game();
+    let pos = BlockPos::new(1, -60, 0);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack("dirt", 5));
+    super::open_crafting_table(&mut game.state, ALEX, pos);
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    let menu = player.inventory_mut().menus.open_menu_mut().unwrap();
+    menu.local[0] = ItemSlot::from_stack(stack("oak_log", 3));
+    menu.core.carried = stack("diamond", 7);
+    let _ = game.take();
+    game.state.console_command("kill Alex");
+    ticks(&mut game, 3);
+    assert!(game.state.players[&ALEX].is_dead());
+    let packets = game.take();
+    let first = |id: i32| packets.iter().position(|(p, _)| *p == id);
+    let (Some(spawn), Some(close)) = (first(cb::ADD_ENTITY), first(cb::CONTAINER_CLOSE)) else {
+        panic!("death sent no drop spawn or no container close: {packets:?}");
+    };
+    assert!(
+        spawn < close,
+        "the first drop spawn ({spawn}) must precede the container close ({close})"
+    );
+}
+
 /// With `keep_inventory` the carried stack and the grid still drop (Paper drops a dead
 /// player's menu contents instead of placing them back), while the inventory itself stays.
 #[test]
