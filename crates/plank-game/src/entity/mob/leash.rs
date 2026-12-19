@@ -1047,28 +1047,33 @@ fn check_elastic(
     true
 }
 
-/// `computeDampenedSpringInteraction`: the spring force and torque of one attachment pair,
-/// `None` when the pair is slack.
+/// `computeDampenedSpringInteraction`: the spring pull and twist of one attachment pair,
+/// `None` when the pair sits inside the free length. The twist is worked out on the whole
+/// pull before any dampening is applied to it.
 fn dampened_spring(
-    pivot: Vec3,
-    object: Vec3,
-    slack: f64,
-    object_motion: Vec3,
-    lever_arm: Vec3,
+    holder_point: Vec3,
+    creature_point: Vec3,
+    free_length: f64,
+    creature_motion: Vec3,
+    centre_offset: Vec3,
 ) -> Option<(Vec3, f64)> {
-    let distance = length(sub(object, pivot));
-    if distance < slack {
-        return None;
+    let span = length(sub(creature_point, holder_point));
+    if span < free_length {
+        None
+    } else {
+        let mut pull = scale(
+            normalize(sub(holder_point, creature_point)),
+            span - free_length,
+        );
+        // Twist of the whole pull about the centre: the cross terms in `z` and `x`.
+        let twist = centre_offset.z * pull.x - centre_offset.x * pull.z;
+        if dot(creature_motion, pull) >= 0.0 {
+            // Motion along the pull loses the dampened share (0.7 of it in float,
+            // widened to double after the complement), keeping the rest.
+            pull = scale(pull, f64::from(1.0_f32 - 0.7_f32));
+        }
+        Some((pull, twist))
     }
-    let mut displacement = scale(normalize(sub(pivot, object)), distance - slack);
-    // `Wrench.torqueFromForce`: leverArm.z * force.x - leverArm.x * force.z.
-    let torque = lever_arm.z * displacement.x - lever_arm.x * displacement.z;
-    if dot(object_motion, displacement) >= 0.0 {
-        // `SPRING_DAMPENING` is 0.7, so a motion along the pull keeps 0.3 of it (`0.3F`,
-        // widened).
-        displacement = scale(displacement, f64::from(0.3_f32));
-    }
-    Some((displacement, torque))
 }
 
 /// `onElasticLeashPull`: `checkFallDistanceAccumulation`.
