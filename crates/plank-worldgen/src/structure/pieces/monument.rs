@@ -2398,9 +2398,17 @@ impl MonumentBuilding {
 
     /// The building's own blocks (everything but the parts).
     fn shell(&self, p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        let water_height = p.level.sea_level().max(64) - self.header.bbox.min_y;
-        p.water([0, 0, 0, 58, water_height, 58]);
+        Self::paint_outer_shell(self, p);
+    }
+
+    /// The shell in paint order: the water fill first, then the wings, the
+    /// entrance pieces, the roof and the three wall tiers, then the pillars
+    /// under the building and the moat rings around it. Order matters: later
+    /// pieces overwrite the water fill and the wall floors where they meet.
+    fn paint_outer_shell(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let pal = palette();
+        let fill_top = p.level.sea_level().max(64) - self.header.bbox.min_y;
+        p.water_span([0, 0, 0], [59, fill_top + 1, 59]);
         Self::wing_shell(p, false, 0);
         Self::wing_shell(p, true, 33);
         Self::entrance_archs(p);
@@ -2410,39 +2418,39 @@ impl MonumentBuilding {
         Self::middle_wall(p);
         Self::upper_wall(p);
 
-        // The pillars under the building: the outer columns of the 7 × 7 grid of 4 × 4
-        // footprints, without the one under the entrance.
-        for pillar_x in 0..7 {
-            let mut pillar_z = 0;
-            while pillar_z < 7 {
-                if pillar_z == 0 && pillar_x == 3 {
-                    pillar_z = 6;
-                }
-                let (bx, bz) = (pillar_x * 9, pillar_z * 9);
-                for w in 0..4 {
-                    for d in 0..4 {
-                        p.set(k.light, bx + w, 0, bz + d);
-                        p.piece.fill_column_down(
-                            p.level,
-                            k.light,
-                            bx + w,
-                            -1,
-                            bz + d,
-                            &p.chunk_box,
-                        );
-                    }
-                }
-                pillar_z += if pillar_x == 0 || pillar_x == 6 { 1 } else { 6 };
-            }
-        }
+        // The pillars under the building: the outer columns of the 7 by 7 grid
+        // of 4 by 4 footprints, without the one under the entrance. Traversal
+        // order matters: edge columns visit every row, inner columns only the
+        // first and far rows, and the entrance column skips its first row and
+        // paints the far one instead. Within a footprint, each cell's cap is
+        // placed before its column is filled down.
+        (0..7).for_each(|col| {
+            (0..7)
+                .filter(|&row| col == 0 || col == 6 || row == 6 || (row == 0 && col != 3))
+                .for_each(|row| {
+                    (0..4).for_each(|across| {
+                        (0..4).for_each(|along| {
+                            let px = col * 9 + across;
+                            let pz = row * 9 + along;
+                            p.set(pal.light, px, 0, pz);
+                            p.piece
+                                .fill_column_down(p.level, pal.light, px, -1, pz, &p.chunk_box);
+                        });
+                    });
+                });
+        });
 
         // The moat: five water rings, each one step wider and two blocks higher.
-        for i in 0..5 {
-            p.water([-1 - i, i * 2, -1 - i, -1 - i, 23, 58 + i]);
-            p.water([58 + i, i * 2, -1 - i, 58 + i, 23, 58 + i]);
-            p.water([-i, i * 2, -1 - i, 57 + i, 23, -1 - i]);
-            p.water([-i, i * 2, 58 + i, 57 + i, 23, 58 + i]);
-        }
+        (0..5).for_each(|ring| {
+            let rise = ring * 2;
+            let tall = 24 - rise;
+            let along_z = 60 + ring * 2;
+            let along_x = 58 + ring * 2;
+            p.water_span([-1 - ring, rise, -1 - ring], [1, tall, along_z]);
+            p.water_span([58 + ring, rise, -1 - ring], [1, tall, along_z]);
+            p.water_span([-ring, rise, -1 - ring], [along_x, tall, 1]);
+            p.water_span([-ring, rise, 58 + ring], [along_x, tall, 1]);
+        });
     }
 }
 
