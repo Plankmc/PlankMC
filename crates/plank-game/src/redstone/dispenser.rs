@@ -2906,6 +2906,29 @@ mod tests {
         assert!(summary(&mut world, P).is_empty());
     }
 
+    /// 26.4 (`IgniteDispenseBehavior`): flint and steel that ignites nothing fails: no
+    /// durability point and no use sound (the one-behaviour chain runs out). 26.3 keeps
+    /// its initial success instead (see `dispenser_flint_and_steel` above).
+    #[test]
+    fn flint_and_steel_26_4_unignitable_fails() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+            fire(&mut world);
+            assert_eq!(world.state(front), sw("stone", &[]));
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
+            assert!(
+                sound_names(&world).is_empty(),
+                "no use sound on the failure: {:?}",
+                sound_names(&world)
+            );
+        });
+    }
+
     /// Bone meal (M9b D34): on a valid target the growth, level event 1505 at the target, the
     /// click and the smoke, one bone meal used; on nothing to grow the failed click (1001) and
     /// the smoke, the stack kept. Feature-backed targets fail like anything else.

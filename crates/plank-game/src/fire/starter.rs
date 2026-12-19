@@ -17,9 +17,10 @@
 //! the dispenser's facing), else a campfire, candle or candle cake in front is lit (flags 3),
 //! else TNT in front primes (M10 design D18: no owner, the block removed with flags 3) or,
 //! when `tnt_explodes` is false, the behaviour fails (level event 1001, no durability).
-//! Anything else still counts as a success, as in vanilla (the behaviour starts successful and
-//! only a refused priming fails it): the dispenser clicks (1000) and the item takes its
-//! durability point. Sulfur cubes in front (mobs) are M11.
+//! Anything else still counts as a success in 26.3, as in vanilla (the behaviour starts
+//! successful and only a refused priming fails it): the dispenser clicks (1000) and the
+//! item takes its durability point. In 26.4 the same nothing-to-ignite case is a failure
+//! (no durability point, the failed click). Sulfur cubes in front (mobs) are M11.
 
 use plank_items::ItemStack;
 use plank_types::BlockPos;
@@ -223,8 +224,11 @@ pub fn dispense_flint_and_steel(
         } else {
             false
         }
+    } else if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        // 26.4's `IgniteDispenseBehavior` fails when nothing ignited.
+        false
     } else {
-        // Anything else leaves the behaviour's initial success.
+        // 26.3: anything else leaves the behaviour's initial success.
         true
     }
 }
