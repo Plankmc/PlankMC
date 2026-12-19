@@ -5154,3 +5154,31 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-19 - Biome section packing: one pass in `from_values`
+
+Base `63c5341d`, one step: `PalettedContainer::from_values` (crates/plank-world) now
+assigns each cell its palette index while building the first-occurrence palette in one
+pass, then packs the recorded indices word by word, instead of scanning the palette
+again per cell and writing every cell through the bit storage. Palette order, bits per
+entry, storage words and every serialized byte are unchanged (pinned by the randomized
+equivalence test against cell-by-cell writes and by the generated-section byte test).
+Arms BASE (base), BASE2 (base again, the noise band) and S (the change); seed 1234567,
+server pinned to 4 CPUs, three blocks on separate fresh VMs of the same type rotating
+the arm order. Primary metric: server user+sys CPU per unique chunk.
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 14.07 | 0.998 [0.992-0.999], band 0.8 % | 0.988 [0.988-0.994] |
+| bulk r32 w4 (26.4) | 19.99 | 1.001 [0.997-1.003], band 0.3 % | 0.996 [0.989-0.997] |
+| view r32 default (26.4) | 17.42 | 1.000 [0.994-1.010], band 1.0 % | 0.994 [0.994-0.996] |
+| bulk r32 w1 (26.3) | 14.35 | 1.000 [0.996-1.002], band 0.4 % | 0.991 [0.985-0.999] |
+
+The win is beyond the band in both 26.4 bulk cells (about 1.2 % in bulk w1, 0.4 % in
+bulk w4) and in 26.3 bulk w1 (0.9 %); the view cell moves the same way but sits inside
+its 1.0 % band. Every run sent the expected chunk set (bulk 4,225 FULL; view 3,725
+received, 4,489 FULL) with identical region file bytes per mode (40.4 MiB 26.4, 36.3
+MiB 26.3). Peak RSS stays within its bands (S/BASE 1.001 in bulk w1, 1.001 in bulk w4,
+1.004 in view; largest band 0.7 %).
