@@ -460,20 +460,26 @@ fn update_cursor(
 }
 
 impl SculkPatch {
-    /// `canSpreadFrom`.
-    fn can_spread_from(level: &FeatureLevel<'_>, origin: BlockPos) -> bool {
-        let start = level.block(origin);
-        if behaviour(start) != Behaviour::Default {
-            return true;
+    /// `canSpreadFrom`: a patch may start at its origin when the origin block itself is
+    /// sculk or a vein, or is air or source water backed by a solid neighbour. Any other
+    /// origin block, and flowing water, refuse the patch before any neighbour is read.
+    fn can_spread_from(level: &FeatureLevel<'_>, patch_origin: BlockPos) -> bool {
+        let origin_state = level.block(patch_origin);
+        match behaviour(origin_state) {
+            Behaviour::Sculk | Behaviour::Vein => return true,
+            Behaviour::Default => {}
         }
-        let water_source = name(start) == "minecraft:water"
-            && plank_data::physics::state(start).is_some_and(|state| state.fluid_source);
-        if !is_air(start) && !water_source {
+        let startable_ground = is_air(origin_state)
+            || (name(origin_state) == "minecraft:water" && is_water_source(origin_state));
+        if !startable_ground {
             return false;
         }
-        DIRECTIONS
-            .iter()
-            .any(|direction| is_collision_shape_full_block(level.block(step(origin, *direction))))
+        for side in DIRECTIONS {
+            if is_collision_shape_full_block(level.block(step(patch_origin, side))) {
+                return true;
+            }
+        }
+        false
     }
 }
 
