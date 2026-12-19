@@ -5154,3 +5154,45 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-19 - Tick snapshots: one block read directly, rules and spawn protections cached
+
+Base `63c5341d`. The shoulder check read one block through a whole level snapshot built
+per player per tick; the game-rule snapshot was rebuilt (about forty linear rule scans)
+for every snapshot; and spawn protections were recomputed, with an op lookup per player,
+for every snapshot. Now the shoulder check reads the feet block straight from the chunk
+manager (the same answer the snapshot's `state` gives: air for an unloaded chunk or a
+position outside its height), the rule snapshot is rebuilt only when the rule store's
+version moved (every successful write bumps it, loading starts with none cached, and a
+level switch swaps snapshot and version together), spawn protections are cached keyed on
+the admin lists' publish generation, the world spawn, the data version and the players'
+(connection, UUID, level), and the living tick no longer builds the snapshot players it
+discards (it hands its own facts to the view). Measured on a 6-vCPU cloud VM, server
+pinned to 4 CPUs, three blocks per cell with rotated arm order (BASE, BASE2 = base again
+for the noise band, S), cold release builds, no cache. Primary metric: main-thread CPU
+per 50 ms tick from an external per-thread sampler over the marked window.
+
+Main-thread ms/tick, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| idle50 26.4 | 7.584 | 0.984 [0.950-1.044], band 5.0 % | 0.921 [0.883-0.941] |
+| idle50 26.3 | 6.942 | 1.003 [1.000-1.032], band 3.2 % | 0.937 [0.925-0.946] |
+| idle10 26.4 | 3.485 | 1.000 [0.982-1.232], band 23.2 % | 0.977 [0.963-1.094] |
+| explore10 26.4 | 5.967 | 1.001 [0.979-1.010], band 2.1 % | 1.021 [0.980-1.025] |
+
+At idle50 the saving is beyond the band in both modes and in the same direction in every
+block (about 0.45 ms/tick in 26.4, 0.45 ms/tick in 26.3); total process CPU and MSPT mean
+follow (idle50 26.4: 0.936 and 0.920). Idle10 is inside its (wide, duplicate-driven) band:
+no measurable win and no regression beyond noise. Explore10's main-thread median sits on
+its band (deviation 2.1 % against a 2.1 % band): no measurable win there, and no
+regression in the primary metric beyond the band; its total CPU is generation-quiet
+duplicates against a noisier candidate arm (median 1.019, per block 1.019/0.981/1.025).
+
+Peak RSS (sampler VmHWM highs, median paired S/BASE): idle50 26.4 1.049 [0.999-1.094]
+(BASE 299-319 MiB, S 299-342 MiB; the duplicate band at this cell is 5.6 %, so the rise is
+inside the noise, but it is above the 1 % allowance and is reported as measured; the
+retained structures are the protections map and its key list, O(players) and a few KiB at
+50 players, so the spread is allocator and boot-path variance rather than the caches);
+idle50 26.3 1.013 (band 2.9 %); idle10 0.981; explore10 1.004 (+1.8 MiB on the 416 MiB
+median of the block values).
