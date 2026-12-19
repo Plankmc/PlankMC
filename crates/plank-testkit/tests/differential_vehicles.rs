@@ -117,7 +117,14 @@ async fn ride_long(
     );
     lab.cmd(&format!("kill @e[tag={tag}]")).await?;
     // The dismount's boarding cooldown (60 ticks) must pass before the next mount.
-    lab.steps("vehicle cleared", 61).await?;
+    // Stand on the lane sending ground moves meanwhile (a passive idle would leave
+    // the rider's floating flag from the eject to accumulate).
+    lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
+    lab.steps("rider back after kill", 3).await?;
+    for _ in 0..58 {
+        move_player(lab, "cooldown stand", [0.5, -60.0, 0.5], true).await?;
+        lab.steps("cooldown tick", 1).await?;
+    }
     Ok(())
 }
 
