@@ -355,6 +355,43 @@ fn guardian_target_selector() {
     assert_ne!(found, Some(EntityRef::Stored(near)));
 }
 
+/// The restriction goal: no home or a home it still stands in refuses without a
+/// draw; outside its home it searches towards the home's bottom centre and stores
+/// the step, and a refused search leaves the stored step alone.
+#[test]
+fn restriction_goal_refuses_at_home_and_stores_a_step_towards_home() {
+    let mut h = Harness::new("minecraft:guardian", AT);
+    let mut goal = guardian::MoveTowardsRestriction::NEW;
+    h.world.context().entity_random = JavaRandom::new(4);
+    assert!(!h.run(|cx| goal.can_use(cx)), "no home");
+    assert_eq!(goal.wanted, Vec3::ZERO);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        JavaRandom::new(4).next_long(),
+        "no draw without a home"
+    );
+    mob(&mut h.world, h.id).mob.home = Some((BlockPos::new(0, 64, 0), 4));
+    h.world.context().entity_random = JavaRandom::new(4);
+    assert!(!h.run(|cx| goal.can_use(cx)), "still within its home");
+    assert_eq!(goal.wanted, Vec3::ZERO);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        JavaRandom::new(4).next_long(),
+        "no draw within its home"
+    );
+    mob(&mut h.world, h.id).mob.home = Some((BlockPos::new(30, 64, 0), 10));
+    h.nav.stable = true;
+    assert!(h.run(|cx| goal.can_use(cx)), "outside its home");
+    assert_ne!(goal.wanted, Vec3::ZERO);
+    assert_eq!(goal.wanted.x.fract().abs(), 0.5, "a block bottom centre");
+    assert_eq!(goal.wanted.y.fract(), 0.0);
+    assert_eq!(goal.wanted.z.fract().abs(), 0.5);
+    let stored = goal.wanted;
+    h.nav.stable = false;
+    assert!(!h.run(|cx| goal.can_use(cx)), "every candidate refused");
+    assert_eq!(goal.wanted, stored);
+}
+
 #[test]
 fn guardian_spikes_hurt_melee_attackers_while_still() {
     let mut world = MemoryWorld::new();
