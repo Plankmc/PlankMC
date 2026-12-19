@@ -2,7 +2,7 @@
 //! packets compared with the live Paper capture (`reference/m4-research/paper-capture.txt`).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use plank_game::living::damage::DamageSource;
 use plank_ports::testing::MemoryStorage;
@@ -1347,6 +1347,79 @@ fn play_ping_request_is_answered_with_the_same_time() {
             .iter()
             .all(|(id, _)| *id != cb::PONG_RESPONSE),
         "the pong went to another player"
+    );
+}
+
+#[test]
+fn keep_alive_goes_out_every_15_seconds_and_the_answer_rearms_it() {
+    // `ServerCommonPacketListenerImpl.keepConnectionAlive`: a challenge every
+    // 15000 ms while none is pending; an unanswered one kicks at the next due tick.
+    use plank_protocol::packets::play::{KeepAlive as KeepAliveChallenge, KeepAliveResponse};
+
+    let (mut game, alpha, bravo) = settled_pair();
+    let challenges = |recorder: &Recorder| decoded::<KeepAliveChallenge>(recorder, cb::KEEP_ALIVE);
+    assert!(challenges(&alpha).is_empty() && challenges(&bravo).is_empty());
+    let start = Instant::now();
+    game.state.tick(start + Duration::from_secs(14));
+    assert!(
+        challenges(&alpha).is_empty() && challenges(&bravo).is_empty(),
+        "a challenge before 15 seconds"
+    );
+    game.state.tick(start + Duration::from_secs(16));
+    let alpha_challenges = challenges(&alpha);
+    let bravo_challenges = challenges(&bravo);
+    assert_eq!(alpha_challenges.len(), 1, "no challenge at 16 seconds");
+    assert_eq!(bravo_challenges.len(), 1);
+    // Answered challenges rearm the interval for both players.
+    game.send(
+        1,
+        Serverbound::KeepAlive(KeepAliveResponse {
+            id: alpha_challenges[0].id,
+        }),
+    );
+    game.send(
+        2,
+        Serverbound::KeepAlive(KeepAliveResponse {
+            id: bravo_challenges[0].id,
+        }),
+    );
+    game.state.tick(start + Duration::from_secs(16 + 14));
+    assert_eq!(
+        challenges(&alpha).len(),
+        1,
+        "a challenge before the next 15 seconds"
+    );
+    game.state.tick(start + Duration::from_secs(16 + 16));
+    assert_eq!(challenges(&alpha).len(), 2);
+    assert_eq!(challenges(&bravo).len(), 2);
+}
+
+#[test]
+fn bundles_are_wrapped_in_paired_delimiters() {
+    // Every bundle a client receives opens and closes with `bundle_delimiter`
+    // (the delimiters toggle), and the pairing of a newly seen player carries its
+    // `add_entity` inside one bundle.
+    let (_game, alpha, bravo) = settled_pair();
+    for recorder in [&alpha, &bravo] {
+        let sent = packets(recorder);
+        let mut depth = 0;
+        let mut bundles = 0;
+        for (id, _) in &sent {
+            if *id == cb::BUNDLE_DELIMITER {
+                depth ^= 1;
+                if depth == 1 {
+                    bundles += 1;
+                }
+            }
+        }
+        assert_eq!(depth, 0, "an unclosed bundle in {sent:?}");
+        assert!(bundles >= 1, "no bundle at all");
+    }
+    let sent = packets(&alpha);
+    assert!(
+        sent.windows(2)
+            .any(|pair| pair[0].0 == cb::BUNDLE_DELIMITER && pair[1].0 == cb::ADD_ENTITY),
+        "no bundle opens with an add_entity"
     );
 }
 
