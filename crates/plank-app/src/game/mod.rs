@@ -592,6 +592,11 @@ impl ServerState {
             world.set_debug(debug_blocks);
             state.add_level(world);
         }
+        // The locator bar starts from the stored rule (the waypoint connections read it).
+        let locator_bar = state.world.level_state.rules().get_bool("locator_bar");
+        state
+            .tracking
+            .set_locator_bar(locator_bar, &mut state.players);
         state
     }
 
