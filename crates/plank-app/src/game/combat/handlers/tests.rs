@@ -931,6 +931,7 @@ fn wired_resets_punch_drop_and_hotbar() {
 fn damage_dealt_reaches_its_objective() {
     let mut scene = Scene::new(2.5);
     scene.console("scoreboard objectives add dealt minecraft.custom:minecraft.damage_dealt");
+    scene.hold(1, stack("minecraft:iron_sword"));
     scene.charge(20);
     let bravo = scene.id(2);
     scene.attack(bravo);
@@ -941,4 +942,12 @@ fn damage_dealt_reaches_its_objective() {
         .score("dealt", "Alpha")
         .map_or(0, |score| score.value);
     assert!(score > 0, "the dealt damage is mirrored, got {score}");
+    // `ItemStack.hurtEnemy` counts the weapon's use.
+    let used = scene.state.players[&1]
+        .stats()
+        .get(&plank_game::stat::StatKey::new(
+            plank_game::stat::StatKind::Used,
+            "minecraft:iron_sword",
+        ));
+    assert_eq!(used, 1, "the weapon's use");
 }
