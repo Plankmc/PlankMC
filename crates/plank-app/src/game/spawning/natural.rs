@@ -58,7 +58,7 @@ impl SpawnScheduler {
         context: &mut WorldContext,
         players: &[PlayerFacts],
         tick_radius: i32,
-        level_spawn: BlockPos,
+        level_spawn: Option<BlockPos>,
         game_time: i64,
     ) {
         let spawning = context.rules.spawn_mobs && !players.is_empty();

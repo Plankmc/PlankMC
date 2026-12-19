@@ -249,7 +249,7 @@ fn pack_candidates_stay_in_the_start_or_an_entity_ticking_chunk() {
             Some(&[one("zombie")]),
             &mut state,
             &mut nearby,
-            BlockPos::new(1000, 0, 0),
+            Some(BlockPos::new(1000, 0, 0)),
             &mut random,
         );
         let tested: Vec<BlockPos> = trace::TESTED.with(|tested| {
@@ -315,7 +315,7 @@ fn spawn_packs_for_entries(
     entries: Option<&[SpawnEntry]>,
     state: &mut SpawnState,
     nearby: &mut Nearby,
-    level_spawn: BlockPos,
+    level_spawn: Option<BlockPos>,
     random: &mut LegacyRandom,
 ) -> SpawnOutcome {
     spawn_category_for_position(
@@ -689,7 +689,7 @@ mod structures {
             None,
             &mut state,
             &mut nearby,
-            BlockPos::new(1_000, 0, 1_000),
+            Some(BlockPos::new(1_000, 0, 1_000)),
             &mut select,
         );
         assert_eq!(outcome.spawned, 0);
@@ -822,7 +822,7 @@ fn m11b_natural_abort_ends_the_position_and_records_backoff() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut actual,
     );
 
@@ -860,7 +860,7 @@ fn m11b_natural_unsupported_selection_consumes_selection_and_group_draws() {
         Some(&[one("drowned")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut actual,
     );
 
@@ -888,7 +888,7 @@ fn m11b_natural_pre_spawn_cancel_continues_each_pack_and_records_backoff() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut actual,
     );
 
@@ -916,7 +916,7 @@ fn m11b_natural_pre_spawn_allow_constructs_and_counts_supported_mobs() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut random,
     );
 
@@ -926,6 +926,57 @@ fn m11b_natural_pre_spawn_allow_constructs_and_counts_supported_mobs() {
         world.context_ref().entities.len()
     );
     assert_eq!(state.category_counts[0], outcome.spawned);
+}
+
+/// The 24-block world-spawn exclusion applies only in the spawn point's own dimension:
+/// with the spawn in another dimension (`None` here) candidates beside its coordinates
+/// spawn, and in its dimension (`Some`) none within 24 blocks of its centre passes.
+#[test]
+fn the_spawn_exclusion_applies_only_in_the_spawn_dimension() {
+    fn run(level_spawn: Option<BlockPos>) -> (SpawnOutcome, Vec<BlockPos>) {
+        let mut world = pack_world(PreSpawnDecision::Allow);
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby::default();
+        let mut random = LegacyRandom::new(0);
+        trace::TESTED.with(|tested| tested.borrow_mut().clear());
+        let outcome = spawn_packs_for_entries(
+            &mut world,
+            BlockPos::new(8, 0, 8),
+            MobCategory::Monster,
+            Some(&[one("zombie")]),
+            &mut state,
+            &mut nearby,
+            level_spawn,
+            &mut random,
+        );
+        let tested: Vec<BlockPos> = trace::TESTED.with(|tested| {
+            tested
+                .borrow()
+                .iter()
+                .map(|(_, candidate)| *candidate)
+                .collect()
+        });
+        (outcome, tested)
+    }
+    let near_spawn = |candidate: BlockPos| {
+        let dx = f64::from(candidate.x - 8);
+        let dy = f64::from(candidate.y) - 0.5;
+        let dz = f64::from(candidate.z - 8);
+        dx * dx + dy * dy + dz * dz < 24.0 * 24.0
+    };
+
+    let (outcome, tested) = run(None);
+    assert!(outcome.spawned > 0, "{outcome:?}");
+    assert!(
+        tested.iter().any(|candidate| near_spawn(*candidate)),
+        "a candidate beside the other dimension's spawn point passes: {tested:?}"
+    );
+
+    let (outcome, tested) = run(Some(BlockPos::new(8, 0, 8)));
+    assert!(
+        tested.iter().all(|candidate| !near_spawn(*candidate)),
+        "no candidate near the spawn point passes in its dimension: {tested:?} ({outcome:?})"
+    );
 }
 
 /// M11b FI: a natural salmon pack spawns as schools (each group's first fish leads the rest)
@@ -972,7 +1023,7 @@ fn m11b_natural_fish_packs_school_and_stop_at_the_cluster_size() {
             Some(std::slice::from_ref(&salmon)),
             &mut state,
             &mut nearby,
-            BlockPos::new(1_000, 0, 1_000),
+            Some(BlockPos::new(1_000, 0, 1_000)),
             &mut random,
         );
         assert!(outcome.spawned <= 5, "seed {seed}: {outcome:?}");
@@ -1022,7 +1073,7 @@ fn m11b_natural_paper_max_spawns_ends_the_position() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         1,
         &mut random,
     );
@@ -1244,7 +1295,7 @@ mod oracle {
             None,
             &mut state,
             &mut nearby,
-            BlockPos::new(0, -60, 0),
+            Some(BlockPos::new(0, -60, 0)),
             i32::MAX,
             &mut random,
         );

@@ -167,7 +167,7 @@ pub fn spawn_category_for_chunk(
     category: MobCategory,
     state: &mut SpawnState,
     nearby: &mut dyn NearbyPlayerAccess,
-    level_spawn: BlockPos,
+    level_spawn: Option<BlockPos>,
 ) -> SpawnOutcome {
     let max_spawns = nearby.allowance(chunk, category);
     if max_spawns <= 0 {
@@ -233,7 +233,7 @@ pub(crate) fn spawn_category_for_position(
     entries: Option<&[SpawnEntry]>,
     state: &mut SpawnState,
     nearby: &mut dyn NearbyPlayerAccess,
-    level_spawn: BlockPos,
+    level_spawn: Option<BlockPos>,
     max_spawns: i32,
     random: &mut LegacyRandom,
 ) -> SpawnOutcome {
@@ -642,8 +642,13 @@ fn nearest_player_distance_sqr(world: &dyn BlockWorld, at: Vec3) -> Option<f64> 
 }
 
 /// Whether `candidate` (its column centre, at its bottom) is at least 24 blocks from the centre
-/// of the level's respawn block (`closerToCenterThan`).
-fn far_from_level_spawn(candidate: BlockPos, level_spawn: BlockPos) -> bool {
+/// of the level's respawn block (`closerToCenterThan`), or always true when the respawn point
+/// is in another dimension (`level_spawn` is `None`: vanilla applies the check only when
+/// `respawnData.dimension() == level.dimension()`).
+fn far_from_level_spawn(candidate: BlockPos, level_spawn: Option<BlockPos>) -> bool {
+    let Some(level_spawn) = level_spawn else {
+        return true;
+    };
     let dx = f64::from(candidate.x) - f64::from(level_spawn.x);
     let dy = f64::from(candidate.y) - (f64::from(level_spawn.y) + 0.5);
     let dz = f64::from(candidate.z) - f64::from(level_spawn.z);
