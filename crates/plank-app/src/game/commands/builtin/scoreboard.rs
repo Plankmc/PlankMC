@@ -871,30 +871,27 @@ fn reset_scores(context: &Context, exec: &mut Exec<'_>, objective: Option<&str>)
         require_objective(exec.state(), objective)?;
     }
     for target in &targets {
-        match objective {
+        if let Some(objective) = objective {
             // `onPlayerScoreRemoved`: the reset packet only for a tracked objective.
-            Some(objective) => {
-                let removed = exec
-                    .state()
-                    .scoreboard_change()
-                    .remove_score(objective, &target.name)
-                    .is_some();
-                if removed && exec.state().objective_is_tracked(objective) {
-                    exec.state().broadcast_scoreboard(&ResetScore {
-                        owner: target.name.clone(),
-                        objective: Some(objective.to_owned()),
-                    });
-                }
+            let removed = exec
+                .state()
+                .scoreboard_change()
+                .remove_score(objective, &target.name)
+                .is_some();
+            if removed && exec.state().objective_is_tracked(objective) {
+                exec.state().broadcast_scoreboard(&ResetScore {
+                    owner: target.name.clone(),
+                    objective: Some(objective.to_owned()),
+                });
             }
+        } else {
             // `onPlayerRemoved`: one whole-holder reset packet when anything is tracked.
-            None => {
-                let reset = exec.state().scoreboard_change().reset_scores(&target.name);
-                if !reset.is_empty() && exec.state().any_objective_tracked() {
-                    exec.state().broadcast_scoreboard(&ResetScore {
-                        owner: target.name.clone(),
-                        objective: None,
-                    });
-                }
+            let reset = exec.state().scoreboard_change().reset_scores(&target.name);
+            if !reset.is_empty() && exec.state().any_objective_tracked() {
+                exec.state().broadcast_scoreboard(&ResetScore {
+                    owner: target.name.clone(),
+                    objective: None,
+                });
             }
         }
     }
