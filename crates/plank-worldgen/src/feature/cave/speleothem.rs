@@ -180,26 +180,27 @@ fn profile_curve_terms(normalised_reach: f64) -> (f64, f64, f64) {
     (flare, shoulder, falloff)
 }
 
-/// `isCircleMostlyEmbeddedInStone`.
-#[allow(clippy::cast_possible_truncation, reason = "Java's (int) casts")]
-fn is_circle_mostly_embedded(level: &FeatureLevel<'_>, center: BlockPos, radius: i32) -> bool {
-    if is_empty_or_water_or_lava(level.block(center)) {
+/// Whether the ring of the given radius around `centre` sits in stone: the
+/// centre and every sampled ring cell must be solid. Sampling order matters:
+/// the centre is read first, then the ring is walked by repeated angle steps
+/// (cosine offset before sine offset at each step), stopping at the first
+/// open cell.
+#[allow(clippy::cast_possible_truncation, reason = "the ring offsets truncate")]
+fn ring_sits_in_stone(level: &FeatureLevel<'_>, centre: BlockPos, ring_radius: i32) -> bool {
+    if is_empty_or_water_or_lava(level.block(centre)) {
         return false;
     }
     #[allow(clippy::cast_precision_loss, reason = "small radius")]
-    let radius_f = radius as f32;
-    let increment = 6.0f32 / radius_f;
+    let radius = ring_radius as f32;
+    let angle_step = 6.0f32 / radius;
     let full_turn = (std::f64::consts::PI * 2.0) as f32;
-    let mut angle = 0.0f32;
-    while angle < full_turn {
-        let dx = (mth_cos(f64::from(angle)) * radius_f) as i32;
-        let dz = (mth_sin(f64::from(angle)) * radius_f) as i32;
-        if is_empty_or_water_or_lava(level.block(offset(center, dx, 0, dz))) {
-            return false;
-        }
-        angle += increment;
-    }
-    true
+    std::iter::successors(Some(0.0f32), |angle| Some(angle + angle_step))
+        .take_while(|angle| *angle < full_turn)
+        .all(|angle| {
+            let east = (mth_cos(f64::from(angle)) * radius) as i32;
+            let north = (mth_sin(f64::from(angle)) * radius) as i32;
+            !is_empty_or_water_or_lava(level.block(offset(centre, east, 0, north)))
+        })
 }
 
 // ----- SpeleothemFeature -------------------------------------------------------------------
@@ -999,7 +1000,7 @@ impl Dripstone {
                 if is_block(level.block(root), lava) {
                     return false;
                 }
-                if is_circle_mostly_embedded(level, wind.offset(root), self.radius) {
+                if ring_sits_in_stone(level, wind.offset(root), self.radius) {
                     self.root = root;
                     return true;
                 }
@@ -1249,15 +1250,15 @@ mod tests {
         let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
         fill_box(&mut level, 0..=15, 0..=20, 0..=15, state("minecraft:stone"));
         let centre = BlockPos::new(8, 8, 8);
-        assert!(is_circle_mostly_embedded(&level, centre, 3));
+        assert!(ring_sits_in_stone(&level, centre, 3));
         level.set_block(centre, state("minecraft:air"), 2);
-        assert!(!is_circle_mostly_embedded(&level, centre, 3));
+        assert!(!ring_sits_in_stone(&level, centre, 3));
         level.set_block(centre, state("minecraft:stone"), 2);
         level.set_block(BlockPos::new(11, 8, 8), state("minecraft:air"), 2);
-        assert!(!is_circle_mostly_embedded(&level, centre, 3));
+        assert!(!ring_sits_in_stone(&level, centre, 3));
         level.set_block(BlockPos::new(11, 8, 8), state("minecraft:stone"), 2);
         level.set_block(BlockPos::new(7, 8, 10), state("minecraft:air"), 2);
-        assert!(!is_circle_mostly_embedded(&level, centre, 3));
+        assert!(!ring_sits_in_stone(&level, centre, 3));
     }
 
     /// The cluster height draws the density test first (a failed density ends
