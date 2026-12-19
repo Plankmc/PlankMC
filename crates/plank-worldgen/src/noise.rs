@@ -772,36 +772,65 @@ fn build_octaves(
     normalize: bool,
     amplitude_modifiers: &[f64],
 ) -> Vec<OctaveInfo> {
-    let mut spacing = 2.0f64.powi(base_octave);
-    let mut weight = starting_weight(base_amplitude, octave_count, normalize);
+    let mut progression =
+        OctaveProgression::new(base_octave, base_amplitude, octave_count, normalize);
     let mut octaves = Vec::with_capacity(usize::try_from(octave_count).unwrap_or_default());
-    let mut step = 0;
-    while step < octave_count {
-        let scale = get_amplitude_modifier(amplitude_modifiers, step);
-        // Both progressions advance on every step, counted or not: the current pair is
-        // taken first, then spacing doubles and weight persists for the next step.
-        let (step_spacing, step_weight) = (spacing, weight);
-        spacing *= 2.0;
-        weight *= PERSISTENCE;
-        if scale != 0.0 {
-            octaves.push(OctaveInfo {
-                octave_index: base_octave + step,
-                frequency: step_spacing,
-                amplitude: step_weight * scale,
-            });
-        }
-        step += 1;
+    while let Some(entry) = progression.next_counted(amplitude_modifiers) {
+        octaves.push(entry);
     }
     octaves
 }
 
-/// The weight of the first octave: the plain base amplitude, or when normalizing, the
-/// base times the single quotient that spreads it over the octave count.
-fn starting_weight(base_amplitude: f64, octave_count: i32, normalize: bool) -> f64 {
-    if !normalize {
-        return base_amplitude;
+/// The two progressions an octave list walks: spacing doubles each step and weight
+/// persists, whether or not the step is counted.
+struct OctaveProgression {
+    steps_left: i32,
+    step: i32,
+    base_octave: i32,
+    spacing: f64,
+    weight: f64,
+}
+
+impl OctaveProgression {
+    fn new(base_octave: i32, base_amplitude: f64, octave_count: i32, normalize: bool) -> Self {
+        // The first weight is the plain base amplitude, or, when normalizing, the base
+        // times the single quotient that spreads it over the octave count.
+        let weight = if normalize {
+            base_amplitude * (0.5f64.powi(1 - octave_count) / (0.5f64.powi(-octave_count) - 1.0))
+        } else {
+            base_amplitude
+        };
+        Self {
+            steps_left: octave_count,
+            step: 0,
+            base_octave,
+            spacing: 2.0f64.powi(base_octave),
+            weight,
+        }
     }
-    base_amplitude * (0.5f64.powi(1 - octave_count) / (0.5f64.powi(-octave_count) - 1.0))
+
+    /// The next counted octave: steps with a zero modifier leave no entry, but both
+    /// progressions still advance past them before the following step.
+    fn next_counted(&mut self, amplitude_modifiers: &[f64]) -> Option<OctaveInfo> {
+        loop {
+            if self.steps_left <= 0 {
+                return None;
+            }
+            let scale = get_amplitude_modifier(amplitude_modifiers, self.step);
+            let (step_spacing, step_weight, step_index) = (self.spacing, self.weight, self.step);
+            self.spacing *= 2.0;
+            self.weight *= PERSISTENCE;
+            self.steps_left -= 1;
+            self.step += 1;
+            if scale != 0.0 {
+                return Some(OctaveInfo {
+                    octave_index: self.base_octave + step_index,
+                    frequency: step_spacing,
+                    amplitude: step_weight * scale,
+                });
+            }
+        }
+    }
 }
 
 /// `getAmplitudeModifier`: 1.0 for an empty modifier list.
@@ -836,19 +865,26 @@ fn estimate_deviation(octaves: &[OctaveInfo]) -> f64 {
 /// `computeParityBaseAmplitude`.
 fn compute_parity_base_amplitude(base_octave: i32, amplitudes: &[f64]) -> f64 {
     let step_count = i32::try_from(amplitudes.len()).unwrap_or_default();
+    // With no fitted factor there is no old factor to ask for, so the answer falls
+    // back to one without touching it.
+    match fitted_parity_factor(base_octave, step_count, amplitudes) {
+        Some(fitted_factor) => {
+            compute_parity_normalization_factor(1.0, step_count, amplitudes) / fitted_factor
+        }
+        None => 1.0,
+    }
+}
+
+/// The normalization factor fitted to the built octaves, when it is not zero: the
+/// magnitudes of the octave amplitudes add up in list order, and that sum is fitted.
+fn fitted_parity_factor(base_octave: i32, step_count: i32, amplitudes: &[f64]) -> Option<f64> {
     let fitted = build_octaves(base_octave, 1.0, step_count, true, amplitudes);
-    // The amplitudes add up in list order; the fitted factor comes from that sum.
     let mut summed = 0.0;
     for octave in &fitted {
         summed += octave.amplitude.abs();
     }
-    let fitted_factor = compute_normalization_factor(summed, &fitted);
-    if fitted_factor == 0.0 {
-        return 1.0;
-    }
-    // The guard runs first: with no fitted factor there is no old factor to ask for.
-    let legacy_factor = compute_parity_normalization_factor(1.0, step_count, amplitudes);
-    legacy_factor / fitted_factor
+    let factor = compute_normalization_factor(summed, &fitted);
+    (factor != 0.0).then_some(factor)
 }
 
 /// `computeParityNormalizationFactor`.

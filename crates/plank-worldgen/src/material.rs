@@ -2307,20 +2307,24 @@ fn generate_bands(random: &mut Random) -> Result<Vec<u16>, SurfaceError> {
 }
 
 fn make_bands(random: &mut Random, bands: &mut [u16], base_width: usize, state: u16) {
-    // Draw order matters: the stroke count first, then width before start per stroke.
+    // Draw order matters: the stroke count first, then one placement draw per stroke.
     let strokes = 6 + random.next_int_bounded(10);
     for _ in 0..strokes {
-        let run = base_width + usize::try_from(random.next_int_bounded(3)).unwrap_or(0);
-        let first = usize::try_from(
-            random.next_int_bounded(i32::try_from(bands.len()).unwrap_or(i32::MAX)),
-        )
-        .unwrap_or(0);
-        // Fill runs forward from the first cell, for the run length or to the array end.
-        let mut filled = 0;
-        while filled < run && first + filled < bands.len() {
-            bands[first + filled] = state;
-            filled += 1;
-        }
+        paint_band_stroke(random, bands, base_width, state);
+    }
+}
+
+/// Paints a single band stroke: the width is drawn before the start, and the fill runs
+/// forward from the start cell, for the drawn width or to the end of the band array.
+fn paint_band_stroke(random: &mut Random, bands: &mut [u16], base_width: usize, state: u16) {
+    let run = base_width + usize::try_from(random.next_int_bounded(3)).unwrap_or(0);
+    let first =
+        usize::try_from(random.next_int_bounded(i32::try_from(bands.len()).unwrap_or(i32::MAX)))
+            .unwrap_or(0);
+    let mut filled = 0;
+    while filled < run && first + filled < bands.len() {
+        bands[first + filled] = state;
+        filled += 1;
     }
 }
 
