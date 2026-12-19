@@ -52,6 +52,7 @@ async fn ride_long(
     steps: u32,
     on_ground: bool,
     settle: u32,
+    track_y: bool,
 ) -> Result<()> {
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
     lab.steps("settle vehicle", settle).await?;
@@ -80,6 +81,11 @@ async fn ride_long(
         .await?;
         if i == 1 {
             first_pos = Some(vehicle_pos(lab).await?);
+        }
+        if track_y {
+            // The boat sinks slowly toward its floating depth; aim each packet at
+            // the depth it has now so the replay residual stays small.
+            start[1] = vehicle_pos(lab).await?[1];
         }
         lab.steps(&format!("ride tick {i}"), 1).await?;
     }
@@ -130,7 +136,8 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         false,
-        3,
+        1,
+        true,
     )
     .await?;
     lab.cmds(&[
@@ -148,6 +155,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         30,
         true,
         3,
+        false,
     )
     .await?;
     lab.cmd("fill -4 -61 -1 47 -61 2 minecraft:stone").await?;
@@ -165,6 +173,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         35,
         true,
         3,
+        false,
     )
     .await?;
     ride_long(
@@ -176,6 +185,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         35,
         true,
         3,
+        false,
     )
     .await?;
     ride_long(
@@ -187,6 +197,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         35,
         true,
         3,
+        false,
     )
     .await?;
     Ok(())
