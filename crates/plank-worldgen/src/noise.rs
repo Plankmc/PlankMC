@@ -751,25 +751,36 @@ fn build_octaves(
     normalize: bool,
     amplitude_modifiers: &[f64],
 ) -> Vec<OctaveInfo> {
-    let mut frequency = 2.0f64.powi(base_octave);
-    let mut amplitude = base_amplitude;
-    if normalize {
-        amplitude *= 0.5f64.powi(1 - octave_count) / (0.5f64.powi(-octave_count) - 1.0);
-    }
+    let mut spacing = 2.0f64.powi(base_octave);
+    let mut weight = starting_weight(base_amplitude, octave_count, normalize);
     let mut octaves = Vec::with_capacity(usize::try_from(octave_count).unwrap_or_default());
-    for i in 0..octave_count {
-        let modifier = get_amplitude_modifier(amplitude_modifiers, i);
-        if modifier != 0.0 {
+    let mut step = 0;
+    while step < octave_count {
+        let scale = get_amplitude_modifier(amplitude_modifiers, step);
+        // Both progressions advance on every step, counted or not: the current pair is
+        // taken first, then spacing doubles and weight persists for the next step.
+        let (step_spacing, step_weight) = (spacing, weight);
+        spacing *= 2.0;
+        weight *= PERSISTENCE;
+        if scale != 0.0 {
             octaves.push(OctaveInfo {
-                octave_index: base_octave + i,
-                frequency,
-                amplitude: amplitude * modifier,
+                octave_index: base_octave + step,
+                frequency: step_spacing,
+                amplitude: step_weight * scale,
             });
         }
-        frequency *= 2.0;
-        amplitude *= PERSISTENCE;
+        step += 1;
     }
     octaves
+}
+
+/// The weight of the first octave: the plain base amplitude, or when normalizing, the
+/// base times the single quotient that spreads it over the octave count.
+fn starting_weight(base_amplitude: f64, octave_count: i32, normalize: bool) -> f64 {
+    if !normalize {
+        return base_amplitude;
+    }
+    base_amplitude * (0.5f64.powi(1 - octave_count) / (0.5f64.powi(-octave_count) - 1.0))
 }
 
 /// `getAmplitudeModifier`: 1.0 for an empty modifier list.
