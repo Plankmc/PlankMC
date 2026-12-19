@@ -670,6 +670,30 @@ fn clicks_move_items_and_quitting_drops_the_carried_stack_before_the_save() {
     assert!(save.fields.items.unwrap().inventory.is_empty());
 }
 
+/// Paper's `handleContainerClick` returns at once for an immobile player: a dead player's
+/// click moves nothing and answers nothing.
+#[test]
+fn a_dead_players_click_is_ignored() {
+    let stored = StoredPlayer {
+        inventory: vec![entry(9, "minecraft:stone", 5)],
+        ..StoredPlayer::default()
+    };
+    let mut game = Game::new(Some(stored));
+    game.take();
+    let living = game.state.players.get_mut(&ALEX).unwrap().living_mut();
+    living.dead = true;
+    living.health = 0.0;
+    game.packet(click(9, 4, &[(9, ItemStack::EMPTY)], &stone(5)));
+    assert_eq!(game.inv().stack(9).unwrap(), stone(5));
+    assert!(
+        game.take()
+            .iter()
+            .all(|(id, _)| *id != cb::CONTAINER_SET_SLOT
+                && *id != cb::CONTAINER_SET_CONTENT
+                && *id != cb::SET_CURSOR_ITEM)
+    );
+}
+
 #[test]
 fn swapping_hands_resyncs_both_slots_next_tick() {
     let stored = StoredPlayer {

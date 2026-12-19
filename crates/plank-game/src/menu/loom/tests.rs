@@ -17,6 +17,7 @@ fn press(h: &mut Harness, button: i32) -> bool {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         logic.click_button(core, access, &player, button, &mut MenuOutput::default())

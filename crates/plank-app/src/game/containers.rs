@@ -889,6 +889,12 @@ pub(crate) fn button_click(
     container_id: i32,
     button_id: i32,
 ) {
+    // Paper: `if (player.isImmobile()) return;` before `handleContainerButtonClick`'s body.
+    if let Some(player) = state.players.get(&connection)
+        && crate::game::inventory::player_state(player).immobile
+    {
+        return;
+    }
     if super::workstations::button_click(state, connection, container_id, button_id) {
         return;
     }

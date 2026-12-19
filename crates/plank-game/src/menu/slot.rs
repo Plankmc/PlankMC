@@ -383,6 +383,7 @@ mod tests {
             creative: true,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         let planks = stack("minecraft:oak_planks", 4);
@@ -411,6 +412,7 @@ mod tests {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         assert!(!result.may_place(&ingot));

@@ -145,6 +145,11 @@ fn handle(
     still_valid: bool,
     out: &mut MenuOutput,
 ) {
+    // Paper: `if (player.isImmobile()) return;` first — dead, dying, sleeping, removed or
+    // disconnected players' clicks are ignored outright, before anything is suppressed.
+    if player.immobile {
+        return;
+    }
     if menu.core.container_id != click.container_id || !still_valid {
         return;
     }

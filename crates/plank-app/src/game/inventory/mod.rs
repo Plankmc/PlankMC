@@ -104,6 +104,7 @@ pub(crate) fn player_state(player: &Player) -> PlayerState {
         creative: player.game_mode() == GameMode::Creative,
         spectator: player.is_spectator(),
         present: !player.is_disconnected(),
+        immobile: player.is_dead() || player.sleeping().is_some() || player.is_disconnected(),
         levels: player.living().experience.level,
     }
 }

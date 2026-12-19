@@ -66,6 +66,10 @@ const STATE_ID_MASK: i32 = 0x7FFF;
 
 /// The player facts menu operations depend on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent player facts, each read by name"
+)]
 pub struct PlayerState {
     /// Creative mode: infinite materials (`hasInfiniteMaterials`) and `isCreative`.
     pub creative: bool,
@@ -74,6 +78,9 @@ pub struct PlayerState {
     /// Alive and connected: a returned carried stack goes back into the inventory; otherwise
     /// it is dropped (`dropOrPlaceInInventory`).
     pub present: bool,
+    /// `Player.isImmobile` (dead or dying, sleeping, removed or disconnected): container
+    /// clicks and button clicks from such a player are ignored outright.
+    pub immobile: bool,
     /// The experience level (workstation menus charge and check it).
     pub levels: i32,
 }

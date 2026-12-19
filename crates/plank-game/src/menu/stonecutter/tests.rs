@@ -17,6 +17,7 @@ fn press(h: &mut Harness, button: i32) -> bool {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         logic.click_button(core, access, &player, button, &mut MenuOutput::default())
@@ -200,6 +201,7 @@ fn selecting_sends_everything_before_the_result_is_filled() {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         logic.click_button(core, access, &player, 1, &mut out)

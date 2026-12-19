@@ -476,6 +476,7 @@ pub(crate) mod harness {
                 creative: false,
                 spectator: false,
                 present: true,
+                immobile: false,
                 levels,
             };
             ctx.refresh(levels, false);

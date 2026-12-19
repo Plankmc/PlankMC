@@ -214,6 +214,7 @@ mod tests {
         creative: false,
         spectator: false,
         present: true,
+        immobile: false,
         levels: 0,
     };
 

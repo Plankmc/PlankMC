@@ -18,6 +18,7 @@ fn player() -> PlayerState {
         creative: false,
         spectator: false,
         present: true,
+        immobile: false,
         levels: 0,
     }
 }
@@ -383,6 +384,7 @@ fn m11e_me_removed_drops_when_the_player_is_gone() {
     let mut out = MenuOutput::default();
     let gone = PlayerState {
         present: false,
+        immobile: false,
         ..player()
     };
     h.menus.close(&mut h.inventory, None, &gone, &mut out);
