@@ -323,58 +323,87 @@ impl PounceGoal {
         });
     }
 
-    /// `tick`: the pitch follows the motion, then the bite or the snow faceplant.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let target = cx.mob.target();
-        if let Some(facts) = target.and_then(|target| cx.mob.living(target)) {
-            cx.look.set_look_at(
-                facts.eye_pos.x,
-                facts.eye_pos.y,
-                facts.eye_pos.z,
-                60.0,
-                30.0,
-            );
-        }
-        if fox(cx.mob).is_some_and(|data| data.faceplanted()) {
-            return;
-        }
-        let motion = cx.mob.base().motion;
-        let mut pitch = cx.mob.base().pitch;
-        if motion.y * motion.y < 0.03 && pitch != 0.0 {
-            pitch = rot_lerp(0.2, pitch, 0.0);
+    /// Watch the prey's eyes during the leap and remember where it stands: the target
+    /// and its feet position, when there is a living target to watch.
+    fn watched_prey_during_leap(cx: &mut AiCx<'_, '_>) -> Option<(EntityRef, Vec3)> {
+        let target = cx.mob.target()?;
+        let facts = cx.mob.living(target)?;
+        cx.look.set_look_at(
+            facts.eye_pos.x,
+            facts.eye_pos.y,
+            facts.eye_pos.z,
+            60.0,
+            30.0,
+        );
+        Some((target, facts.pos))
+    }
+
+    /// The nose angle for the current motion. Nearly level vertical drift eases the
+    /// existing angle back towards level; anything else follows the travel direction,
+    /// with the rise weighted while jumping. The grouping of each product is fixed.
+    fn pitch_along_leap(mob: &MobCtx<'_>) -> f32 {
+        let velocity = mob.base().motion;
+        let mut nose_angle = mob.base().pitch;
+        if velocity.y * velocity.y < 0.03 && nose_angle != 0.0 {
+            nose_angle = rot_lerp(0.2, nose_angle, 0.0);
         } else {
-            let direction = (motion.x * motion.x + motion.z * motion.z).sqrt();
-            let jumping = cx.mob.mob().mob.body.jumping;
-            let upwards_bias = if jumping && motion.y > 0.0 { 6.5 } else { 1.0 };
-            let biased_y = motion.y * upwards_bias;
-            let len = (direction * direction + biased_y * biased_y).sqrt();
-            if len > 1.0e-5 {
-                let acos = (direction / len).clamp(-1.0, 1.0).acos();
+            let ground_speed = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
+            let jumping = mob.mob().mob.body.jumping;
+            let climb_multiplier = if jumping && velocity.y > 0.0 {
+                6.5
+            } else {
+                1.0
+            };
+            let weighted_rise = velocity.y * climb_multiplier;
+            let travel_len = (ground_speed * ground_speed + weighted_rise * weighted_rise).sqrt();
+            if travel_len > 1.0e-5 {
+                let sweep = (ground_speed / travel_len).clamp(-1.0, 1.0).acos();
                 #[allow(clippy::cast_possible_truncation, reason = "an angle in degrees")]
-                let rotation =
-                    ((-biased_y).signum() * acos * 180.0 / f64::from(std::f32::consts::PI)) as f32;
-                pitch = rotation;
+                let aimed = ((-weighted_rise).signum() * sweep * 180.0
+                    / f64::from(std::f32::consts::PI)) as f32;
+                nose_angle = aimed;
             }
         }
-        cx.mob.base_mut().pitch = pitch;
-        let base = cx.mob.base();
-        let close = target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| dist_sqr(base.pos, facts.pos).sqrt() <= 2.0);
-        if close {
-            if let Some(target) = target {
+        nose_angle
+    }
+
+    /// Contact at the end of the leap, once the nose angle is written: a bite when the
+    /// prey is within reach, otherwise a nose-down landing in snow faceplants.
+    fn settle_leap_contact(
+        cx: &mut AiCx<'_, '_>,
+        watched: Option<(EntityRef, Vec3)>,
+        nose_angle: f32,
+    ) {
+        let striking = watched
+            .is_some_and(|(_, prey_pos)| dist_sqr(cx.mob.base().pos, prey_pos).sqrt() <= 2.0);
+        if striking {
+            if let Some((target, _)) = watched {
                 crate::entity::mob::attack::do_hurt_target(cx.mob, target);
             }
-        } else if pitch > 0.0 {
+        } else if nose_angle > 0.0 {
             let base = cx.mob.base();
-            let snow = plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
-                .is_some_and(|block| block.name == "minecraft:snow");
-            if base.on_ground && base.motion.y != 0.0 && snow {
+            let snow_under =
+                plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
+                    .is_some_and(|block| block.name == "minecraft:snow");
+            if base.on_ground && base.motion.y != 0.0 && snow_under {
                 cx.mob.base_mut().pitch = 60.0;
                 cx.mob.set_target(None, TargetReason::Unknown);
                 set(cx.mob, |data| data.set_faceplanted(true));
             }
         }
+    }
+
+    /// Watch the prey, then follow the motion with the nose and settle the contact.
+    /// A faceplanted fox ends the tick before its pitch is rewritten; otherwise the
+    /// pitch lands on the body before the bite or the faceplant can overwrite it.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        let watched = Self::watched_prey_during_leap(cx);
+        if fox(cx.mob).is_some_and(|data| data.faceplanted()) {
+            return;
+        }
+        let nose_angle = Self::pitch_along_leap(cx.mob);
+        cx.mob.base_mut().pitch = nose_angle;
+        Self::settle_leap_contact(cx, watched, nose_angle);
     }
 
     /// `requiresUpdateEveryTick`.
