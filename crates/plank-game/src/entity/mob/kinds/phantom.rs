@@ -487,8 +487,9 @@ fn rescale_offsets(start: &GlideStart) -> Option<ScaledGlide> {
     let climb = start.marker.y - start.at.y;
     let north_raw = start.marker.z - start.at.z;
     let flat_raw = (east_raw * east_raw + north_raw * north_raw).sqrt();
-    if !(flat_raw.abs() > f64::from(1.0e-5_f32)) {
-        return None;
+    match flat_raw.abs().partial_cmp(&f64::from(1.0e-5_f32)) {
+        Some(std::cmp::Ordering::Greater) => {}
+        _ => return None,
     }
     let taper = 1.0 - (climb * f64::from(0.7_f32)).abs() / flat_raw;
     let east = east_raw * taper;
