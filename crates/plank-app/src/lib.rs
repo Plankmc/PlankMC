@@ -90,8 +90,8 @@ use plank_ports::{
     WorldStorage,
 };
 
-/// The driven adapters the application consumes: authentication (frozen for M5) and the
-/// plugin host (ADR 0022).
+/// The driven adapters the application consumes: authentication and the plugin host
+/// (ADR 0022).
 ///
 /// Built by the composition root and stored by [`Server`]; the game loop uses them for signed
 /// chat and renames and the frontend for the secure-chat status flag. No ambient defaults:

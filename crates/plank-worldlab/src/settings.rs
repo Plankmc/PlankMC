@@ -248,18 +248,14 @@ impl Default for DiffOptions {
     }
 }
 
-/// Where Plank's side of a disk comparison comes from.
-///
-/// When milestone M3 (Anvil storage and pregeneration) lands, `InProcess` is expected to start
-/// Plank, let it pregenerate and read its Anvil world, i.e. become an `AnvilWorld`; keep
-/// callers agnostic of the variant.
+/// Where Plank's side of a disk comparison comes from. Keep callers agnostic of the variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlankSource {
     /// Generate in-process with Plank's generator (`plank-worldgen`).
     InProcess(WorldSpec),
     /// A normalized dump written by `worldlab plank-gen` (see [`crate::dump`]).
     Dump(PathBuf),
-    /// An Anvil world written by Plank (after M3), read with the independent reader.
+    /// An Anvil world written by Plank, read with the independent reader.
     AnvilWorld(PathBuf),
 }
 

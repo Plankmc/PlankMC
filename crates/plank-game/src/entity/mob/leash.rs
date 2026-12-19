@@ -1,6 +1,6 @@
 //! Mob leash behaviour (M11d LD): attaching and dropping a lead, the fence knot, the elastic
-//! pull and the close-range follow, ported from 26.3 `Leashable` and `PathfinderMob` with
-//! Paper's unleash reasons.
+//! pull and the close-range follow, following the behaviour of the official 26.3 `Leashable`
+//! and `PathfinderMob` with Paper's unleash reasons.
 //!
 //! # The holder
 //!

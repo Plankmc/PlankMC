@@ -8,7 +8,7 @@
 //! tipped arrows; effect colours for the potion contents colour).
 //!
 //! What an effect does each tick (regeneration, poison, wither, hunger, ...) is behaviour and is
-//! ported by hand.
+//! implemented by hand.
 
 use crate::attributes::Operation;
 

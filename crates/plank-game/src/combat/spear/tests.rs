@@ -246,6 +246,80 @@ fn stab_skips_dragon_parts_of_the_ridden_dragon_in_26_4() {
     });
 }
 
+fn base_mut(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::EntityBase {
+    &mut world.context().entities.get_mut(id).unwrap().base
+}
+
+fn sulfur_mut(
+    world: &mut MemoryWorld,
+    id: i32,
+) -> &mut crate::entity::mob::kinds::sulfur_cube::SulfurCubeData {
+    let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(id).unwrap().kind
+    else {
+        panic!("not a mob");
+    };
+    let crate::entity::mob::species::Species::SulfurCube(data) = &mut mob.species else {
+        panic!("not a sulfur cube");
+    };
+    data
+}
+
+/// S12's arena with the Attacker under `id`: stored targets take their ids from the same
+/// counter, starting at 1, so a test with one needs an attacker id of its own.
+fn arena_with_attacker(id: i32) -> (MemoryWorld, StabAttacker) {
+    let mut world = MemoryWorld::new();
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    world.add_player(standing(id, Vec3::new(0.5, Y, 0.5)));
+    let mut attacker = jabber(iron_spear());
+    attacker.attacker.id = id;
+    (world, attacker)
+}
+
+/// `PiercingWeapon.canHitEntity` first rejects a target invulnerable to the piercing weapon
+/// (`Entity.isInvulnerableToPiercingWeapon`: `isInvulnerable`, the `Invulnerable` flag or the
+/// temporary window), with the sulfur cube's override for a primed cube.
+#[test]
+fn stab_skips_invulnerable_targets() {
+    let (mut world, jab) = arena_with_attacker(1000);
+    let villager = world.add_mob("minecraft:villager", Vec3::new(2.2, Y, 0.5));
+    assert_eq!(hit_targets(&world, &jab), [EntityRef::Stored(villager)]);
+    base_mut(&mut world, villager).invulnerable = true;
+    assert!(hit_targets(&world, &jab).is_empty(), "Invulnerable:1b");
+    // The temporary window is `isInvulnerable` too.
+    base_mut(&mut world, villager).invulnerable = false;
+    base_mut(&mut world, villager).invulnerable_time = 5;
+    assert!(hit_targets(&world, &jab).is_empty());
+    base_mut(&mut world, villager).invulnerable_time = 0;
+    assert_eq!(hit_targets(&world, &jab), [EntityRef::Stored(villager)]);
+}
+
+/// A player's temporary invulnerability window is part of its facts, so the jab skips it like
+/// any other target's.
+#[test]
+fn stab_skips_a_player_in_its_invulnerable_window() {
+    let (mut world, jab) = arena_with_attacker(1000);
+    let mut hurt = standing(3, Vec3::new(2.2, Y, 0.5));
+    hurt.invulnerable_time = 5;
+    world.add_player(hurt);
+    assert!(hit_targets(&world, &jab).is_empty());
+    world.add_player(standing(3, Vec3::new(2.2, Y, 0.5)));
+    assert_eq!(hit_targets(&world, &jab), [EntityRef::Player(3)]);
+}
+
+/// The sulfur cube's `isInvulnerableToPiercingWeapon` override: a primed cube is hit even when
+/// the `Invulnerable` flag is set (priming makes it permanently invulnerable in the game).
+#[test]
+fn stab_hits_a_primed_sulfur_cube() {
+    let (mut world, jab) = arena_with_attacker(1000);
+    let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(3.5, Y + 1.5, 0.5));
+    base_mut(&mut world, cube).invulnerable = true;
+    assert!(hit_targets(&world, &jab).is_empty());
+    sulfur_mut(&mut world, cube).fuse = 20;
+    assert_eq!(hit_targets(&world, &jab), [EntityRef::Stored(cube)]);
+}
+
 /// `getRootVehicle` and `getGraphRoot` have no step bound: a stack 65 vehicles deep still
 /// walks to the top, and the loop that would end the walk cannot be mounted (the mount
 /// refuses a passenger already in the vehicle's chain).

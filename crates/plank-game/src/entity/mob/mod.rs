@@ -644,7 +644,7 @@ impl MobCtx<'_> {
 
     /// `LivingEntity.stopSleeping`: the bed is freed, the mob stands above it and the
     /// position is forgotten. (`AbstractBedBlock.findStandUpPosition`'s fallback position;
-    /// the full dismount search is not ported, a known difference.)
+    /// the full dismount search is not implemented, see `docs/known-differences.md`.)
     pub fn stop_sleeping(&mut self) {
         let Some(bed) = self.mob().mob.sleeping_pos else {
             return;

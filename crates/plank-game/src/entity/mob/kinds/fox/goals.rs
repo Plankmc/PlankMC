@@ -2,7 +2,7 @@
 //! variant per vanilla inner goal and the same method set as a `GoalKind` entry, so
 //! `GoalKind::Fox` is a thin wrapper.
 //!
-//! Ported here: `FoxFloatGoal`, `ClimbOnTopOfPowderSnowGoal`, `FaceplantGoal`,
+//! Implemented here: `FoxFloatGoal`, `ClimbOnTopOfPowderSnowGoal`, `FaceplantGoal`,
 //! `FoxPanicGoal`, `FoxBreedGoal`, `StalkPreyGoal`, `FoxPounceGoal` (a `JumpGoal`),
 //! `SeekShelterGoal` (a `FleeSunGoal`), `FoxMeleeAttackGoal`, `SleepGoal`,
 //! `FoxFollowParentGoal`, `FoxStrollThroughVillageGoal`, `FoxEatBerriesGoal` (a

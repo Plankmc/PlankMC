@@ -1251,8 +1251,11 @@ pub(super) fn send_sound(
     except: Option<i32>,
     sound: &SoundAt,
 ) {
+    let Some(holder) = SoundEventRef::registry(sound.sound) else {
+        return;
+    };
     let Some(packet) = encode(&Sound {
-        sound: SoundEventRef::Registry(i32::try_from(sound.sound).unwrap_or(i32::MAX)),
+        sound: holder,
         source: VarInt(sound.source as i32),
         x: sound_coord(sound.pos.x),
         y: sound_coord(sound.pos.y),
