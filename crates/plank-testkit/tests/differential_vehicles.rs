@@ -34,7 +34,8 @@ use std::time::Instant;
 async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
     let answer = lab
         .cmd(&format!("execute at @a[name=Alpha] run data get entity @e[tag={tag},sort=nearest,distance=..60,limit=1] Pos"))
-        .await?;
+        .await
+        .context("vehicle_pos cmd")?;
     answer_pos(&answer).with_context(|| format!("the vehicle position: {answer:?}"))
 }
 
@@ -61,12 +62,15 @@ async fn ride_long(
         .with_context(|| format!("{label}: rider back"))?;
     let vehicle = lab
         .summon(&format!("ride_{label}"), label, at, &nbt)
-        .await?;
+        .await
+        .with_context(|| format!("{label}: summon"))?;
     lab.steps("settle vehicle", settle)
         .await
         .with_context(|| format!("{label}: settle vehicle"))?;
     let mount_from = lab.s.records().len();
-    lab.interact("mount vehicle", &vehicle).await?;
+    lab.interact("mount vehicle", &vehicle)
+        .await
+        .with_context(|| format!("{label}: mount interact"))?;
     lab.steps("mounted vehicle", 2)
         .await
         .with_context(|| format!("{label}: mounted vehicle"))?;
@@ -89,7 +93,8 @@ async fn ride_long(
             [start[0] + step * f64::from(i), start[1], start[2]],
             on_ground,
         )
-        .await?;
+        .await
+        .with_context(|| format!("{label}: ride packet {i}"))?;
         if i == 1 {
             first_pos = Some(vehicle_pos(lab, &tag).await?);
         }
