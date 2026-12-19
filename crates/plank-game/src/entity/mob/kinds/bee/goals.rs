@@ -219,7 +219,7 @@ impl BeeGoal {
             Self::ValidateFlower(goal) => goal.tick(cx),
             Self::Pollinate(goal) => goal.tend_flower_hover(cx),
             Self::LocateHive(goal) => goal.tick(cx),
-            Self::GoToHive(goal) => goal.head_for_hive(cx),
+            Self::GoToHive(goal) => goal.tick(cx),
             Self::GoToKnownFlower(goal) => goal.head_for_known_flower(cx),
             Self::GrowCrop(goal) => goal.tick(cx),
             Self::Wander(goal) => goal.tick(cx),
@@ -699,7 +699,7 @@ impl GoToHiveGoal {
     /// navigation then holds the bee still. Far off it wanders toward the hive
     /// (or drops a too-far one); close in it presses a direct path and watches
     /// that path for a stall.
-    pub fn head_for_hive(&mut self, cx: &mut AiCx<'_, '_>) {
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let Some(state) = bee_state(cx) else {
             return;
         };
