@@ -906,6 +906,33 @@ impl WallCursor {
     }
 }
 
+/// The rotated directions and piece rotations a roof pass needs, worked out
+/// once from the mansion rotation.
+#[derive(Debug, Clone, Copy)]
+struct RoofFrame {
+    north: Direction,
+    east: Direction,
+    south: Direction,
+    west: Direction,
+    cw_quarter: Rotation,
+    half_turn: Rotation,
+    ccw_quarter: Rotation,
+}
+
+impl RoofFrame {
+    const fn of(rotation: Rotation) -> Self {
+        Self {
+            north: rotation.rotate_direction(Direction::North),
+            east: rotation.rotate_direction(Direction::East),
+            south: rotation.rotate_direction(Direction::South),
+            west: rotation.rotate_direction(Direction::West),
+            cw_quarter: rotation.then(Rotation::Clockwise90),
+            half_turn: rotation.then(Rotation::Clockwise180),
+            ccw_quarter: rotation.then(Rotation::Counterclockwise90),
+        }
+    }
+}
+
 /// `MansionPiecePlacer`.
 struct PiecePlacer<'r> {
     random: &'r mut Random,
@@ -1255,10 +1282,10 @@ impl<'r> PiecePlacer<'r> {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "mirrors the vanilla method step by step"
-    )]
+    /// Lays the roof over a floor plan in three row-major passes: the caps and
+    /// fronts over uncovered house cells, the small walls where a floor above
+    /// covers the cell, then the corners over the uncovered cells again. Piece
+    /// order within each pass is east, west, north, south neighbours.
     fn create_roof(
         &mut self,
         roof_origin: BlockPos,
@@ -1266,110 +1293,195 @@ impl<'r> PiecePlacer<'r> {
         grid: &SimpleGrid,
         above: Option<&SimpleGrid>,
     ) {
-        let (n, e, s, w) = (
-            rotation.rotate_direction(Direction::North),
-            rotation.rotate_direction(Direction::East),
-            rotation.rotate_direction(Direction::South),
-            rotation.rotate_direction(Direction::West),
-        );
-        let cw90 = rotation.then(Rotation::Clockwise90);
-        let cw180 = rotation.then(Rotation::Clockwise180);
-        let ccw90 = rotation.then(Rotation::Counterclockwise90);
+        let frame = RoofFrame::of(rotation);
+        self.roof_caps(roof_origin, rotation, grid, above, frame);
+        if above.is_some() {
+            self.roof_side_walls(roof_origin, rotation, grid, above, frame);
+        }
+        self.roof_corners(roof_origin, rotation, grid, above, frame);
+    }
+
+    /// The first roof pass: a roof cap over every house cell the floor above
+    /// does not cover, with a front piece on each exposed side.
+    fn roof_caps(
+        &mut self,
+        roof_origin: BlockPos,
+        rotation: Rotation,
+        grid: &SimpleGrid,
+        above: Option<&SimpleGrid>,
+        frame: RoofFrame,
+    ) {
         let house = |x: i32, y: i32| is_house(grid, x, y);
         let covered = |x: i32, y: i32| above.is_some_and(|above| is_house(above, x, y));
-        for y in 0..grid.height {
-            for x in 0..grid.width {
-                let position = self.cell(roof_origin, rotation, x, y, 0);
-                if !house(x, y) || covered(x, y) {
+        for row in 0..grid.height {
+            for col in 0..grid.width {
+                let position = self.cell(roof_origin, rotation, col, row, 0);
+                if !house(col, row) || covered(col, row) {
                     continue;
                 }
                 self.add("roof", offset(position, 0, 3, 0), rotation);
-                if !house(x + 1, y) {
-                    self.add("roof_front", rel(position, e, 6), rotation);
+                if !house(col + 1, row) {
+                    self.add("roof_front", rel(position, frame.east, 6), rotation);
                 }
-                if !house(x - 1, y) {
-                    self.add("roof_front", rel(rel(position, e, 0), s, 7), cw180);
+                if !house(col - 1, row) {
+                    self.add(
+                        "roof_front",
+                        rel(rel(position, frame.east, 0), frame.south, 7),
+                        frame.half_turn,
+                    );
                 }
-                if !house(x, y - 1) {
-                    self.add("roof_front", rel(position, w, 1), ccw90);
+                if !house(col, row - 1) {
+                    self.add(
+                        "roof_front",
+                        rel(position, frame.west, 1),
+                        frame.ccw_quarter,
+                    );
                 }
-                if !house(x, y + 1) {
-                    self.add("roof_front", rel(rel(position, e, 6), s, 6), cw90);
-                }
-            }
-        }
-        if above.is_some() {
-            for y in 0..grid.height {
-                for x in 0..grid.width {
-                    let position = self.cell(roof_origin, rotation, x, y, 0);
-                    if !house(x, y) || !covered(x, y) {
-                        continue;
-                    }
-                    if !house(x + 1, y) {
-                        self.add("small_wall", rel(position, e, 7), rotation);
-                    }
-                    if !house(x - 1, y) {
-                        self.add("small_wall", rel(rel(position, w, 1), s, 6), cw180);
-                    }
-                    if !house(x, y - 1) {
-                        self.add("small_wall", rel(rel(position, w, 0), n, 1), ccw90);
-                    }
-                    if !house(x, y + 1) {
-                        self.add("small_wall", rel(rel(position, e, 6), s, 7), cw90);
-                    }
-                    if !house(x + 1, y) {
-                        if !house(x, y - 1) {
-                            self.add(
-                                "small_wall_corner",
-                                rel(rel(position, e, 7), n, 2),
-                                rotation,
-                            );
-                        }
-                        if !house(x, y + 1) {
-                            self.add("small_wall_corner", rel(rel(position, e, 8), s, 7), cw90);
-                        }
-                    }
-                    if !house(x - 1, y) {
-                        if !house(x, y - 1) {
-                            self.add("small_wall_corner", rel(rel(position, w, 2), n, 1), ccw90);
-                        }
-                        if !house(x, y + 1) {
-                            self.add("small_wall_corner", rel(rel(position, w, 1), s, 8), cw180);
-                        }
-                    }
+                if !house(col, row + 1) {
+                    self.add(
+                        "roof_front",
+                        rel(rel(position, frame.east, 6), frame.south, 6),
+                        frame.cw_quarter,
+                    );
                 }
             }
         }
-        for y in 0..grid.height {
-            for x in 0..grid.width {
-                let position = self.cell(roof_origin, rotation, x, y, 0);
-                if !house(x, y) || covered(x, y) {
+    }
+
+    /// The second roof pass, only where a floor above covers the cell: small
+    /// walls on the exposed sides of this floor's plan, and small-wall corners
+    /// where two exposed sides meet.
+    fn roof_side_walls(
+        &mut self,
+        roof_origin: BlockPos,
+        rotation: Rotation,
+        grid: &SimpleGrid,
+        above: Option<&SimpleGrid>,
+        frame: RoofFrame,
+    ) {
+        let house = |x: i32, y: i32| is_house(grid, x, y);
+        let covered = |x: i32, y: i32| above.is_some_and(|above| is_house(above, x, y));
+        for row in 0..grid.height {
+            for col in 0..grid.width {
+                let position = self.cell(roof_origin, rotation, col, row, 0);
+                if !house(col, row) || !covered(col, row) {
                     continue;
                 }
-                if !house(x + 1, y) {
-                    let p2 = rel(position, e, 6);
-                    if !house(x, y + 1) {
-                        self.add("roof_corner", rel(p2, s, 6), rotation);
-                    } else if house(x + 1, y + 1) {
-                        self.add("roof_inner_corner", rel(p2, s, 5), rotation);
+                if !house(col + 1, row) {
+                    self.add("small_wall", rel(position, frame.east, 7), rotation);
+                }
+                if !house(col - 1, row) {
+                    self.add(
+                        "small_wall",
+                        rel(rel(position, frame.west, 1), frame.south, 6),
+                        frame.half_turn,
+                    );
+                }
+                if !house(col, row - 1) {
+                    self.add(
+                        "small_wall",
+                        rel(rel(position, frame.west, 0), frame.north, 1),
+                        frame.ccw_quarter,
+                    );
+                }
+                if !house(col, row + 1) {
+                    self.add(
+                        "small_wall",
+                        rel(rel(position, frame.east, 6), frame.south, 7),
+                        frame.cw_quarter,
+                    );
+                }
+                if !house(col + 1, row) {
+                    if !house(col, row - 1) {
+                        self.add(
+                            "small_wall_corner",
+                            rel(rel(position, frame.east, 7), frame.north, 2),
+                            rotation,
+                        );
                     }
-                    if !house(x, y - 1) {
-                        self.add("roof_corner", p2, ccw90);
-                    } else if house(x + 1, y - 1) {
-                        self.add("roof_inner_corner", rel(rel(position, e, 9), n, 2), cw90);
+                    if !house(col, row + 1) {
+                        self.add(
+                            "small_wall_corner",
+                            rel(rel(position, frame.east, 8), frame.south, 7),
+                            frame.cw_quarter,
+                        );
                     }
                 }
-                if !house(x - 1, y) {
-                    let p2 = rel(rel(position, e, 0), s, 0);
-                    if !house(x, y + 1) {
-                        self.add("roof_corner", rel(p2, s, 6), cw90);
-                    } else if house(x - 1, y + 1) {
-                        self.add("roof_inner_corner", rel(rel(p2, s, 8), w, 3), ccw90);
+                if !house(col - 1, row) {
+                    if !house(col, row - 1) {
+                        self.add(
+                            "small_wall_corner",
+                            rel(rel(position, frame.west, 2), frame.north, 1),
+                            frame.ccw_quarter,
+                        );
                     }
-                    if !house(x, y - 1) {
-                        self.add("roof_corner", p2, cw180);
-                    } else if house(x - 1, y - 1) {
-                        self.add("roof_inner_corner", rel(p2, s, 1), cw180);
+                    if !house(col, row + 1) {
+                        self.add(
+                            "small_wall_corner",
+                            rel(rel(position, frame.west, 1), frame.south, 8),
+                            frame.half_turn,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The third roof pass: outer corners where two exposed sides meet, and
+    /// inner corners where an exposed side meets a diagonal house cell, over
+    /// the uncovered house cells. The east side is handled before the west.
+    fn roof_corners(
+        &mut self,
+        roof_origin: BlockPos,
+        rotation: Rotation,
+        grid: &SimpleGrid,
+        above: Option<&SimpleGrid>,
+        frame: RoofFrame,
+    ) {
+        let house = |x: i32, y: i32| is_house(grid, x, y);
+        let covered = |x: i32, y: i32| above.is_some_and(|above| is_house(above, x, y));
+        for row in 0..grid.height {
+            for col in 0..grid.width {
+                let position = self.cell(roof_origin, rotation, col, row, 0);
+                if !house(col, row) || covered(col, row) {
+                    continue;
+                }
+                if !house(col + 1, row) {
+                    let edge = rel(position, frame.east, 6);
+                    if !house(col, row + 1) {
+                        self.add("roof_corner", rel(edge, frame.south, 6), rotation);
+                    } else if house(col + 1, row + 1) {
+                        self.add("roof_inner_corner", rel(edge, frame.south, 5), rotation);
+                    }
+                    if !house(col, row - 1) {
+                        self.add("roof_corner", edge, frame.ccw_quarter);
+                    } else if house(col + 1, row - 1) {
+                        self.add(
+                            "roof_inner_corner",
+                            rel(rel(position, frame.east, 9), frame.north, 2),
+                            frame.cw_quarter,
+                        );
+                    }
+                }
+                if !house(col - 1, row) {
+                    let edge = rel(rel(position, frame.east, 0), frame.south, 0);
+                    if !house(col, row + 1) {
+                        self.add("roof_corner", rel(edge, frame.south, 6), frame.cw_quarter);
+                    } else if house(col - 1, row + 1) {
+                        self.add(
+                            "roof_inner_corner",
+                            rel(rel(edge, frame.south, 8), frame.west, 3),
+                            frame.ccw_quarter,
+                        );
+                    }
+                    if !house(col, row - 1) {
+                        self.add("roof_corner", edge, frame.half_turn);
+                    } else if house(col - 1, row - 1) {
+                        self.add(
+                            "roof_inner_corner",
+                            rel(edge, frame.south, 1),
+                            frame.half_turn,
+                        );
                     }
                 }
             }
