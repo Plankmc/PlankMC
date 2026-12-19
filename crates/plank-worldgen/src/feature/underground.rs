@@ -1025,9 +1025,37 @@ fn place_disk(
     wrote_anything
 }
 
-/// Fills one vertical disk column from the top layer down: a cell the target accepts takes
-/// the provider's state (one draw per accepted cell, in that downward order), the first
-/// filled cell of a run marks the blocks above it, and a rejected cell breaks the run.
+/// What one disk cell did when the column fill reached it.
+enum DiskCellFill {
+    /// The target accepted the cell and the provider gave it a state, now written.
+    Filled,
+    /// The target accepted the cell but the provider gave it no state.
+    NoState,
+    /// The target rejected the cell.
+    TargetRejected,
+}
+
+/// Attempts one disk cell: the target test first, then (draw order matters) the provider's
+/// optional state for an accepted cell, written when present.
+fn fill_disk_cell(
+    config: &DiskConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    cell: BlockPos,
+) -> DiskCellFill {
+    if !config.target.test(region, cell) {
+        return DiskCellFill::TargetRejected;
+    }
+    let Some(fill_state) = config.state_provider.optional_state(region, random, cell) else {
+        return DiskCellFill::NoState;
+    };
+    region.set_block(cell, fill_state, 2);
+    DiskCellFill::Filled
+}
+
+/// Fills one vertical disk column from the top layer down, cell by cell: the first filled
+/// cell of a run marks the blocks above it, a target-rejected cell breaks the run, and a
+/// cell without a state leaves the run as it was. True when anything was filled.
 fn fill_disk_column(
     config: &DiskConfig,
     region: &mut FeatureLevel<'_>,
@@ -1038,22 +1066,22 @@ fn fill_disk_column(
     highest_layer: i32,
 ) -> bool {
     let mut column_filled_any = false;
-    let mut above_marked_for_run = false;
+    let mut run_top_marked = false;
     for cell_y in (lowest_excluded + 1..=highest_layer).rev() {
-        let cell = BlockPos::new(column_x, cell_y, column_z);
-        if !config.target.test(region, cell) {
-            above_marked_for_run = false;
-            continue;
+        let column_cell = BlockPos::new(column_x, cell_y, column_z);
+        match fill_disk_cell(config, region, random, column_cell) {
+            DiskCellFill::Filled => {
+                if !run_top_marked {
+                    mark_above_for_post_processing(region, column_cell);
+                    run_top_marked = true;
+                }
+                column_filled_any = true;
+            }
+            DiskCellFill::NoState => {}
+            DiskCellFill::TargetRejected => {
+                run_top_marked = false;
+            }
         }
-        let Some(state) = config.state_provider.optional_state(region, random, cell) else {
-            continue;
-        };
-        region.set_block(cell, state, 2);
-        if !above_marked_for_run {
-            mark_above_for_post_processing(region, cell);
-            above_marked_for_run = true;
-        }
-        column_filled_any = true;
     }
     column_filled_any
 }
