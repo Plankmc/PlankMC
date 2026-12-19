@@ -562,6 +562,7 @@ fn death_loot_by_colour() {
 /// floats for the sideways push, one up and two sideways again leave `E` in that order.
 #[test]
 fn shearing_drop_motion_follows_the_spawn_draws() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let wool = ItemStack::of(ItemId::from_name("minecraft:white_wool").unwrap(), 1);
     let mut h = harness();
     h.world.context().entity_random = JavaRandom::new(99);
@@ -603,6 +604,7 @@ fn shearing_drop_motion_follows_the_spawn_draws() {
 /// A cancelled drop spawn consumes only the spawn's own draws: no motion jitter follows.
 #[test]
 fn shearing_drops_without_a_spawn_draw_no_jitter() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let wool = ItemStack::of(ItemId::from_name("minecraft:white_wool").unwrap(), 1);
     let mut h = harness();
     let hooks = hooked(&mut h);
