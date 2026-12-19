@@ -917,17 +917,16 @@ impl GoToBeach {
 
     fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         set_searching_for_land(cx.mob, false);
-        let target = self.block_pos;
-        cx.nav.move_to_pos(
-            cx.mob,
-            f64::from(target.x) + 0.5,
-            f64::from(target.y + 1),
-            f64::from(target.z) + 0.5,
-            1.0,
-        );
+        let BlockPos { x, y, z } = self.block_pos;
+        let centre_east = f64::from(x) + 0.5;
+        let top_y = f64::from(y + 1);
+        let centre_north = f64::from(z) + 0.5;
+        cx.nav
+            .move_to_pos(cx.mob, centre_east, top_y, centre_north, 1.0);
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200) + 1200;
-        self.max_stay_ticks = cx.mob.e().next_int(inner) + 1200;
+        // Draw order matters: the outer draw sizes the range of the stay draw.
+        let outer_range = cx.mob.e().next_int(1200) + 1200;
+        self.max_stay_ticks = cx.mob.e().next_int(outer_range) + 1200;
     }
 
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
