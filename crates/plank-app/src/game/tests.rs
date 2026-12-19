@@ -1515,6 +1515,118 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     assert_eq!(state.players.get(&1).unwrap().stats().get(&sleep_stat), 4);
 }
 
+/// A straw bed (26.4) sleeps like every other bed — it is not in `#minecraft:beds`, and
+/// sleeping accepts every bed the version has — but it awards the straw-bed statistic, never
+/// fires `slept_in_bed` (its rule cannot set the spawn), and is destroyed on leave.
+#[test]
+fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut state, storage, rx) = state(2);
+        let _client = join(&mut state, &storage, &rx, 1, "Alex");
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+        state.tick(Instant::now());
+        let spawn = state.players.get(&1).unwrap().pos();
+        walk(&mut state, 1, spawn.x, spawn.y, spawn.z);
+        let _ = state
+            .world
+            .level_state
+            .set_clock_total_ticks("minecraft:overworld", 18_000);
+        state.tick(Instant::now());
+        assert!(state.block_changes.context.environment.sky_darken >= 4);
+
+        let feet = state.players.get(&1).unwrap().pos();
+        #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+        let (x, y, z) = (
+            feet.x.floor() as i32,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        let foot_pos = BlockPos::new(x, y, z);
+        let head_pos = BlockPos::new(x, y, z + 1);
+        let bed = plank_data::blocks::block("minecraft:straw_bed").unwrap();
+        let foot = bed
+            .state_with(&[("facing", "south"), ("part", "foot")])
+            .unwrap();
+        let head = bed
+            .state_with(&[("facing", "south"), ("part", "head")])
+            .unwrap();
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(foot_pos, foot, UpdateFlags::ALL)
+        );
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(head_pos, head, UpdateFlags::ALL)
+        );
+
+        let hit = plank_protocol::types::BlockHitResult {
+            pos: foot_pos,
+            face: 1,
+            cursor: [0.5, 0.5, 0.5],
+            inside: false,
+            world_border_hit: false,
+        };
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::UseItemOn(play::UseItemOn {
+                    hand: play::InteractionHand::MainHand,
+                    hit,
+                    sequence: VarInt(0),
+                }),
+            },
+            Instant::now(),
+        );
+        let sleep = state
+            .players
+            .get(&1)
+            .unwrap()
+            .sleeping()
+            .expect("the straw bed takes the player");
+        assert_eq!(sleep.pos, head_pos);
+        // The straw statistic, not the bed one, and no slept-in-bed trigger.
+        let straw_stat = plank_game::stat::StatKey::custom("minecraft:sleep_in_straw_bed");
+        let bed_stat = plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED);
+        assert_eq!(state.players.get(&1).unwrap().stats().get(&straw_stat), 1);
+        assert_eq!(state.players.get(&1).unwrap().stats().get(&bed_stat), 0);
+        let manager = plank_game::advancement::AdvancementManager::vanilla();
+        let advancement = manager.by_id("minecraft:adventure/sleep_in_bed").unwrap();
+        assert!(
+            !state
+                .players
+                .get(&1)
+                .unwrap()
+                .advancements()
+                .is_done(advancement),
+            "a straw bed cannot set the spawn, so slept_in_bed does not fire"
+        );
+        // Sleeping holds over the next ticks (the bed still exists there).
+        for _ in 0..3 {
+            state.tick(Instant::now());
+            assert!(state.players.get(&1).unwrap().sleeping().is_some());
+        }
+        // Leaving destroys the straw bed's head.
+        let id = state.players.get(&1).unwrap().entity_id();
+        state.hurt_player(
+            id,
+            &plank_game::living::damage::DamageSource::of("minecraft:generic"),
+            1.0,
+        );
+        assert!(state.players.get(&1).unwrap().sleeping().is_none());
+        assert_eq!(
+            state.level_blocks().state(head_pos),
+            0,
+            "the straw bed is destroyed on leave"
+        );
+    });
+}
+
 /// A sleeping player's stored document puts them back in the bed on join: the sleeping
 /// position is restored with a zero timer and counter, and the pose is the sleeping one
 /// (`Player.readAdditionalSaveData`; the sleep counter is not saved).

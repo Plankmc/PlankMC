@@ -33,6 +33,12 @@ use crate::game::tracking::Tracking;
 /// The rule that decides how many players must sleep to skip the night.
 const PLAYERS_SLEEPING_PERCENTAGE: &str = "players_sleeping_percentage";
 
+/// Whether `state` is a bed of the running version: sleeping accepts every bed block the
+/// version has (the straw bed included), not only the blocks of `#minecraft:beds`.
+fn is_bed(state: u16) -> bool {
+    plank_game::blocks::families::family(state) == plank_game::blocks::families::Family::Bed
+}
+
 /// `AbstractBedBlock.getSleepHeight`: the highest point of the bed's collision shape, as an
 /// absolute Y, `None` for an empty shape.
 fn bed_sleep_height(state: u16) -> Option<f64> {
@@ -140,10 +146,19 @@ impl ServerState {
             .unwrap_or(100);
         // The bed may have changed since the use was checked.
         let bed_state = self.level_blocks().state(pos);
-        let Some(sleep_height) = bed_sleep_height(bed_state)
-            .filter(|_| plank_game::blocks::families::state::in_tag(bed_state, "minecraft:beds"))
-        else {
+        let Some(sleep_height) = bed_sleep_height(bed_state).filter(|_| is_bed(bed_state)) else {
             return;
+        };
+        // Which bed this is decides the statistic (`getSleptInBedStatType`); whether its
+        // rule can set the spawn decides the trigger (`SLEPT_IN_BED` only then).
+        let straw = state::name(bed_state) == "minecraft:straw_bed";
+        let rule = {
+            let blocks = self.level_blocks();
+            bed_rule(blocks.context_ref().environment.dimension, straw)
+        };
+        let can_set_spawn = {
+            let blocks = self.level_blocks();
+            rule.can_set_spawn.test(&blocks)
         };
         if state::get_bool(bed_state, "occupied") {
             return;
@@ -171,11 +186,15 @@ impl ServerState {
         player.stats_mut().reset(plank_game::stat::StatKey::custom(
             plank_game::stat::custom::TIME_SINCE_REST,
         ));
-        // `awardStat(Stats.SLEEP_IN_BED)`.
-        player.stats_mut().award(
-            plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED),
-            1,
-        );
+        // `awardStat(bedBlock.getSleptInBedStatType())`: the straw bed has its own.
+        let stat = if straw {
+            plank_game::stat::custom::SLEEP_IN_STRAW_BED
+        } else {
+            plank_game::stat::custom::SLEEP_IN_BED
+        };
+        player
+            .stats_mut()
+            .award(plank_game::stat::StatKey::custom(stat), 1);
         let bed = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + sleep_height + 0.125,
@@ -194,11 +213,14 @@ impl ServerState {
             self.send_player_message(connection, "sleep.not_possible", true);
         }
         self.announce_sleep_status();
-        // `CriteriaTriggers.SLEPT_IN_BED.trigger(player)`.
-        self.trigger(
-            connection,
-            crate::game::advancements::TriggerEvent::SleptInBed,
-        );
+        // `CriteriaTriggers.SLEPT_IN_BED.trigger(player)`, only when the bed rule can set
+        // the spawn (never for a straw bed).
+        if can_set_spawn {
+            self.trigger(
+                connection,
+                crate::game::advancements::TriggerEvent::SleptInBed,
+            );
+        }
     }
 
     /// One tick of a player's sleep counter and bed checks (`Player.tick` and
@@ -223,8 +245,7 @@ impl ServerState {
             let (exists, can_sleep) = {
                 let blocks = self.level_blocks();
                 let state = blocks.state(pos);
-                let exists =
-                    state::in_tag(state, "minecraft:beds") && bed_sleep_height(state).is_some();
+                let exists = is_bed(state) && bed_sleep_height(state).is_some();
                 let rule = bed_rule(blocks.context_ref().environment.dimension, straw);
                 (exists, rule.can_sleep.test(&blocks))
             };
@@ -369,7 +390,7 @@ pub(in crate::game) fn wake_up_player(
     let bed_state = world.state(bed);
     let player_yaw = players.get(&connection).map_or(0.0, Player::yaw);
     let mut stand: Option<(Vec3, f32)> = None;
-    if state::in_tag(bed_state, "minecraft:beds") && bed_sleep_height(bed_state).is_some() {
+    if is_bed(bed_state) && bed_sleep_height(bed_state).is_some() {
         let awake = state::with_bool(bed_state, "occupied", false);
         world.set_block_default(bed, awake, UpdateFlags::ALL);
         let straw = state::name(bed_state) == "minecraft:straw_bed";

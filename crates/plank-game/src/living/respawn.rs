@@ -452,9 +452,10 @@ pub fn respawn_anchor_works(dimension: &str) -> bool {
     spawn_block_facts(dimension).is_some_and(|facts| facts.anchors_work)
 }
 
-/// Whether the state is a bed.
+/// Whether the state is a bed the running version has (every `AbstractBedBlock`, the straw
+/// bed included), not only the blocks of `#minecraft:beds`.
 fn is_bed(state: u16) -> bool {
-    in_tag(state, "minecraft:beds")
+    crate::blocks::families::family(state) == crate::blocks::families::Family::Bed
 }
 
 /// `Block.isPossibleToRespawnInThis`: neither solid nor a liquid; banners, signs and pressure
