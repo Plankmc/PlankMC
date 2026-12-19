@@ -109,6 +109,9 @@ pub struct ServerSettings {
     /// The server resource pack (`resource-pack` and friends), pushed during configuration;
     /// `None` when no pack is configured.
     pub resource_pack: Option<ServerResourcePack>,
+    /// `max-world-size` (default 29 999 984, clamped 1..=29 999 984 by the reader): the
+    /// overworld border's absolute maximum. Paper applies it to the overworld only.
+    pub max_world_size: i32,
 }
 
 /// The server resource pack to offer in the configuration phase. The prompt is the raw
@@ -168,6 +171,7 @@ impl Default for ServerSettings {
             game_version: GameVersion::default(),
             status_contact_details: None,
             resource_pack: None,
+            max_world_size: 29_999_984,
         }
     }
 }

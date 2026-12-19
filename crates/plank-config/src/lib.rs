@@ -203,6 +203,9 @@ pub struct ServerProperties {
     /// `max-chained-neighbor-updates`: the most neighbour updates one chain may run before
     /// the rest are dropped (vanilla `CollectingNeighborUpdater`). Negative means no limit.
     pub max_chained_neighbor_updates: i32,
+    /// `max-world-size`: the world border's absolute maximum edge distance, clamped to
+    /// 1..=29 999 984 like vanilla's validator (applied to the overworld, as Paper does).
+    pub max_world_size: i32,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -277,6 +280,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("level-type", "minecraft\\:normal"),
     ("max-chained-neighbor-updates", "1000000"),
     ("max-players", "20"),
+    ("max-world-size", "29999984"),
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
@@ -559,6 +563,7 @@ impl ServerProperties {
                 num("max-chained-neighbor-updates").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
             )
             .unwrap_or(1_000_000),
+            max_world_size: num("max-world-size").clamp(1, 29_999_984) as i32,
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
@@ -1131,6 +1136,29 @@ region-file-compression=lz4
         assert_eq!(parse("view-distance=300\n").view_distance, 255);
         assert_eq!(parse("view-distance=-2\n").view_distance, 0);
         assert_eq!(parse("op-permission-level=owner\n").op_permission_level, 4);
+    }
+
+    #[test]
+    fn max_world_size_is_clamped_like_vanilla() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        assert_eq!(parse("").max_world_size, 29_999_984);
+        assert_eq!(parse("max-world-size=5000\n").max_world_size, 5000);
+        assert_eq!(parse("max-world-size=0\n").max_world_size, 1);
+        assert_eq!(parse("max-world-size=-5\n").max_world_size, 1);
+        assert_eq!(
+            parse("max-world-size=99999999\n").max_world_size,
+            29_999_984
+        );
+        assert_eq!(parse("max-world-size=\n").max_world_size, 29_999_984);
+        let dir = TempDir::new("maxworldsize");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.lines().any(|l| l == "max-world-size=29999984"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -507,6 +507,12 @@ impl ServerState {
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let player_idle_timeout = settings.player_idle_timeout;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
+        // `max-world-size`: the overworld border's absolute maximum (Paper applies it to
+        // the overworld only; other levels keep the default).
+        world
+            .chunks
+            .world_border
+            .set_absolute_max_size(settings.max_world_size);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
         world.chunks.set_light_settings(settings.light);
         // Vanilla's `isDebug` belongs to the world: every level of a debug world is one.

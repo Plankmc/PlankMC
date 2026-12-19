@@ -558,6 +558,22 @@ fn declining_a_required_pack_in_play_disconnects() {
     );
 }
 
+#[test]
+fn max_world_size_sets_the_overworld_border_maximum() {
+    let (state, _storage, _rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.max_world_size = 1000;
+        },
+        test_ports(),
+    );
+    assert_eq!(state.world.border().absolute_max_size(), 1000);
+    let (other, _storage, _rx) = state_full(2, |_| {}, info(), |_| {}, test_ports());
+    assert_eq!(other.world.border().absolute_max_size(), 29_999_984);
+}
+
 /// Whether the recorder's last two messages are a `Disconnect` with `reason` and `Close`.
 fn kicked_with(recorder: &Recorder, reason: TextComponent) -> bool {
     let expected = Bytes::from(encode_packet(&play::Disconnect { reason }).unwrap());
