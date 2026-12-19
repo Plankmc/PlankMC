@@ -390,19 +390,29 @@ pub trait PieceExt: Piece {
     fn fill_column_down(
         &self,
         level: &mut FeatureLevel<'_>,
-        state: u16,
-        x: i32,
-        start_y: i32,
-        z: i32,
+        column_state: u16,
+        cell_x: i32,
+        start_level: i32,
+        cell_z: i32,
         chunk_box: &BoundingBox,
     ) {
-        let mut pos = self.header().world_pos(x, start_y, z);
-        if !chunk_box.is_inside(pos) {
+        let mut cursor = self.header().world_pos(cell_x, start_level, cell_z);
+        // The inside test runs before any block is read: a start outside the
+        // writable box fills nothing.
+        if !chunk_box.is_inside(cursor) {
             return;
         }
-        while is_replaceable_by_structures(level.block(pos)) && pos.y > level.min_y() + 1 {
-            level.set_block(pos, state, UPDATE_CLIENTS);
-            pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        loop {
+            // At every level the replaceability test comes before the height bound,
+            // and the fill for a level lands before the descent to the next.
+            if !is_replaceable_by_structures(level.block(cursor)) {
+                break;
+            }
+            if cursor.y <= level.min_y() + 1 {
+                break;
+            }
+            level.set_block(cursor, column_state, UPDATE_CLIENTS);
+            cursor = BlockPos::new(cursor.x, cursor.y - 1, cursor.z);
         }
     }
 
