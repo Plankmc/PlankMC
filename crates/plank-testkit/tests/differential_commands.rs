@@ -2866,6 +2866,14 @@ const KNOWN_2: &[Known] = &[
         plank: Expect::Has("waypoint Track"),
         why: "as above, on Bravo",
     },
+    Known {
+        label: "Alpha: /waypoint list @Bravo #2",
+        paper: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("waypoint Update"),
+        why: "the cow wanders during the settle: its movement updates reach Bravo \
+              in this row on Plank and in the neighbouring rows (or not at all) \
+              on Paper; the list feedback itself agrees (its @Alpha row)",
+    },
 ];
 
 #[test]
