@@ -6,8 +6,8 @@
 use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    ClientCommand, ClientCommandAction, PlayerLoaded, PlayerPosition, RemoveEntities, Respawn,
-    Serverbound, SetDefaultSpawnPosition, UpdateAttributes,
+    ClientCommand, ClientCommandAction, PlayerInfoUpdate, PlayerLoaded, PlayerPosition,
+    RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, UpdateAttributes,
 };
 use plank_types::Vec3;
 
@@ -350,6 +350,40 @@ fn spectator_default_skips_the_walk_only_on_26_4() {
             }
         });
     }
+}
+
+/// On a hardcore world the respawn turns the player into a spectator, and that change
+/// reaches every player's tab list (`UPDATE_GAME_MODE`), like `/gamemode` does.
+#[test]
+fn hardcore_respawn_broadcasts_the_spectator_game_mode() {
+    use plank_types::GameMode;
+
+    let mut world = info();
+    world.hardcore = true;
+    let (mut state, storage, rx) = state_with(2, |_| {}, world);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bravo = join(&mut state, &storage, &rx, 2, "Bravo");
+    run(&mut state, &storage, &rx, 4);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    send(&mut state, 2, Serverbound::PlayerLoaded(PlayerLoaded));
+    state.console_command("kill Alex");
+    run(&mut state, &storage, &rx, 2);
+    assert!(state.players[&1].is_dead());
+    clear(&alex);
+    clear(&bravo);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert!(!state.players[&1].is_dead());
+    assert_eq!(state.players[&1].game_mode(), GameMode::Spectator);
+    let updates = all::<PlayerInfoUpdate>(&bravo);
+    assert!(
+        updates.iter().any(|update| {
+            update.actions
+                == 1 << plank_protocol::packets::play::player_info_action::UPDATE_GAME_MODE
+                && update.entries[0].game_mode == i32::from(GameMode::Spectator.id())
+        }),
+        "Bravo's tab list never learned Alex is a spectator: {updates:?}"
+    );
 }
 
 /// A charged anchor in the nether is the respawn point there: one charge used, the

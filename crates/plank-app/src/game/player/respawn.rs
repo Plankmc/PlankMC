@@ -61,8 +61,9 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
     self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
-    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetEntityData, SetExperience,
-    SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes, game_event,
+    GameEvent, GlobalPos, PlayerInfoUpdate, PostEffects, Respawn, SetChunkCacheCenter,
+    SetEntityData, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat,
+    UpdateAttributes, game_event, player_info_action,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
@@ -217,6 +218,16 @@ impl ServerState {
         );
         if !all && self.world.level_state.hardcore() && player.change_game_mode(GameMode::Spectator)
         {
+            // `ServerPlayerGameMode.changeGameModeForPlayer` broadcasts the tab list game
+            // mode to every player, the respawned one included.
+            let update = PlayerInfoUpdate {
+                actions: 1 << player_info_action::UPDATE_GAME_MODE,
+                entries: vec![player.info_entry()],
+            };
+            player.send(&update);
+            for other in self.players.values_mut() {
+                other.send(&update);
+            }
             player.finish_game_mode_change();
         }
         self.tracking.add_player(&mut player, &self.players);
