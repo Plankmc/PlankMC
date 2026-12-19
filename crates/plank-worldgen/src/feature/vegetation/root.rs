@@ -70,33 +70,37 @@ impl RootSystem {
     }
 
     fn space_for_tree(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
-        for i in 1..=self.required_vertical_space_for_tree {
-            let state = level.block(offset(pos, 0, i, 0));
-            let allowed = is_air(state)
-                || (i < self.allowed_vertical_water_for_tree && is_water_fluid(state));
-            if !allowed {
+        // First phase: the column above the position must be open (air, or water
+        // within the allowed allowance), checked one level at a time.
+        for rise in 1..=self.required_vertical_space_for_tree {
+            let cell = level.block(offset(pos, 0, rise, 0));
+            let open = is_air(cell)
+                || (rise < self.allowed_vertical_water_for_tree && is_water_fluid(cell));
+            if !open {
                 return false;
             }
         }
+        // Second phase: the corners at the test distance must be level here.
         if self.level_test_distance > 0 {
-            // `Direction.from2DDataValue(0..4)`: south, west, north, east.
-            for direction in [
-                Direction::South,
-                Direction::West,
-                Direction::North,
-                Direction::East,
-            ] {
-                let corner = super::super::level::step(pos, direction);
-                let corner = BlockPos::new(
-                    pos.x + (corner.x - pos.x) * self.level_test_distance,
-                    pos.y,
-                    pos.z + (corner.z - pos.z) * self.level_test_distance,
-                );
-                let below = level.block(offset(corner, 0, -self.max_level_deviation, 0));
-                let above = level.block(offset(corner, 0, self.max_level_deviation, 0));
-                if is_air(below) || !is_air(above) {
-                    return false;
-                }
+            return self.corners_are_level(level, pos);
+        }
+        true
+    }
+
+    /// The four corners at the level-test distance (south, west, north, east, in
+    /// that order): each needs non-air ground within the allowed deviation below
+    /// the position's level and air at the deviation above it.
+    fn corners_are_level(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        for (step_x, step_z) in [(0, 1), (-1, 0), (0, -1), (1, 0)] {
+            let probe = BlockPos::new(
+                pos.x + step_x * self.level_test_distance,
+                pos.y,
+                pos.z + step_z * self.level_test_distance,
+            );
+            let below = level.block(offset(probe, 0, -self.max_level_deviation, 0));
+            let above = level.block(offset(probe, 0, self.max_level_deviation, 0));
+            if is_air(below) || !is_air(above) {
+                return false;
             }
         }
         true
