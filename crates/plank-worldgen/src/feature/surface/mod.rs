@@ -166,21 +166,28 @@ fn should_freeze(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
     level.block(pos) == known().water
 }
 
-/// `Biome.shouldSnow(level, pos)`: the biome snows here, inside the build height, block light
-/// below 10, air or a snow layer, where a snow layer survives.
+/// Snow settles here when the biome precipitates snow at this height, the spot is inside
+/// the build height, the cover is bare air or an existing snow layer, and a fresh snow
+/// layer survives on it. The tests run in that order, and the cover read happens once,
+/// between the height test and the survive test.
 fn should_snow(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
-    if climate::precipitation_at(biome, pos, level.sea_level())
-        != plank_game::world::precipitation::Precipitation::Snow
-    {
+    let precipitation = climate::precipitation_at(biome, pos, level.sea_level());
+    if precipitation != plank_game::world::precipitation::Precipitation::Snow {
         return false;
     }
     if level.is_outside_build_height(pos.y) {
         return false;
     }
-    let state = level.block(pos);
-    let known = known();
-    (is_air(state) || block_index(state) == known.snow_layer_block)
-        && level.can_survive(known.snow, pos)
+    let existing_cover = level.block(pos);
+    if !bare_or_snowy_cover(existing_cover) {
+        return false;
+    }
+    level.can_survive(known().snow, pos)
+}
+
+/// Whether the cover snow would land on is bare air or already a snow layer.
+fn bare_or_snowy_cover(state: u16) -> bool {
+    is_air(state) || block_index(state) == known().snow_layer_block
 }
 
 // ---------------------------------------------------------------------------------------------
