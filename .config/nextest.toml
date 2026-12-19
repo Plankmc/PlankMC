@@ -65,6 +65,11 @@ test-group = 'paper-26-4'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
 [[profile.default.overrides]]
+filter = 'binary_id(plank-testkit::docker) & test(/^differential_persistence::/)'
+test-group = 'paper-26-4'
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
 filter = 'package(plank-worldlab) & binary(/^docker_/)'
 test-group = 'worldlab-docker'
 slow-timeout = { period = "120s", terminate-after = 15 }
