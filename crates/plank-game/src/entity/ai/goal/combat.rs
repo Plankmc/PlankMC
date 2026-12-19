@@ -34,24 +34,50 @@ pub(crate) fn set_aggressive(mob: &mut MobCtx<'_>, aggressive: bool) {
 
 /// `Mob.lookAt(entity, yMax, xMax)`: the body yaw and pitch turned toward the entity's eyes
 /// by at most the given steps (the head is left alone).
-pub(crate) fn mob_look_at(mob: &mut MobCtx<'_>, target: EntityRef, y_max: f32, x_max: f32) {
-    let Some(facts) = mob.living(target) else {
+pub(crate) fn mob_look_at(mob: &mut MobCtx<'_>, quarry: EntityRef, yaw_step: f32, pitch_step: f32) {
+    let Some(gaze) = gaze_angles_to(mob, quarry) else {
         return;
     };
-    let pos = mob.base().pos;
-    let eye = mob.eye_pos().y;
-    let (dx, dz) = (facts.pos.x - pos.x, facts.pos.z - pos.z);
-    let dy = facts.eye_pos.y - eye;
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
-    let (yaw, pitch) = (
-        (crate::util::mth::atan2(dz, dx) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0,
-        (-(crate::util::mth::atan2(dy, horizontal) * 180.0 / f64::from(std::f32::consts::PI)))
-            as f32,
-    );
-    let base = mob.base_mut();
-    base.pitch = rotate_towards(base.pitch, pitch, x_max);
-    base.yaw = rotate_towards(base.yaw, yaw, y_max);
+    let frame = mob.base_mut();
+    frame.pitch = rotate_towards(frame.pitch, gaze.pitch_goal, pitch_step);
+    frame.yaw = rotate_towards(frame.yaw, gaze.yaw_goal, yaw_step);
+}
+
+/// The body facing angles that would aim the frame at the quarry's eyes.
+struct GazeAngles {
+    /// The yaw goal, from the forward-to-sideways angle scaled and shifted.
+    yaw_goal: f32,
+    /// The pitch goal, the negated rise angle over the ground span.
+    pitch_goal: f32,
+}
+
+/// The facing angles toward a quarry's eyes, or `None` when it has no living facts.
+/// The ground span is measured before the pitch angle, which is taken over it.
+fn gaze_angles_to(mob: &MobCtx<'_>, quarry: EntityRef) -> Option<GazeAngles> {
+    let quarry_facts = mob.living(quarry)?;
+    let actor_ground = mob.base().pos;
+    let actor_eye_level = mob.eye_pos().y;
+    let sideways_gap = quarry_facts.pos.x - actor_ground.x;
+    let forward_gap = quarry_facts.pos.z - actor_ground.z;
+    let rise_gap = quarry_facts.eye_pos.y - actor_eye_level;
+    let ground_span = (sideways_gap * sideways_gap + forward_gap * forward_gap).sqrt();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the (float) casts of the angles"
+    )]
+    let yaw_goal = (crate::util::mth::atan2(forward_gap, sideways_gap) * 180.0
+        / f64::from(std::f32::consts::PI)) as f32
+        - 90.0;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the (float) casts of the angles"
+    )]
+    let pitch_goal = (-(crate::util::mth::atan2(rise_gap, ground_span) * 180.0
+        / f64::from(std::f32::consts::PI))) as f32;
+    Some(GazeAngles {
+        yaw_goal,
+        pitch_goal,
+    })
 }
 
 /// `Mob.isWithinMeleeAttackRange(target)`: the mob's box grown sideways by the active item's
@@ -136,6 +162,18 @@ pub struct MeleeAttackGoal {
     pub attack_interval: i32,
 }
 
+/// Why the chase course is retraced on this tick, if it is.
+enum RepathTrigger {
+    /// The course stands: no retrace this tick.
+    HoldCourse,
+    /// No course has been laid yet.
+    FreshCourse,
+    /// The quarry shifted a block or more off the laid course.
+    QuarryShifted,
+    /// The standing quarry won the small chance roll.
+    ChanceRoll,
+}
+
 impl MeleeAttackGoal {
     /// `new MeleeAttackGoal(mob, speed, followingTargetEvenIfNotSeen)` of the given variant.
     pub fn new(kind: MeleeKind, speed: f64, follow_unseen: bool) -> Self {
@@ -174,21 +212,32 @@ impl MeleeAttackGoal {
     /// `canUse`: at most once per 20 game ticks (no draw); a live target; a path to it (reach
     /// 0) or already in melee range.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let time = cx.mob.game_time();
-        if time - self.last_can_use_check < 20 {
+        let now_tick = cx.mob.game_time();
+        if now_tick - self.last_can_use_check < 20 {
             return false;
         }
-        self.last_can_use_check = time;
-        let Some(target) = cx.mob.target() else {
+        // The stamp is claimed before the quarry tests, so even a failed check
+        // holds the next nineteen ticks.
+        self.last_can_use_check = now_tick;
+        let Some(quarry) = cx.mob.target() else {
             return false;
         };
-        if !cx.mob.living(target).is_some_and(|facts| facts.alive) {
+        if !cx
+            .mob
+            .living(quarry)
+            .is_some_and(|quarry_facts| quarry_facts.alive)
+        {
             return false;
         }
-        self.path = cx.nav.create_path_to_entity(cx.mob, target, 0);
-        let usable = self.path.is_some() || within_melee_range(cx.mob, target);
-        // `SpiderAttackGoal`: and the spider carries no passenger (`isVehicle`).
-        usable && (self.kind != MeleeKind::Spider || !is_vehicle(cx.mob))
+        self.path = cx.nav.create_path_to_entity(cx.mob, quarry, 0);
+        // A found course skips the reach test; only a reachable spider can be
+        // turned away for carrying a passenger (`isVehicle`).
+        let reachable = self.path.is_some() || within_melee_range(cx.mob, quarry);
+        match (reachable, self.kind) {
+            (false, _) => false,
+            (true, MeleeKind::Spider) => !is_vehicle(cx.mob),
+            (true, _) => true,
+        }
     }
 
     /// `canContinueToUse`: a live target; unless following unseen targets, the navigation
@@ -240,20 +289,21 @@ impl MeleeAttackGoal {
     /// test reads `getTarget()`, which already filters such players out (vanilla's dead
     /// branch, kept); not aggressive; the navigation stops.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let target = cx.mob.target();
-        let creative_or_spectator = target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| facts.is_player && (facts.creative || facts.spectator));
-        if creative_or_spectator {
-            cx.mob.set_target(None, TargetReason::Unknown);
-        }
+        drop_phase_exempt_quarry(cx);
         set_aggressive(cx.mob, false);
         cx.nav.stop();
-        if matches!(self.kind, MeleeKind::Zombie | MeleeKind::Skeleton) {
-            set_aggressive(cx.mob, false);
-        }
-        if self.kind == MeleeKind::PolarBear {
-            crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
+        self.clear_kind_traces(cx);
+    }
+
+    /// The variant's own stop steps, after the shared ones: the arm-raising
+    /// variants settle their arms again, the bear stands down.
+    fn clear_kind_traces(&self, cx: &mut AiCx<'_, '_>) {
+        match self.kind {
+            MeleeKind::Zombie | MeleeKind::Skeleton => set_aggressive(cx.mob, false),
+            MeleeKind::PolarBear => {
+                crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
+            }
+            MeleeKind::Plain | MeleeKind::Spider => {}
         }
     }
 
@@ -273,49 +323,90 @@ impl MeleeAttackGoal {
         }
     }
 
-    fn tick_target(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
-        let Some(facts) = cx.mob.living(target) else {
+    fn tick_target(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef) {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
         self.ticks_until_repath = (self.ticks_until_repath - 1).max(0);
-        let sees = self.follow_unseen || cx.sensing.has_line_of_sight(cx.mob, target);
-        if sees && self.ticks_until_repath <= 0 {
-            let never = self.pathed_target == Vec3::ZERO;
-            let moved = dist_sqr(facts.pos, self.pathed_target) >= 1.0;
-            if never || moved || cx.mob.e().next_float() < 0.05 {
-                self.pathed_target = facts.pos;
-                self.ticks_until_repath = 4 + cx.mob.e().next_int(7);
-                let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-                if dist > 1024.0 {
-                    self.ticks_until_repath += 10;
-                } else if dist > 256.0 {
-                    self.ticks_until_repath += 5;
-                }
-                if !cx.nav.move_to_entity_reach(cx.mob, target, 0, self.speed) {
-                    self.ticks_until_repath += 15;
-                }
-                self.ticks_until_repath = adjusted_tick_delay(true, self.ticks_until_repath);
+        self.refresh_course_if_due(cx, quarry, quarry_facts.pos);
+        self.ticks_until_attack = (self.ticks_until_attack - 1).max(0);
+        self.check_and_perform_attack(cx, quarry);
+    }
+
+    /// The repath phase: only a seen quarry (or one followed unseen) whose pause
+    /// has run out can trigger a fresh course.
+    fn refresh_course_if_due(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        quarry: EntityRef,
+        quarry_ground: Vec3,
+    ) {
+        let sight_flag = self.follow_unseen || cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if !sight_flag || self.ticks_until_repath > 0 {
+            return;
+        }
+        match self.repath_trigger(cx, quarry_ground) {
+            RepathTrigger::HoldCourse => {}
+            RepathTrigger::FreshCourse
+            | RepathTrigger::QuarryShifted
+            | RepathTrigger::ChanceRoll => {
+                self.retrace_course(cx, quarry, quarry_ground);
             }
         }
-        self.ticks_until_attack = (self.ticks_until_attack - 1).max(0);
-        self.check_and_perform_attack(cx, target);
+    }
+
+    /// Why the course is retraced, if it is. Draw order matters: the chance is
+    /// rolled only on a known course whose quarry stood still.
+    fn repath_trigger(&self, cx: &mut AiCx<'_, '_>, quarry_ground: Vec3) -> RepathTrigger {
+        if self.pathed_target == Vec3::ZERO {
+            return RepathTrigger::FreshCourse;
+        }
+        if dist_sqr(quarry_ground, self.pathed_target) >= 1.0 {
+            return RepathTrigger::QuarryShifted;
+        }
+        if cx.mob.e().next_float() < 0.05 {
+            RepathTrigger::ChanceRoll
+        } else {
+            RepathTrigger::HoldCourse
+        }
+    }
+
+    /// Retraces the course to the quarry: the snapshot is stored first, then the
+    /// interval is drawn, the pause grows with the gap, and only then is the new
+    /// course handed to the navigation.
+    fn retrace_course(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef, quarry_ground: Vec3) {
+        self.pathed_target = quarry_ground;
+        self.ticks_until_repath = 4 + cx.mob.e().next_int(7);
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_ground);
+        match gap_sqr {
+            gap if gap > 1024.0 => self.ticks_until_repath += 10,
+            gap if gap > 256.0 => self.ticks_until_repath += 5,
+            _ => {}
+        }
+        if !cx.nav.move_to_entity_reach(cx.mob, quarry, 0, self.speed) {
+            self.ticks_until_repath += 15;
+        }
+        self.ticks_until_repath = adjusted_tick_delay(true, self.ticks_until_repath);
     }
 
     /// `checkAndPerformAttack`: when the cooldown is over, the target in melee range and in
     /// sight, the cooldown restarts and the mob hits.
-    fn check_and_perform_attack(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+    fn check_and_perform_attack(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef) {
         if self.kind == MeleeKind::PolarBear {
-            self.check_and_perform_polar_bear_attack(cx, target);
+            self.check_and_perform_polar_bear_attack(cx, quarry);
             return;
         }
-        if self.ticks_until_attack <= 0
-            && within_melee_range(cx.mob, target)
-            && cx.sensing.has_line_of_sight(cx.mob, target)
-        {
+        // The three tests short-circuit in this order, before anything happens:
+        // a due cooldown, the quarry in fist reach, the quarry in sight. Only
+        // then does the cooldown restart, the swing go out and the hurt land.
+        let cooldown_due = self.ticks_until_attack <= 0;
+        let in_fist_reach = cooldown_due && within_melee_range(cx.mob, quarry);
+        let strike_confirmed = in_fist_reach && cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if strike_confirmed {
             self.ticks_until_attack = adjusted_tick_delay(true, self.attack_interval);
             crate::entity::mob::attack::swing_for_attack(cx.mob);
-            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+            crate::entity::mob::attack::do_hurt_target(cx.mob, quarry);
         }
     }
 
@@ -357,6 +448,17 @@ impl MeleeAttackGoal {
     }
 }
 
+/// Drops the quarry when it is a creative or spectator player; the read goes
+/// through the filtered target, so this branch is normally dead.
+fn drop_phase_exempt_quarry(cx: &mut AiCx<'_, '_>) {
+    let Some(quarry_facts) = cx.mob.target().and_then(|quarry| cx.mob.living(quarry)) else {
+        return;
+    };
+    if quarry_facts.is_player && (quarry_facts.creative || quarry_facts.spectator) {
+        cx.mob.set_target(None, TargetReason::Unknown);
+    }
+}
+
 /// `isVehicle`: the mob carries a passenger ([`crate::entity::mount`]).
 fn is_vehicle(mob: &MobCtx<'_>) -> bool {
     mob.entity()
@@ -394,15 +496,24 @@ impl LeapAtTargetGoal {
         if is_vehicle(cx.mob) {
             return false;
         }
+        // The quarry is stored before any test on it, so a failed check still
+        // remembers who was being eyed.
         self.target = cx.mob.target();
-        let Some(facts) = self.target.and_then(|target| cx.mob.living(target)) else {
+        let Some(quarry_facts) = self.target.and_then(|quarry| cx.mob.living(quarry)) else {
             return false;
         };
-        let d = dist_sqr(cx.mob.base().pos, facts.pos);
-        if !(4.0..=16.0).contains(&d) || !cx.mob.base().on_ground {
+        // The ground test comes before the only draw, which stays the last word.
+        if !Self::leap_window_fits(cx, quarry_facts.pos) {
             return false;
         }
         cx.mob.e().next_int(reduced_tick_delay(5)) == 0
+    }
+
+    /// Whether the quarry stands in the leap window: a squared gap of two to
+    /// four blocks, both ends inside it, with this mob on the ground.
+    fn leap_window_fits(cx: &AiCx<'_, '_>, quarry_ground: Vec3) -> bool {
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_ground);
+        (4.0..=16.0).contains(&gap_sqr) && cx.mob.base().on_ground
     }
 
     /// `canContinueToUse`: while airborne.
@@ -485,6 +596,15 @@ fn ticks_using(mob: &MobCtx<'_>) -> i32 {
         return 0;
     }
     crate::interaction::item_use::use_duration(&state.item).unwrap_or(0) - state.remaining
+}
+
+/// One tick's sighting of the quarry for the bow goal: whether it was seen and
+/// the squared gap between the feet.
+struct BowSighting {
+    /// Whether the quarry was in sight this tick.
+    visible: bool,
+    /// The squared feet gap to the quarry.
+    gap_sqr: f64,
 }
 
 /// `RangedBowAttackGoal`: strafes around the target and shoots fully drawn arrows.
@@ -575,32 +695,57 @@ impl RangedBowAttackGoal {
     /// `tick`: the sight counter, approach or strafe (two `E.nextFloat() < 0.3` flips every
     /// 20 strafing ticks), the look, then drawing and shooting.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = cx.mob.target() else {
+        let Some(quarry) = cx.mob.target() else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-        let sees = cx.sensing.has_line_of_sight(cx.mob, target);
-        let saw = self.see_time > 0;
-        if sees != saw {
+        let sighting = self.advance_sight_counter(cx, quarry, quarry_facts.pos);
+        self.steer_around_quarry(cx, quarry, &sighting);
+        self.handle_bow_draw(cx, quarry, sighting.visible);
+    }
+
+    /// The sight phase: how far the quarry is and whether it is seen this tick,
+    /// with the sight streak restarted through zero whenever seeing flips.
+    fn advance_sight_counter(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        quarry: EntityRef,
+        quarry_ground: Vec3,
+    ) -> BowSighting {
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_ground);
+        let visible = cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if visible != (self.see_time > 0) {
             self.see_time = 0;
         }
-        if sees {
+        if visible {
             self.see_time += 1;
         } else {
             self.see_time -= 1;
         }
-        let radius = f64::from(self.attack_radius_sqr);
-        if dist <= radius && self.see_time >= 20 {
+        BowSighting { visible, gap_sqr }
+    }
+
+    /// The steering phase: close in while the quarry is unseen or out of the
+    /// shooting radius, otherwise circle it, flipping the circling senses on two
+    /// chances every twenty circling ticks.
+    fn steer_around_quarry(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        quarry: EntityRef,
+        sighting: &BowSighting,
+    ) {
+        let in_shooting_radius = sighting.gap_sqr <= f64::from(self.attack_radius_sqr);
+        if let (true, true) = (in_shooting_radius, self.see_time >= 20) {
             cx.nav.stop();
             self.strafing_time += 1;
         } else {
-            cx.nav.move_to_entity(cx.mob, target, self.speed);
+            cx.nav.move_to_entity(cx.mob, quarry, self.speed);
             self.strafing_time = -1;
         }
         if self.strafing_time >= 20 {
+            // Draw order matters: the clockwise chance first, then backwards.
             if cx.mob.e().next_float() < 0.3 {
                 self.strafing_clockwise = !self.strafing_clockwise;
             }
@@ -610,39 +755,61 @@ impl RangedBowAttackGoal {
             self.strafing_time = 0;
         }
         if self.strafing_time > -1 {
-            if dist > f64::from(self.attack_radius_sqr * 0.75) {
+            self.circle_and_watch(cx, quarry, sighting.gap_sqr);
+        } else {
+            cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
+        }
+    }
+
+    /// The circling itself: back off past three quarters of the radius, press in
+    /// inside a quarter, sidle around the quarry watching it the while.
+    fn circle_and_watch(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef, gap_sqr: f64) {
+        match gap_sqr {
+            gap if gap > f64::from(self.attack_radius_sqr * 0.75) => {
                 self.strafing_backwards = false;
-            } else if dist < f64::from(self.attack_radius_sqr * 0.25) {
+            }
+            gap if gap < f64::from(self.attack_radius_sqr * 0.25) => {
                 self.strafing_backwards = true;
             }
-            let forward = if self.strafing_backwards { -0.5 } else { 0.5 };
-            let right = if self.strafing_clockwise { 0.5 } else { -0.5 };
-            cx.moves.strafe(forward, right);
-            mob_look_at(cx.mob, target, 30.0, 30.0);
-        } else {
-            cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+            _ => {}
         }
+        let (forward_step, sideways_step) = match (self.strafing_backwards, self.strafing_clockwise)
+        {
+            (false, false) => (0.5, -0.5),
+            (false, true) => (0.5, 0.5),
+            (true, false) => (-0.5, -0.5),
+            (true, true) => (-0.5, 0.5),
+        };
+        cx.moves.strafe(forward_step, sideways_step);
+        mob_look_at(cx.mob, quarry, 30.0, 30.0);
+    }
+
+    /// The draw phase, after the look: a drawn bow held on an unseen quarry for
+    /// over sixty ticks is lowered; a seen quarry is shot once the draw is full,
+    /// the bow lowered before the shot goes out. While not drawing, the attack
+    /// pause counts down and the bow is raised again in time.
+    fn handle_bow_draw(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef, visible: bool) {
         if cx.mob.mob().living.use_state.is_using() {
-            if !sees && self.see_time < -60 {
+            if !visible && self.see_time < -60 {
                 stop_using(cx.mob);
-            } else if sees {
-                let pull = ticks_using(cx.mob);
-                if pull >= 20 {
+            } else if visible {
+                let draw_ticks = ticks_using(cx.mob);
+                if draw_ticks >= 20 {
                     stop_using(cx.mob);
-                    let power = crate::interaction::shoot::power_for_time(pull);
-                    crate::entity::mob::kinds::perform_ranged_attack(cx, target, power);
+                    let launch_power = crate::interaction::shoot::power_for_time(draw_ticks);
+                    crate::entity::mob::kinds::perform_ranged_attack(cx, quarry, launch_power);
                     self.attack_time = self.attack_interval_min;
                 }
             }
         } else {
             self.attack_time -= 1;
             if self.attack_time <= 0 && self.see_time >= -60 {
-                let hand = if cx.mob.mob().item_id(EquipmentSlot::Mainhand) == bow() {
+                let draw_hand = if cx.mob.mob().item_id(EquipmentSlot::Mainhand) == bow() {
                     Hand::Main
                 } else {
                     Hand::Off
                 };
-                start_using(cx.mob, hand);
+                start_using(cx.mob, draw_hand);
             }
         }
     }
@@ -714,6 +881,15 @@ impl SpearUseState {
         }
         false
     }
+}
+
+/// Where the opening phase of a spear tick leaves the charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApproachOutcome {
+    /// Still outside the approach distance: the tick ends after closing in.
+    StillClosing,
+    /// Engaging (or already engaged): the rest of the tick runs.
+    Engaging,
 }
 
 /// `SpearUseGoal`: charges the target with a kinetic weapon, then backs off.
@@ -826,67 +1002,113 @@ impl SpearUseGoal {
     }
 
     fn tick_state(&self, cx: &mut AiCx<'_, '_>, state: &mut SpearUseState) {
-        let Some(target) = cx.mob.target() else {
+        let Some(quarry) = cx.mob.target() else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-        let speed = 1.0;
-        let mount_distance = 0.0;
-        mob_look_at(cx.mob, target, 30.0, 30.0);
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
-        if state.engage_time < 0 {
-            if dist > f64::from(self.approach_distance_sqr) {
-                cx.nav
-                    .move_to_entity(cx.mob, target, speed * self.repositioning_speed);
-                return;
-            }
-            state.engage_time = Self::use_duration(cx);
-            start_using(cx.mob, Hand::Main);
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_facts.pos);
+        mob_look_at(cx.mob, quarry, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
+        if self.begin_approach_or_charge(cx, state, quarry, gap_sqr)
+            == ApproachOutcome::StillClosing
+        {
+            return;
         }
-        if state.tick_and_check_engagement() {
-            stop_using(cx.mob);
-            let distance = dist.sqrt();
-            state.away_pos = land_pos_away(
-                cx,
-                (9.0 + mount_distance - distance).max(0.0),
-                (11.0 + mount_distance - distance).max(1.0),
-                7,
-                facts.pos,
-            );
-            state.fleeing_time = 1;
-        }
+        Self::finish_engagement(cx, state, quarry_facts.pos, gap_sqr);
         if state.tick_and_check_fleeing() {
             return;
         }
-        if let Some(away) = state.away_pos {
+        self.reposition_or_charge(cx, state, quarry, quarry_facts.pos, gap_sqr);
+    }
+
+    /// The opening phase: still outside the approach distance, keep closing in
+    /// at the repositioning pace; inside it, start the engage count and raise
+    /// the spear in the main hand.
+    fn begin_approach_or_charge(
+        &self,
+        cx: &mut AiCx<'_, '_>,
+        state: &mut SpearUseState,
+        quarry: EntityRef,
+        gap_sqr: f64,
+    ) -> ApproachOutcome {
+        if state.engage_time >= 0 {
+            return ApproachOutcome::Engaging;
+        }
+        if gap_sqr > f64::from(self.approach_distance_sqr) {
+            cx.nav
+                .move_to_entity(cx.mob, quarry, 1.0 * self.repositioning_speed);
+            return ApproachOutcome::StillClosing;
+        }
+        state.engage_time = Self::use_duration(cx);
+        start_using(cx.mob, Hand::Main);
+        ApproachOutcome::Engaging
+    }
+
+    /// The engagement finish: when the count runs out, the spear is lowered
+    /// before the escape spot is picked out, and the fleeing count starts.
+    fn finish_engagement(
+        cx: &mut AiCx<'_, '_>,
+        state: &mut SpearUseState,
+        quarry_ground: Vec3,
+        gap_sqr: f64,
+    ) {
+        if !state.tick_and_check_engagement() {
+            return;
+        }
+        stop_using(cx.mob);
+        let gap_len = gap_sqr.sqrt();
+        let mounted_reach = 0.0;
+        state.away_pos = land_pos_away(
+            cx,
+            (9.0 + mounted_reach - gap_len).max(0.0),
+            (11.0 + mounted_reach - gap_len).max(1.0),
+            7,
+            quarry_ground,
+        );
+        state.fleeing_time = 1;
+    }
+
+    /// The closing phase: reposition to the escape spot while fleeing (done
+    /// once there with the fleeing count running, ready again once it spent),
+    /// otherwise charge the quarry, and once in range or arrived pick the next
+    /// escape spot.
+    fn reposition_or_charge(
+        &self,
+        cx: &mut AiCx<'_, '_>,
+        state: &mut SpearUseState,
+        quarry: EntityRef,
+        quarry_ground: Vec3,
+        gap_sqr: f64,
+    ) {
+        let mounted_reach = 0.0;
+        if let Some(escape_spot) = state.away_pos {
             cx.nav.move_to_pos(
                 cx.mob,
-                away.x,
-                away.y,
-                away.z,
-                speed * self.repositioning_speed,
+                escape_spot.x,
+                escape_spot.y,
+                escape_spot.z,
+                1.0 * self.repositioning_speed,
             );
             if cx.nav.is_done() {
                 if state.fleeing_time > 0 {
                     state.done = true;
-                    return;
+                } else {
+                    state.away_pos = None;
                 }
-                state.away_pos = None;
             }
         } else {
             cx.nav
-                .move_to_entity(cx.mob, target, speed * self.charging_speed);
-            if dist < f64::from(self.target_in_range_sqr) || cx.nav.is_done() {
-                let distance = dist.sqrt();
+                .move_to_entity(cx.mob, quarry, 1.0 * self.charging_speed);
+            if gap_sqr < f64::from(self.target_in_range_sqr) || cx.nav.is_done() {
+                let gap_len = gap_sqr.sqrt();
                 state.away_pos = land_pos_away(
                     cx,
-                    6.0 + mount_distance - distance,
-                    7.0 + mount_distance - distance,
+                    6.0 + mounted_reach - gap_len,
+                    7.0 + mounted_reach - gap_len,
                     7,
-                    facts.pos,
+                    quarry_ground,
                 );
             }
         }
