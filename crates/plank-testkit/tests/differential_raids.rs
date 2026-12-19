@@ -7,6 +7,9 @@
 //!   compared.
 //! * [`omen_effects`]: bad omen, raid omen and hero of the village on a player far from any
 //!   village: the effect packets, the omen sounds and the synched effect particles.
+//! * [`vindicator_break_door`]: a vindicator summoned beside an active raid and a wooden
+//!   door on hard: the door's sounds and the crack overlay of the break goal, compared as a
+//!   set (the tick each attempt falls on is random).
 //!
 //! The raid itself (bad omen converting to raid omen in a village, the raid's start, its
 //! waves, the boss bar, victory and hero rewards) has no Paper differential here: wave spawn
@@ -106,5 +109,118 @@ async fn omen_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.window("omen particles", from, Style::QUIET, &|l| {
         l.starts_with("entity_data @").then(|| l.to_owned())
     });
+    Ok(())
+}
+
+// =============================================================================================
+// A vindicator breaking a door in a raid
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn vindicator_break_door() {
+    differential("raids_vindicator_break_door", |lab| {
+        Box::pin(vindicator_door_body(lab))
+    });
+}
+
+/// A village (bell, bed, villager), bad omen on Alpha, and the raid that forms. Then a stone
+/// wall with one wooden door between the village and a vindicator summoned on the far side:
+/// it joins the raid and, in front of the door, its break goal runs (the crack overlay) beside
+/// the raider open-door goal (the door's sounds). The tick of each attempt is random, so the
+/// lines are compared as a set, with the mob labels masked and the sound pitch (a level draw)
+/// cut.
+async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
+    use crate::differential_mobs::mask;
+
+    preamble(lab).await?;
+    lab.cmds(&[
+        "difficulty hard",
+        "setblock 4 -60 0 minecraft:red_bed[part=head,facing=north]",
+        "setblock 4 -60 1 minecraft:red_bed[part=foot,facing=north]",
+        "setblock 0 -60 3 minecraft:bell[attachment=floor,facing=north]",
+        "summon minecraft:villager 3.5 -60 2.5 {Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+    ])
+    .await?;
+    lab.steps("village", 5).await?;
+    lab.cmd("effect give Alpha minecraft:bad_omen 1000000 0")
+        .await?;
+    // The omen becomes a raid omen (30 s), which expires into the raid and its pre-raid
+    // cooldown (15 s) before the first wave.
+    for stretch in 0..6 {
+        lab.steps(&format!("raid {stretch}"), 200).await?;
+    }
+    // The row would pass with nothing happening if the raid never formed: say whether wave
+    // one is there.
+    let raiders = lab
+        .cmd("execute if entity @e[type=minecraft:pillager]")
+        .await?;
+    lab.out.push(format!(
+        "wave one: {}",
+        !raiders.to_ascii_lowercase().contains("failed")
+    ));
+
+    // A wall with one wooden door; the vindicator on the far side of it from the village.
+    lab.cmds(&[
+        "fill 8 -60 -3 8 -58 3 minecraft:stone",
+        "setblock 8 -60 0 minecraft:oak_door[facing=east,half=lower,open=false,hinge=left]",
+        "setblock 8 -59 0 minecraft:oak_door[facing=east,half=upper,open=false,hinge=left]",
+    ])
+    .await?;
+    lab.steps("wall", 2).await?;
+    let from = lab.s.records().len();
+    lab.summon(
+        "vindicator",
+        "vindicator",
+        [10.5, -60.0, 0.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
+    )
+    .await?;
+    lab.steps("in front of the door", 400).await?;
+
+    // Each server must have run the break goal and the door open goal at least once: two
+    // empty traces are equal but prove nothing.
+    lab.require_lines(from, "the break goal's crack overlay", |l| {
+        l.starts_with("destruction ")
+    })?;
+    lab.require_lines(from, "the door's sound", |l| {
+        l.starts_with("sound ") && l.contains("wooden_door")
+    })?;
+    for (what, command) in [
+        (
+            "door open after the run",
+            "execute if block 8 -60 0 minecraft:oak_door[open=true]",
+        ),
+        (
+            "door broken after the run",
+            "execute if block 8 -60 0 minecraft:air",
+        ),
+    ] {
+        let state = lab.cmd(command).await?;
+        lab.out.push(format!(
+            "{what}: {}",
+            !state.to_ascii_lowercase().contains("failed")
+        ));
+    }
+
+    lab.window(
+        "the door's sounds and crack overlay",
+        from,
+        Style::QUIET,
+        &|l| {
+            if l.contains("wooden_door") {
+                // The pitch is a level draw.
+                return Some(l.split(" vol ").next().unwrap_or(l).to_owned());
+            }
+            if l.starts_with("destruction ")
+                && (l.contains("(8, -60, 0)") || l.contains("(8, -59, 0)"))
+            {
+                // The breaker's spawn-order label.
+                return Some(mask(l, "destruction ", " ("));
+            }
+            None
+        },
+    );
+    println!("{}", lab.out.join("\n"));
     Ok(())
 }
