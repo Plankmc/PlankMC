@@ -635,11 +635,11 @@ mod tests {
         );
     }
 
-    /// Every provider table the loader produces equals the committed tables of the same
-    /// release, entry for entry in order, for both releases; the installed slots hold the
-    /// same tables. This is the proof taken before the committed tables are removed.
+    /// The loader reads both releases' provider tables from their jars: the counts, the
+    /// id order and spot values of every table, and the installed slots hold the same
+    /// tables the accessors serve.
     #[test]
-    fn loaded_providers_equal_the_committed_tables() {
+    fn the_loader_reads_the_providers_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
         for version in plank_data::game_version::ALL {
             let release = crate::version::game_version(version.name()).unwrap();
@@ -647,26 +647,70 @@ mod tests {
                 .expect("official server jar")
                 .registry_data()
                 .expect("registry data");
-            let committed = plank_data::providers::tables(version);
+            let providers = &loaded.providers;
+            assert_eq!(providers.int_providers.len(), 26, "{version} int providers");
             assert_eq!(
-                owned(committed.int_providers),
-                loaded.providers.int_providers,
-                "{version} context int providers"
+                providers.float_providers.len(),
+                4,
+                "{version} float providers"
             );
+            assert_eq!(providers.predicates.len(), 1, "{version} predicates");
             assert_eq!(
-                owned(committed.float_providers),
-                loaded.providers.float_providers,
-                "{version} context float providers"
-            );
-            assert_eq!(
-                owned(committed.predicates),
-                loaded.providers.predicates,
-                "{version} predicates"
-            );
-            assert_eq!(
-                owned(plank_data::enchantment_providers::providers(version)),
-                loaded.providers.enchantment_providers,
+                providers.enchantment_providers.len(),
+                7,
                 "{version} enchantment providers"
+            );
+            for table in [
+                &providers.int_providers,
+                &providers.float_providers,
+                &providers.predicates,
+                &providers.enchantment_providers,
+            ] {
+                assert!(
+                    table.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} providers sorted by id"
+                );
+            }
+
+            assert_eq!(
+                providers.int_providers.first().map(|(id, _)| id.as_str()),
+                Some("minecraft:brewing/uses_default")
+            );
+            assert_eq!(
+                provider_entry(&providers.int_providers, "minecraft:brewing/uses_default"),
+                Some("20")
+            );
+            assert_eq!(
+                provider_entry(
+                    &providers.float_providers,
+                    "minecraft:brewing/speed_default"
+                ),
+                Some("1.0")
+            );
+            let coal =
+                provider_entry(&providers.int_providers, "minecraft:cooking/time_coal").unwrap();
+            assert!(coal.contains(r#""type":"minecraft:div""#) && coal.contains(r#""left":1600"#));
+            assert_eq!(
+                provider_entry(&providers.predicates, "minecraft:block/fast_cooking"),
+                Some(
+                    r#"{"type":"minecraft:match_block","blocks":["minecraft:smoker","minecraft:blast_furnace"]}"#
+                )
+            );
+            assert_eq!(
+                provider_entry(
+                    &providers.enchantment_providers,
+                    "minecraft:raid/vindicator"
+                ),
+                Some(
+                    r#"{"type":"minecraft:single","enchantment":"minecraft:sharpness","level":1}"#
+                )
+            );
+            assert_eq!(
+                providers
+                    .enchantment_providers
+                    .first()
+                    .map(|(id, _)| id.as_str()),
+                Some("minecraft:enderman_loot_drop")
             );
             let installed = plank_data::providers::installed_context_providers(version)
                 .expect("context providers installed");
@@ -687,6 +731,13 @@ mod tests {
                 loaded.providers.enchantment_providers
             );
         }
+    }
+
+    fn provider_entry<'a>(table: &'a [(String, String)], id: &str) -> Option<&'a str> {
+        table
+            .iter()
+            .find(|(entry, _)| entry == id)
+            .map(|(_, json)| json.as_str())
     }
 
     fn owned(table: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -830,6 +881,29 @@ mod tests {
         assert!(nether.fast_lava && nether.water_evaporates);
         let overworld = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
         assert!(overworld.has_skylight && !overworld.fast_lava);
+        for version in plank_data::game_version::ALL {
+            let tables = plank_data::providers::tables(version);
+            assert_eq!(tables.int_providers.len(), 26, "{version}");
+            assert_eq!(tables.float_providers.len(), 4, "{version}");
+            assert_eq!(tables.predicates.len(), 1, "{version}");
+            assert_eq!(
+                plank_data::enchantment_providers::providers(version).len(),
+                7,
+                "{version}"
+            );
+        }
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert_eq!(
+                plank_data::providers::int_provider("minecraft:brewing/uses_default"),
+                Some("20")
+            );
+            assert_eq!(
+                plank_data::enchantment_providers::provider("minecraft:raid/vindicator"),
+                Some(
+                    r#"{"type":"minecraft:single","enchantment":"minecraft:sharpness","level":1}"#
+                )
+            );
+        });
     }
 
     fn assert_computed_translations() {

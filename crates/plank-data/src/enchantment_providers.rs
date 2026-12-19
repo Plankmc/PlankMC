@@ -1,18 +1,11 @@
 //! Enchantment providers (M11e): the `minecraft:enchantment_provider` registry - the
 //! enchantments a mob's equipment or a raid raider's weapon gets from a named provider.
 //!
-//! `cargo xtask extract-data` copies every entry from the vanilla data pack into
-//! `data/<version>/enchantment_providers.json`; the table here holds each entry as minified
-//! JSON, as the data pack writes it. `plank_game::enchant::provider` decodes and applies them.
+//! The entries are read from the official server jar at startup and installed with
+//! [`install_enchantment_providers`]; the table holds each entry as minified JSON, as the
+//! data pack writes it. `plank_game::enchant::provider` decodes and applies them.
 //!
 //! The table exists once per supported version and is selected by [`crate::GameVersion`].
-
-#[rustfmt::skip]
-#[path = "generated/enchantment_providers_26_3.rs"]
-mod v26_3;
-#[rustfmt::skip]
-#[path = "generated/enchantment_providers_26_4.rs"]
-mod v26_4;
 
 use std::sync::OnceLock;
 
@@ -60,12 +53,18 @@ pub fn installed_enchantment_providers(
     installed_slot(version).get().copied()
 }
 
-/// The `minecraft:enchantment_provider` entries of `version`: `(id, JSON)`, sorted by id.
+/// The `minecraft:enchantment_provider` entries of `version`: `(id, JSON)`, sorted by id,
+/// read from the official server jar and installed at startup.
+///
+/// # Panics
+/// Panics when `version`'s provider data has not been installed yet.
 pub fn providers(version: GameVersion) -> &'static [(&'static str, &'static str)] {
-    match version {
-        GameVersion::V26_3 => v26_3::PROVIDERS,
-        GameVersion::V26_4 => v26_4::PROVIDERS,
-    }
+    installed_enchantment_providers(version).unwrap_or_else(|| {
+        crate::registry::panic_not_installed(&format!(
+            "the enchantment providers of {}",
+            version.name()
+        ))
+    })
 }
 
 /// The JSON of the `minecraft:enchantment_provider` entry `id` (e.g. `minecraft:raid/vindicator`),
@@ -76,4 +75,53 @@ pub fn provider(id: &str) -> Option<&'static str> {
         .binary_search_by(|(entry, _)| entry.cmp(&id))
         .ok()
         .map(|index| table[index].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Installs both releases' enchantment providers read from the official server jars
+    /// into this copy of the crate (see the provider tests for why the install is local).
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            install_enchantment_providers(version, loaded.providers.enchantment_providers);
+        }
+    }
+
+    #[test]
+    fn providers_are_sorted_with_spot_values() {
+        install();
+        for version in crate::game_version::ALL {
+            let table = providers(version);
+            assert_eq!(table.len(), 7, "{version}");
+            assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{version}");
+            assert_eq!(
+                table.first().map(|(id, _)| *id),
+                Some("minecraft:enderman_loot_drop")
+            );
+            assert_eq!(
+                table.last().map(|(id, _)| *id),
+                Some("minecraft:raid/vindicator_post_wave_5")
+            );
+            for (id, json) in table {
+                assert!(id.starts_with("minecraft:"), "{id}");
+                assert_eq!(provider(id), Some(*json), "{version} {id}");
+            }
+        }
+        let vindicator = provider("minecraft:raid/vindicator").unwrap();
+        assert!(vindicator.contains(r#""enchantment":"minecraft:sharpness""#));
+        assert!(vindicator.contains(r#""level":1"#));
+        let equipment = provider("minecraft:mob_spawn_equipment").unwrap();
+        assert!(equipment.contains(r#""type":"minecraft:by_cost_with_difficulty""#));
+        assert!(
+            equipment.contains(r#""min_cost":5"#) && equipment.contains(r#""max_cost_span":17"#)
+        );
+        assert!(provider("minecraft:unknown").is_none());
+    }
 }

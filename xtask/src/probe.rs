@@ -49,8 +49,7 @@
 //! The same step (M9b, D36) runs `xtask/probe/ClimateCases.java`, which prints the climate
 //! vectors Plank's environment port is tested against; its output is checked here ([`climate`])
 //! and staged as `target/fixture-staging/m9b/climate/climate_cases.txt` for `cargo xtask fixtures
-//! extract` (the committed copy is `tests/fixtures/26.3/m9b/climate_cases.txt`). It also writes
-//! `context_providers.json` from the jar's data pack ([`crate::extract::context_providers`]).
+//! extract` (the committed copy is `tests/fixtures/26.3/m9b/climate_cases.txt`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -176,8 +175,7 @@ pub fn run(dir: &Path, version: &str, out: &Path, force: bool) -> Result<()> {
     util::write_if_changed(&out.join(MAP_COLORS_FILE), &json)?;
     eprintln!("map colours: {} states", colors.len());
 
-    let inner = crate::extract::extract_inner_jar(dir, version)?;
-    crate::extract::context_providers(&inner, out)
+    Ok(())
 }
 
 /// Compiles and runs one of Plank's probe programs (`source`, relative to the workspace root) in

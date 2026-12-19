@@ -5,18 +5,11 @@
 //! furnace fuel (`cooking_fuel`: burn time and speed multiplier) and brewing fuel
 //! (`brewing_fuel`: uses and speed multiplier) name entries of these registries, which compute a
 //! number from the loot context (the furnace's, composter's or brewing stand's block state and a
-//! random). `cargo xtask extract-data` copies every entry from the server's data pack into
-//! `data/<version>/context_providers.json`; the tables here hold each entry as minified JSON, as
-//! the data pack writes it. `plank_game::providers` decodes and evaluates them.
+//! random). The entries are read from the official server jar at startup and installed with
+//! [`install_context_providers`]; each table holds its entries as minified JSON, as the data
+//! pack writes them. `plank_game::providers` decodes and evaluates them.
 //!
 //! The tables exist once per supported version and are selected by [`crate::GameVersion`].
-
-#[rustfmt::skip]
-#[path = "generated/context_providers_26_3.rs"]
-mod v26_3;
-#[rustfmt::skip]
-#[path = "generated/context_providers_26_4.rs"]
-mod v26_4;
 
 use crate::GameVersion;
 use std::sync::OnceLock;
@@ -80,22 +73,18 @@ pub fn installed_context_providers(version: GameVersion) -> Option<&'static Tabl
     installed_slot(version).get()
 }
 
-/// The context provider tables of `version`.
+/// The context provider tables of `version`, read from the official server jar and
+/// installed at startup.
+///
+/// # Panics
+/// Panics when `version`'s provider data has not been installed yet.
 pub fn tables(version: GameVersion) -> &'static Tables {
-    static V26_3: OnceLock<Tables> = OnceLock::new();
-    static V26_4: OnceLock<Tables> = OnceLock::new();
-    match version {
-        GameVersion::V26_3 => V26_3.get_or_init(|| Tables {
-            int_providers: v26_3::INT_PROVIDERS,
-            float_providers: v26_3::FLOAT_PROVIDERS,
-            predicates: v26_3::PREDICATES,
-        }),
-        GameVersion::V26_4 => V26_4.get_or_init(|| Tables {
-            int_providers: v26_4::INT_PROVIDERS,
-            float_providers: v26_4::FLOAT_PROVIDERS,
-            predicates: v26_4::PREDICATES,
-        }),
-    }
+    installed_context_providers(version).unwrap_or_else(|| {
+        crate::registry::panic_not_installed(&format!(
+            "the context provider tables of {}",
+            version.name()
+        ))
+    })
 }
 
 /// The context provider tables of the version this server runs.
@@ -132,8 +121,28 @@ mod tests {
         tables(GameVersion::V26_3)
     }
 
+    /// Installs both releases' provider tables read from the official server jars into
+    /// this copy of the crate (in this crate's tests the copy plank-mojang installs into
+    /// is a different one, as in the registry tests).
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            install_context_providers(
+                version,
+                loaded.providers.int_providers,
+                loaded.providers.float_providers,
+                loaded.providers.predicates,
+            );
+        }
+    }
+
     #[test]
     fn tables_are_sorted_for_lookup() {
+        install();
         for version in crate::game_version::ALL {
             let tables = tables(version);
             for table in [
@@ -152,6 +161,7 @@ mod tests {
 
     #[test]
     fn provider_spot_values() {
+        install();
         assert_eq!(v26_3().int_providers.len(), 26);
         assert_eq!(v26_3().float_providers.len(), 4);
         assert_eq!(int_provider("minecraft:brewing/uses_default"), Some("20"));
@@ -182,6 +192,7 @@ mod tests {
 
     #[test]
     fn only_named_predicates_are_kept() {
+        install();
         assert_eq!(v26_3().predicates.len(), 1);
         let fast = predicate("minecraft:block/fast_cooking").unwrap();
         assert!(fast.contains(r#""type":"minecraft:match_block""#));
