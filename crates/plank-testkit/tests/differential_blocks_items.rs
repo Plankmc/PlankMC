@@ -273,7 +273,9 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     // The server sends no brush dust particles (the client draws its own).
     let particles_id = match s.server().version {
         plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::LEVEL_PARTICLES,
-        _ => plank_protocol::ids_26_3::play::clientbound::LEVEL_PARTICLES,
+        plank_data::GameVersion::V26_3 => {
+            plank_protocol::ids_26_3::play::clientbound::LEVEL_PARTICLES
+        }
     };
     let sent = s
         .session(ALPHA)?
@@ -375,7 +377,7 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
         let score = answer
             .split_whitespace()
             .filter_map(|word| word.parse::<i32>().ok())
-            .last()
+            .next_back()
             .map_or_else(|| "?".to_owned(), |value| value.to_string());
         report.put(label.to_owned(), score);
     }
