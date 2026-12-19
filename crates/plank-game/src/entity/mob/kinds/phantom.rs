@@ -1045,14 +1045,20 @@ impl PhantomGoal {
         if *next_sweep_tick > 0 {
             return;
         }
+        Self::begin_swoop(cx, next_sweep_tick);
+    }
+
+    /// Turn from circling to swooping: mark the phase, set the anchor over the
+    /// target, draw the next wait and the swoop pitch, then sound the swoop.
+    fn begin_swoop(cx: &mut AiCx<'_, '_>, next_sweep_tick: &mut i32) {
         if let Some(fields) = phantom_of(cx.mob) {
             fields.phase = AttackPhase::Swoop;
         }
         set_anchor_above_target(cx);
         *next_sweep_tick = reduced_tick_delay((8 + cx.mob.e().next_int(4)) * 20);
-        let pitch = 0.95 + cx.mob.e().next_float() * 0.1;
+        let swoop_pitch = 0.95 + cx.mob.e().next_float() * 0.1;
         if let Some(sound) = sound_id("minecraft:entity.phantom.swoop") {
-            cx.mob.sound(sound, 10.0, pitch);
+            cx.mob.sound(sound, 10.0, swoop_pitch);
         }
     }
 
