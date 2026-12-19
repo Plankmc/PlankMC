@@ -172,6 +172,8 @@ pub mod custom {
     pub const FISH_CAUGHT: &str = "minecraft:fish_caught";
     /// `Stats.TRADED_WITH_VILLAGER`.
     pub const TRADED_WITH_VILLAGER: &str = "minecraft:traded_with_villager";
+    /// `Stats.TALKED_TO_VILLAGER`.
+    pub const TALKED_TO_VILLAGER: &str = "minecraft:talked_to_villager";
     /// `Stats.EAT_CAKE_SLICE`.
     pub const EAT_CAKE_SLICE: &str = "minecraft:eat_cake_slice";
     /// `Stats.JUMP`.

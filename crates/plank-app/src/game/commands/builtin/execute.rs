@@ -249,7 +249,9 @@ impl StoreKind {
         }
     }
 
-    /// The tag of `value` scaled, with Java's saturating float-to-integer casts.
+    /// The tag of `value` scaled, with Java's narrowing casts: a double narrows to the
+    /// integer type by saturating (NaN to 0) and then wrapping to the type's width, so a
+    /// byte is `(byte)(int)(value * scale)`, not a saturating float-to-byte cast.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
@@ -258,8 +260,8 @@ impl StoreKind {
     fn tag(self, value: i32, scale: f64) -> Tag {
         let scaled = f64::from(value) * scale;
         match self {
-            Self::Byte => Tag::Byte(scaled as i8),
-            Self::Short => Tag::Short(scaled as i16),
+            Self::Byte => Tag::Byte((scaled as i32) as i8),
+            Self::Short => Tag::Short((scaled as i32) as i16),
             Self::Int => Tag::Int(scaled as i32),
             Self::Long => Tag::Long(scaled as i64),
             Self::Float => Tag::Float(scaled as f32),
@@ -922,6 +924,25 @@ fn biome_matches(wanted: &ResourceOrTagRef, id: u32) -> bool {
     }
 }
 
+/// `BlockEntity` equality as `checkRegions` compares it: the type and the custom data, not
+/// the position metadata (`saveCustomOnly` leaves out `x`, `y` and `z`).
+fn same_block_entity(
+    source: &plank_world::BlockEntity,
+    destination: &plank_world::BlockEntity,
+) -> bool {
+    if source.kind != destination.kind {
+        return false;
+    }
+    let custom = |nbt: &plank_nbt::Compound| {
+        let mut nbt = nbt.clone();
+        for key in ["x", "y", "z"] {
+            nbt.remove(key);
+        }
+        nbt
+    };
+    custom(&source.nbt) == custom(&destination.nbt)
+}
+
 /// `checkRegions`: how many source positions match their destination, or `None` on the first
 /// mismatch (states and block entities compared).
 fn region_count(
@@ -968,8 +989,8 @@ fn region_count(
                 }
                 if let Some(source_entity) = world.block_entity(pos) {
                     match world.block_entity(destination_pos) {
-                        Some(destination_entity) if source_entity.nbt == destination_entity.nbt => {
-                        }
+                        Some(destination_entity)
+                            if same_block_entity(source_entity, destination_entity) => {}
                         _ => return Ok(None),
                     }
                 }
@@ -1383,7 +1404,8 @@ fn score_condition(
         board.score(&target_objective, &target.name),
         board.score(&source_objective, &source.name),
     ) else {
-        return Ok(false);
+        // A missing score makes the condition false; `negate` is `unless`.
+        return Ok(negate);
     };
     Ok(compare.test(target_score.value, source_score.value) != negate)
 }
@@ -1421,8 +1443,12 @@ fn score_condition_node(
                     .then(
                         argument("sourceObjective", ObjectiveArgument)
                             .runs(registry, move |context, exec| {
-                                let matched = score_condition(context, exec, compare, negate)?;
-                                Ok(if matched { 1.into() } else { 0.into() })
+                                if score_condition(context, exec, compare, negate)? {
+                                    exec.success(pass(), false);
+                                    Ok(1.into())
+                                } else {
+                                    Err(conditional_failed())
+                                }
                             })
                             .fork_game(registry, execute, move |context, exec| {
                                 let matched = score_condition(context, exec, compare, negate)?;
@@ -1440,8 +1466,12 @@ fn score_condition_node(
         literal("matches").then(
             argument("range", IntRangeArgument)
                 .runs(registry, move |context, exec| {
-                    let matched = score_matches(context, exec, negate)?;
-                    Ok(if matched { 1.into() } else { 0.into() })
+                    if score_matches(context, exec, negate)? {
+                        exec.success(pass(), false);
+                        Ok(1.into())
+                    } else {
+                        Err(conditional_failed())
+                    }
                 })
                 .fork_game(registry, execute, move |context, exec| {
                     let matched = score_matches(context, exec, negate)?;
@@ -1467,13 +1497,15 @@ fn score_matches(
     let target = holder_of(context, exec, "target")?;
     let objective = context.argument::<String>("targetObjective")?.clone();
     let range = *context.argument::<IntBounds>("range")?;
-    let value = exec
-        .state()
-        .scoreboard
-        .board
-        .score(&objective, &target.name)
-        .map_or(0, |score| score.value);
-    Ok(range.matches(value) != negate)
+    let board = &exec.state().scoreboard.board;
+    if board.objective(&objective).is_none() {
+        return Err(objective_not_found(&objective));
+    }
+    let Some(score) = board.score(&objective, &target.name) else {
+        // A missing score makes the condition false; `negate` is `unless`.
+        return Ok(negate);
+    };
+    Ok(range.matches(score.value) != negate)
 }
 
 /// The source's anchor position (feet, or eyes at 1.62 above for a player).
@@ -1613,23 +1645,9 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         registry,
         execute,
         |context, _| {
+            // The argument already read a valid swizzle (possibly empty, which changes
+            // nothing, like vanilla's empty EnumSet).
             let axes = context.argument::<String>("axes")?.clone();
-            let mut seen = [false; 3];
-            let valid = !axes.is_empty()
-                && axes.chars().all(|c| match c {
-                    'x' => !std::mem::replace(&mut seen[0], true),
-                    'y' => !std::mem::replace(&mut seen[1], true),
-                    'z' => !std::mem::replace(&mut seen[2], true),
-                    _ => false,
-                });
-            if !valid {
-                return Err(command_error_key_with(
-                    "argument.swizzle.invalid",
-                    vec![plank_types::text::TranslationArg::Component(
-                        plank_types::TextComponent::text(axes),
-                    )],
-                ));
-            }
             let mut source = context.source().clone();
             let pos = source.pos;
             source.pos = Vec3::new(

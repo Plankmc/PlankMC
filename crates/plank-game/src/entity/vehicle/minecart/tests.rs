@@ -853,6 +853,47 @@ fn a_cart_push_marks_the_motion_for_the_tracker() {
     );
 }
 
+/// `OldMinecartBehavior.pushAndPickupEntities` over `getEntities(…, pushableBy(…))`: a
+/// player beside a moving rideable cart is pushed (never mounted), a spectator is not.
+#[test]
+fn a_moving_cart_pushes_a_player() {
+    let mut world = MemoryWorld::new();
+    let a = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::new(0.2, 0.0, 0.0),
+    )
+    .expect("a cart");
+    world.add_player(crate::world::PlayerFacts::standing(
+        7,
+        Vec3::new(1.4, 64.0, 0.5),
+    ));
+    let mut spectator = crate::world::PlayerFacts::standing(8, Vec3::new(1.4, 64.0, 0.5));
+    spectator.spectator = true;
+    world.add_player(spectator);
+    world.context().events.entities.take();
+    super::push_and_pickup_entities(&mut world, a);
+    let events = world.context().events.entities.take();
+    let pushes: Vec<(i32, Vec3)> = events
+        .iter()
+        .filter_map(|e| match e {
+            crate::entity::events::EntityEvent::PlayerPush { target, motion } => {
+                Some((*target, *motion))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushes.len(), 1, "one push: {events:?}");
+    assert_eq!(pushes[0].0, 7);
+    assert!(
+        pushes[0].1.x > 0.0,
+        "pushed away from the cart: {:?}",
+        pushes[0].1
+    );
+    assert_eq!(pushes[0].1.z, 0.0);
+}
+
 /// The removed local `Mth.sin`/`Mth.cos` copies computed the table value inline; over every
 /// index they agree with `util::mth` bit for bit.
 #[test]

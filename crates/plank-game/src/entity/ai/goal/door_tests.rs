@@ -46,6 +46,36 @@ fn wooden_doors_only() {
     assert!(!is_wooden_door(0));
 }
 
+/// `LevelEvent.playParticlesAndSoundDestroyBlock`: a silent zombie breaking the door sends
+/// the particles-only event 2014 in 26.4 and the full 2001 in 26.3.
+#[test]
+fn silent_breaker_sends_2014_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut h = setup("oak_door");
+            h.mob(|mob| mob.base_mut().silent = true);
+            let mut goal = BreakDoorGoal::default();
+            assert!(h.run(|cx| goal.can_use(cx)));
+            h.run(|cx| goal.start(cx));
+            for _ in 0..240 {
+                h.run(|cx| goal.tick(cx));
+            }
+            let events: Vec<_> = h.world.context().events.drain().collect();
+            let has = |id: i32| {
+                events.iter().any(|e| {
+                    matches!(e, WorldEvent::LevelEvent { event, data, .. }
+                        if *event == id && *data == i32::from(door("oak_door", "upper")))
+                })
+            };
+            (has(2001), has(2014))
+        })
+    };
+    assert_eq!(run(GameVersion::V26_3), (true, false));
+    assert_eq!(run(GameVersion::V26_4), (false, true));
+}
+
 #[test]
 fn can_use_needs_a_collision_a_door_ahead_griefing_and_hard() {
     let mut h = setup("oak_door");

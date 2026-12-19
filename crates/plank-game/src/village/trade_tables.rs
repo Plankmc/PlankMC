@@ -24,5 +24,7 @@ pub use data::{
     IntBounds, ItemFilter, ItemModifier, MerchantPredicate, TagRegistry, TagSet, Trade, TradeCost,
     TradeData, TradeSet, trade_data,
 };
-pub use generate::{MerchantInfo, add_offers_from_trade_set, create_offer, default_max_stack_size};
+pub use generate::{
+    MerchantInfo, add_offers_from_trade_set, create_offer, default_max_stack_size, trade_set_random,
+};
 pub use int_provider::{ContextFloatProvider, ContextIntProvider};

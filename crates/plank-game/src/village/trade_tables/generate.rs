@@ -10,7 +10,7 @@ use plank_items::components::ComponentType;
 
 use crate::exploration::ExplorationMaps;
 use crate::hooks::{GameHooks, Scope, VillagerAcquireTrade};
-use crate::loot::random::RandomSource;
+use crate::loot::random::{RandomSequences, RandomSource};
 
 use super::data::{Trade, TradeCost, TradeData, trade_data};
 use super::functions::{self, Outcome};
@@ -44,6 +44,24 @@ pub fn add_offers_from_trade_set(
     maps: &dyn ExplorationMaps,
 ) -> Vec<Offer> {
     add_offers_from(trade_data(), set_id, info, random, hooks, scope, maps)
+}
+
+/// The random a trade set draws from (`LootContext.Builder.create(tradeSet.randomSequence())`):
+/// the set's own sequence from `sequences`, or the level random when the set names none.
+/// The one selection both offer-generation paths (the brain's and the merchant screen's)
+/// share — never an entity's random.
+pub fn trade_set_random<'a>(
+    set_id: &str,
+    sequences: &'a mut RandomSequences,
+    level_random: &'a mut dyn RandomSource,
+) -> &'a mut dyn RandomSource {
+    match trade_data()
+        .trade_set(set_id)
+        .and_then(|set| set.random_sequence.as_deref())
+    {
+        Some(sequence) => sequences.get(sequence),
+        None => level_random,
+    }
 }
 
 /// [`add_offers_from_trade_set`] against any decoded data (tests build small documents).

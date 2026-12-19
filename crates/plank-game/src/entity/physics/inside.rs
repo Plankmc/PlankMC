@@ -26,7 +26,8 @@
 //!    `fallOn`, the `hit_ground` event and the reset. 26.3 does this in its move instead.
 //! 5. Rain at the feet or the top of the box clears fire; the extinguish sound
 //!    (`entity.generic.extinguish_fire`, 0.7, 1.6 ± 0.4 from the entity random) plays when the
-//!    entity stopped burning or freezing during the pass; an entity that is not burning and was
+//!    entity stopped burning or freezing during the pass (26.4: at most once per 20 ticks and
+//!    not for a silent entity; 26.3: through the level even when silent); an entity that is not burning and was
 //!    not ignited during the pass gets `−fire_immune_ticks` fire ticks (0, players −20), the
 //!    grace a fire block counts up before it ignites again.
 //!
@@ -209,6 +210,8 @@ pub struct ContactBody {
     pub known_movement: Option<Vec3>,
     /// `Silent`.
     pub silent: bool,
+    /// `extinguishSoundCooldown` (26.4).
+    pub extinguish_sound_cooldown: i32,
     /// `tickCount`.
     pub tick_count: i32,
     /// Effects the blocks gave (wither rose): `(minecraft:mob_effect key, duration)`, for the
@@ -256,6 +259,7 @@ impl Default for ContactBody {
             burning_time: 1.0,
             known_movement: None,
             silent: false,
+            extinguish_sound_cooldown: 0,
             tick_count: 0,
             added_effects: Vec::new(),
             portals: Vec::new(),
@@ -318,6 +322,7 @@ impl ContactBody {
                 _ => true,
             },
             silent: base.silent,
+            extinguish_sound_cooldown: base.extinguish_sound_cooldown,
             tick_count: base.tick_count,
             // `isPushedByFluid`: water creatures (the fish, the squids) are not (M11b), nor
             // is the nautilus family (M11d NT).
@@ -894,6 +899,7 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
     base.remaining_fire_ticks = body.remaining_fire_ticks;
     base.physics.stuck_speed_multiplier = body.stuck_speed_multiplier;
     base.physics.in_water = body.in_water;
+    base.extinguish_sound_cooldown = body.extinguish_sound_cooldown;
     if !body.portals.is_empty() {
         use crate::fire::portal::process::{dimension_changing_delay, set_as_inside_portal};
         let delay = dimension_changing_delay(matches!(entity.kind, EntityKind::Projectile(_)));
@@ -992,12 +998,7 @@ pub fn apply_effects_to_body(
         body.clear_fire();
     }
     if (was_on_fire && !body.is_on_fire()) || (was_freezing && body.ticks_frozen <= 0) {
-        let world = host.world();
-        let pitch = {
-            let random = &mut world.context().entity_random;
-            1.6 + (random.next_float() - random.next_float()) * 0.4
-        };
-        play_sound(world, body, EXTINGUISH_SOUND, 0.7, pitch);
+        play_extinguish_sound(host.world(), body);
     }
     let ignited = body.remaining_fire_ticks > fire_before;
     if !body.is_on_fire() && !ignited {
@@ -1360,6 +1361,8 @@ fn lava_hurt(host: &mut dyn ContactHost, body: &mut ContactBody) {
 /// out; otherwise, every tick whose fire ticks are a multiple of 20 (not in lava), 1.0
 /// `on_fire`, then one fire tick less.
 pub fn burn_tick(host: &mut dyn ContactHost, body: &mut ContactBody, in_lava: bool) {
+    // `Entity.baseTick`: the extinguish sound cooldown counts down every tick.
+    body.extinguish_sound_cooldown -= 1;
     if body.remaining_fire_ticks <= 0 {
         return;
     }
@@ -1432,6 +1435,35 @@ pub fn is_in_rain(world: &dyn BlockWorld, body: &ContactBody) -> bool {
     );
     crate::world::weather::is_raining_at(world, feet)
         || crate::world::weather::is_raining_at(world, top)
+}
+
+/// `Entity.playEntityOnFireExtinguishedSound`: 26.3 plays through the level even for a
+/// silent entity; 26.4 plays at most once per 20 ticks and never for a silent entity (the
+/// cooldown is still set), with no pitch draws when it does not play.
+pub fn play_extinguish_sound(world: &mut dyn BlockWorld, body: &mut ContactBody) {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        if body.extinguish_sound_cooldown > 0 {
+            return;
+        }
+        body.extinguish_sound_cooldown = 20;
+        if body.silent {
+            return;
+        }
+    }
+    let pitch = {
+        let random = &mut world.context().entity_random;
+        1.6 + (random.next_float() - random.next_float()) * 0.4
+    };
+    if let Some(sound) = crate::blocks::sign::sound_id(EXTINGUISH_SOUND) {
+        world.context().events.entities.push(EntityEvent::Sound {
+            sound,
+            source: body.sound_source(),
+            pos: body.pos,
+            volume: 0.7,
+            pitch,
+            except: None,
+        });
+    }
 }
 
 /// A sound at the body heard by everyone in range, the entity itself included (nothing for a

@@ -23,6 +23,7 @@ struct Ctx {
     abilities: Abilities,
     kind: &'static str,
     head: Option<ItemStack>,
+    silent: bool,
 }
 
 impl Ctx {
@@ -33,6 +34,7 @@ impl Ctx {
             abilities: Abilities::default(),
             kind: "minecraft:player",
             head: None,
+            silent: false,
         }
     }
 
@@ -55,6 +57,10 @@ impl LivingCtx for Ctx {
 
     fn entity_type(&self) -> &'static str {
         self.kind
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent
     }
 
     fn world(&mut self) -> &mut dyn BlockWorld {
@@ -142,6 +148,45 @@ fn an_added_effect_carries_its_source() {
     );
     assert!(add_effect(&mut state, &mut ctx, instance("speed", 100, 0),));
     assert_eq!(ctx.take(), vec![updated(id("speed"))]);
+}
+
+/// `MobEffect.onEffectAdded`: 26.3 plays the added sound even for a silent entity (a level
+/// sound at it); 26.4 skips it for a silent entity.
+#[test]
+fn effect_added_sound_skips_silent_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion, silent: bool| {
+        game_data::with_version(version, || {
+            let mut state = LivingState::new_player();
+            let mut ctx = Ctx::new();
+            ctx.silent = silent;
+            assert!(add_effect(
+                &mut state,
+                &mut ctx,
+                instance("bad_omen", 100, 0),
+            ));
+            ctx.take()
+        })
+    };
+    let has_sound = |events: &[LivingEvent]| {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                LivingEvent::LevelSound { .. } | LivingEvent::Sound { .. }
+            )
+        })
+    };
+    assert!(
+        has_sound(&run(GameVersion::V26_3, true)),
+        "26.3 silent keeps it"
+    );
+    assert!(
+        !has_sound(&run(GameVersion::V26_4, true)),
+        "26.4 silent skips it"
+    );
+    assert!(has_sound(&run(GameVersion::V26_3, false)));
+    assert!(has_sound(&run(GameVersion::V26_4, false)));
 }
 
 fn removed(effect: u32) -> LivingEvent {

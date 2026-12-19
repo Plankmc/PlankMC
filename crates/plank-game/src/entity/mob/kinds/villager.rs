@@ -44,7 +44,7 @@ use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::brain::behaviors::villager_job::poi_matches;
+use crate::entity::ai::brain::behaviors::villager_job::{poi_matches, update_special_prices_mob};
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
@@ -86,9 +86,17 @@ pub struct VillagerState {
     pub unhappy_counter: i32,
     /// `tradingPlayer`'s entity id (not saved).
     pub trading_player: Option<i32>,
+    /// `Villager.updateSpecialPrices` ran for the trading player: the open menu must be
+    /// refreshed from this list and resent the offers packet (not saved). The application
+    /// consumes it; the brain sets it.
+    pub resend_offers: bool,
     /// `lastTradedPlayer`'s entity id (not saved): the reputation event waits for the next
     /// AI step.
     pub last_traded_player: Option<i32>,
+    /// The trading player whose special prices a witnessed kill just changed (not saved):
+    /// `tellWitnessesThatIWasMurdered` runs without a player port, so the refresh itself
+    /// waits for the next AI step, like the TRADE event above.
+    pub kill_witness_price_refresh: Option<i32>,
     /// `lastGossipTime` (not saved): the last gossip exchange.
     pub last_gossip_time: i64,
     /// `lastRestockCheckDay` (not saved): the timeline period of the last restock check.
@@ -203,22 +211,37 @@ impl VillagerState {
         self.restocks_today += 1;
     }
 
-    /// `catchUpDemand`'s missed updates (`2 - numberOfRestocksToday`, at least 0): TR resets
-    /// the offers once per missed update and updates the demand as many times.
+    /// `catchUpDemand`'s missed updates (`2 - numberOfRestocksToday`, at least 0): the
+    /// offers' uses reset once and the demand updates that many times.
     pub const fn missed_restock_updates(&self) -> i32 {
         let missed = 2 - self.restocks_today;
         if missed > 0 { missed } else { 0 }
     }
 
-    /// `resetNumberOfRestocks`'s data part (after TR's catch-up).
+    /// `catchUpDemand`'s offer part for `missed` missed restocks (captured before the
+    /// new-day reset zeroes the count): reset the uses, then update the demand per miss.
+    pub fn catch_up_demand(
+        &mut self,
+        missed: i32,
+        hooks: &dyn crate::hooks::GameHooks,
+        scope: crate::hooks::Scope,
+        villager: i32,
+    ) {
+        if let Some(offers) = self.offers.as_mut() {
+            offers.catch_up_demand(missed, hooks, scope, villager);
+        }
+    }
+
+    /// `resetNumberOfRestocks`'s data part (after the catch-up demand).
     pub fn reset_restocks_today(&mut self) {
         self.restocks_today = 0;
     }
 
     /// `shouldRestock`'s clock part: the new-day check (the half day, or the timeline period
     /// advancing) resets the restock time and count; returns whether the villager may restock
-    /// now. Whether an offer needs it is TR's.
-    pub fn restock_clock(&mut self, game_time: i64, current_day: i64) -> bool {
+    /// now and whether a new day began (the caller then runs the catch-up demand for the
+    /// missed restocks captured before this call). Whether an offer needs it is TR's.
+    pub fn restock_clock_advance(&mut self, game_time: i64, current_day: i64) -> (bool, bool) {
         let half_day_passed = self.last_restock + Self::HALF_DAY;
         let mut new_day = game_time > half_day_passed;
         new_day |= self.last_restock_check_day > 0 && current_day > self.last_restock_check_day;
@@ -227,7 +250,12 @@ impl VillagerState {
             self.last_restock = game_time;
             self.reset_restocks_today();
         }
-        self.allowed_to_restock(game_time)
+        (self.allowed_to_restock(game_time), new_day)
+    }
+
+    /// [`Self::restock_clock_advance`]'s allowed part.
+    pub fn restock_clock(&mut self, game_time: i64, current_day: i64) -> bool {
+        self.restock_clock_advance(game_time, current_day).0
     }
 
     /// `maybeDecayGossip`: at the first call it only records the time, after the interval it
@@ -518,8 +546,9 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
         }
         brain.tick(cx);
     }
-    // `lastTradedPlayer`: the TRADE reputation event and the happy particles; the
-    // special-price update is TR's.
+    // `lastTradedPlayer`: the TRADE reputation event and the happy particles. Like
+    // `onReputationEventFrom`, the event then refreshes the trading player's special
+    // prices when the trader is still the source's customer.
     let traded = state_mut(cx.mob.mob_mut()).and_then(|state| state.last_traded_player.take());
     if let Some(player) = traded {
         let uuid = player_uuid(cx.mob, player);
@@ -530,7 +559,21 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
                 .gossips
                 .on_reputation_event(crate::village::gossip::ReputationEvent::Trade, uuid);
         }
+        let trading = state(cx.mob.mob()).and_then(|state| state.trading_player);
+        if trading == Some(player) {
+            update_special_prices_mob(cx.mob, player);
+        }
         cx.mob.entity_event(14);
+    }
+    // A witnessed kill's price refresh (queued by `tell_witnesses`, which has no
+    // player port): the same `onReputationEventFrom` tail, at this AI step.
+    let refresh =
+        state_mut(cx.mob.mob_mut()).and_then(|state| state.kill_witness_price_refresh.take());
+    if let Some(player) = refresh {
+        let trading = state(cx.mob.mob()).and_then(|state| state.trading_player);
+        if trading == Some(player) {
+            update_special_prices_mob(cx.mob, player);
+        }
     }
     // The raid splash roll is drawn every tick (its outcome is RS's): keep the entity
     // random's sequence exact.
@@ -668,7 +711,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     let spawn_egg = plank_items::ItemId::from_name("minecraft:villager_spawn_egg") == Some(item);
     let trading = state(cx.mob()).is_some_and(VillagerState::is_trading);
-    if spawn_egg || !cx.is_alive() || trading {
+    if spawn_egg || !cx.is_alive() || trading || cx.is_sleeping() {
         return InteractionResult::Pass;
     }
     if cx.mob().is_baby() {
@@ -678,8 +721,14 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     let no_offers = state(cx.mob())
         .and_then(|state| state.offers.as_ref())
         .is_none_or(crate::village::offers::MerchantOffers::is_empty);
-    if hand == Hand::Main && no_offers {
-        set_unhappy(cx);
+    if hand == Hand::Main {
+        if no_offers {
+            set_unhappy(cx);
+        }
+        cx.world
+            .context()
+            .award
+            .award_stat(player, crate::stat::custom::TALKED_TO_VILLAGER, 1);
     }
     if no_offers {
         return InteractionResult::Consume;
@@ -836,14 +885,27 @@ pub fn tell_witnesses(world: &mut dyn BlockWorld, id: i32, source: &DamageSource
         mob.ai = Some(ai);
     }
     for witness in witnesses {
-        if let EntityRef::Stored(witness) = witness.entity
-            && let Some((_, mob)) = stored_mob(world, witness)
+        let EntityRef::Stored(witness) = witness.entity else {
+            continue;
+        };
+        // `onReputationEventFrom`'s tail: when the murderer is this witness's trading
+        // player, its prices refresh (at its next AI step, where the player port
+        // answers the hero effect). Read the customer first, the gossip second.
+        let trading = stored_mob(world, witness)
+            .and_then(|(_, mob)| state(mob))
+            .and_then(|state| state.trading_player);
+        let refresh =
+            trading.filter(|trading| entity_uuid(world, EntityRef::Player(*trading)) == Some(uuid));
+        if let Some((_, mob)) = stored_mob(world, witness)
             && let Some(state) = state_mut(mob)
         {
             state.gossips.on_reputation_event(
                 crate::village::gossip::ReputationEvent::VillagerKilled,
                 uuid,
             );
+            if refresh.is_some() {
+                state.kill_witness_price_refresh = refresh;
+            }
         }
     }
 }
@@ -910,6 +972,14 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
         state
             .gossips
             .on_reputation_event(crate::village::gossip::ReputationEvent::VillagerHurt, uuid);
+    }
+    // `onReputationEventFrom`'s tail: the trading player who hurt the villager sees the
+    // raised prices at once.
+    if let Some(EntityRef::Player(player)) = responsible {
+        let trading = state(cx.mob()).and_then(|state| state.trading_player);
+        if trading == Some(player) {
+            update_special_prices_mob(cx, player);
+        }
     }
     if matches!(responsible, Some(EntityRef::Player(_))) && cx.is_alive() {
         cx.entity_event(13);

@@ -311,3 +311,57 @@ fn boost_keeps_motion_for_a_non_finite_push_in_26_4() {
         assert_eq!(super::boost(motion, look), motion);
     });
 }
+
+/// The health of the stored mob `id`.
+fn mob_health(world: &MemoryWorld, id: i32) -> f32 {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        other => panic!("not a mob: {other:?}"),
+    }
+}
+
+/// Sets the stored mob `id`'s health.
+fn set_mob_health(world: &mut MemoryWorld, id: i32, health: f32) {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health = health,
+        other => panic!("not a mob: {other:?}"),
+    }
+}
+
+/// `dealExplosionDamage` (`getEntitiesOfClass(LivingEntity.class, …)`): a cow and a zombie
+/// beside the player take the distance damage, a cow behind a wall takes none, and a cow
+/// at 1 health dies of it.
+#[test]
+fn firework_explosion_hurts_mobs() {
+    let mut world = world();
+    let rocket = Vec3::new(0.5, 65.0, 0.5);
+    add_player(&mut world, 5, Vec3::new(2.019, 65.0, 0.5));
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 65.0, 2.019));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 65.0, -1.5));
+    let walled = world.add_mob("minecraft:cow", Vec3::new(-3.5, 65.0, 0.5));
+    for y in 63..68 {
+        world.put(BlockPos::new(-2, y, 0), block("minecraft:stone"));
+    }
+    set_mob_health(&mut world, cow, 1.0);
+    // The zombie's default armor (2) would trim its damage; clear it for the exact figure.
+    match &mut world.context().entities.get_mut(zombie).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.attributes.set_base("minecraft:armor", 0.0),
+        other => panic!("not a mob: {other:?}"),
+    }
+    let id = summoned(&mut world, rocket, Vec3::ZERO, 30);
+    state_of(&mut world, id).stack = rocket_stack(1, 1, 1);
+    let mut players = world.memory_players().clone();
+    explode(&mut world, &mut players, id);
+    // The cow died of the 1.519-block damage (the same as the player's), the zombie of
+    // the 2-block one, the walled cow untouched; the player keeps its own damage.
+    assert!(mob_health(&world, cow) <= 0.0, "cow died");
+    let expected = 20.0 - explosion_damage(1, 2.0);
+    assert!(
+        (mob_health(&world, zombie) - expected).abs() < 1e-4,
+        "zombie {}",
+        mob_health(&world, zombie)
+    );
+    assert_eq!(mob_health(&world, walled), 10.0);
+    let health = players.get(5).unwrap().state.health;
+    assert!((health - (20.0 - explosion_damage(1, 1.519))).abs() < 1e-4);
+}

@@ -244,6 +244,52 @@ fn stone_resyncs_in_the_handler_then_broadcasts_and_acks() {
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
 }
 
+/// `EndCrystalItem.useOn`: `level.getEntities(null, box)` refuses while the placer stands
+/// in the two blocks above the obsidian (a player proxy counts, as any entity does); the
+/// same click on an empty obsidian places the crystal and consumes it.
+#[test]
+fn end_crystal_refuses_a_player_in_the_box() {
+    let Setup {
+        mut state, target, ..
+    } = setup("end_crystal");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    let feet = state.players[&1].pos();
+    #[allow(clippy::cast_possible_truncation)]
+    let under_feet = BlockPos::new(
+        feet.x.floor() as i32,
+        feet.y.floor() as i32 - 1,
+        feet.z.floor() as i32,
+    );
+    let obsidian = plank_data::blocks::default_state("minecraft:obsidian").unwrap();
+    for pos in [under_feet, target] {
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(pos, obsidian, UpdateFlags::ALL)
+        );
+    }
+    place_on_top(&mut state, under_feet, 1);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        2,
+        "the occupied box refuses the crystal"
+    );
+    place_on_top(&mut state, target, 2);
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    let crystals = state
+        .level_blocks()
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| plank_game::entity::static_entity::end_crystal::is_end_crystal(entity))
+        .count();
+    assert_eq!(crystals, 1, "only the empty obsidian took a crystal");
+}
+
 #[test]
 fn survival_placement_consumes_one_item() {
     let Setup {

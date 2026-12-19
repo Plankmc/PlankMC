@@ -10,6 +10,10 @@
 //!   offers packets are compared. The random xp orb and the throttled yes/no sound are masked.
 //! * [`special_prices`]: gossip reputation and hero of the village discount the offers by
 //!   the source's integer/float formula, compared in the offers packet.
+//! * [`restock_demand_day`]: a brain villager trades out, restocks at its job site with
+//!   the menu open (the restock reaches the client), then idles across a day and the
+//!   catch-up drops the demand back.
+//! * [`sleeping_trade`]: a sleeping villager opens nothing; after waking it trades.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -23,13 +27,28 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::Result;
-use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{MerchantOffers as OffersPacket, OpenScreen, SelectTrade};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, decode_exact};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, preamble};
-use crate::differential_villages::{key_lines, push, saved_with_tag};
+use plank_nbt::Compound;
+
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, preamble, setup,
+};
+use crate::differential_villages::{gossips_field, key_lines, push, saved_with_tag};
+
+/// The first int array of a command answer (`pos: [I; x, y, z]`).
+fn int_array(text: &str) -> Option<[i32; 3]> {
+    let start = text.find("[I; ")?;
+    let nums = &text[start + 4..];
+    let end = nums.find(']')?;
+    let parts: Vec<i32> = nums[..end]
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    (parts.len() == 3).then(|| [parts[0], parts[1], parts[2]])
+}
 
 /// A farmer with one fixed offer.
 const FARMER: &str = "Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,\
@@ -129,13 +148,30 @@ fn record_packets<T: Decode>(lab: &mut Lab<'_>, index: usize, id: i32) -> Vec<T>
         .collect()
 }
 
+/// The wire ids of `name` in both versions (26.4 inserted a packet ahead of the
+/// merchant packets, shifting their ids by one): a Lab trace carries one version's ids,
+/// and decoding the other version's packet at the same id simply fails.
+fn packet_ids(name: &str) -> [i32; 2] {
+    let id_26_4 = plank_protocol::version_ids::table("26.4", "play", "clientbound")
+        .and_then(|table| table.id_of(name))
+        .unwrap_or(-1);
+    [
+        plank_protocol::version_ids::table("26.3", "play", "clientbound")
+            .and_then(|table| table.id_of(name))
+            .unwrap_or(-1),
+        id_26_4,
+    ]
+}
+
 /// The offers packets of records `from..`, as [`offers_line`]s.
 fn offers_since(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
     let end = lab.s.records().len();
     let mut out = Vec::new();
     for index in from..end {
-        for offers in record_packets::<OffersPacket>(lab, index, cb::MERCHANT_OFFERS) {
-            out.push(offers_line(&offers));
+        for id in packet_ids("minecraft:merchant_offers") {
+            for offers in record_packets::<OffersPacket>(lab, index, id) {
+                out.push(offers_line(&offers));
+            }
         }
     }
     out
@@ -146,8 +182,10 @@ fn last_open_id(lab: &mut Lab<'_>, from: usize) -> Option<i32> {
     let end = lab.s.records().len();
     let mut last = None;
     for index in from..end {
-        for open in record_packets::<OpenScreen>(lab, index, cb::OPEN_SCREEN) {
-            last = Some(open.container_id.0);
+        for id in packet_ids("minecraft:open_screen") {
+            for open in record_packets::<OpenScreen>(lab, index, id) {
+                last = Some(open.container_id.0);
+            }
         }
     }
     last
@@ -275,8 +313,9 @@ async fn trade_take_body(lab: &mut Lab<'_>) -> Result<()> {
             return None;
         }
         if l.contains("entity.villager.yes") || l.contains("entity.villager.no") {
-            // Known difference (ME): Paper throttles the trade-updated yes/no sound by the
-            // ambient timer; Plank plays it from the menu's pending flag. Dropped from both.
+            // Both servers throttle the trade-updated yes/no by the merchant's ambient
+            // timer, whose phase follows each server's own ambient rolls (and the sound's
+            // pitch is drawn per server): presence and pitch are not comparable here.
             return None;
         }
         (l.starts_with("slot w")
@@ -287,6 +326,320 @@ async fn trade_take_body(lab: &mut Lab<'_>) -> Result<()> {
             || l.starts_with("sound"))
         .then(|| l.to_owned())
     });
+    Ok(())
+}
+
+// =============================================================================================
+// Restock, demand and the idle day (brain villager at its job site)
+// =============================================================================================
+
+/// A brain-active farmer with one fixed offer: emerald x2 to bread x3, `priceMultiplier`
+/// 0.25 so a demand of 4 raises the cost from 2 to 4.
+const FARMER_BRAIN: &str = "Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,\
+    VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:farmer\",level:1},\
+    VillagerDataFinalized:1b,Xp:0,RestocksToday:0,\
+    Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},sell:{id:\"minecraft:bread\",count:3},\
+    maxUses:4,xp:2,priceMultiplier:0.25f}]}";
+
+/// One offer field of the saved farmer (`uses`, `demand`, ...), canonicalized as decimal.
+fn offer_int(entity: &Compound, key: &str) -> Option<i32> {
+    entity
+        .compound("Offers")?
+        .list("Recipes")?
+        .first()?
+        .as_compound()?
+        .int(key)
+}
+
+/// The saved tagged villager, failing the script when there is none.
+async fn saved_farmer(lab: &mut Lab<'_>) -> Result<Compound> {
+    let saved = saved_with_tag(lab, "m").await?;
+    saved
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("no tagged villager in the saved entities"))
+}
+
+/// Stands the tagged villager beside its composter at (2, -60, 2), within work reach.
+async fn stand_at_site(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmd("tp @e[tag=m,limit=1] 2.5 -60 3.5").await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn restock_demand_day() {
+    differential("trades_restock_demand_day", |lab| {
+        Box::pin(restock_demand_day_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn restock_demand_day_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "trades_restock_demand_day_26_4", |lab| {
+        Box::pin(restock_demand_day_body(lab))
+    });
+}
+
+async fn restock_demand_day_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    // Day 4 noon-ish (100000 = 4 days + 4000): work hours, and a last-restock-check day
+    // above zero so the next day's timeline period counts.
+    lab.cmds(&[
+        "time set 100000",
+        "gamemode survival Alpha",
+        "setblock 2 -60 2 minecraft:composter",
+        "give Alpha minecraft:emerald 8",
+    ])
+    .await?;
+    let farmer = lab
+        .summon(
+            "farmer",
+            "villager",
+            [3.5, -60.0, 3.5],
+            &format!("{{{FARMER_BRAIN}}}"),
+        )
+        .await?;
+    lab.steps("settle", 5).await?;
+    // The job site is claimed after the brain's random scans: poll in short chunks,
+    // standing the villager back at the site, until the claim exists.
+    let mut claimed = false;
+    for _ in 0..60 {
+        stand_at_site(lab).await?;
+        let answers = lab
+            .s
+            .commands(&["data get entity @e[tag=m,limit=1] Brain.memories.\"minecraft:job_site\""])
+            .await?;
+        claimed = answers[0].contains("[I; ");
+        if claimed {
+            break;
+        }
+        lab.s.run_ticks("claiming the job site", 20).await?;
+    }
+    anyhow::ensure!(claimed, "the farmer never claimed the composter");
+
+    // Trade the offer out (four quick takes at 2 emeralds each).
+    let from = lab.s.records().len();
+    lab.interact("open", &farmer).await?;
+    lab.steps("menu", 2).await?;
+    let window = last_open_id(lab, from).unwrap_or(1);
+    lab.s
+        .session(ALPHA)?
+        .send(&SelectTrade { item: VarInt(0) })
+        .await?;
+    lab.steps("selected", 2).await?;
+    lab.s
+        .click_step(
+            "take all",
+            ALPHA,
+            &plank_testkit::inventory_cases::blind(
+                window,
+                2,
+                0,
+                plank_protocol::packets::play::inventory::ClickType::QuickMove,
+            ),
+        )
+        .await?;
+    lab.steps("taken", 3).await?;
+    lab.s.close_menu("close", ALPHA, window).await?;
+    lab.steps("closed", 2).await?;
+    let saved = saved_farmer(lab).await?;
+    push(
+        lab,
+        "saved after trades",
+        key_lines(&saved, &["Xp", "Offers", "RestocksToday"]),
+    );
+
+    // Reopen with the offer sold out and leave the menu open: the brain restock at the
+    // job site must reach the open menu (uses 0, demand 4) as an offers packet.
+    stand_at_site(lab).await?;
+    let reopened = lab.s.records().len();
+    lab.interact("reopen", &farmer).await?;
+    lab.steps("reopened menu", 2).await?;
+    let mut restocked = false;
+    for _ in 0..60 {
+        lab.s.run_ticks("waiting for the restock", 20).await?;
+        let saved = saved_farmer(lab).await?;
+        // Zero uses are omitted from the saved offer, like the codec's default.
+        if offer_int(&saved, "uses").unwrap_or(0) == 0 {
+            restocked = true;
+            break;
+        }
+    }
+    anyhow::ensure!(
+        restocked,
+        "the farmer never restocked at its job site with the menu open"
+    );
+    lab.steps("restock notices", 2).await?;
+    let mut lines = offers_since(lab, reopened);
+    lines.sort();
+    push(lab, "offers at reopen and restock", lines);
+    if let Some(id) = last_open_id(lab, reopened) {
+        lab.s.close_menu("close after restock", ALPHA, id).await?;
+    }
+    lab.steps("closed after restock", 2).await?;
+    let saved = saved_farmer(lab).await?;
+    push(
+        lab,
+        "saved after restock",
+        key_lines(&saved, &["Xp", "Offers", "RestocksToday"]),
+    );
+
+    // Idle across the next day (day 5): with one restock used yesterday, the new-day
+    // catch-up drops the demand back by maxUses and resets the count, with no trades.
+    stand_at_site(lab).await?;
+    lab.cmd("time set 124000").await?;
+    let mut caught_up = false;
+    for _ in 0..60 {
+        stand_at_site(lab).await?;
+        lab.s.run_ticks("waiting for the idle day", 20).await?;
+        let saved = saved_farmer(lab).await?;
+        if offer_int(&saved, "demand").unwrap_or(0) == 0
+            && saved.int("RestocksToday").unwrap_or(-1) == 0
+            && saved.compound("Brain").is_some()
+        {
+            // The demand field is omitted at zero; require the day's work check to have
+            // run (the restock count reset is the catch-up's own mark).
+            caught_up = true;
+            break;
+        }
+    }
+    anyhow::ensure!(caught_up, "the idle day never caught the demand up");
+    let saved = saved_farmer(lab).await?;
+    push(
+        lab,
+        "saved after the idle day",
+        key_lines(&saved, &["Xp", "Offers", "RestocksToday"]),
+    );
+    Ok(())
+}
+
+// =============================================================================================
+// Sleeping villager
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sleeping_trade() {
+    differential("trades_sleeping", |lab| Box::pin(sleeping_trade_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn sleeping_trade_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "trades_sleeping_26_4", |lab| {
+        Box::pin(sleeping_trade_body(lab))
+    });
+}
+
+async fn sleeping_trade_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "time set 1000",
+        "setblock 4 -60 0 minecraft:red_bed[part=head,facing=north]",
+        "setblock 4 -60 1 minecraft:red_bed[part=foot,facing=north]",
+        "setblock 2 -60 3 minecraft:lectern",
+    ])
+    .await?;
+    let librarian = "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,\
+         VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:librarian\",level:1},\
+         VillagerDataFinalized:1b,Xp:0,\
+         Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},\
+         sell:{id:\"minecraft:bread\",count:3},maxUses:4,xp:2,priceMultiplier:0.05f}]}}";
+    let farmer = lab
+        .summon("librarian", "villager", [3.5, -60.0, 2.5], librarian)
+        .await?;
+    lab.steps("settle", 5).await?;
+    // Claim the bed and the job site in short chunks, like the villages sleep scenario.
+    let mut bed = None;
+    for _ in 0..40 {
+        let answers = lab
+            .s
+            .commands(&[
+                "data get entity @e[tag=m,limit=1] Brain.memories.\"minecraft:home\"",
+                "data get entity @e[tag=m,limit=1] Brain.memories.\"minecraft:job_site\"",
+            ])
+            .await?;
+        bed = int_array(&answers[0]);
+        if bed.is_some() && answers[1].contains("[I; ") {
+            break;
+        }
+        lab.s.run_ticks("morning claims", 20).await?;
+    }
+    let Some(bed) = bed else {
+        anyhow::bail!("the villager never claimed a bed in the morning");
+    };
+    lab.cmd(&format!(
+        "tp @e[tag=m,limit=1] {}.5 {} {}.5",
+        bed[0] - 1,
+        bed[1],
+        bed[2]
+    ))
+    .await?;
+    lab.cmd("time set 13000").await?;
+    // Sleep is sampled from the saved brain memory (as in the villages sleep scenario's
+    // poll): the lying pose's rendering is packet-id based and version-keyed in the lab.
+    let mut slept = false;
+    for _ in 0..60 {
+        lab.s.run_ticks("evening", 20).await?;
+        let saved = saved_farmer(lab).await?;
+        slept = saved
+            .compound("Brain")
+            .and_then(|brain| brain.compound("memories"))
+            .is_some_and(|memories| memories.get("minecraft:last_slept").is_some());
+        if slept {
+            break;
+        }
+    }
+    anyhow::ensure!(
+        slept,
+        "the villager never lay down: no sleeping interaction to try"
+    );
+    lab.s.run_ticks("settle in bed", 60).await?;
+
+    // Right-clicking the sleeper opens nothing and generates nothing.
+    let attempt = lab.s.records().len();
+    lab.interact("try the sleeper", &farmer).await?;
+    lab.steps("sleeper answered", 3).await?;
+    anyhow::ensure!(
+        last_open_id(lab, attempt).is_none(),
+        "a merchant screen opened for a sleeping villager"
+    );
+
+    // Control: after waking, the same right-click opens the screen with the offers.
+    lab.cmd("time set 1000").await?;
+    let mut opened = false;
+    for _ in 0..10 {
+        let mark = lab.s.records().len();
+        lab.interact("try the woken", &farmer).await?;
+        lab.steps("woken answered", 3).await?;
+        if let Some(id) = last_open_id(lab, mark) {
+            opened = true;
+            lab.s.close_menu("close woken", ALPHA, id).await?;
+            break;
+        }
+        lab.s.run_ticks("waking up", 20).await?;
+    }
+    anyhow::ensure!(
+        opened,
+        "the woken villager never opened its merchant screen"
+    );
+    let mut lines = offers_since(lab, attempt);
+    lines.sort();
+    push(lab, "offers around the sleeper attempts", lines);
+    let saved = saved_farmer(lab).await?;
+    push(
+        lab,
+        "saved librarian",
+        key_lines(&saved, &["VillagerData", "Xp", "Offers", "RestocksToday"]),
+    );
     Ok(())
 }
 
@@ -343,5 +696,103 @@ async fn special_prices_body(lab: &mut Lab<'_>) -> Result<()> {
     let mut lines = offers_since(lab, from);
     lines.sort();
     push(lab, "offers", lines);
+    Ok(())
+}
+
+// =============================================================================================
+// Witnessed kill while trading (leftover 2)
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn witnessed_kill_prices() {
+    differential("trades_witnessed_kill", |lab| {
+        Box::pin(witnessed_kill_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn witnessed_kill_prices_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "trades_witnessed_kill_26_4", |lab| {
+        Box::pin(witnessed_kill_body(lab))
+    });
+}
+
+/// The player trades with a witness (reputation 0, multiplier 0.2, special 0), then
+/// kills the neighbouring villager in its sight: `onReputationEventFrom(VILLAGER_KILLED)`
+/// adds major-negative gossip (reputation -125) and, the source being the trading
+/// player, refreshes the special prices to -floor(-125 * 0.2) = +25 in a resent offers
+/// packet.
+async fn witnessed_kill_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&["time set 1000", "gamemode survival Alpha"])
+        .await?;
+    // Unemployed on purpose: a profession without a claimed job site is reset by the
+    // brain (clearing the offers) long before the kill.
+    let witness_nbt = "{Tags:[\"w\"],PersistenceRequired:1b,Silent:1b,\
+        VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:none\",level:1},\
+        VillagerDataFinalized:1b,Xp:0,\
+        Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},\
+        sell:{id:\"minecraft:bread\",count:3},maxUses:4,xp:2,priceMultiplier:0.2f}]}}";
+    let witness = lab
+        .summon("witness", "villager", [3.5, -60.0, 2.5], witness_nbt)
+        .await?;
+    let victim = lab
+        .summon(
+            "victim",
+            "villager",
+            [5.5, -60.0, 2.5],
+            // Brain-active: the dead villager's own nearest-visible memory is what
+            // `tellWitnessesThatIWasMurdered` reads, so it must see the witness first.
+            "{Tags:[\"v\"],PersistenceRequired:1b,Silent:1b,Health:1f}",
+        )
+        .await?;
+    // Let the witness's brain register the victim as visible, then stand it beside the
+    // player again (its brain may have strolled off during the settle).
+    lab.steps("settle", 30).await?;
+    lab.cmd("tp @e[tag=w,limit=1] 2.5 -60 0.5").await?;
+    lab.cmd("tp @e[tag=v,limit=1] 5.5 -60 2.5").await?;
+    lab.steps("witness back", 3).await?;
+    let from = lab.s.records().len();
+    lab.interact("open witness", &witness).await?;
+    lab.steps("menu", 2).await?;
+    anyhow::ensure!(
+        last_open_id(lab, from).is_some(),
+        "the witness's merchant screen never opened"
+    );
+    lab.cmd("tp Alpha 5.5 -60 4.5 0 0").await?;
+    lab.attack("kill the neighbour", &victim).await?;
+    // The resent offers packet carries the witnessed-kill price (special +25).
+    let mut refreshed = false;
+    for _ in 0..40 {
+        lab.steps("after the kill", 3).await?;
+        refreshed = offers_since(lab, from)
+            .iter()
+            .any(|line| line.contains("special=25"));
+        if refreshed {
+            break;
+        }
+    }
+    anyhow::ensure!(
+        refreshed,
+        "no offers packet with the witnessed-kill prices arrived"
+    );
+    let mut lines = offers_since(lab, from);
+    lines.sort();
+    push(lab, "offers", lines);
+    let saved = saved_with_tag(lab, "w").await?;
+    let mut lines = Vec::new();
+    for entity in &saved {
+        lines.extend(key_lines(entity, &["Xp", "Offers"]));
+        if let Some(gossips) = gossips_field(entity) {
+            lines.push(gossips);
+        }
+    }
+    lines.sort();
+    push(lab, "saved witness", lines);
     Ok(())
 }
