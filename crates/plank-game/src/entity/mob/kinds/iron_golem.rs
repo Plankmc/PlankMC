@@ -531,7 +531,7 @@ pub(crate) fn push_up(cx: &mut MobCtx<'_>, target: EntityRef) {
 // =============================================================================================
 
 /// The goals of the iron golem that the shared goal library does not have. The village
-/// dependent parts (villagers, POIs) are hooks M11e fills in: without a village they behave
+/// dependent parts (villagers, POIs) are the level's hooks: without a village they behave
 /// as vanilla does in a world without one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GolemGoal {

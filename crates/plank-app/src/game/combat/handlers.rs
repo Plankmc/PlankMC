@@ -115,7 +115,7 @@ const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 
 /// The entity types whose attack kicks besides items and orbs (`AbstractArrow.isAttackable` is
-/// false for every arrow; the entities themselves arrive with M10b).
+/// false for every arrow).
 const ARROWS: [&str; 3] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
