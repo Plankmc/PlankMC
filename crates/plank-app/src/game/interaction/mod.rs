@@ -382,6 +382,13 @@ impl ServerState {
         {
             // M11d WF: the taming bone is used whether the roll tamed the wolf or not.
             self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:parrot"
+            && plank_game::entity::mob::kinds::parrot::uses_item(item)
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // `Parrot.mobInteract`: a taming try and the poisonous cookie both use
+            // the item; the sitting toggle answers without it.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:wolf"
             && plank_game::entity::mob::kinds::sheep::dye_of(item).is_some()
             && result == InteractionResult::Success(SwingSource::Client)

@@ -514,6 +514,48 @@ fn sitting_toggle_with_food_keeps_the_hand_item() {
     );
 }
 
+/// A survival player's parrot seeds and cookie are used up by the parrot's interaction
+/// (`usePlayerItem` on both paths); a tame parrot's sitting toggle keeps its seeds.
+#[test]
+fn parrot_seeds_and_cookie_are_used_up() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let parrot = summon(
+        &mut state,
+        "minecraft:parrot",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:wheat_seeds", 3);
+    state.handle_interact(1, parrot, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        2,
+        "a taming try uses one seed stack item"
+    );
+    let cookie_parrot = summon(
+        &mut state,
+        "minecraft:parrot",
+        Vec3::new(at.x + 2.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:cookie", 2);
+    state.handle_interact(1, cookie_parrot, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        1,
+        "the poisonous cookie is used up"
+    );
+}
+
 /// A survival player's flower is used up when a bee takes its effect
 /// (`Bee.mobInteract`'s `usePlayerItem` before the effect); in creative the
 /// flower is kept.
