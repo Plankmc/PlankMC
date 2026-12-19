@@ -775,18 +775,18 @@ pub fn ambient_sound(
     wolf: WolfAmbient,
     e: &mut crate::util::java_random::JavaRandom,
 ) -> Option<u32> {
-    let names = sound_names(wolf.sound_variant, wolf.baby);
+    let voices = sound_names(wolf.sound_variant, wolf.baby);
     if wolf.angry {
-        return names.growl;
+        return voices.growl;
     }
-    if e.next_int(3) == 0 {
-        if wolf.tame && wolf.health < 20.0 {
-            names.whine
-        } else {
-            names.pant
-        }
-    } else {
-        names.ambient
+    // One bounded draw decides the conversational sounds: a zero draw is a whine
+    // from a hurt tame wolf and a pant from any other wolf; the rest is ambient.
+    let drawn = e.next_int(3);
+    let hurt_and_tame = wolf.tame && wolf.health < 20.0;
+    match (drawn == 0, hurt_and_tame) {
+        (true, true) => voices.whine,
+        (true, false) => voices.pant,
+        (false, _) => voices.ambient,
     }
 }
 
