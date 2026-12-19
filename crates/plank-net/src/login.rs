@@ -513,7 +513,35 @@ mod tests {
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
             log_ips: true,
+            enable_status: true,
         }
+    }
+
+    #[tokio::test]
+    async fn status_intent_is_ignored_when_enable_status_is_off() {
+        let mut muted = settings(TIMEOUT);
+        muted.enable_status = false;
+        let server = TestServer::start(
+            muted,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::connect(server.address).await;
+        client
+            .send(&plank_protocol::packets::handshake::Intention {
+                protocol_version: VarInt(GameVersion::default().protocol()),
+                host: BoundedString::from("localhost"),
+                port: 25565,
+                intent: Intent::Status,
+            })
+            .await;
+        client
+            .send(&plank_protocol::packets::status::StatusRequest)
+            .await;
+        client.expect_eof().await;
+        server.stop();
     }
 
     fn settings_26_4(timeout: Duration) -> NetSettings {

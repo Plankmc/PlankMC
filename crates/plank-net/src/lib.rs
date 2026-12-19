@@ -87,6 +87,8 @@ pub struct NetSettings {
     pub allowed_connection_ids: String,
     /// `log-ips`: player addresses may appear in log lines; false hides them.
     pub log_ips: bool,
+    /// `enable-status`: answer server list pings; false ignores status requests.
+    pub enable_status: bool,
 }
 
 impl NetSettings {
@@ -222,6 +224,7 @@ mod tests {
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
             log_ips: true,
+            enable_status: true,
         };
         let peer: SocketAddr = "192.0.2.7:25565".parse().unwrap();
         assert_eq!(settings.loggable_address(peer), "192.0.2.7:25565");

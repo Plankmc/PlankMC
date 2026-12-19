@@ -211,6 +211,8 @@ pub struct ServerProperties {
     /// `max-tick-time`: millis a single tick may take before the watchdog stops the
     /// server (60 000 by default; zero or negative disables the watchdog).
     pub max_tick_time: i64,
+    /// `enable-status`: answer server list pings (false ignores status requests).
+    pub enable_status: bool,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -273,6 +275,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("broadcast-rcon-to-ops", "true"),
     ("difficulty", "easy"),
     ("enable-rcon", "false"),
+    ("enable-status", "true"),
     ("enforce-secure-profile", "true"),
     ("enforce-whitelist", "false"),
     ("function-permission-level", "2"),
@@ -573,6 +576,7 @@ impl ServerProperties {
             max_world_size: num("max-world-size").clamp(1, 29_999_984) as i32,
             log_ips: java_bool("log-ips"),
             max_tick_time: num("max-tick-time"),
+            enable_status: java_bool("enable-status"),
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)

@@ -140,6 +140,7 @@ async fn main() -> Result<()> {
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
             log_ips: true,
+            enable_status: true,
         },
         NetPorts {
             status: control.clone(),

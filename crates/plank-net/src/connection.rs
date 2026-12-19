@@ -385,6 +385,10 @@ pub(crate) async fn handle(
     }
 
     match intention.intent {
+        Intent::Status if !shared.settings.enable_status => {
+            // `enable-status=false`: vanilla drops status requests without answering.
+            Ok(())
+        }
         Intent::Status => {
             conn.set_state(State::Status);
             conn.set_deadline(None);

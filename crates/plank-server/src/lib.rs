@@ -284,6 +284,7 @@ impl LaunchConfig {
             game_version: plank.world.game_version,
             allowed_connection_ids: props.allowed_connection_ids.clone(),
             log_ips: props.log_ips,
+            enable_status: props.enable_status,
         };
         // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
         // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
@@ -1379,6 +1380,7 @@ mod tests {
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
                 log_ips: true,
+                enable_status: true,
             },
             plank,
             world: WorldConfig {

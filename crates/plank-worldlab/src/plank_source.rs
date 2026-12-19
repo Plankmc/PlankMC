@@ -125,6 +125,7 @@ pub fn plank_server_gen(
             login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
             allowed_connection_ids: String::new(),
             log_ips: true,
+            enable_status: true,
         },
         plank: plank_config::PlankConfig {
             light: plank_config::LightConfig {
