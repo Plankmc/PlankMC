@@ -348,44 +348,7 @@ fn run_chain(
             };
             stage = following;
         }
-        // One queued entry per source at the execute stage: the quota is checked before
-        // each, so at most the remaining quota of them run, in order.
-        let mut result = 0i32;
-        for source in sources {
-            if quota <= 0 {
-                break;
-            }
-            quota -= 1;
-            let context = stage.executable().copy_for(source.clone());
-            exec.source = source;
-            let registry = Arc::clone(&exec.registry);
-            // The command runs in its source's level (`execute in <dimension> run ...`).
-            let level = context.source().level;
-            let callback = context.source().callback.clone();
-            let outcome = match registry.executor(stage.command()) {
-                Some(executor) => {
-                    super::level_change::with_level(exec, level, |exec| executor(&context, exec))
-                }
-                None => (stage.command())(&context).map(CommandResult::Value),
-            };
-            let value = match outcome {
-                Ok(CommandResult::Value(value)) => {
-                    callback.report(exec.state(), true, value);
-                    if forked { 1 } else { value }
-                }
-                Ok(CommandResult::Pending(_)) => i32::from(forked),
-                Err(error) => {
-                    callback.report(exec.state(), false, 0);
-                    if forked {
-                        0
-                    } else {
-                        return Err(error);
-                    }
-                }
-            };
-            result = result.wrapping_add(value);
-        }
-        Ok(result)
+        run_executables(&stage, sources, forked, exec, &mut quota)
     })();
     // The queue loop stops (and says so) when it finds the quota used up, also when the
     // last command used exactly the rest of it.
@@ -393,6 +356,53 @@ fn run_chain(
         info!("command execution stopped: sequence length {command_limit} reached");
     }
     outcome
+}
+
+/// The execute stage (one queued entry per source): the quota is checked before each, so at
+/// most the remaining quota of them run, in order; a command costs one when it runs.
+fn run_executables(
+    stage: &ContextChain<CommandSource>,
+    sources: Vec<CommandSource>,
+    forked: bool,
+    exec: &mut Exec<'_>,
+    quota: &mut i32,
+) -> Result<i32, CommandSyntaxError> {
+    let mut result = 0i32;
+    for source in sources {
+        if *quota <= 0 {
+            break;
+        }
+        *quota -= 1;
+        let context = stage.executable().copy_for(source.clone());
+        exec.source = source;
+        let registry = Arc::clone(&exec.registry);
+        // The command runs in its source's level (`execute in <dimension> run ...`).
+        let level = context.source().level;
+        let callback = context.source().callback.clone();
+        let outcome = match registry.executor(stage.command()) {
+            Some(executor) => {
+                super::level_change::with_level(exec, level, |exec| executor(&context, exec))
+            }
+            None => (stage.command())(&context).map(CommandResult::Value),
+        };
+        let value = match outcome {
+            Ok(CommandResult::Value(value)) => {
+                callback.report(exec.state(), true, value);
+                if forked { 1 } else { value }
+            }
+            Ok(CommandResult::Pending(_)) => i32::from(forked),
+            Err(error) => {
+                callback.report(exec.state(), false, 0);
+                if forked {
+                    0
+                } else {
+                    return Err(error);
+                }
+            }
+        };
+        result = result.wrapping_add(value);
+    }
+    Ok(result)
 }
 
 impl ServerState {
