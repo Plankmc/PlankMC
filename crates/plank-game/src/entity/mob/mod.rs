@@ -355,6 +355,32 @@ pub fn scaled_dimensions(
     (width * scale, height * scale, eye * scale)
 }
 
+/// `LivingEntity.getDimensions(pose).eyeHeight` of a mob record: a sleeping mob's
+/// pose is `SLEEPING_DIMENSIONS` (fixed 0.2 × 0.2, eye 0.2, never scaled); every
+/// other pose is [`scaled_dimensions`]' eye (species pose and baby dimensions,
+/// times the `minecraft:scale` attribute).
+pub fn mob_eye_height(mob: &Mob, type_id: i32) -> f32 {
+    if mob.mob.sleeping_pos.is_some() {
+        return 0.2;
+    }
+    scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale_of(mob)).2
+}
+
+/// `Entity.getEyeHeight` of a stored record: a mob's [`mob_eye_height`], an armor
+/// stand's own dimensions, and every other kind's type eye height (a non-living
+/// entity's dimensions are its type's, with no age or scale scaling).
+pub fn eye_height_of(entity: &crate::entity::Entity) -> f32 {
+    match &entity.kind {
+        crate::entity::EntityKind::Mob(mob) => mob_eye_height(mob, entity.base.type_id),
+        crate::entity::EntityKind::Static(stored)
+            if stored.kind() == Some(crate::entity::static_entity::StaticKind::ArmorStand) =>
+        {
+            crate::entity::static_entity::armor_stand::eye_height(stored, entity.base.type_id)
+        }
+        _ => crate::entity::types::info(entity.base.type_id).map_or(0.0, |info| info.eye_height),
+    }
+}
+
 /// The box (`width`, `height`) a mob record should have now: its scaled dimensions,
 /// with a shulker's height following its peek, as its tick sets it.
 pub fn box_dimensions(mob: &Mob, type_id: i32) -> (f32, f32) {
@@ -469,7 +495,7 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
         return None;
     };
     let base = &entity.base;
-    let (_, _, eye) = scaled_dimensions(base.type_id, &mob.species, mob.is_baby(), scale_of(mob));
+    let eye = mob_eye_height(mob, base.type_id);
     let invisible =
         invisibility_id().is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
     Some(LivingFacts {
@@ -726,8 +752,7 @@ impl MobCtx<'_> {
     pub fn eye_pos(&self) -> Vec3 {
         let mob = self.mob();
         let base = self.base();
-        let (_, _, eye) =
-            scaled_dimensions(base.type_id, &mob.species, mob.is_baby(), scale_of(mob));
+        let eye = mob_eye_height(mob, base.type_id);
         eye_at(base.pos, eye)
     }
 

@@ -217,8 +217,8 @@ impl TravelInput {
 
     /// The input of the stored mob `entity` for one tick, with the fluids `fluids` it is in
     /// and its drive `drive`. Sprinting and `wasInPowderSnow` start false (the mob tick sets
-    /// them when it tracks them); the fluid jump threshold uses the type's eye height, halved
-    /// for a baby (an `AgeableMob` with a negative age). A non-mob entity gets the defaults
+    /// them when it tracks them); the fluid jump threshold uses the mob's scaled eye height
+    /// (`getEyeHeight`). A non-mob entity gets the defaults
     /// with its look and gravity flag.
     pub fn for_mob(entity: &Entity, fluids: FluidHeights, drive: Drive) -> Self {
         let base = &entity.base;
@@ -261,12 +261,8 @@ impl TravelInput {
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Feet);
         input.walks_on_powder_snow = leather_boots().is_some_and(|boots| feet.item() == boots);
-        let baby = mob.mob.ageable.is_some_and(|a| a.age < 0);
-        let eyes = u16::try_from(base.type_id)
-            .ok()
-            .and_then(plank_data::entities::entity_type)
-            .map_or(0.0, |t| t.eye_height);
-        let eyes = if baby { eyes * 0.5 } else { eyes };
+        // `getEyeHeight() < 0.4`: the scaled pose/baby/attribute eye height.
+        let eyes = crate::entity::mob::mob_eye_height(mob, base.type_id);
         if eyes < 0.4 {
             input.fluid_jump_threshold = 0.0;
         }

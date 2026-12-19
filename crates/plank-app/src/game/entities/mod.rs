@@ -139,7 +139,7 @@ pub(crate) struct EntityTargetView {
     pub scores: std::collections::BTreeMap<String, i32>,
     /// The entity's saved NBT without the id, for `nbt=`.
     pub nbt: Option<plank_nbt::Compound>,
-    /// Eye height above the feet (`getEyeHeight` at the type's dimensions).
+    /// Eye height above the feet (`getEyeHeight`: pose, baby and scale aware).
     pub eye_height: f64,
 }
 
@@ -1687,7 +1687,9 @@ impl ServerState {
                     team_name: team.map_or_else(String::new, |team| team.name.clone()),
                     scores: self.scoreboard.board.scores_of(&holder),
                     nbt,
-                    eye_height: f64::from(info.eye_height),
+                    // `getEyeHeight`: the pose/baby/scale-aware eye height, not the
+                    // type's base eye height.
+                    eye_height: f64::from(plank_game::entity::mob::eye_height_of(entity)),
                 })
             })
             .collect();

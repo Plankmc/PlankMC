@@ -1301,11 +1301,11 @@ impl ServerState {
         pitch: f32,
         entity_id: i32,
     ) -> Option<String> {
-        let eye_height = if self.tracking.is_crouching(connection) {
-            1.269_999_980_926_513_7
-        } else {
-            1.620_000_004_768_371_6
-        };
+        // The player's eye position for its pose and scale (`getEyePosition`).
+        let eye_height = self
+            .players
+            .get(&connection)
+            .map_or(1.620_000_004_768_371_6, |player| player.eye_height());
         let eye = Vec3::new(feet.x, feet.y + eye_height, feet.z);
         let view = plank_game::interaction::clip::view_vector(pitch, yaw);
         let to = Vec3::new(

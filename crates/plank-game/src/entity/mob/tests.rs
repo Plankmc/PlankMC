@@ -1220,6 +1220,79 @@ fn explicit_baby_dimensions_win_over_the_half_grown_fallback() {
     );
 }
 
+/// `getEyeHeight` of a stored record: a baby zombie's explicit baby eye (0.775, not
+/// the adult type eye 1.74), a pig's eye times its `minecraft:scale` attribute, and a
+/// sleeping villager's fixed sleeping eye (0.2, unscaled even at scale 3).
+#[test]
+fn eye_height_of_follows_baby_scale_and_sleeping_pose() {
+    let mut e = JavaRandom::new(7);
+    let baby = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32)
+        .with("IsBaby", true);
+    let baby = super::nbt::decode(&baby, "zombie", type_id("zombie"), &mut e).unwrap();
+    assert_eq!(super::eye_height_of(&baby), 0.775);
+    let adult = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32);
+    let adult = super::nbt::decode(&adult, "zombie", type_id("zombie"), &mut e).unwrap();
+    assert_eq!(super::eye_height_of(&adult), 1.74);
+
+    let entry = Compound::new()
+        .with("id", "minecraft:scale")
+        .with("base", 2.0_f64);
+    let pig = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 10.0_f32)
+        .with("attributes", Tag::List(vec![Tag::Compound(entry)]));
+    let pig = super::nbt::decode(&pig, "pig", type_id("pig"), &mut e).unwrap();
+    assert_eq!(super::eye_height_of(&pig), 0.765 * 2.0);
+
+    let entry = Compound::new()
+        .with("id", "minecraft:scale")
+        .with("base", 3.0_f64);
+    let villager = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32)
+        .with("attributes", Tag::List(vec![Tag::Compound(entry)]));
+    let mut villager =
+        super::nbt::decode(&villager, "villager", type_id("villager"), &mut e).unwrap();
+    the_mob_mut(&mut villager).mob.sleeping_pos = Some(BlockPos::new(64, 64, 64));
+    assert_eq!(
+        super::eye_height_of(&villager),
+        0.2,
+        "sleeping dimensions are fixed: the scale attribute does not apply"
+    );
+}
+
 fn the_mob_mut(entity: &mut Entity) -> &mut Mob {
     match &mut entity.kind {
         EntityKind::Mob(mob) => mob,

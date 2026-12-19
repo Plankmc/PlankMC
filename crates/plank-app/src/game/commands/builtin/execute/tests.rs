@@ -1366,6 +1366,49 @@ fn anchored_eyes_and_local_coordinates_use_the_entity_eye_height() {
     );
 }
 
+/// Anchored eyes use the pose/baby/scaled eye height (`getEyeHeight`), not the type's
+/// base eye height: a baby zombie's eyes (0.775) from y=64.3 reach block 65 where the
+/// adult's (1.74) reach 66, and a pig scaled ×3 (eye 2.295) reaches 66 where the plain
+/// pig's (0.765) reaches 65.
+#[test]
+fn anchored_eyes_use_baby_and_scaled_eye_heights() {
+    let mut levels = levels();
+    levels.rcon("summon minecraft:zombie 0 64.3 0 {IsBaby:1b,Tags:[\"baby\"]}");
+    levels.rcon("execute as @e[tag=baby] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, 65, 0)),
+        stone(),
+        "the baby zombie's eyes (64.3 + 0.775) placed the block in 65"
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, 66, 0)),
+        stone(),
+        "the adult zombie eye height (1.74) would have reached 66"
+    );
+    levels.rcon(
+        "summon minecraft:pig 4 64.3 0 {attributes:[{id:\"minecraft:scale\",base:3.0}],Tags:[\"scaled\"]}",
+    );
+    levels.rcon("execute as @e[tag=scaled] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(4, 66, 0)),
+        stone(),
+        "the scaled pig's eyes (64.3 + 2.295) placed the block in 66"
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(4, 65, 0)),
+        stone(),
+        "the unscaled pig eye height (0.765) would have stayed in 65"
+    );
+    // An adult zombie at the same spot still reaches 66 (the baby box is what differs).
+    levels.rcon("summon minecraft:zombie 8 64.3 0 {Tags:[\"adult\"]}");
+    levels.rcon("execute as @e[tag=adult] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(8, 66, 0)),
+        stone(),
+        "the adult zombie's eyes (64.3 + 1.74) placed the block in 66"
+    );
+}
+
 #[test]
 #[allow(
     clippy::cast_possible_truncation,

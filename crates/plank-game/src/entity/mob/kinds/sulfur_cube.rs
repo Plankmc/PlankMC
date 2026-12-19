@@ -513,10 +513,7 @@ pub fn search_tick(target: Option<EntityRef>, cx: &mut AiCx<'_, '_>) {
     };
     let point = (
         item.base.pos,
-        item.base.pos.y
-            + f64::from(
-                crate::entity::types::info(item.base.type_id).map_or(0.2, |i| i.eye_height),
-            ),
+        item.base.pos.y + f64::from(crate::entity::mob::eye_height_of(item)),
     );
     look_at_point(cx.mob, point.0, point.1, 10.0, 10.0);
     let yaw = cx.mob.base().yaw;

@@ -751,8 +751,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => {
-                        let eye = crate::entity::types::info(base.type_id)
-                            .map_or(0.0, |info| info.eye_height);
+                        let eye = crate::entity::mob::eye_height_of(entity);
                         Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
                     }
                 };
