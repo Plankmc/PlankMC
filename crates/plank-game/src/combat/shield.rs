@@ -300,11 +300,19 @@ fn hurt_blocking_item(
     if !ctx.is_player() {
         return false;
     }
+    let slot = state.use_state.slot();
+    // `BlocksAttacks.hurtBlockingItem`: the used statistic for the blocking item,
+    // awarded before the durability (even when no durability is taken).
+    let blocking_name = ctx.equipment(slot).item().name().to_owned();
+    let victim = ctx.entity_id();
+    ctx.world()
+        .context()
+        .award
+        .award(victim, crate::stat::StatKind::Used, &blocking_name, 1);
     let points = item_damage(component, blocked);
     if points <= 0 {
         return false;
     }
-    let slot = state.use_state.slot();
     let mut stack = ctx.equipment(slot).clone();
     let infinite = ctx.abilities().instabuild;
     let outcome = hurt_and_break(

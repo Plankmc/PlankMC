@@ -712,6 +712,23 @@ fn full_block_no_damage_event_no_knockback() {
     assert!(is_blocking(&state));
 }
 
+/// `BlocksAttacks.hurtBlockingItem`: a block awards the used statistic for the blocking
+/// item (before its durability), once per blocked hit.
+#[test]
+fn blocking_awards_the_shield_used_statistic() {
+    let mut ctx = TestCtx::new();
+    let awards = crate::award::RecordingAwards::default();
+    ctx.world.context().award = Box::new(awards.clone());
+    let mut state = blocking_player(&mut ctx);
+    hurt(&mut state, &mut ctx, &melee(), 7.0);
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("award:{VICTIM}:Used:minecraft:shield:1")),
+        "{log:?}"
+    );
+}
+
 /// X2 S5: Paper's "not hurt" leaves nothing that stops the next hit: 700 ms later (14
 /// ticks) the sword is blocked again in full (shield 8 → 16). Inside the damage cooldown
 /// (Paper's default keeps vanilla's damage tick), a hit is blocked again silently, the
