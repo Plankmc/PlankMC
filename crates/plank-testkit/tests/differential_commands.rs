@@ -2182,6 +2182,7 @@ async fn execute_script(server: &Server) -> Report {
     // Setup: those commands' own feedback differs between Paper and Plank for reasons
     // outside /execute (display names in brackets), so only their effects are compared.
     s.quietly("scoreboard objectives add points dummy");
+    s.quietly("scoreboard players set Alpha points 5");
     s.quietly("bossbar add test:bar Test");
     for command in [
         "execute store result storage test:store value int 3 run setblock 1 -60 1 minecraft:stone",
@@ -2219,6 +2220,30 @@ async fn execute_script(server: &Server) -> Report {
         "execute if predicate minecraft:nope run say predicate-id",
         "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-entity",
         "execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-console",
+        // An empty swizzle aligns nothing, and the invalid one has vanilla's message.
+        "execute align  run say align-empty",
+        "execute align q",
+        // Java's narrowing into a byte and a short.
+        "execute store result storage test:store cast_byte byte 200 run setblock 6 -60 6 minecraft:stone",
+        "data get storage test:store cast_byte",
+        "execute store result storage test:store cast_short short 40000 run setblock 7 -60 7 minecraft:stone",
+        "data get storage test:store cast_short",
+        // A missing score is false even when the range holds 0; unless passes.
+        "execute if score Nobody points matches 0.. run say score-missing-if",
+        "execute unless score Nobody points matches 0.. run say score-missing-unless",
+        "execute unless score Alpha points = Nobody points run say score-missing-compare",
+        // A bare condition reports vanilla's pass or fail, and an unknown objective is an error.
+        "execute if score Alpha points matches 0..",
+        "execute if score Alpha points matches 10..",
+        "execute if score Alpha nope matches 0",
+        // Block entities compare by type and custom data, not by position.
+        "setblock 8 -60 8 chest",
+        "setblock 9 -60 9 chest",
+        "item replace block 8 -60 8 container.0 with minecraft:apple 2",
+        "item replace block 9 -60 9 container.0 with minecraft:apple 2",
+        "execute if blocks 8 -60 8 8 -60 8 9 -60 9 all run say blocks-same-block-entity",
+        "item replace block 9 -60 9 container.0 with minecraft:dirt 2",
+        "execute if blocks 8 -60 8 8 -60 8 9 -60 9 all run say blocks-different-block-entity",
     ] {
         s.rcon(command).await;
     }

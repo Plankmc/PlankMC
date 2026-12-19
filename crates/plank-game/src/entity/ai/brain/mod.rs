@@ -335,6 +335,25 @@ impl Brain {
         &self.sensors
     }
 
+    /// Whether `activity` holds `node`, directly or inside a gate (tests).
+    #[cfg(test)]
+    pub fn has_behavior(&self, activity: Activity, node: &BehaviorNode) -> bool {
+        fn contains(candidate: &BehaviorNode, node: &BehaviorNode) -> bool {
+            if candidate == node {
+                return true;
+            }
+            match candidate {
+                BehaviorNode::Gate(gate) => {
+                    gate.children.iter().any(|(child, _)| contains(child, node))
+                }
+                _ => false,
+            }
+        }
+        self.behaviors
+            .iter()
+            .any(|entry| entry.activity == activity && contains(&entry.node, node))
+    }
+
     /// `isBrainDead`: no memories, sensors or behaviors (a goal mob's brain).
     pub fn is_dead(&self) -> bool {
         self.memories.is_empty() && self.sensors.is_empty() && self.behaviors.is_empty()

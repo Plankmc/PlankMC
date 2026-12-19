@@ -1673,8 +1673,8 @@ mod tests {
     }
 
     /// M10 W0 (design D46): a player is filed in the index with a living state, and the entity
-    /// phase consumes the player requests of the entity outbox (the stub pipeline hurts
-    /// nobody) while other entity events stay queued.
+    /// phase consumes the player requests of the entity outbox while other entity events stay
+    /// queued.
     #[test]
     fn players_are_filed_and_the_entity_phase_consumes_requests() {
         use crate::entity::index::IndexEntry;

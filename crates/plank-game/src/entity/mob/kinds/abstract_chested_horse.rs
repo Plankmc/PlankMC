@@ -4,7 +4,7 @@
 //! **Chest** (`ChestedHorse`, synched `DATA_ID_CHEST`): a chest is equipped by using a chest
 //! item on a tamed, adult, unchested donkey or mule ([`equip_chest`]); it gives the mount
 //! [`CHEST_COLUMNS`] columns of three rows ([`ChestData::columns`]) and lets its inventory
-//! open in the mount screen. [`ChestData::load`] and [`ChestData::save`] keep the stub's
+//! open in the mount screen. [`ChestData::load`] and [`ChestData::save`] keep the
 //! flag-only codec; [`ChestData::load_inventory`] and [`ChestData::save_inventory`] are the
 //! `Items` list around it.
 //!

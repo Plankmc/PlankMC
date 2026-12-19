@@ -357,6 +357,44 @@ impl ServerState {
     /// player gets its motion at once, its trackers at the next tracker pass (`needsSync`).
     fn area_push(&mut self, target: EntityRef, dx: f64, dz: f64, power: f64) {
         let EntityRef::Player(id) = target else {
+            // A stored living entity is pushed by its own knockback resistance: a mob's
+            // living attribute, an armor stand's static attribute map (a stand is a
+            // LivingEntity). The tracker sends the motion.
+            let EntityRef::Stored(id) = target else {
+                return;
+            };
+            let mut world = self.level_blocks();
+            let resistance = world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => {
+                        Some(mob.living.attributes.value(names::KNOCKBACK_RESISTANCE))
+                    }
+                    EntityKind::Static(stored)
+                        if plank_game::entity::static_entity::armor_stand::is_armor_stand(
+                            entity,
+                        ) =>
+                    {
+                        stored
+                            .attributes(entity.base.type_id)
+                            .map(|map| map.value(names::KNOCKBACK_RESISTANCE))
+                    }
+                    _ => None,
+                });
+            let Some(resistance) = resistance else {
+                return;
+            };
+            let Some(push) = mace::area_push(dx, dz, power, resistance) else {
+                return;
+            };
+            if let Some(entity) = world.context().entities.get_mut(id) {
+                let motion = entity.base.motion;
+                entity.base.motion =
+                    Vec3::new(motion.x + push.x, motion.y + push.y, motion.z + push.z);
+                entity.base.needs_sync = true;
+            }
             return;
         };
         let Some(connection) = self.connection_of(id) else {
@@ -507,9 +545,12 @@ impl ServerState {
         else {
             return;
         };
+        let Some(holder) = SoundEventRef::registry(sound) else {
+            return;
+        };
         self.send_sound_near(Some(connection), sound, pos, 1.0, 1.0);
         let packet = Sound {
-            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            sound: holder,
             source: VarInt(SoundSource::Players as i32),
             x: sound_coord(pos.x),
             y: sound_coord(pos.y),

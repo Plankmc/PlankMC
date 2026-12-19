@@ -12,7 +12,7 @@
 //!   [`crate::interaction::use_on`] before containers.
 //!
 //! The hooks of [`BlockBehaviour`](crate::blocks::BlockBehaviour) reach these modules through
-//! [`crate::blocks::reactor`]. W0 stubs; packages R2–R5 and R8 fill them.
+//! [`crate::blocks::reactor`].
 
 pub mod analog;
 pub mod bell;

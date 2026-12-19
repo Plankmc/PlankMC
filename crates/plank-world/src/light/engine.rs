@@ -1,3 +1,8 @@
+// Portions ported from Starlight, part of Moonrise by Spottedleaf, as shipped in Paper 26.3
+// (paper-server/patches/features/0003-Moonrise-optimisation-patches.patch).
+// Copyright (c) Spottedleaf and the Paper contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE and THIRD_PARTY_NOTICES.md.
+
 //! The engine's working set (Starlight's caches), the increase and decrease propagators and
 //! the public entry points.
 //!

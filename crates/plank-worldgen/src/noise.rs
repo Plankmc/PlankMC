@@ -9,7 +9,7 @@
 //!
 //! The two-dimensional and three-dimensional simplex noise live in `plank-game`'s
 //! `environment::noise` (reused by world generation); the three-dimensional simplex is added
-//! there. This module ports `GradientNoise` (the renamed `ImprovedNoise`), `PerlinNoise`,
+//! there. This module implements `GradientNoise` (the renamed `ImprovedNoise`), `PerlinNoise`,
 //! `SmearedPerlinNoise`, `Noise`/`NoiseStack`, `NormalNoise` and `BlendedNoise`.
 
 use std::sync::Arc;

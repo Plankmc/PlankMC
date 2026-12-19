@@ -2,7 +2,7 @@
 //! attribute, from the data probe (`plank-data`'s attribute table, W0-A), and the player's
 //! default supplier (`Player.createAttributes`, from the probe's entity types).
 
-/// The player's attributes the stubs read, by key.
+/// The player's attribute keys, by name.
 pub mod names {
     /// `minecraft:max_health`.
     pub const MAX_HEALTH: &str = "minecraft:max_health";
