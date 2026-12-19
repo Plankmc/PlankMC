@@ -602,54 +602,82 @@ pub fn check_mob_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     crate::entity::ai::random_pos::light_cost(world, pos) >= 0.0
 }
 
-/// The panda's `tick()` after the living tick.
+/// The panda's posture and counters, after the living tick.
 pub fn tick(cx: &mut MobCtx<'_>) {
-    let Some(mut data) = panda_data(cx) else {
+    advance_posture_and_counters(cx);
+}
+
+/// A worried panda in a dry thunderstorm sits down and stops eating; a worried
+/// panda that is not eating otherwise stands back up.
+fn apply_thunder_worry(posture: &mut PandaData, storm_flag: bool, soaked_flag: bool) {
+    if !posture.is_worried() {
+        return;
+    }
+    if storm_flag && !soaked_flag {
+        posture.sit(true);
+        posture.eat(false);
+    } else if !posture.is_eating() {
+        posture.sit(false);
+    }
+}
+
+/// The unhappy spell counts down, sounding at its two marks before the step down.
+fn advance_unhappy_mood(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    if posture.unhappy_counter <= 0 {
+        return;
+    }
+    if posture.unhappy_counter == 29 || posture.unhappy_counter == 14 {
+        play(cx, "minecraft:entity.panda.cant_breed", 1.0, 1.0);
+    }
+    posture.unhappy_counter -= 1;
+}
+
+/// A sneeze fit counts up: the first step sounds, the step past twenty ends the
+/// fit and lets the after-sneeze bustle happen.
+fn advance_sneeze_fit(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    if !posture.is_sneezing() {
+        return;
+    }
+    posture.sneeze_counter += 1;
+    if posture.sneeze_counter > 20 {
+        posture.sneeze(false);
+        after_sneeze(cx);
+    } else if posture.sneeze_counter == 1 {
+        play(cx, "minecraft:entity.panda.pre_sneeze", 1.0, 1.0);
+    }
+}
+
+/// One posture pass in block order: the worry flags, the quarry-less bamboo
+/// flags, the unhappy and sneeze counters, the roll (or its reset), the sitting
+/// pitch, then the three ease amounts with the meal step between them, and the
+/// whole record written back.
+fn advance_posture_and_counters(cx: &mut MobCtx<'_>) {
+    let Some(mut posture) = panda_data(cx) else {
         return;
     };
-    let thundering = cx.environment().thundering;
-    let water = in_water(cx);
-    if data.is_worried() {
-        if thundering && !water {
-            data.sit(true);
-            data.eat(false);
-        } else if !data.is_eating() {
-            data.sit(false);
-        }
+    let storm_flag = cx.environment().thundering;
+    let soaked_flag = in_water(cx);
+    apply_thunder_worry(&mut posture, storm_flag, soaked_flag);
+    // With nobody in its sights, the bamboo flags from an engagement lapse.
+    if cx.mob().mob.target.is_none() {
+        posture.got_bamboo = false;
+        posture.did_bite = false;
     }
-    let has_target = cx.mob().mob.target.is_some();
-    if !has_target {
-        data.got_bamboo = false;
-        data.did_bite = false;
-    }
-    if data.unhappy_counter > 0 {
-        if data.unhappy_counter == 29 || data.unhappy_counter == 14 {
-            play(cx, "minecraft:entity.panda.cant_breed", 1.0, 1.0);
-        }
-        data.unhappy_counter -= 1;
-    }
-    if data.is_sneezing() {
-        data.sneeze_counter += 1;
-        if data.sneeze_counter > 20 {
-            data.sneeze(false);
-            after_sneeze(cx);
-        } else if data.sneeze_counter == 1 {
-            play(cx, "minecraft:entity.panda.pre_sneeze", 1.0, 1.0);
-        }
-    }
-    if data.is_rolling() {
-        handle_roll(cx, &mut data);
+    advance_unhappy_mood(cx, &mut posture);
+    advance_sneeze_fit(cx, &mut posture);
+    if posture.is_rolling() {
+        handle_roll(cx, &mut posture);
     } else {
-        data.roll_counter = 0;
+        posture.roll_counter = 0;
     }
-    if data.is_sitting() {
+    if posture.is_sitting() {
         cx.base_mut().pitch = 0.0;
     }
-    update_sit_amount(&mut data);
-    handle_eating(cx, &mut data);
-    update_on_back_animation(&mut data);
-    update_roll_amount(&mut data);
-    update(cx, |stored| *stored = data);
+    update_sit_amount(&mut posture);
+    handle_eating(cx, &mut posture);
+    update_on_back_animation(&mut posture);
+    update_roll_amount(&mut posture);
+    update(cx, |stored| *stored = posture);
 }
 
 /// `updateSitAmount`: ease up 0.15, down 0.19.
