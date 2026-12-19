@@ -997,7 +997,7 @@ async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
     );
     alpha
         .run_command(&format!(
-            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,leash:{{UUID:{ints}}}}}",
+            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,leash:{{UUID:{ints}}}}}",
             spawn[0] - 2.5,
             spawn[1],
             spawn[2]

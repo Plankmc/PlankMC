@@ -19,13 +19,13 @@ use plank_protocol::State;
 use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnabledFeatures};
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::play::{
-    BlockUpdate, ClickType, InteractionHand, LevelChunkWithLight, Login, OpenScreen,
-    PlayerPosition, Respawn, SetHealth, UseItem,
+    AddEntity, BlockUpdate, ClickType, InteractionHand, LevelChunkWithLight, Login, OpenScreen,
+    PlayerPosition, Respawn, SetEntityLink, SetHealth, SetPassengers, UseItem,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{
-    JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage, TestClient,
-    chunk_positions, decode, decode_in,
+    Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage, TestClient,
+    chunk_positions, decode, decode_in, operators_json,
 };
 use plank_testkit::compare::{
     ChunkView, OVERWORLD_SECTIONS, diff_chunk, login_diff, position_diff,
@@ -37,7 +37,7 @@ use plank_testkit::harness::{
 };
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{MAX, QUIET};
-use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayPaper};
+use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
 use plank_testkit::{stacks, trace, world_scan};
 use plank_types::{BlockPos, ChunkPos};
@@ -5911,4 +5911,178 @@ fn flat_generator_settings_partial_differential_26_4() {
         "partial flat settings differ on 26.4:\n{}",
         failures.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Late joiner pairing against the official 26.4 server (tracking review 1 and 2)
+// ---------------------------------------------------------------------------------------------
+
+/// What the late joiner was told about the leash and the boat ride, in role terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LatePairingFacts {
+    leash: bool,
+    boat_pairing: bool,
+    player_pairing: bool,
+}
+
+/// Alpha (an operator) leashes a cow to himself and rides a boat; Bravo joins afterwards
+/// and must still see the lead and the rider seated. Packets are matched by name, so the
+/// same script runs against the official 26.4 server and Plank in 26.4 mode.
+async fn late_joiner_pairing_26_4(addr: SocketAddr) -> anyhow::Result<LatePairingFacts> {
+    use anyhow::Context as _;
+    let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let mut alpha = Session::join_op_login(addr, "Alpha", 4, &login).await?;
+    alpha.pump_for(Duration::from_millis(700)).await?;
+    let spawn = alpha.position().context("Alpha has no position")?;
+    alpha.run_command("gamemode creative Alpha").await?;
+    alpha
+        .run_command(&format!(
+            "summon minecraft:oak_boat {} {} {}",
+            spawn[0] + 2.5,
+            spawn[1],
+            spawn[2]
+        ))
+        .await?;
+    alpha
+        .run_command("ride Alpha mount @e[type=minecraft:oak_boat,limit=1,sort=nearest]")
+        .await?;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the four big-endian quarters of a UUID as signed ints"
+    )]
+    let quarter =
+        |shift: u32| ((plank_types::offline_uuid("Alpha").as_u128() >> shift) as u32) as i32;
+    let ints = format!(
+        "[I;{},{},{},{}]",
+        quarter(96),
+        quarter(64),
+        quarter(32),
+        quarter(0)
+    );
+    alpha
+        .run_command(&format!(
+            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,leash:{{UUID:{ints}}}}}",
+            spawn[0] - 2.5,
+            spawn[1],
+            spawn[2]
+        ))
+        .await?;
+    alpha.pump_for(Duration::from_secs(2)).await?;
+    let mut bravo = Session::join_login(addr, "Bravo", &login).await?;
+    bravo.wait_ready().await?;
+    for _ in 0..2 {
+        alpha.pump_for(Duration::from_millis(500)).await?;
+        bravo.pump_for(Duration::from_millis(500)).await?;
+    }
+    let facts = late_pairing_facts_26_4(bravo.trace())?;
+    alpha.disconnect().await?;
+    Ok(facts)
+}
+
+fn late_pairing_facts_26_4(trace: &JoinTrace) -> anyhow::Result<LatePairingFacts> {
+    use anyhow::Context as _;
+    let version = plank_data::GameVersion::V26_4;
+    let named = |name: &str| {
+        trace
+            .in_state(State::Play)
+            .filter(move |packet| packet.name_for(version) == name)
+            .collect::<Vec<_>>()
+    };
+    let alpha_uuid = plank_types::offline_uuid("Alpha");
+    let find_add = |uuid: Option<uuid::Uuid>, type_name: &str| -> Option<i32> {
+        let wanted = i32::from(plank_data::entities::entity_type_id(type_name).unwrap());
+        named("minecraft:add_entity").iter().find_map(|packet| {
+            let add: AddEntity = decode_in(version, packet).ok()?;
+            (uuid.is_some_and(|u| add.uuid == u) || add.entity_type.0 == wanted)
+                .then_some(add.entity_id.0)
+        })
+    };
+    let alpha_id = find_add(Some(alpha_uuid), "minecraft:player").context("no Alpha")?;
+    let boat_id = find_add(None, "minecraft:oak_boat").context("no boat")?;
+    let cow_id = find_add(None, "minecraft:cow").context("no cow")?;
+    let leash = named("minecraft:set_entity_link").iter().any(|packet| {
+        decode_in::<SetEntityLink>(version, packet)
+            .is_ok_and(|link| link.source == cow_id && link.dest == alpha_id)
+    });
+    let play: Vec<_> = trace.in_state(State::Play).collect();
+    let mut bundles: Vec<Vec<&Captured>> = Vec::new();
+    let mut current: Option<Vec<&Captured>> = None;
+    for packet in &play {
+        if packet.name_for(version) == "minecraft:bundle_delimiter" {
+            match current.take() {
+                Some(bundle) => bundles.push(bundle),
+                None => current = Some(Vec::new()),
+            }
+        } else if let Some(bundle) = &mut current {
+            bundle.push(packet);
+        }
+    }
+    let bundle_link = |bundle: &[&Captured], paired: i32| -> bool {
+        let has_add = bundle.iter().any(|packet| {
+            packet.name_for(version) == "minecraft:add_entity"
+                && decode_in::<AddEntity>(version, packet).is_ok_and(|a| a.entity_id.0 == paired)
+        });
+        let has_link = bundle.iter().any(|packet| {
+            packet.name_for(version) == "minecraft:set_passengers"
+                && decode_in::<SetPassengers>(version, packet).is_ok_and(|sp| {
+                    sp.vehicle.0 == boat_id && sp.passengers.iter().map(|v| v.0).eq([alpha_id])
+                })
+        });
+        has_add && has_link
+    };
+    Ok(LatePairingFacts {
+        leash,
+        boat_pairing: bundles.iter().any(|b| bundle_link(b, boat_id)),
+        player_pairing: bundles.iter().any(|b| bundle_link(b, alpha_id)),
+    })
+}
+
+/// The late joiner pairing of `late_joiner_pairing_26_4`: the official vanilla 26.4 server
+/// and Plank in 26.4 mode both send Bravo the cow's leash link and the boat ride links in
+/// the pairing bundles.
+#[test]
+fn late_joiner_pairing_matches_vanilla_26_4() {
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    let world = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(4).with_vanilla(&dir, &jar);
+    let extras =
+        ThrowawayExtras::default().file("ops.json", operators_json(&["Alpha"], 4).as_bytes());
+    let server = ThrowawayPaper::start_with(world.path(), &props, &extras).expect("vanilla 26.4");
+    let vanilla = runtime()
+        .block_on(late_joiner_pairing_26_4(server.addr()))
+        .expect("vanilla script");
+    drop(server);
+
+    let world = TempWorld::empty().unwrap();
+    std::fs::write(
+        world.server_dir().join("ops.json"),
+        operators_json(&["Alpha"], 4),
+    )
+    .unwrap();
+    let mut plank_config = PlankConfig::default();
+    plank_config.world.game_version = plank_data::GameVersion::V26_4;
+    let mut settings = reference_settings();
+    settings.view_distance = 4;
+    settings.simulation_distance = 4;
+    let config = launch_config_with(
+        &world,
+        settings,
+        reference_world(world.path()),
+        Some(256),
+        plank_config,
+    )
+    .expect("plank launch config");
+    let plank_server = start_plank_launch(world, config).expect("start Plank 26.4");
+    let plank = runtime()
+        .block_on(late_joiner_pairing_26_4(plank_server.local_addr()))
+        .expect("plank script");
+    plank_server.shutdown();
+
+    for (name, facts) in [("vanilla 26.4", &vanilla), ("Plank", &plank)] {
+        assert!(
+            facts.leash && facts.boat_pairing && facts.player_pairing,
+            "{name}: the late joiner missed a pairing link: {facts:?}"
+        );
+    }
+    assert_eq!(vanilla, plank, "vanilla and Plank pairing facts differ");
 }
