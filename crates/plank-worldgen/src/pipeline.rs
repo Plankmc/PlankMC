@@ -507,64 +507,19 @@ impl Decorations {
         proto
     }
 
-    /// Caches the finished chunk at `pos`, dropping chunks past the capacity.
-    ///
-    /// The oldest dead chunk leaves first: dead means every chunk of its 5x5
-    /// neighbourhood is decorated, so no decoration left can read it in a window (a
-    /// window reaches 2 chunks) and the decorated set only grows. A chunk with an
-    /// undecorated chunk within 2 stays while it is alive: that chunk's decoration
-    /// may still read it, and pregeneration margin chunks are asked again while the
-    /// region on their far side is ungenerated. Only when every kept chunk is alive
-    /// does the oldest leave.
+    /// Caches the finished chunk at `pos`, dropping the oldest ones past the capacity.
     fn keep_finished(&self, state: &mut DecorationState, pos: ChunkPos, proto: ProtoChunk) {
         if state.finished.insert(pos, proto).is_some() {
             return;
         }
         state.finished_order.push_back(pos);
         while state.finished.len() > self.capacity {
-            match oldest_dead(state) {
-                Some((index, at)) => {
-                    state.finished_order.remove(index);
-                    state.finished.remove(&at);
-                }
-                None => {
-                    let mut dropped = false;
-                    while let Some(oldest) = state.finished_order.pop_front() {
-                        if state.finished.remove(&oldest).is_some() {
-                            dropped = true;
-                            break;
-                        }
-                    }
-                    if !dropped {
-                        break;
-                    }
-                }
-            }
+            let Some(oldest) = state.finished_order.pop_front() else {
+                break;
+            };
+            state.finished.remove(&oldest);
         }
     }
-}
-
-/// The oldest kept finished chunk whose 5x5 neighbourhood is fully decorated, with its
-/// place in the order queue.
-fn oldest_dead(state: &DecorationState) -> Option<(usize, ChunkPos)> {
-    state
-        .finished_order
-        .iter()
-        .enumerate()
-        .find(|(_, at)| state.finished.contains_key(at) && is_dead(state, at))
-        .map(|(index, &at)| (index, at))
-}
-
-/// Whether every chunk within 2 of `at` is decorated.
-fn is_dead(state: &DecorationState, at: &ChunkPos) -> bool {
-    (-2..=2).all(|dz| {
-        (-2..=2).all(|dx| {
-            state.decorated.contains(&ChunkPos::new(
-                at.x.saturating_add(dx),
-                at.z.saturating_add(dz),
-            ))
-        })
-    })
 }
 
 impl std::fmt::Debug for NoiseChunkGenerator {
@@ -636,74 +591,6 @@ mod claim_tests {
                 "overlapping"
             );
         });
-    }
-}
-
-#[cfg(test)]
-mod finished_cache_tests {
-    use super::*;
-
-    fn state_with(decorated: &[ChunkPos]) -> DecorationState {
-        let mut state = DecorationState::default();
-        state.decorated.extend(decorated.iter().copied());
-        state
-    }
-
-    fn proto_at(pos: ChunkPos) -> ProtoChunk {
-        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()))
-    }
-
-    /// Every chunk of the 5x5 around `centre`, so `centre`'s neighbourhood is decorated.
-    fn neighbourhood(centre: ChunkPos) -> Vec<ChunkPos> {
-        let mut chunks = Vec::new();
-        for dz in -2..=2 {
-            for dx in -2..=2 {
-                chunks.push(ChunkPos::new(centre.x + dx, centre.z + dz));
-            }
-        }
-        chunks
-    }
-
-    #[test]
-    fn a_dead_chunk_leaves_before_an_alive_one() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let dead = ChunkPos::new(0, 0);
-        let alive = ChunkPos::new(10, 0);
-        let newest = ChunkPos::new(20, 0);
-        // `dead` has its whole 5x5 decorated; `alive` lacks the chunk 2 east of it.
-        let mut decorated = neighbourhood(dead);
-        decorated.push(alive);
-        decorated.push(newest);
-        let mut state = state_with(&decorated);
-        let decorations = Decorations::with_capacity(2);
-
-        decorations.keep_finished(&mut state, dead, proto_at(dead));
-        decorations.keep_finished(&mut state, alive, proto_at(alive));
-        decorations.keep_finished(&mut state, newest, proto_at(newest));
-
-        assert!(!state.finished.contains_key(&dead));
-        assert!(state.finished.contains_key(&alive));
-        assert!(state.finished.contains_key(&newest));
-    }
-
-    #[test]
-    fn the_oldest_alive_chunk_leaves_when_none_is_dead() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let first = ChunkPos::new(0, 0);
-        let second = ChunkPos::new(10, 0);
-        let third = ChunkPos::new(20, 0);
-        // Each chunk on its own: every one has undecorated chunks within 2.
-        let mut state = state_with(&[first, second, third]);
-        let decorations = Decorations::with_capacity(2);
-
-        decorations.keep_finished(&mut state, first, proto_at(first));
-        decorations.keep_finished(&mut state, second, proto_at(second));
-        decorations.keep_finished(&mut state, third, proto_at(third));
-
-        assert!(!state.finished.contains_key(&first));
-        assert!(state.finished.contains_key(&second));
-        assert!(state.finished.contains_key(&third));
     }
 }
 
