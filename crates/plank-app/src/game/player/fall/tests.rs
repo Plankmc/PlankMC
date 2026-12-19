@@ -280,6 +280,10 @@ fn a_fast_fall_through_lava_keeps_the_fall() {
 /// the impulse context untouched. Powder snow's `fallOn` likewise calls nothing (only its
 /// landing sound), so neither counts the statistic nor touches the impulse cap.
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
 fn sneaking_on_slime_and_powder_snow_do_not_count_the_fall() {
     for (block, sneak) in [
         ("minecraft:slime_block", true),
@@ -326,6 +330,10 @@ fn sneaking_on_slime_and_powder_snow_do_not_count_the_fall() {
 /// multiplier reads the last fluid update). One-deep water likewise only saves the fall in
 /// 26.4 (touched while moving); in 26.3 the previous tick's water state decides.
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
 fn lava_entered_by_the_landing_move_does_not_halve_the_fall() {
     use plank_data::GameVersion;
 

@@ -491,11 +491,11 @@ fn fall_distance_accumulation_precision_by_version() {
                 distance = next;
             }
             assert_eq!(
-                distance > 2.00000002,
+                distance > 2.000_000_02,
                 over_two,
                 "{version:?}: distance {distance}"
             );
-            assert!(distance < 2.0000001, "{version:?}: distance {distance}");
+            assert!(distance < 2.000_000_1, "{version:?}: distance {distance}");
         });
     }
 }

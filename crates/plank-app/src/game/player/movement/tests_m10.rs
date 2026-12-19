@@ -1222,7 +1222,7 @@ fn known_movement_resets_on_a_client_tick_without_a_move() {
 // Movement-2 package: vehicle ticks, Paper's vehicle allowance, riding, border, grace
 // =============================================================================================
 
-/// A saddled NoAI horse at the spawn with the player mounted as its controller.
+/// A saddled `NoAI` horse at the spawn with the player mounted as its controller.
 fn mount_horse(rig: &mut Rig) -> i32 {
     let nbt = plank_nbt::Compound::new().with("NoAI", true);
     let horse = rig

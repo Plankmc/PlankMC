@@ -41,6 +41,7 @@ async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
 
 /// Rides the tagged vehicle `steps` packets of `step` blocks along +x, one packet per
 /// tick, and requires the vehicle to actually travel and no correction to be sent.
+#[allow(clippy::too_many_arguments, reason = "one ride scenario's inputs")]
 async fn ride_long(
     lab: &mut Lab<'_>,
     label: &str,
