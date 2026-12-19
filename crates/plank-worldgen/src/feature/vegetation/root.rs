@@ -42,6 +42,14 @@ pub(super) struct RootSystem {
     allowed_tree_position: BlockPredicate,
 }
 
+/// What one climbed position decided: the tree grew (and its dirt is in), the seat
+/// refused the tree outright, or the climb simply carries on upward.
+enum SeatOutcome {
+    Grown,
+    Refused,
+    NotYet,
+}
+
 impl RootSystem {
     pub(super) fn decode(
         object: &Map<String, Value>,
@@ -113,29 +121,51 @@ impl RootSystem {
         random: &mut Random,
         origin: BlockPos,
     ) -> bool {
-        let mut working = origin;
-        for y in 0..self.root_column_max_height {
-            working = offset(working, 0, 1, 0);
+        // The climb comes first at every step: the working position rises one level,
+        // then the surface-height test decides whether the climb stops for good.
+        let mut climbed = origin;
+        for rise in 0..self.root_column_max_height {
+            climbed = offset(climbed, 0, 1, 0);
             let level = &*context.level;
-            if level.height_at(HeightmapKind::WorldSurface, working.x, working.z) < working.y {
+            if level.height_at(HeightmapKind::WorldSurface, climbed.x, climbed.z) < climbed.y {
                 return false;
             }
-            if self.allowed_tree_position.test(level, working)
-                && self.space_for_tree(level, working)
-            {
-                let below = offset(working, 0, -1, 0);
-                let below_state = level.block(below);
-                let solid = plank_data::physics::state(below_state).is_some_and(|s| s.solid);
-                if is_lava_fluid(below_state) || !solid {
-                    return false;
-                }
-                if self.tree_feature.place(context, random, working) {
-                    self.place_dirt(origin, origin.y + y, context.level, random);
-                    return true;
-                }
+            match self.try_tree_at(context, random, origin, climbed, rise) {
+                SeatOutcome::Grown => return true,
+                SeatOutcome::Refused => return false,
+                SeatOutcome::NotYet => {}
             }
         }
         false
+    }
+
+    /// One climbed position: the tree grows here, the seat refuses it outright, or
+    /// the climb carries on. The allowed-position test short-circuits the space
+    /// test, and the seat below is checked before the tree (and its draws) run;
+    /// the dirt column follows only a successful tree.
+    fn try_tree_at(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+        seat: BlockPos,
+        rise: i32,
+    ) -> SeatOutcome {
+        let level = &*context.level;
+        if !self.allowed_tree_position.test(level, seat) || !self.space_for_tree(level, seat) {
+            return SeatOutcome::NotYet;
+        }
+        let below_state = level.block(offset(seat, 0, -1, 0));
+        let solid = plank_data::physics::state(below_state).is_some_and(|s| s.solid);
+        if is_lava_fluid(below_state) || !solid {
+            return SeatOutcome::Refused;
+        }
+        if self.tree_feature.place(context, random, seat) {
+            self.place_dirt(origin, origin.y + rise, context.level, random);
+            SeatOutcome::Grown
+        } else {
+            SeatOutcome::NotYet
+        }
     }
 
     fn place_dirt(
