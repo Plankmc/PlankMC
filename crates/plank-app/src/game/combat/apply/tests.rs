@@ -636,6 +636,104 @@ fn fire_aspect_and_thorns() {
     assert_eq!(chest.damage(), 3);
 }
 
+/// Looting reads the causing player's live main hand whatever killed the mob: with a
+/// Looting III sword held, a zombie killed by the player's arrow (direct != causing) or
+/// by thorns (caused by the player) drops the zombie sequence's flesh with the looting
+/// bonus, exactly as a melee kill does (vanilla's `ATTACKING_ENTITY` equipment).
+#[test]
+fn looting_applies_to_projectile_and_thorns_kills() {
+    use plank_game::entity::{EntityKind, EntityRef};
+    use plank_game::living::damage::DamageSource;
+    use plank_game::loot::random::{RandomSequences, RandomSource, sequence};
+
+    let mut arena = Arena::new(Some(enchanted("diamond_sword", &[("looting", 3)])), false);
+    let attacker = arena.entity_id(ATTACKER);
+    let zombie_type = plank_game::entity::types::type_id("minecraft:zombie").unwrap();
+    let flesh = ItemId::from_name("minecraft:rotten_flesh").unwrap();
+    let zombies = |arena: &Arena| -> Vec<i32> {
+        arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Mob(_) if entity.base.type_id == zombie_type => Some(entity.base.id),
+                _ => None,
+            })
+            .collect()
+    };
+    let flesh_on_ground = |arena: &Arena| -> i32 {
+        arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .map(|entity| match &entity.kind {
+                EntityKind::Item(item) if item.stack().item() == flesh => item.stack().count(),
+                _ => 0,
+            })
+            .sum()
+    };
+
+    for (seed, kind) in [
+        (0, "minecraft:arrow"),
+        (1, "minecraft:thorns"),
+        (2, "minecraft:arrow"),
+        (3, "minecraft:thorns"),
+        (4, "minecraft:arrow"),
+        (5, "minecraft:thorns"),
+        (6, "minecraft:arrow"),
+        (7, "minecraft:thorns"),
+        (8, "minecraft:arrow"),
+        (9, "minecraft:thorns"),
+    ] {
+        let before = zombies(&arena);
+        console(
+            &mut arena.state,
+            "summon minecraft:zombie 0.5 -60 5.5 {NoAI:1b,PersistenceRequired:1b}",
+        );
+        console(
+            &mut arena.state,
+            "summon minecraft:zombie 2.5 -60 5.5 {NoAI:1b,PersistenceRequired:1b}",
+        );
+        arena.ticks(1);
+        let mut fresh: Vec<i32> = zombies(&arena)
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        fresh.sort_unstable();
+        assert_eq!(fresh.len(), 2, "seed {seed}: both zombies summoned");
+        arena.state.block_changes.context.loot_sequences = RandomSequences::new(seed);
+        let ground_before = flesh_on_ground(&arena);
+
+        let mut source = DamageSource::of(kind);
+        source.causing = Some(EntityRef::Player(attacker));
+        source.direct = Some(EntityRef::Stored(fresh[0]));
+        assert!(
+            arena.state.hurt_mob(fresh[1], &source, 1000.0).hurt,
+            "seed {seed}: the {kind} kill lands"
+        );
+
+        // The zombie table on its sequence: flesh uniform(0, 2) plus the looting
+        // bonus round(3 * nextFloat), then the rare pool's chance and pick.
+        let mut random = sequence(seed, "minecraft:entities/zombie");
+        let mut expected = random.next_int_between(0, 2);
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        {
+            let grown = (3.0 * random.next_float() + 0.5).floor() as i32;
+            expected += grown;
+        }
+        assert_eq!(
+            flesh_on_ground(&arena) - ground_before,
+            expected,
+            "seed {seed}: looting on a {kind} kill"
+        );
+        console(&mut arena.state, "kill @e[type=minecraft:item]");
+    }
+}
+
 /// D34/D37: a mob victim's Thorns armour wears when it strikes back: the same 2 from
 /// `change_item_damage` on top of the hurt's own wear, written back to its equipment.
 #[test]
