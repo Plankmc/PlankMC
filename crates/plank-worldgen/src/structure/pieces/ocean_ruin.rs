@@ -458,37 +458,61 @@ impl OceanRuinPiece {
     /// `getHeight(pos, level, corner)`: the ruin's height, or one above the lowest floor under
     /// its footprint when that floor lies more than two blocks below and enough columns are
     /// deep.
-    fn height(level: &FeatureLevel<'_>, pos: BlockPos, corner: BlockPos) -> i32 {
-        let ice = ice();
-        let mut new_y = pos.y;
-        let mut min_y = 512;
-        let top_y = new_y - 1;
-        let mut area = 0;
-        for z in pos.z.min(corner.z)..=pos.z.max(corner.z) {
-            for x in pos.x.min(corner.x)..=pos.x.max(corner.x) {
-                let mut floor_y = pos.y - 1;
-                loop {
-                    let at = BlockPos::new(x, floor_y, z);
-                    let state = level.block(at);
-                    let water = matches!(level.fluid(at), Fluid::Water | Fluid::FlowingWater);
-                    let open = plank_data::blocks::is_air(state) || water || ice.contains(state);
-                    if !(open && floor_y > level.min_y() + 1) {
-                        break;
-                    }
-                    floor_y -= 1;
-                }
-                min_y = min_y.min(floor_y);
-                if floor_y < top_y - 2 {
-                    area += 1;
+    fn height(level: &FeatureLevel<'_>, origin_pos: BlockPos, opposite_corner: BlockPos) -> i32 {
+        let frozen = ice();
+        let mut settled_y = origin_pos.y;
+        let mut lowest_floor = 512;
+        let reference_top = settled_y - 1;
+        let mut deep_columns = 0;
+        for row in origin_pos.z.min(opposite_corner.z)..=origin_pos.z.max(opposite_corner.z) {
+            for column_x in
+                origin_pos.x.min(opposite_corner.x)..=origin_pos.x.max(opposite_corner.x)
+            {
+                let column_floor = floor_below_column(level, column_x, row, origin_pos.y, frozen);
+                lowest_floor = lowest_floor.min(column_floor);
+                if column_floor < reference_top - 2 {
+                    deep_columns += 1;
                 }
             }
         }
-        let width = (pos.x - corner.x).abs();
-        if top_y - min_y > 2 && area > width - 2 {
-            new_y = min_y + 1;
+        let footprint_width = (origin_pos.x - opposite_corner.x).abs();
+        if reference_top - lowest_floor > 2 && deep_columns > footprint_width - 2 {
+            settled_y = lowest_floor + 1;
         }
-        new_y
+        settled_y
     }
+}
+
+/// Whether the cell at (`column_x`, `probe_y`, `row`) lets the descent pass: air,
+/// water or ice.
+fn column_cell_is_open(
+    level: &FeatureLevel<'_>,
+    column_x: i32,
+    probe_y: i32,
+    row: i32,
+    frozen: &BlockSet,
+) -> bool {
+    let cell = BlockPos::new(column_x, probe_y, row);
+    let cell_state = level.block(cell);
+    let in_water = matches!(level.fluid(cell), Fluid::Water | Fluid::FlowingWater);
+    plank_data::blocks::is_air(cell_state) || in_water || frozen.contains(cell_state)
+}
+
+/// The floor level under one column, descending from just below `start_y` through open
+/// cells and stopping above the world's bottom two levels.
+fn floor_below_column(
+    level: &FeatureLevel<'_>,
+    column_x: i32,
+    row: i32,
+    start_y: i32,
+    frozen: &BlockSet,
+) -> i32 {
+    let mut probe_y = start_y - 1;
+    while probe_y > level.min_y() + 1 && column_cell_is_open(level, column_x, probe_y, row, frozen)
+    {
+        probe_y -= 1;
+    }
+    probe_y
 }
 
 /// `#minecraft:ice`.
