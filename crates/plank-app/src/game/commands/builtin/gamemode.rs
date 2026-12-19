@@ -92,8 +92,9 @@ fn set_mode(exec: &mut Exec<'_>, targets: &[PlayerView], mode: GameMode) -> i32 
 impl ServerState {
     /// `ServerPlayer.setGameMode(mode)`: `false` when the player is gone or already in `mode`.
     /// Otherwise the abilities are sent, the tab list game mode goes to every player
-    /// (`broadcastAll`), then the player gets `game_event` `CHANGE_GAME_MODE` and the abilities
-    /// again. Entity tracking picks up the spectator change at its next tick.
+    /// (`broadcastAll`, players set aside for another level included: tracking review 7),
+    /// then the player gets `game_event` `CHANGE_GAME_MODE` and the abilities again. Entity
+    /// tracking picks up the spectator change at its next tick.
     pub(crate) fn set_player_game_mode(
         &mut self,
         connection: ConnectionId,
@@ -112,11 +113,16 @@ impl ServerState {
         let mut order: Vec<(i32, ConnectionId)> = self
             .players
             .iter()
+            .chain(self.levels.away.iter())
             .map(|(connection, player)| (player.entity_id(), *connection))
             .collect();
         order.sort_unstable();
         for (_, receiver) in order {
-            if let Some(receiver) = self.players.get_mut(&receiver) {
+            if let Some(receiver) = self
+                .players
+                .get_mut(&receiver)
+                .or_else(|| self.levels.away.get_mut(&receiver))
+            {
                 receiver.send(&update);
             }
         }

@@ -279,3 +279,83 @@ fn shutdown_saves_every_levels_chunks() {
     let player = storage.player(uuid_of("Bea")).unwrap();
     assert_eq!(player.fields.dimension, LevelId::NETHER);
 }
+
+/// The `player_info_update` action bytes a recorder received.
+fn info_actions(recorder: &Recorder) -> Vec<u8> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) if packet_id(bytes) == Some(cb::PLAYER_INFO_UPDATE) => {
+                let mut body: &[u8] = bytes;
+                VarInt::decode(&mut body).ok()?;
+                let update: play::PlayerInfoUpdate = plank_protocol::decode_exact(body).ok()?;
+                Some(update.actions)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_hat_and_the_game_mode_reach_the_other_levels() {
+    // Tracking review 7: `UPDATE_HAT` (from a client information packet) and
+    // `UPDATE_GAME_MODE` (from `/gamemode` run inside a level's parked work) are
+    // server-wide tab list updates; players of other levels are set aside while the
+    // sender's level is worked on, but they must still receive them.
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 4);
+    assert_eq!(state.player_level(2), Some(LevelId::NETHER));
+    for recorder in [&alex, &bea] {
+        recorder.0.lock().unwrap().clear();
+    }
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::ClientInformation(play::ClientInformationPacket(
+                plank_protocol::packets::configuration::ClientInformation {
+                    language: plank_protocol::types::BoundedString("en_us".into()),
+                    view_distance: 10,
+                    chat_visibility: VarInt(0),
+                    chat_colors: true,
+                    skin_parts: 0x40,
+                    main_hand: VarInt(1),
+                    text_filtering: false,
+                    allows_listing: true,
+                    particle_status: VarInt(0),
+                },
+            )),
+        },
+        Instant::now(),
+    );
+    let hat = 1u8 << play::player_info_action::UPDATE_HAT;
+    assert!(
+        info_actions(&bea).contains(&hat),
+        "Bea in the nether sees Alex's hat toggle: {:?}",
+        info_actions(&bea)
+    );
+    for recorder in [&alex, &bea] {
+        recorder.0.lock().unwrap().clear();
+    }
+    let other_mode = if state.players[&1].game_mode() == plank_types::GameMode::Creative {
+        plank_types::GameMode::Spectator
+    } else {
+        plank_types::GameMode::Creative
+    };
+    state.in_level(LevelId::OVERWORLD, true, |state| {
+        assert!(state.set_player_game_mode(1, other_mode));
+    });
+    let mode = 1u8 << play::player_info_action::UPDATE_GAME_MODE;
+    assert!(
+        info_actions(&bea).contains(&mode),
+        "Bea in the nether sees Alex's game mode change: {:?}",
+        info_actions(&bea)
+    );
+    assert!(info_actions(&alex).contains(&mode));
+}
