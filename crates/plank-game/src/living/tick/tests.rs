@@ -140,6 +140,7 @@ fn living_tick_order() {
             TickStep::HurtTime,
             TickStep::Effects,
             TickStep::UseItem,
+            TickStep::EquipmentChanges,
             TickStep::CombatRecheck,
             TickStep::PeacefulRegeneration,
             TickStep::FallResets,
@@ -846,4 +847,46 @@ fn fire_melts_frozen_players_only_in_26_4() {
             assert_eq!(rig.state.ticks_frozen, expected, "{version:?}");
         });
     }
+}
+
+/// Soul Speed's location modifiers follow the boots, not the block: equipping the boots
+/// while standing still on soul sand activates them at once (`collectEquipmentChanges`
+/// runs the new slot's location effects), and taking them off removes them even though
+/// the player never leaves the block.
+#[test]
+fn soul_speed_modifier_follows_equipping_and_removing_the_boots() {
+    let feet = Vec3::new(0.5, 1.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    let has = |rig: &Rig| {
+        rig.state.attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet",
+        )
+    };
+    // Bare feet: a tick to settle in the block.
+    rig.tick();
+    assert!(!has(&rig));
+    // Boots on, same block: the modifier is active after the tick.
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let feet_index = EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Feet)
+        .unwrap();
+    rig.equipment[feet_index] = boots;
+    rig.tick();
+    assert!(has(&rig), "equipping activates Soul Speed at once");
+    assert!(rig.state.attributes.has_modifier(
+        "minecraft:movement_efficiency",
+        "minecraft:enchantment.soul_speed/feet"
+    ));
+    // Boots off, same block: both modifiers leave with the item.
+    rig.equipment[feet_index] = ItemStack::EMPTY;
+    rig.tick();
+    assert!(!has(&rig), "removing the boots deactivates Soul Speed");
+    assert!(!rig.state.attributes.has_modifier(
+        "minecraft:movement_efficiency",
+        "minecraft:enchantment.soul_speed/feet"
+    ));
 }

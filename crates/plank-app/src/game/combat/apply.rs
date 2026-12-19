@@ -798,8 +798,8 @@ impl ServerState {
     /// level random (a mob has no infinite materials; Unbreaking applies), the changed stack
     /// written back to its slot (the equipment update follows in the entity phase). A stack
     /// that breaks runs `onEquippedItemBroken` (`LivingEntity` 3898-3911): the slot's break
-    /// entity event goes out and the item's effects leave (its attribute modifiers at once;
-    /// a mob keeps no location-based enchantment state to stop).
+    /// entity event goes out and the item's effects leave (its attribute modifiers and its
+    /// active location-based effects at once).
     fn damage_mob_equipment(&mut self, id: i32, slot: EquipmentSlot, amount: i32) {
         if amount == 0 {
             return;

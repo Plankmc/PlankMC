@@ -917,6 +917,7 @@ impl ServerState {
         else {
             return;
         };
+        let before = stack.clone();
         let random = self.interaction.level_random();
         let result = plank_game::inventory::durability::hurt_and_break(
             &mut stack,
@@ -926,6 +927,28 @@ impl ServerState {
         );
         if result == plank_game::inventory::durability::Durability::Unchanged {
             return;
+        }
+        if result == plank_game::inventory::durability::Durability::Broke {
+            // `onEquippedItemBroken`: the broken stack's location-based effects stop
+            // now (their modifiers leave); the tick's equipment detect would stop them
+            // a tick later, but the break is the official trigger.
+            let stopped = plank_game::enchant::location::stop_location_based_effects(
+                slot,
+                &before,
+                &mut player.vitals_mut().body.location,
+            );
+            for outcome in stopped {
+                if let plank_game::enchant::location::EnchantOutcome::RemoveModifier {
+                    attribute,
+                    modifier,
+                } = outcome
+                {
+                    player
+                        .living_mut()
+                        .attributes
+                        .remove_modifier(&attribute, &modifier.id);
+                }
+            }
         }
         write_equipment(player, slot, stack);
         if result == plank_game::inventory::durability::Durability::Broke

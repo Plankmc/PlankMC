@@ -341,13 +341,17 @@ fn run(
     });
     // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
     // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
-    let refreshed = world
-        .context()
-        .entities
-        .get_mut(id)
-        .is_some_and(super::equipment::apply_attribute_changes);
+    let (refreshed, changed) = world.context().entities.get_mut(id).map_or(
+        (false, Vec::new()),
+        super::equipment::apply_attribute_changes_with,
+    );
     if refreshed {
         world.context().entities.moved(id);
+    }
+    // `collectEquipmentChanges`' second loop: a newly equipped stack runs its location
+    // effects at once (the old stacks were stopped inside the detect step).
+    if !changed.is_empty() {
+        activate_equipment_location(world, id, &changed);
     }
     // `LivingEntity.onAttributeUpdated` for `SCALE` refreshes the dimensions: a stale
     // box (a scale changed by an effect, an equipment modifier or a command since the
@@ -514,6 +518,54 @@ fn enchant_tick_effects(world: &mut dyn BlockWorld, id: i32) {
     apply_enchant_outcomes(world, id, outcomes);
 }
 
+/// `EnchantmentHelper.runLocationChangedEffects(level, current, this, slot)` for each
+/// newly equipped slot of the detect step: the slot's location effects run at once, not
+/// at the next block change.
+fn activate_equipment_location(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    changed: &[(EquipmentSlot, ItemStack)],
+) {
+    let Some(equipment) = mob_equipment(world.as_dyn(), id) else {
+        return;
+    };
+    let Some(facts) =
+        crate::enchant::location::facts_from_world(world.as_dyn(), EntityRef::Stored(id))
+    else {
+        return;
+    };
+    let mut location = match mob_mut(world, id) {
+        Some((_, mob)) => std::mem::take(&mut mob.mob.location),
+        None => return,
+    };
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let mut outcomes = Vec::new();
+    for (slot, stack) in changed {
+        if stack.is_empty() || crate::attribute::equipment::is_broken(stack) {
+            continue;
+        }
+        outcomes.extend(crate::enchant::location::with_level_random(
+            world,
+            |world, level_random| {
+                crate::enchant::location::run_location_changed_slot(
+                    world,
+                    &facts,
+                    *slot,
+                    &equipment,
+                    &mut location,
+                    level_random,
+                    &mut entity_random,
+                )
+            },
+        ));
+    }
+    world.context().entity_random = entity_random;
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.mob.location = location;
+    }
+    apply_enchant_outcomes(world, id, outcomes);
+}
+
 /// `EnchantmentHelper.runLocationChangedEffects` of the stored mob `id`, run when it
 /// enters a new block while alive (`LivingEntity.baseTick`'s `onChangedBlock`).
 fn location_changed_effects(world: &mut dyn BlockWorld, id: i32) {
@@ -672,6 +724,7 @@ fn damage_mob_equipment(world: &mut dyn BlockWorld, id: i32, slot: EquipmentSlot
     if stack.is_empty() {
         return;
     }
+    let before = stack.clone();
     let outcome = crate::inventory::durability::hurt_and_break(
         &mut stack,
         amount,
@@ -681,8 +734,28 @@ fn damage_mob_equipment(world: &mut dyn BlockWorld, id: i32, slot: EquipmentSlot
     if outcome == crate::inventory::durability::Durability::Unchanged {
         return;
     }
+    let broke = outcome == crate::inventory::durability::Durability::Broke;
     if let Some((_, mob)) = mob_mut(world, id) {
         mob.mob.equipment.set(slot, stack);
+        if broke {
+            // `onEquippedItemBroken`: the broken stack's location effects stop now.
+            let stopped = crate::enchant::location::stop_location_based_effects(
+                slot,
+                &before,
+                &mut mob.mob.location,
+            );
+            for outcome in stopped {
+                if let crate::enchant::location::EnchantOutcome::RemoveModifier {
+                    attribute,
+                    modifier,
+                } = outcome
+                {
+                    mob.living
+                        .attributes
+                        .remove_modifier(&attribute, &modifier.id);
+                }
+            }
+        }
     }
 }
 

@@ -1120,3 +1120,52 @@ fn mob_with_soul_speed_boots_gets_the_modifier_and_particles() {
         .count();
     assert_eq!(bursts, 1, "one soul burst on the periodic tick");
 }
+
+/// A mob's Soul Speed modifier follows its boots: picked up (equipped) while standing on
+/// soul sand it activates without a block change, and removed with the boots.
+#[test]
+fn mob_soul_speed_modifier_follows_equipping_and_removing_the_boots() {
+    let mut world = MemoryWorld::new();
+    let sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), sand);
+        }
+    }
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let has = |world: &MemoryWorld| {
+        mob(world, cow).living.attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet",
+        )
+    };
+    // Bare feet tick to settle in the block, then the boots go on.
+    world.step(1);
+    assert!(!has(&world));
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(EquipmentSlot::Feet, boots);
+        }
+        _ => unreachable!(),
+    }
+    world.step(1);
+    assert!(has(&world), "equipping activates Soul Speed at once");
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(EquipmentSlot::Feet, ItemStack::EMPTY);
+        }
+        _ => unreachable!(),
+    }
+    world.step(1);
+    assert!(!has(&world), "removing the boots deactivates Soul Speed");
+}

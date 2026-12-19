@@ -30,8 +30,8 @@ use crate::attribute::{AttributeModifier, Operation};
 use crate::enchant::EQUIPMENT_ORDER;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::location::{
-    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed, run_tick_effects,
-    with_level_random,
+    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed,
+    run_location_changed_slot, run_tick_effects, stop_location_based_effects, with_level_random,
 };
 use crate::entity::EntityRef;
 use crate::entity::physics::fluid;
@@ -103,6 +103,10 @@ pub struct PlayerBody {
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
     pub last_block: Option<BlockPos>,
+    /// The equipment stacks of the last `detectEquipmentUpdates` (`lastEquipmentItems`
+    /// beside `lastArmorItemStacks`/`lastHandItemStacks`), in [`EQUIPMENT_ORDER`]: a slot
+    /// whose stack differs stops its old location effects and runs the new stack's at once.
+    pub applied_equipment: Vec<ItemStack>,
 }
 
 impl Default for PlayerBody {
@@ -129,6 +133,7 @@ impl PlayerBody {
             needs_sync_before_phase: false,
             location: LocationEffectState::default(),
             last_block: None,
+            applied_equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         }
     }
 }
@@ -269,6 +274,9 @@ pub enum TickStep {
     Cooldowns,
     /// The item-use update (`updatingUsingItem`, D29).
     UseItem,
+    /// `detectEquipmentUpdates`: changed slots stop their old location-based effects and
+    /// run the new stack's at once (`collectEquipmentChanges`).
+    EquipmentChanges,
     /// `FoodData.tick` (D28).
     Food,
 }
@@ -331,6 +339,8 @@ pub fn player_tick(
 
     report.steps.push(TickStep::UseItem);
     crate::inventory::use_state::updating_using_item(state, ctx);
+    report.steps.push(TickStep::EquipmentChanges);
+    detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
 
@@ -1040,6 +1050,63 @@ fn apply_outcomes(
                 }
             }
         }
+    }
+}
+
+/// `LivingEntity.detectEquipmentUpdates`' location part (`collectEquipmentChanges`): every
+/// slot whose stack differs from the one last applied stops the old stack's active
+/// location-based effects (their modifiers leave), and a new non-empty, unbroken stack
+/// runs its location effects at once. The item's own attribute modifiers are swapped by
+/// the application's equipment update; these outcomes carry only the location effects'.
+fn detect_equipment_changes(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+    report: &mut TickReport,
+) {
+    if body.applied_equipment.len() != equipment.len() {
+        body.applied_equipment
+            .resize(equipment.len(), ItemStack::EMPTY);
+    }
+    let changed: Vec<usize> = (0..equipment.len())
+        .filter(|&i| equipment[i] != body.applied_equipment[i])
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let id = ctx.entity_id();
+    let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) else {
+        return;
+    };
+    for index in changed {
+        let slot = EQUIPMENT_ORDER[index];
+        let old = body.applied_equipment[index].clone();
+        if !old.is_empty() {
+            let stopped = stop_location_based_effects(slot, &old, &mut body.location);
+            apply_outcomes(state, ctx, stopped, report);
+        }
+        let new = &equipment[index];
+        if !new.is_empty() && !crate::attribute::equipment::is_broken(new) {
+            let mut location = std::mem::take(&mut body.location);
+            let outcomes = with_entity_random(ctx.world(), |world, random| {
+                with_level_random(world, |world, level_random| {
+                    run_location_changed_slot(
+                        world,
+                        &facts,
+                        slot,
+                        equipment,
+                        &mut location,
+                        level_random,
+                        random,
+                    )
+                })
+            });
+            body.location = location;
+            apply_outcomes(state, ctx, outcomes, report);
+        }
+        body.applied_equipment[index] = equipment[index].clone();
     }
 }
 
