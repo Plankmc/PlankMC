@@ -813,8 +813,8 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     base.motion = motion;
     if horizontal > 0.05 {
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let yaw = (crate::util::mth::atan2(motion.z, motion.x) * 180.0 / std::f64::consts::PI)
-            as f32
+        let yaw = (crate::util::mth::atan2(motion.z, motion.x) as f32)
+            * (180.0f32 / std::f32::consts::PI)
             - 90.0;
         base.yaw = yaw;
     }
