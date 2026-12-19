@@ -1116,3 +1116,596 @@ impl Placer for LargeDripstone {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::blockset::{BlockSet, block_named};
+    use crate::feature::level::ProtoChunk;
+    use crate::feature::provider::HeightContext;
+    use crate::random::Random;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    fn state(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    fn one_chunk() -> FxHashMap<ChunkPos, ProtoChunk> {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+        chunks
+    }
+
+    fn fill_box(
+        level: &mut FeatureLevel<'_>,
+        x: std::ops::RangeInclusive<i32>,
+        y: std::ops::RangeInclusive<i32>,
+        z: std::ops::RangeInclusive<i32>,
+        block: u16,
+    ) {
+        for yy in y {
+            for zz in z.clone() {
+                for xx in x.clone() {
+                    level.set_block(BlockPos::new(xx, yy, zz), block, 2);
+                }
+            }
+        }
+    }
+
+    fn region_counts(
+        level: &FeatureLevel<'_>,
+        x: std::ops::RangeInclusive<i32>,
+        y: std::ops::RangeInclusive<i32>,
+        z: std::ops::RangeInclusive<i32>,
+    ) -> (i64, Vec<(u16, usize)>) {
+        let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for yy in y {
+            for zz in z.clone() {
+                for xx in x.clone() {
+                    let block = level.block(BlockPos::new(xx, yy, zz));
+                    *counts.entry(block).or_insert(0) += 1;
+                    hash ^= u64::from(block);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        let mut list: Vec<(u16, usize)> = counts.into_iter().collect();
+        list.sort_unstable();
+        (hash.cast_signed(), list)
+    }
+
+    fn decoded(id: &str) -> serde_json::Map<String, Value> {
+        let source = plank_data::worldgen::feature(id).unwrap();
+        let value: Value = serde_json::from_str(source).unwrap();
+        value.as_object().unwrap().clone()
+    }
+
+    fn heights() -> HeightContext {
+        HeightContext {
+            min_y: -64,
+            height: 384,
+            sea_level: 63,
+        }
+    }
+
+    /// The tapered profile: a reach below the blunt tip is read at the tip, the
+    /// curve terms keep their powers and logarithm in order, and a negative
+    /// result is floored at zero before the final rescale.
+    #[test]
+    fn profile_height_pins_clamp_curve_and_zero_floor() {
+        let cases = [
+            ((0.0, 4.0, 1.0, 0.5), 4_621_427_345_084_774_567_u64),
+            ((2.0, 4.0, 1.5, 0.5), 4_616_969_775_196_985_285),
+            ((4.0, 4.0, 1.0, 0.3), 4_559_048_708_440_952_789),
+            ((10.0, 3.0, 2.0, 0.9), 0),
+            ((1.0, 8.0, 0.4, 2.0), 4_617_357_215_237_624_544),
+            ((3.0, 3.0, 1.2, 0.1), 4_558_457_759_924_014_656),
+        ];
+        for ((distance, radius, scale, bluntness), bits) in cases {
+            assert_eq!(
+                speleothem_height(distance, radius, scale, bluntness).to_bits(),
+                bits,
+                "distance={distance} radius={radius} scale={scale} bluntness={bluntness}"
+            );
+        }
+    }
+
+    /// The ring test reads the centre first, then walks the samples in turn
+    /// order: an open centre, the first sample and a later sample each fail.
+    #[test]
+    fn circle_embedding_checks_centre_then_samples_in_turn_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut chunks = one_chunk();
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+        fill_box(&mut level, 0..=15, 0..=20, 0..=15, state("minecraft:stone"));
+        let centre = BlockPos::new(8, 8, 8);
+        assert!(is_circle_mostly_embedded(&level, centre, 3));
+        level.set_block(centre, state("minecraft:air"), 2);
+        assert!(!is_circle_mostly_embedded(&level, centre, 3));
+        level.set_block(centre, state("minecraft:stone"), 2);
+        level.set_block(BlockPos::new(11, 8, 8), state("minecraft:air"), 2);
+        assert!(!is_circle_mostly_embedded(&level, centre, 3));
+        level.set_block(BlockPos::new(11, 8, 8), state("minecraft:stone"), 2);
+        level.set_block(BlockPos::new(7, 8, 10), state("minecraft:air"), 2);
+        assert!(!is_circle_mostly_embedded(&level, centre, 3));
+    }
+
+    /// The cluster height draws the density test first (a failed density ends
+    /// the height at zero after that one draw), then one gaussian deviation
+    /// around the centre-biased mean; the random tail pins both.
+    #[test]
+    fn cluster_biased_height_draws_density_before_gaussian() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cluster = SpeleothemCluster::decode(&decoded("minecraft:dripstone_cluster")).unwrap();
+        let cases = [
+            (42_i64, 2, -1, 1.0_f32, 6, 2, 1_684_641_590_762_760_125_i64),
+            (7, -3, 3, 0.5, 9, 0, -6_667_803_446_692_178_854),
+            (123, 0, 0, 0.0, 5, 0, 4_376_377_975_854_828_753),
+            (999, 8, -8, 0.9, 4, 2, 7_009_828_536_806_865_997),
+        ];
+        for (seed, dx, dz, density, max_height, value, tail) in cases {
+            let mut random = Random::legacy(seed);
+            assert_eq!(
+                cluster.speleothem_height(&mut random, dx, dz, density, max_height),
+                value,
+                "seed {seed}"
+            );
+            assert_eq!(random.next_long(), tail, "seed {seed}");
+        }
+    }
+
+    fn air_patch_speleothem(directional: f32, radius2: f32, radius3: f32) -> Speleothem {
+        Speleothem {
+            blocks: Blocks {
+                base: block_named("minecraft:dripstone_block").unwrap(),
+                base_state: state("minecraft:dripstone_block"),
+                pointed: block_named("minecraft:pointed_dripstone").unwrap(),
+                pointed_state: state("minecraft:pointed_dripstone"),
+                replaceable: BlockSet::of(&["minecraft:air", "minecraft:water"]),
+            },
+            chance_of_taller_generation: 0.2,
+            chance_of_directional_spread: directional,
+            chance_of_spread_radius2: radius2,
+            chance_of_spread_radius3: radius3,
+        }
+    }
+
+    /// The base patch: per direction, the directional chance is drawn before
+    /// the first placement, the second-step chance before its random direction
+    /// and placement, and the third-step chance likewise; a failed chance
+    /// skips the rest of that direction. Placements and the tail pin it.
+    #[test]
+    fn base_patch_spreads_outward_in_direction_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases: [(f32, f32, f32, i64, &[(i32, i32, i32)], i64); 3] = [
+            (
+                1.0,
+                1.0,
+                1.0,
+                99,
+                &[
+                    (8, 9, 8),
+                    (7, 9, 9),
+                    (8, 10, 7),
+                    (9, 10, 7),
+                    (10, 10, 7),
+                    (7, 10, 8),
+                    (8, 10, 8),
+                    (9, 10, 8),
+                    (7, 10, 9),
+                    (8, 10, 9),
+                    (9, 10, 9),
+                ],
+                -2_104_985_039_332_312_209,
+            ),
+            (0.0, 0.5, 0.5, 99, &[(8, 10, 8)], -3_400_242_696_512_574_491),
+            (
+                0.7,
+                0.5,
+                0.5,
+                42,
+                &[
+                    (7, 9, 7),
+                    (7, 10, 7),
+                    (7, 10, 8),
+                    (8, 10, 8),
+                    (9, 10, 8),
+                    (8, 10, 9),
+                    (8, 11, 8),
+                    (8, 11, 9),
+                ],
+                7_040_072_382_879_853_816,
+            ),
+        ];
+        for (directional, radius2, radius3, seed, placed_expected, tail) in cases {
+            let mut chunks = one_chunk();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            let feature = air_patch_speleothem(directional, radius2, radius3);
+            let mut random = Random::legacy(seed);
+            feature.patch_of_base_blocks(&mut level, &mut random, BlockPos::new(8, 10, 8));
+            let base = state("minecraft:dripstone_block");
+            let mut placed = Vec::new();
+            for y in 6..=14 {
+                for z in 4..=12 {
+                    for x in 4..=12 {
+                        if level.block(BlockPos::new(x, y, z)) == base {
+                            placed.push((x, y, z));
+                        }
+                    }
+                }
+            }
+            assert_eq!(placed, placed_expected, "seed {seed}");
+            assert_eq!(random.next_long(), tail, "seed {seed}");
+        }
+    }
+
+    /// One cluster column, in both builds: the pool draw comes before its
+    /// placement test, each stalactite and stalagmite chance draw comes before
+    /// its thickness sample and height draws, the height-difference draw runs
+    /// only with a ceiling, and the tail plus region counts pin the sequence.
+    /// The refined placement options (floor only, ceiling only, no water) get
+    /// their own rows under the later build.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "the pinned case table")]
+    fn cluster_column_draws_pool_chance_thickness_and_heights_in_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // version, placement options, wetness chance, seed, tail, region hash, state counts
+        let cases: [(
+            GameVersion,
+            Option<serde_json::Value>,
+            f32,
+            i64,
+            i64,
+            i64,
+            &[(u16, usize)],
+        ); 9] = [
+            (
+                GameVersion::V26_3,
+                None,
+                0.0,
+                42,
+                5_086_654_115_216_342_560,
+                -7_724_920_354_699_908_664,
+                &[
+                    (0, 965),
+                    (1, 1897),
+                    (35642, 8),
+                    (35688, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_4,
+                None,
+                0.0,
+                42,
+                5_086_654_115_216_342_560,
+                -7_724_920_354_699_908_664,
+                &[
+                    (0, 965),
+                    (1, 1897),
+                    (35642, 8),
+                    (35688, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_3,
+                None,
+                1.0,
+                42,
+                5_086_654_115_216_342_560,
+                3_672_433_820_198_169_533,
+                &[
+                    (0, 966),
+                    (1, 1897),
+                    (35642, 7),
+                    (35687, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_3,
+                None,
+                0.5,
+                7,
+                -2_768_614_539_681_141_252,
+                -5_136_084_053_357_964_513,
+                &[(0, 967), (1, 1900), (35642, 5), (35690, 1)],
+            ),
+            (
+                GameVersion::V26_4,
+                None,
+                0.5,
+                7,
+                -2_768_614_539_681_141_252,
+                -5_136_084_053_357_964_513,
+                &[(0, 967), (1, 1900), (35642, 5), (35690, 1)],
+            ),
+            (
+                GameVersion::V26_4,
+                Some(serde_json::json!({
+                    "placement_mode": "floor_only",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                6_802_844_026_563_419_272,
+                9_166_473_335_138_628_587,
+                &[(0, 968), (1, 1901), (89, 1), (35642, 3)],
+            ),
+            (
+                GameVersion::V26_4,
+                Some(serde_json::json!({
+                    "placement_mode": "ceiling_only",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                6_802_844_026_563_419_272,
+                -2_761_890_435_705_251_100,
+                &[(0, 966), (1, 1901), (35642, 4), (35690, 1), (35694, 1)],
+            ),
+            (
+                GameVersion::V26_4,
+                Some(serde_json::json!({
+                    "placement_mode": "floor_and_ceiling",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                5_086_654_115_216_342_560,
+                4_501_171_973_583_860_799,
+                &[
+                    (0, 966),
+                    (1, 1897),
+                    (89, 1),
+                    (35642, 7),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_3,
+                Some(serde_json::json!({
+                    "placement_mode": "floor_only",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                5_086_654_115_216_342_560,
+                3_672_433_820_198_169_533,
+                &[
+                    (0, 966),
+                    (1, 1897),
+                    (35642, 7),
+                    (35687, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+        ];
+        for (version, options, wetness, seed, tail, hash, counts) in cases {
+            game_data::with_version(version, || {
+                let mut map = decoded("minecraft:dripstone_cluster");
+                if let Some(options) = options {
+                    map.insert("placement_options".to_string(), options);
+                }
+                let cluster = SpeleothemCluster::decode(&map).unwrap();
+                let mut chunks = one_chunk();
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level =
+                    FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+                fill_box(&mut level, 0..=15, 0..=24, 0..=15, state("minecraft:stone"));
+                fill_box(&mut level, 3..=13, 8..=15, 3..=13, state("minecraft:air"));
+                let mut random = Random::legacy(seed);
+                cluster.place_column(
+                    &mut level,
+                    &mut random,
+                    BlockPos::new(8, 11, 8),
+                    1,
+                    -2,
+                    wetness,
+                    0.9,
+                    5,
+                    0.9,
+                );
+                let (region_hash, region_counts_list) =
+                    region_counts(&level, 2..=14, 4..=20, 2..=14);
+                assert_eq!(region_hash, hash, "{version:?} seed {seed}");
+                assert_eq!(region_counts_list, counts, "{version:?} seed {seed}");
+                assert_eq!(random.next_long(), tail, "{version:?} seed {seed}");
+            });
+        }
+    }
+
+    /// The whole cluster: height, wetness, density and both radius draws run
+    /// once up front, then every column in east-then-north order. The tail and
+    /// the region counts pin the sweep in both builds.
+    #[test]
+    fn cluster_place_draws_cluster_wide_values_once_then_sweeps_columns() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases = [
+            (
+                42_i64,
+                7_586_507_490_123_442_552_i64,
+                -7_229_709_990_715_014_129_i64,
+                &[
+                    (0, 1302),
+                    (1, 2606),
+                    (89, 6),
+                    (35642, 388),
+                    (35684, 1),
+                    (35686, 1),
+                    (35688, 20),
+                    (35690, 6),
+                    (35692, 6),
+                    (35694, 5),
+                    (35696, 2),
+                    (35698, 2),
+                    (35700, 4),
+                    (35702, 3),
+                ][..],
+            ),
+            (
+                7,
+                -5_379_180_711_083_860_966,
+                283_002_985_561_255_790,
+                &[
+                    (0, 1300),
+                    (1, 2889),
+                    (35642, 111),
+                    (35684, 1),
+                    (35686, 1),
+                    (35688, 11),
+                    (35690, 8),
+                    (35692, 4),
+                    (35694, 8),
+                    (35696, 2),
+                    (35698, 7),
+                    (35700, 4),
+                    (35702, 6),
+                ][..],
+            ),
+        ];
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            for (seed, tail, hash, counts) in &cases {
+                game_data::with_version(version, || {
+                    let cluster =
+                        SpeleothemCluster::decode(&decoded("minecraft:dripstone_cluster")).unwrap();
+                    let mut chunks = one_chunk();
+                    let fallback = |_: i32, _: i32, _: i32| 0;
+                    let mut level =
+                        FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+                    fill_box(&mut level, 0..=15, 0..=24, 0..=15, state("minecraft:stone"));
+                    fill_box(&mut level, 2..=14, 8..=15, 2..=14, state("minecraft:air"));
+                    let mut context = FeatureContext {
+                        level: &mut level,
+                        heights: heights(),
+                    };
+                    let mut random = Random::legacy(*seed);
+                    assert!(cluster.place(&mut context, &mut random, BlockPos::new(8, 11, 8)));
+                    let (region_hash, region_counts_list) =
+                        region_counts(context.level, 0..=15, 4..=20, 0..=15);
+                    assert_eq!(region_hash, *hash, "{version:?} seed {seed}");
+                    assert_eq!(region_counts_list, *counts, "{version:?} seed {seed}");
+                    assert_eq!(random.next_long(), *tail, "{version:?} seed {seed}");
+                });
+            }
+        }
+    }
+
+    /// The large column pair: the radius draw, then each side's bluntness and
+    /// scale draws, wind only when both sides suit it (seed 3 draws wind,
+    /// seed 42 does not), both sides settled before either is built. The tail
+    /// and region counts pin the order.
+    #[test]
+    fn large_pair_draws_radius_bluntness_scale_then_wind_only_when_both_suit() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases = [
+            (
+                3_i64,
+                4_796_285_118_727_730_068_i64,
+                -4_501_387_589_422_227_361_i64,
+                &[(0, 3129), (1, 2738), (35642, 21)][..],
+            ),
+            (
+                42,
+                689_403_605_264_498_974,
+                7_966_551_010_907_621_829,
+                &[(0, 3014), (1, 2738), (35642, 136)][..],
+            ),
+        ];
+        for (seed, tail, hash, counts) in cases {
+            let large = LargeDripstone::decode(&decoded("minecraft:large_dripstone")).unwrap();
+            let mut chunks = one_chunk();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            fill_box(&mut level, 0..=15, 0..=30, 0..=15, state("minecraft:stone"));
+            fill_box(&mut level, 1..=15, 8..=21, 1..=15, state("minecraft:air"));
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: heights(),
+            };
+            let mut random = Random::legacy(seed);
+            assert!(large.place(&mut context, &mut random, BlockPos::new(8, 14, 8)));
+            let (region_hash, region_counts_list) =
+                region_counts(context.level, 0..=15, 4..=26, 0..=15);
+            assert_eq!(region_hash, hash, "seed {seed}");
+            assert_eq!(region_counts_list, counts, "seed {seed}");
+            assert_eq!(random.next_long(), tail, "seed {seed}");
+        }
+    }
+
+    /// Laying one hanging column: columns run outer-east then inner-north, the
+    /// thinning draw runs only under its chance test, the wind offset is
+    /// recomputed per step, and building stops only after leaving stone onto
+    /// base stone. Placements and the tail pin it, with and without wind.
+    #[test]
+    fn laying_a_column_thins_walks_and_stops_after_base_stone() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases: [(Wind, &[(i32, i32, i32)], i64); 2] = [
+            (
+                Wind::none(),
+                &[(8, 16, 8), (8, 17, 8)],
+                2_082_642_105_935_547_412,
+            ),
+            (
+                Wind {
+                    origin_y: 20,
+                    speed: Some((0.5, -0.25)),
+                    max_offset: 3,
+                },
+                &[(10, 16, 7), (9, 17, 7)],
+                2_421_446_803_681_722_460,
+            ),
+        ];
+        for (wind, placed_expected, hash) in cases {
+            let mut chunks = one_chunk();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            fill_box(&mut level, 0..=15, 0..=30, 0..=15, state("minecraft:stone"));
+            fill_box(&mut level, 2..=14, 10..=17, 2..=14, state("minecraft:air"));
+            let drip = Dripstone {
+                root: BlockPos::new(8, 18, 8),
+                pointing_up: false,
+                base_state: state("minecraft:dripstone_block"),
+                radius: 2,
+                bluntness: 0.5,
+                scale: 1.0,
+            };
+            let mut random = Random::legacy(5);
+            drip.place_blocks(&mut level, &mut random, wind);
+            let base = state("minecraft:dripstone_block");
+            let mut placed = Vec::new();
+            for y in 8..=24 {
+                for z in 2..=14 {
+                    for x in 2..=14 {
+                        if level.block(BlockPos::new(x, y, z)) == base {
+                            placed.push((x, y, z));
+                        }
+                    }
+                }
+            }
+            let (region_hash, _) = region_counts(&level, 2..=14, 8..=24, 2..=14);
+            assert_eq!(placed, placed_expected, "{wind:?}");
+            assert_eq!(region_hash, hash, "{wind:?}");
+            assert_eq!(random.next_long(), 8_519_392_794_254_051_655, "{wind:?}");
+        }
+    }
+}
