@@ -396,11 +396,10 @@ impl Player {
     /// pending or with invalid values kicks; otherwise the player is placed where the
     /// teleport put them and the echoed position is validated like a move.
     ///
-    /// Vanilla and Paper validate the echo as a move "not on the ground", but the player's
-    /// next server tick runs `travel` (gravity against the blocks below), which puts a player
-    /// standing on a block back on the ground before anything else happens: digging right
-    /// after a teleport goes at ground speed (spike S3). Plank simulates no server-side
-    /// movement, so the confirmation keeps the ground state the teleport left instead.
+    /// The echo is validated "not on the ground" (`false, false`), as official: the
+    /// next server tick's travel (gravity against the blocks below) puts a player
+    /// standing on a block back on the ground before anything else happens, so
+    /// digging right after a teleport goes at ground speed (spike S3).
     pub(super) fn handle_accept_teleport(
         &mut self,
         packet: &play::AcceptTeleportation,
@@ -424,15 +423,7 @@ impl Player {
         // `hasChangedDimension`.
         self.movement.changing_level = false;
         self.movement.awaiting = None;
-        let on_ground = self.on_ground;
-        self.position_change(
-            echoed,
-            packet.yaw,
-            packet.pitch,
-            on_ground,
-            chunks,
-            settings,
-        );
+        self.position_change(echoed, packet.yaw, packet.pitch, false, chunks, settings);
     }
 
     /// `handleClientTickEnd`.
@@ -461,7 +452,7 @@ impl Player {
     /// Corners in chunks Plank has not loaded are skipped (Plank never loads a chunk
     /// on the spot, like the rest of its movement reads).
     #[allow(clippy::cast_possible_truncation, reason = "block coordinates fit i32")]
-    fn force_send_player_support_blocks(&mut self, chunks: &ChunkManager) {
+    fn force_send_player_support_blocks(&mut self, chunks: &ChunkManager, at: Vec3) {
         if self.movement.tick_count < self.movement.last_supported_blocks_send + 200 {
             return;
         }
@@ -470,7 +461,7 @@ impl Player {
             "Player {} standing on air - force-sending blocks below",
             self.profile.name
         );
-        let bbox = self.pose_box(self.pos);
+        let bbox = self.pose_box(at);
         let below = bbox[1] - 1.0e-5;
         let corner = |x: f64, z: f64| {
             BlockPos::new(x.floor() as i32, below.floor() as i32, z.floor() as i32)
@@ -590,8 +581,11 @@ impl Player {
             self.jump_from_ground(chunks);
         }
         let stands_on_something = self.movement.vertical_collision_below;
-        if on_ground && !stands_on_something {
-            self.force_send_player_support_blocks(chunks);
+        // 26.3 resends before the move (the box where the move starts); 26.4 resends
+        // after it (below, at the moved-to box).
+        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        if !version_26_4 && on_ground && !stands_on_something {
+            self.force_send_player_support_blocks(chunks, start);
         }
         let was_on_ground = self.on_ground;
         let world = ChunkBlocks::new(chunks, None);
@@ -629,6 +623,9 @@ impl Player {
             start.y + result.movement.y,
             start.z + result.movement.z,
         );
+        if version_26_4 && on_ground && !stands_on_something {
+            self.force_send_player_support_blocks(chunks, moved_to);
+        }
         if result.bounced {
             self.queue_game_event(
                 plank_game::world::game_event::GameEvent::BOUNCE,
