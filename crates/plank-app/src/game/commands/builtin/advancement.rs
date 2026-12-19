@@ -334,6 +334,13 @@ fn report(
     let key = |suffix: &str| format!("commands.advancement.{}.{suffix}", action.name());
     let manager = AdvancementManager::vanilla();
     let target_count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+    // `CommandResponseTracker.dispatch(ANY, ...)` names the only target player, or counts
+    // them when there are several.
+    let target_arg = if targets.len() == 1 {
+        targets[0].display_name.clone()
+    } else {
+        TextComponent::text(target_count.to_string())
+    };
     let changed_count = i32::try_from(changed.len()).unwrap_or(i32::MAX);
     let first_name = changed
         .first()
@@ -346,7 +353,7 @@ fn report(
         return if total == 0 {
             Err(command_error_key(
                 failure_key(action, true, targets.len() == 1),
-                vec![name, TextComponent::text(target_count.to_string())],
+                vec![name, target_arg.clone()],
             ))
         } else if changed.len() == 1 {
             Ok(TextComponent::translatable_with(
@@ -370,10 +377,7 @@ fn report(
     if total == 0 {
         return Err(command_error_key(
             failure_key(action, false, targets.len() == 1),
-            vec![
-                TextComponent::text(count.to_string()),
-                TextComponent::text(target_count.to_string()),
-            ],
+            vec![TextComponent::text(count.to_string()), target_arg],
         ));
     }
     Ok(TextComponent::translatable_with(
@@ -583,5 +587,24 @@ mod tests {
             server.only_key(),
             "commands.advancement.grant.one.to.one.failure"
         );
+    }
+
+    /// The failure messages name the only target player; with several they count them
+    /// (`CommandResponseTracker.dispatch(ANY, ...)`).
+    #[test]
+    fn failure_messages_name_the_only_target() {
+        let mut server = server();
+        server.run("advancement grant Alex only minecraft:story/root");
+        server.run("advancement grant Alex only minecraft:story/root");
+        let chats = server.chats();
+        let last = chats.last().unwrap();
+        assert_eq!(key(last), "commands.advancement.grant.one.to.one.failure");
+        assert_eq!(args(last).last().map(String::as_str), Some("Alex"));
+        server.run("advancement grant Alex everything");
+        server.run("advancement grant Alex everything");
+        let chats = server.chats();
+        let last = chats.last().unwrap();
+        assert_eq!(key(last), "commands.advancement.grant.many.to.one.failure");
+        assert_eq!(args(last).last().map(String::as_str), Some("Alex"));
     }
 }
