@@ -1002,7 +1002,8 @@ impl ServerState {
             IoCompletion::Flushed { token } => {
                 self.complete_command(commands::PendingToken(token), Box::new(()));
             }
-            // `/fetchprofile` by name or id: the lookup finished off-thread.
+            // `/fetchprofile` by name or id and the admin commands' offline-name lookup:
+            // the lookup finished off-thread.
             IoCompletion::ProfileFetched { token, result } => {
                 self.complete_command(commands::PendingToken(token), Box::new(result));
             }

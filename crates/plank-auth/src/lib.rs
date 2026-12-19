@@ -23,7 +23,7 @@ mod usercache;
 pub use discovery::{Discovery, PRODUCTION_DISCOVERY};
 pub use keys::ServicesKeys;
 pub use proxy::ProxyForwarder;
-pub use session::AuthClient;
+pub use session::{AuthClient, CachedProfileResolver};
 pub use settings::{AuthSettings, BungeeSettings, ProxySettings, VelocitySettings};
 pub use usercache::UserCacheFile;
 

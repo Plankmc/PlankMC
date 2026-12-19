@@ -10,7 +10,7 @@
 
 use std::net::IpAddr;
 
-use plank_types::ProfileProperty;
+use plank_types::{GameProfile, ProfileProperty};
 use uuid::Uuid;
 
 /// The `hasJoined` query sent to the session server for one login attempt.
@@ -112,6 +112,13 @@ pub trait UserCache: Send + Sync {
 
     /// Records that `name` now belongs to `uuid`.
     fn record(&self, name: &str, uuid: Uuid);
+
+    /// The cached profile whose name matches `name` ignoring case, with the name as it was
+    /// recorded (vanilla's cache is keyed by the lower-cased name and keeps the recorded
+    /// case). The default finds nothing (caches that only remember joins by UUID).
+    fn by_name(&self, _name: &str) -> Option<GameProfile> {
+        None
+    }
 }
 
 #[cfg(test)]
