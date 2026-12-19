@@ -496,68 +496,158 @@ pub fn cast_wololo(cx: &mut AiCx<'_, '_>) {
 /// `Math.PI` as a float.
 const PI: f32 = std::f32::consts::PI;
 
-/// `EvokerAttackSpellGoal.performSpellCasting` (see the module documentation).
+/// The fang spell for the current quarry: close by two rings, farther a straight line.
 pub fn cast_fangs(cx: &mut AiCx<'_, '_>) {
-    let Some(target) = cx.mob.target() else {
+    let Some(spread) = measure_fang_spread(cx) else {
         return;
     };
-    let Some(facts) = cx.mob.living(target) else {
-        return;
-    };
-    let pos = cx.mob.base().pos;
-    let min_y = facts.pos.y.min(pos.y);
-    let max_y = facts.pos.y.max(pos.y) + 1.0;
-    #[allow(clippy::cast_possible_truncation, reason = "`(float) Mth.atan2`")]
-    let toward = crate::util::mth::atan2(facts.pos.z - pos.z, facts.pos.x - pos.x) as f32;
-    let (dx, dy, dz) = (
-        pos.x - facts.pos.x,
-        pos.y - facts.pos.y,
-        pos.z - facts.pos.z,
+    match classify_fang_layout(&spread) {
+        FangLayout::TwinRings => lay_twin_rings(cx, &spread),
+        FangLayout::StraightLine => lay_straight_line(cx, &spread),
+    }
+}
+
+/// What a fang layout is measured from: both feet, the heading between them, the
+/// vertical band the fangs search, and the caster's identity as their owner.
+struct FangSpread {
+    caster_ground: Vec3,
+    quarry_ground: Vec3,
+    heading: f32,
+    floor_band: (f64, f64),
+    caster_uuid: u128,
+}
+
+/// The two shapes a fang layout takes.
+enum FangLayout {
+    TwinRings,
+    StraightLine,
+}
+
+/// How one ring's headings step round the circle.
+#[derive(Clone, Copy)]
+enum RingStep {
+    InnerTurns,
+    OuterEighths,
+}
+
+/// One ring's size, radius and warmup delay.
+struct RingSpec {
+    step_kind: RingStep,
+    count: i16,
+    radius: f64,
+    delay: i32,
+}
+
+/// Measure the layout from the quarry's feet, or nothing when there is no quarry to
+/// aim at. The heading narrows from a double to a float here, once.
+fn measure_fang_spread(cx: &mut AiCx<'_, '_>) -> Option<FangSpread> {
+    let quarry = cx.mob.target()?;
+    let quarry_facts = cx.mob.living(quarry)?;
+    let caster_ground = cx.mob.base().pos;
+    #[allow(clippy::cast_possible_truncation, reason = "the heading is a float")]
+    let heading = crate::util::mth::atan2(
+        quarry_facts.pos.z - caster_ground.z,
+        quarry_facts.pos.x - caster_ground.x,
+    ) as f32;
+    Some(FangSpread {
+        caster_ground,
+        quarry_ground: quarry_facts.pos,
+        heading,
+        floor_band: (
+            quarry_facts.pos.y.min(caster_ground.y),
+            quarry_facts.pos.y.max(caster_ground.y) + 1.0,
+        ),
+        caster_uuid: cx.mob.base().uuid,
+    })
+}
+
+/// Close quarters (the squared distance of the feet is below nine) take the rings;
+/// anything farther takes the line.
+fn classify_fang_layout(spread: &FangSpread) -> FangLayout {
+    let (across, up, along) = (
+        spread.caster_ground.x - spread.quarry_ground.x,
+        spread.caster_ground.y - spread.quarry_ground.y,
+        spread.caster_ground.z - spread.quarry_ground.z,
     );
-    let owner = cx.mob.base().uuid;
-    let world = &mut *cx.mob.world;
-    let cos = |angle: f32| f64::from(crate::util::mth::cos(angle));
-    let sin = |angle: f32| f64::from(crate::util::mth::sin(angle));
-    if dx * dx + dy * dy + dz * dz < 9.0 {
-        for i in 0..5_i16 {
-            let angle = toward + f32::from(i) * PI * 0.4;
-            create_fangs(
-                world,
-                owner,
-                (pos.x + cos(angle) * 1.5, pos.z + sin(angle) * 1.5),
-                (min_y, max_y),
-                angle,
-                0,
-            );
-        }
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "`(float) (Math.PI * 2.0 / 5.0)`"
-        )]
-        let fifth = (std::f64::consts::PI * 2.0 / 5.0) as f32;
-        for i in 0..8_i16 {
-            let angle = toward + f32::from(i) * PI * 2.0 / 8.0 + fifth;
-            create_fangs(
-                world,
-                owner,
-                (pos.x + cos(angle) * 2.5, pos.z + sin(angle) * 2.5),
-                (min_y, max_y),
-                angle,
-                3,
-            );
-        }
+    if across * across + up * up + along * along < 9.0 {
+        FangLayout::TwinRings
     } else {
-        for i in 0..16_i16 {
-            let reach = 1.25 * f64::from(i + 1);
-            create_fangs(
-                world,
-                owner,
-                (pos.x + cos(toward) * reach, pos.z + sin(toward) * reach),
-                (min_y, max_y),
-                toward,
-                i32::from(i),
-            );
+        FangLayout::StraightLine
+    }
+}
+
+/// Put one fang out at the given heading and radius from the caster. The offset
+/// is the cosine side first, then the sine side, each widened to double before
+/// it meets the radius.
+fn place_fang_at(
+    world: &mut dyn BlockWorld,
+    spread: &FangSpread,
+    heading: f32,
+    radius: f64,
+    delay: i32,
+) {
+    let (sideways, forwards) = (
+        f64::from(crate::util::mth::cos(heading)) * radius,
+        f64::from(crate::util::mth::sin(heading)) * radius,
+    );
+    create_fangs(
+        world,
+        spread.caster_uuid,
+        (
+            spread.caster_ground.x + sideways,
+            spread.caster_ground.z + forwards,
+        ),
+        spread.floor_band,
+        heading,
+        delay,
+    );
+}
+
+/// The two close rings in spawn order: the inner ring (five at a step of 0.4 pi,
+/// no delay), then the outer ring (eight at an eighth of a turn from the fifth-turn
+/// offset, delay three). Each ring's heading keeps its own grouping: the inner
+/// builds `heading + i * pi * 0.4`, the outer `heading + i * pi * 2 / 8 + fifth`.
+fn lay_twin_rings(cx: &mut AiCx<'_, '_>, spread: &FangSpread) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the fifth-turn offset is a float"
+    )]
+    let fifth_turn = (std::f64::consts::PI * 2.0 / 5.0) as f32;
+    let rings = [
+        RingSpec {
+            step_kind: RingStep::InnerTurns,
+            count: 5,
+            radius: 1.5,
+            delay: 0,
+        },
+        RingSpec {
+            step_kind: RingStep::OuterEighths,
+            count: 8,
+            radius: 2.5,
+            delay: 3,
+        },
+    ];
+    let world = &mut *cx.mob.world;
+    for ring in rings {
+        for step in 0..ring.count {
+            let heading = match ring.step_kind {
+                RingStep::InnerTurns => spread.heading + f32::from(step) * PI * 0.4,
+                RingStep::OuterEighths => {
+                    spread.heading + f32::from(step) * PI * 2.0 / 8.0 + fifth_turn
+                }
+            };
+            place_fang_at(world, spread, heading, ring.radius, ring.delay);
         }
+    }
+}
+
+/// The far line: sixteen fangs from 1.25 blocks out, each step 1.25 farther along
+/// the heading, the delay counting up with the step.
+fn lay_straight_line(cx: &mut AiCx<'_, '_>, spread: &FangSpread) {
+    let world = &mut *cx.mob.world;
+    for step in 0..16_i16 {
+        let reach = 1.25 * f64::from(step + 1);
+        place_fang_at(world, spread, spread.heading, reach, i32::from(step));
     }
 }
 
@@ -607,39 +697,84 @@ fn create_fangs(
     }
 }
 
-/// `EvokerSummonSpellGoal.performSpellCasting` (see the module documentation).
+/// Three vex attendants bound to this caster, when the vex kind is known: one
+/// fully settled before the next is drawn.
 pub fn cast_summon(cx: &mut AiCx<'_, '_>) {
-    let Some(vex_type) = crate::entity::types::type_id("minecraft:vex") else {
+    let Some(vex_kind) = crate::entity::types::type_id("minecraft:vex") else {
         return;
     };
-    let owner = cx.mob.base().uuid;
+    let caster_uuid = cx.mob.base().uuid;
     for _ in 0..3 {
-        let block = cx.mob.base().block_pos();
-        let dx = -2 + cx.mob.e().next_int(5);
-        let dz = -2 + cx.mob.e().next_int(5);
-        let pos = BlockPos::new(block.x + dx, block.y + 1, block.z + dz);
-        let at = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y),
-            f64::from(pos.z) + 0.5,
-        );
-        let mut vex = super::super::spawn::create(&mut *cx.mob.world, vex_type, at);
-        vex.base.yaw = 0.0;
-        vex.base.pitch = 0.0;
-        super::super::spawn::finalize_spawn(
-            &mut *cx.mob.world,
-            &mut vex,
-            crate::hooks::SpawnReason::Spell,
-            &mut SpawnGroupData::default(),
-        );
-        let life = 20 * (30 + cx.mob.e().next_int(90));
-        if let EntityKind::Mob(mob) = &mut vex.kind
-            && let Species::Vex(data) = &mut mob.species
-        {
-            data.owner = Some(owner);
-            data.bound_origin = Some(pos);
-            data.limited_life = Some(life);
-        }
-        super::super::spawn::add_mob(&mut *cx.mob.world, vex, crate::hooks::SpawnReason::Spell);
+        usher_one_attendant(cx, vex_kind, caster_uuid);
     }
+}
+
+/// Where one attendant arrives: the block it will be bound to and the point in
+/// the middle of that block's top face.
+struct VexArrival {
+    bound_block: BlockPos,
+    arrival_point: Vec3,
+}
+
+/// Draw an arrival around the caster: the across offset first, then the along
+/// offset, a block up from the caster's own block.
+fn arrival_spot_around_caster(cx: &mut AiCx<'_, '_>) -> VexArrival {
+    let home_block = cx.mob.base().block_pos();
+    let across = -2 + cx.mob.e().next_int(5);
+    let along = -2 + cx.mob.e().next_int(5);
+    let bound_block = BlockPos::new(
+        home_block.x + across,
+        home_block.y + 1,
+        home_block.z + along,
+    );
+    let arrival_point = Vec3::new(
+        f64::from(bound_block.x) + 0.5,
+        f64::from(bound_block.y),
+        f64::from(bound_block.z) + 0.5,
+    );
+    VexArrival {
+        bound_block,
+        arrival_point,
+    }
+}
+
+/// Build one attendant at its arrival point, face level, and finalise it as a
+/// spell-summoned creature.
+fn materialise_attendant(
+    cx: &mut AiCx<'_, '_>,
+    vex_kind: i32,
+    arrival: &VexArrival,
+) -> crate::entity::Entity {
+    let mut attendant =
+        super::super::spawn::create(&mut *cx.mob.world, vex_kind, arrival.arrival_point);
+    attendant.base.yaw = 0.0;
+    attendant.base.pitch = 0.0;
+    super::super::spawn::finalize_spawn(
+        &mut *cx.mob.world,
+        &mut attendant,
+        crate::hooks::SpawnReason::Spell,
+        &mut SpawnGroupData::default(),
+    );
+    attendant
+}
+
+/// One attendant end to end. The life is drawn only after the creature exists
+/// and has been finalised, and the binding to caster, bound block and life span
+/// is written before it joins the world.
+fn usher_one_attendant(cx: &mut AiCx<'_, '_>, vex_kind: i32, caster_uuid: u128) {
+    let arrival = arrival_spot_around_caster(cx);
+    let mut attendant = materialise_attendant(cx, vex_kind, &arrival);
+    let life_ticks = 20 * (30 + cx.mob.e().next_int(90));
+    if let EntityKind::Mob(mob) = &mut attendant.kind
+        && let Species::Vex(data) = &mut mob.species
+    {
+        data.owner = Some(caster_uuid);
+        data.bound_origin = Some(arrival.bound_block);
+        data.limited_life = Some(life_ticks);
+    }
+    super::super::spawn::add_mob(
+        &mut *cx.mob.world,
+        attendant,
+        crate::hooks::SpawnReason::Spell,
+    );
 }

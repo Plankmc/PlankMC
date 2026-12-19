@@ -1117,10 +1117,12 @@ fn apply_movement_emission(
             id,
             emission,
             effect_state,
+            effect_pos,
             only,
             movement,
             on_ground,
             pos,
+            emission.events,
         );
         if !only {
             produced |= vibration_and_sound_effects(
@@ -1128,10 +1130,12 @@ fn apply_movement_emission(
                 id,
                 emission,
                 supporting_state,
+                supporting_pos,
                 emission.events,
                 movement,
                 on_ground,
                 pos,
+                false,
             );
         }
         if produced {
@@ -1189,7 +1193,8 @@ fn is_flapping(emission: MovementEmissionFacts, state: &mut MoveState, on_ground
 
 /// `Entity.vibrationAndSoundEffectsFromBlock`: a non-air block under an entity that stands,
 /// climbs, crouches still or rides rails (and is not swimming) is a step; posts `step` when
-/// `vibrate`. The step sound is not modelled here.
+/// `vibrate` and plays the step sound when `sounds` (the emission's first call). Only the
+/// horse family's step sound is modelled; other entities' step sounds are not.
 #[allow(
     clippy::too_many_arguments,
     clippy::fn_params_excessive_bools,
@@ -1200,10 +1205,12 @@ fn vibration_and_sound_effects(
     id: i32,
     emission: MovementEmissionFacts,
     block_state: u16,
+    block_pos: BlockPos,
     vibrate: bool,
     movement: Vec3,
     on_ground: bool,
     pos: Vec3,
+    sounds: bool,
 ) -> bool {
     if plank_data::blocks::is_air(block_state) {
         return false;
@@ -1216,6 +1223,9 @@ fn vibration_and_sound_effects(
         || emission.is_on_rails)
         && !emission.is_swimming
     {
+        if sounds {
+            crate::entity::mob::kinds::horse::play_step_sound(world, id, block_pos, block_state);
+        }
         if vibrate {
             let context = emission_context(emission, EntityRef::Stored(id), Some(block_state));
             world.post_game_event(

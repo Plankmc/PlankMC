@@ -617,11 +617,11 @@ fn minecart(world: &dyn BlockWorld, source: &Source) -> Behaviour {
 /// dispenser, one block higher when the block in front is water, facing the dispenser's
 /// direction. Whether it spawned.
 fn spawn_boat(world: &mut dyn BlockWorld, source: &Source, stack: &ItemStack) -> bool {
-    let name = stack.item().name();
-    let Some(kind) = crate::entity::vehicle::VehicleKind::of_name(name) else {
+    // 26.4: the boat's type is the stack's `entity_data` type (see `VehicleKind::of_stack`).
+    let Some(kind) = crate::entity::vehicle::VehicleKind::of_stack(stack) else {
         return false;
     };
-    let Some(width) = crate::entity::types::type_id(name)
+    let Some(width) = crate::entity::types::type_id(&kind.entity_name())
         .and_then(crate::entity::types::info)
         .map(|info| info.width)
     else {
@@ -823,6 +823,14 @@ fn execute(
             }
         }
         Behaviour::Boat => {
+            // 26.4's chain (`PlaceBoatDispenseBehavior`, then drop): an unresolvable type
+            // falls through to the drop.
+            if !matches!(
+                crate::entity::vehicle::VehicleKind::of_stack(&stack),
+                Some(crate::entity::vehicle::VehicleKind::Boat { .. })
+            ) {
+                return (default_execute(world, source, stack), Outcome::Success);
+            }
             let spawned = spawn_boat(world, source, &stack);
             if spawned {
                 stack.shrink(1);
@@ -837,9 +845,9 @@ fn execute(
             )
         }
         Behaviour::Minecart => {
-            if let Some(kind) =
-                crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
-            {
+            // 26.4's chain (`PlaceMinecartDispenseBehavior`, then drop): the kind comes
+            // from the stack's `entity_data` type.
+            if let Some(kind) = crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack) {
                 let [sx, sy, sz] = step(source.facing);
                 let front = source.target();
                 let front_state = world.state(front);
@@ -872,6 +880,8 @@ fn execute(
                     &stack,
                 );
                 stack.shrink(1);
+            } else {
+                stack = default_execute(world, source, stack);
             }
             (stack, Outcome::Success)
         }
@@ -1072,6 +1082,35 @@ fn execute(
             )
         }
         Behaviour::Honeycomb => {
+            if in_26_4() {
+                // `TransformBlockDispenseBehavior` with the `honeycomb` transformer: the
+                // data decides the waxing (particle at both copper-chest halves, consume).
+                let target = source.target();
+                let [ex, ey, ez] = source.dispense_position();
+                let hit = Hit {
+                    pos: target,
+                    face: source.facing.opposite(),
+                    location: Vec3::new(ex, ey, ez),
+                    inside: false,
+                };
+                let placer = no_player();
+                let mut random = world.context().random.clone();
+                let worked = crate::blocks::families::tier2_tools::transform_block_named(
+                    world,
+                    &placer,
+                    &mut random,
+                    Hand::Main,
+                    &mut stack,
+                    &ItemStack::EMPTY,
+                    hit,
+                    "minecraft:honeycomb",
+                );
+                world.context().random = random;
+                if worked.is_none() {
+                    return (default_execute(world, source, stack), Outcome::Success);
+                }
+                return (stack, Outcome::Success);
+            }
             let target = source.target();
             let Some(waxed) = waxed(world.state(target)) else {
                 return (default_execute(world, source, stack), Outcome::Success);
@@ -3176,6 +3215,64 @@ mod tests {
         fire(&mut world);
         assert_eq!(events(&world), vec![CLICK, SMOKE]);
         assert_eq!(spawned(&world)[0].item, "glowstone");
+    }
+
+    /// 26.4's honeycomb dispenser behaviour is the data transformer: waxing one half of a
+    /// copper chest sends the wax particle at the connected half too (26.3's behaviour
+    /// waxes by name with the particle only at the target).
+    #[test]
+    fn honeycomb_waxes_a_copper_chest_pair_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        let run = |version: GameVersion| {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                let front = BlockPos::new(0, 64, -1);
+                let right = BlockPos::new(1, 64, -1);
+                world.put(
+                    front,
+                    sw("copper_chest", &[("type", "left"), ("facing", "north")]),
+                );
+                world.put(
+                    right,
+                    sw("copper_chest", &[("type", "right"), ("facing", "north")]),
+                );
+                dispenser(&mut world, "north", &[(0, stack("honeycomb", 2))]);
+                fire(&mut world);
+                let names = |pos: BlockPos| state::name(world.state(pos)).to_owned();
+                let wax_events: Vec<BlockPos> = level_events(&world)
+                    .into_iter()
+                    .filter(|(event, _, _)| *event == 3003)
+                    .map(|(_, pos, _)| pos)
+                    .collect();
+                (
+                    names(front),
+                    names(right),
+                    wax_events,
+                    summary(&mut world, P),
+                )
+            })
+        };
+        assert_eq!(
+            run(GameVersion::V26_3),
+            (
+                "minecraft:waxed_copper_chest".to_owned(),
+                "minecraft:waxed_copper_chest".to_owned(),
+                vec![BlockPos::new(0, 64, -1)],
+                vec![(0, "honeycomb".to_owned(), 1)]
+            ),
+            "26.3"
+        );
+        assert_eq!(
+            run(GameVersion::V26_4),
+            (
+                "minecraft:waxed_copper_chest".to_owned(),
+                "minecraft:waxed_copper_chest".to_owned(),
+                vec![BlockPos::new(0, 64, -1), BlockPos::new(1, 64, -1)],
+                vec![(0, "honeycomb".to_owned(), 1)]
+            ),
+            "26.4"
+        );
     }
 
     #[test]

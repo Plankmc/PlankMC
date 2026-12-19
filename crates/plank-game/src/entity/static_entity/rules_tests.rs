@@ -352,6 +352,27 @@ fn hit_knocks_the_item_out_then_breaks_the_frame() {
     assert!(items(&w).contains(&"minecraft:item_frame".to_owned()));
 }
 
+/// 26.4 `BlockAttachedEntity`: a killed frame keeps its last damage source, and the sculk
+/// shrieker resolves the frame to its attacker through it; 26.3 has neither.
+#[test]
+fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut w = world();
+            stone(&mut w, 0, 64, -1);
+            let id = frame(&mut w, BlockPos::new(0, 64, 0), 3);
+            w.set_players(vec![player(GameMode::Survival)]);
+            assert!(hanging::hurt(&mut w, id, &attack()));
+            assert!(!exists(&w, id));
+            crate::blocks::sculk::shrieker::try_get_player(w.as_dyn(), Some(EntityRef::Stored(id)))
+        })
+    };
+    assert_eq!(run(GameVersion::V26_3), None);
+    assert_eq!(run(GameVersion::V26_4), Some(EntityRef::Player(1000)));
+}
+
 #[test]
 fn creative_break_drops_nothing() {
     let mut w = world();

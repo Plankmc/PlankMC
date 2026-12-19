@@ -394,6 +394,17 @@ fn oozing_respects_entity_cramming() {
 #[test]
 fn archetypes_are_selected_by_item_tags() {
     for archetype in &ARCHETYPES {
+        if archetype.name == "cold" {
+            // 26.4 only: its tag exists in the 26.4 table, not in 26.3's.
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                assert!(
+                    plank_data::tags::registry_tag("minecraft:item", &archetype.tag()).is_some(),
+                    "{}",
+                    archetype.name
+                );
+            });
+            continue;
+        }
         assert!(
             plank_data::tags::registry_tag("minecraft:item", &archetype.tag()).is_some(),
             "{}",
@@ -1065,6 +1076,69 @@ fn m11c1_cu_mobdata_lines_match_the_oracle() {
         failures.join(
             "
 "
+        )
+    );
+}
+
+/// 26.4's cold archetype (blue ice): a grounded cube freezes the water sources under it to
+/// frosted ice in a radius-3 disk (flowing water left alone); 26.3's blue ice is the plain
+/// fast-sliding archetype and freezes nothing.
+#[test]
+fn cold_archetype_freezes_water_below_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    world.put(BlockPos::new(x, 63, z), water);
+                }
+            }
+            // One flowing cell: predicate refuses it in 26.4.
+            let flowing = plank_data::blocks::block("minecraft:water")
+                .unwrap()
+                .state_with(&[("level", "1")])
+                .unwrap();
+            world.put(BlockPos::new(2, 63, 2), flowing);
+            let id = add_sulfur(&mut world);
+            world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+            run(&mut world, id, |cx| {
+                assert!(equip_item(cx, stack("blue_ice")));
+            });
+            let at = |x: i32, z: i32| {
+                plank_data::blocks::block_of_state(world.state(BlockPos::new(x, 63, z)))
+                    .map_or("?", |b| b.name)
+                    .to_owned()
+            };
+            (
+                archetype::matching(item_id("blue_ice"))
+                    .iter()
+                    .map(|a| a.name)
+                    .collect::<Vec<_>>(),
+                at(0, 0),
+                at(2, 2),
+                at(-2, -2),
+            )
+        })
+    };
+    assert_eq!(
+        run(GameVersion::V26_3),
+        (
+            vec!["fast_sliding"],
+            "minecraft:water".to_owned(),
+            "minecraft:water".to_owned(),
+            "minecraft:water".to_owned()
+        )
+    );
+    assert_eq!(
+        run(GameVersion::V26_4),
+        (
+            vec!["cold"],
+            "minecraft:frosted_ice".to_owned(),
+            "minecraft:water".to_owned(),
+            "minecraft:frosted_ice".to_owned()
         )
     );
 }

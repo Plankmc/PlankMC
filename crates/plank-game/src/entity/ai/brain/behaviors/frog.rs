@@ -633,21 +633,31 @@ impl LongJumpToPreferredBlock {
 
     /// `tick`: the launch 40 ticks after the chosen jump, else one more candidate try.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        if let Some(chosen) = self.chosen_jump {
-            if time - self.prepare_jump_start >= PREPARE_JUMP_DURATION {
-                let body_yaw = cx.mob.mob().mob.body.body_yaw;
-                cx.mob.base_mut().yaw = body_yaw;
-                let org_length = length(chosen);
-                let length_with_jump_boost = org_length + f64::from(jump_boost_power(cx));
-                cx.mob.base_mut().motion = scale(chosen, length_with_jump_boost / org_length);
-                memories.set(MemoryId::LongJumpMidJump, MemoryValue::Bool(true));
-                if let Some(sound) = crate::blocks::sign::sound_id(self.jump_sound) {
-                    cx.mob.sound(sound, 1.0, 1.0);
-                }
+        match self.chosen_jump {
+            Some(chosen) if time - self.prepare_jump_start >= PREPARE_JUMP_DURATION => {
+                self.launch_chosen(cx, memories, chosen);
             }
-        } else {
-            self.find_jump_tries -= 1;
-            self.pick_candidate(cx, memories, time);
+            // A chosen jump still in its prepare time: nothing happens this tick.
+            Some(_) => {}
+            None => {
+                self.find_jump_tries -= 1;
+                self.pick_candidate(cx, memories, time);
+            }
+        }
+    }
+
+    /// Sends the chosen jump: faces the body heading, replaces the motion with
+    /// the shot scaled by the jump boost, then marks the mid jump and sounds.
+    /// That write order stays as it is.
+    fn launch_chosen(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, chosen: Vec3) {
+        let heading = cx.mob.mob().mob.body.body_yaw;
+        cx.mob.base_mut().yaw = heading;
+        let shot_length = length(chosen);
+        let boosted_length = shot_length + f64::from(jump_boost_power(cx));
+        cx.mob.base_mut().motion = scale(chosen, boosted_length / shot_length);
+        memories.set(MemoryId::LongJumpMidJump, MemoryValue::Bool(true));
+        if let Some(sound) = crate::blocks::sign::sound_id(self.jump_sound) {
+            cx.mob.sound(sound, 1.0, 1.0);
         }
     }
 
@@ -756,72 +766,148 @@ fn calculate_jump_vector_for_angle(
     angle: i32,
     check_collision: bool,
 ) -> Option<Vec3> {
-    let mob_pos = cx.mob.base().pos;
-    let plane = scale(
-        normalize(Vec3::new(
-            target_pos.x - mob_pos.x,
-            0.0,
-            target_pos.z - mob_pos.z,
-        )),
-        0.5,
-    );
-    let target_position = sub(target_pos, plane);
-    let direction = sub(target_position, mob_pos);
-    #[allow(clippy::cast_precision_loss, reason = "an int degree")]
-    let angle_rad = (angle as f32) * std::f32::consts::PI / 180.0;
-    let xz_angle = direction.z.atan2(direction.x);
-    let r2 = length_sqr(Vec3::new(direction.x, 0.0, direction.z));
-    let r = r2.sqrt();
-    let y = direction.y;
+    let start = cx.mob.base().pos;
+    let shot = measure_shot(start, target_pos);
     let gravity = if cx.mob.base().no_gravity {
         0.0
     } else {
         cx.mob.attribute("minecraft:gravity")
     };
-    let sin_2_angle = f64::from(2.0 * angle_rad).sin();
-    let cos_angle_sqr = f64::from(angle_rad.cos()).powi(2);
-    let sin_angle = f64::from(angle_rad.sin());
-    let cos_angle = f64::from(angle_rad.cos());
-    let sin_xz = xz_angle.sin();
-    let cos_xz = xz_angle.cos();
-    let v0_sqr = r2 * gravity / (r * sin_2_angle - 2.0 * y * cos_angle_sqr);
-    if v0_sqr < 0.0 || v0_sqr.is_nan() {
+    let arc = launch_arc(&shot, angle, gravity, max_jump_velocity)?;
+    if check_collision && !arc_stays_clear(cx, start, &shot, &arc, gravity) {
         return None;
     }
-    let v0 = v0_sqr.sqrt();
-    if v0 > f64::from(max_jump_velocity) {
+    Some(scale(
+        Vec3::new(
+            arc.along * shot.heading_cosine,
+            arc.up,
+            arc.along * shot.heading_sine,
+        ),
+        0.95,
+    ))
+}
+
+/// The shape of one shot: the ground reach and rise to a point half a unit short
+/// of the goal (aiming short of the landing centre), and the ground heading.
+struct ShotGeometry {
+    /// The shortened ground reach, squared.
+    reach_sqr: f64,
+    /// The shortened ground reach.
+    reach: f64,
+    /// The height gain to the shortened goal.
+    rise: f64,
+    /// Sine of the ground heading.
+    heading_sine: f64,
+    /// Cosine of the ground heading.
+    heading_cosine: f64,
+}
+
+/// Measures the shot from `start` to `goal`, aiming at a point half a unit short
+/// of the goal along the ground plane.
+fn measure_shot(start: Vec3, goal: Vec3) -> ShotGeometry {
+    let groundward = Vec3::new(goal.x - start.x, 0.0, goal.z - start.z);
+    let shortened_goal = sub(goal, scale(normalize(groundward), 0.5));
+    let offset = sub(shortened_goal, start);
+    let reach_sqr = length_sqr(Vec3::new(offset.x, 0.0, offset.z));
+    let heading = offset.z.atan2(offset.x);
+    ShotGeometry {
+        reach_sqr,
+        reach: reach_sqr.sqrt(),
+        rise: offset.y,
+        heading_sine: heading.sin(),
+        heading_cosine: heading.cos(),
+    }
+}
+
+/// One launch: the speed it needs, split into the ground and rising parts, with
+/// the launch sines the arc walk later reuses.
+struct LaunchArc {
+    /// The needed speed, squared.
+    speed_sqr: f64,
+    /// The ground part of the needed speed.
+    along: f64,
+    /// The rising part of the needed speed.
+    up: f64,
+    /// Sine of the launch angle.
+    sine: f64,
+    /// Cosine of the launch angle.
+    cosine: f64,
+}
+
+/// The speed a shot over `shot` at `angle_degrees` needs, split ground/rise, or
+/// `None` when it is impossible or over `speed_cap`. The grouping of both
+/// formulas is float behaviour: keep them exactly as written.
+fn launch_arc(
+    shot: &ShotGeometry,
+    angle_degrees: i32,
+    gravity: f64,
+    speed_cap: f32,
+) -> Option<LaunchArc> {
+    #[allow(clippy::cast_precision_loss, reason = "an int degree")]
+    let radians = (angle_degrees as f32) * std::f32::consts::PI / 180.0;
+    let sine = f64::from(radians.sin());
+    let cosine = f64::from(radians.cos());
+    let double_sine = f64::from(2.0 * radians).sin();
+    let speed_sqr =
+        shot.reach_sqr * gravity / (shot.reach * double_sine - 2.0 * shot.rise * cosine.powi(2));
+    if speed_sqr < 0.0 || speed_sqr.is_nan() {
         return None;
     }
-    let v0r = v0 * cos_angle;
-    let v0y = v0 * sin_angle;
-    if check_collision && v0r > 0.0 {
-        #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
-        let samples = (r / v0r).ceil() as i32 * 2;
-        let mut ri = 0.0;
-        let mut previous: Option<Vec3> = None;
-        let mob = cx.mob.mob();
-        let (width, height, _) = crate::entity::mob::scaled_dimensions(
-            cx.mob.type_id(),
-            &mob.species,
-            mob.is_baby(),
-            crate::entity::mob::scale_of(mob),
+    let speed = speed_sqr.sqrt();
+    if speed > f64::from(speed_cap) {
+        return None;
+    }
+    Some(LaunchArc {
+        speed_sqr,
+        along: speed * cosine,
+        up: speed * sine,
+        sine,
+        cosine,
+    })
+}
+
+/// Whether the arc of `arc` from `start` over `shot` stays clear. The radius
+/// advances by accumulated steps (not recomputed per sample) and the height
+/// formula keeps its grouping; the first blocked stretch ends the walk.
+fn arc_stays_clear(
+    cx: &mut AiCx<'_, '_>,
+    start: Vec3,
+    shot: &ShotGeometry,
+    arc: &LaunchArc,
+    gravity: f64,
+) -> bool {
+    if arc.along <= 0.0 {
+        return true;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
+    let sample_count = (shot.reach / arc.along).ceil() as i32 * 2;
+    let radius_step = shot.reach / f64::from(sample_count);
+    let mob = cx.mob.mob();
+    let (width, height, _) = crate::entity::mob::scaled_dimensions(
+        cx.mob.type_id(),
+        &mob.species,
+        mob.is_baby(),
+        crate::entity::mob::scale_of(mob),
+    );
+    let mut advanced = 0.0;
+    let mut previous: Option<Vec3> = None;
+    for _ in 0..sample_count - 1 {
+        advanced += radius_step;
+        let height_gain = arc.sine / arc.cosine * advanced
+            - advanced.powi(2) * gravity / (2.0 * arc.speed_sqr * arc.cosine.powi(2));
+        let point = Vec3::new(
+            start.x + advanced * shot.heading_cosine,
+            start.y + height_gain,
+            start.z + advanced * shot.heading_sine,
         );
-        for _i in 0..samples - 1 {
-            ri += r / f64::from(samples);
-            let yi = sin_angle / cos_angle * ri
-                - ri.powi(2) * gravity / (2.0 * v0_sqr * cos_angle.powi(2));
-            let xi = ri * cos_xz;
-            let zi = ri * sin_xz;
-            let sample = Vec3::new(mob_pos.x + xi, mob_pos.y + yi, mob_pos.z + zi);
-            if let Some(previous) = previous
-                && !is_clear_transition(cx, width, height, previous, sample)
-            {
-                return None;
-            }
-            previous = Some(sample);
+        if let Some(previous) = previous
+            && !is_clear_transition(cx, width, height, previous, point)
+        {
+            return false;
         }
+        previous = Some(point);
     }
-    Some(scale(Vec3::new(v0r * cos_xz, v0y, v0r * sin_xz), 0.95))
+    true
 }
 
 /// `LongJumpUtil.isClearTransition`: no block collision along the segment, sampled every
@@ -833,39 +919,38 @@ fn is_clear_transition(
     from: Vec3,
     to: Vec3,
 ) -> bool {
-    let direction = sub(to, from);
-    let min_dimension = width.min(height);
-    if min_dimension <= 0.0 {
+    // The walk accumulates step by step (never recomputes from the origin) and
+    // its last point is the target itself; the step width keeps its float width.
+    let span = sub(to, from);
+    let narrowest_side = width.min(height);
+    if narrowest_side <= 0.0 {
         return true;
     }
     #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
-    let checks = (length(direction) / f64::from(min_dimension)).ceil() as i32;
-    let normalized = normalize(direction);
-    let mut next = from;
-    for i in 0..checks {
-        next = if i == checks - 1 {
+    let step_count = (length(span) / f64::from(narrowest_side)).ceil() as i32;
+    let stride = scale(normalize(span), f64::from(narrowest_side * 0.9));
+    let mut cursor = from;
+    (0..step_count).all(|step| {
+        cursor = if step == step_count - 1 {
             to
         } else {
-            add(next, scale(normalized, f64::from(min_dimension * 0.9)))
+            add(cursor, stride)
         };
-        let half = f64::from(width) / 2.0;
-        let aabb = [
-            next.x - half,
-            next.y,
-            next.z - half,
-            next.x + half,
-            next.y + f64::from(height),
-            next.z + half,
+        let half_width = f64::from(width) / 2.0;
+        let body_box = [
+            cursor.x - half_width,
+            cursor.y,
+            cursor.z - half_width,
+            cursor.x + half_width,
+            cursor.y + f64::from(height),
+            cursor.z + half_width,
         ];
-        if !crate::entity::physics::collide::no_collision(
+        crate::entity::physics::collide::no_collision(
             cx.mob.world.as_dyn(),
-            &aabb,
+            &body_box,
             &crate::entity::physics::shapes::CollisionContext::empty(),
-        ) {
-            return false;
-        }
-    }
-    true
+        )
+    })
 }
 
 /// `FrogAi.isAcceptableLandingSpot`: the free target with a prefer-jump block (or a normal
@@ -1065,50 +1150,80 @@ impl ShootTongue {
         let Some(target) = memories.entity(MemoryId::AttackTarget) else {
             return;
         };
+        // The tongue points at the prey before any state work, whatever follows.
         set_tongue_target(cx, Some(target));
         match self.state {
-            TongueState::MoveToTarget => {
-                let Some(facts) = cx.mob.living(target) else {
-                    return;
-                };
-                let distance = length(sub(facts.pos, cx.mob.base().pos));
-                if distance < EATING_DISTANCE {
-                    if let Some(sound) = crate::blocks::sign::sound_id(self.tongue_sound) {
-                        cx.mob.sound(sound, 2.0, 1.0);
-                    }
-                    set_pose(cx, POSE_USING_TONGUE);
-                    let pull = normalize(sub(cx.mob.base().pos, facts.pos));
-                    let motion = scale(pull, EATING_MOVEMENT_FACTOR);
-                    if let EntityRef::Stored(id) = target
-                        && let Some(record) = cx.mob.world.context().entities.get_mut(id)
-                    {
-                        record.base.motion = motion;
-                    }
-                    self.eat_animation_timer = 0;
-                    self.state = TongueState::CatchAnimation;
-                } else if self.calculate_path_counter <= 0 {
-                    walk_to_target(cx, memories, target);
-                    self.calculate_path_counter = 10;
-                } else {
-                    self.calculate_path_counter -= 1;
-                }
-            }
-            TongueState::CatchAnimation => {
-                if self.eat_animation_timer >= CATCH_ANIMATION_DURATION {
-                    self.state = TongueState::EatAnimation;
-                    eat_entity(cx, target, self.eat_sound);
-                } else {
-                    self.eat_animation_timer += 1;
-                }
-            }
-            TongueState::EatAnimation => {
-                if self.eat_animation_timer >= TONGUE_ANIMATION_DURATION {
-                    self.state = TongueState::Done;
-                } else {
-                    self.eat_animation_timer += 1;
-                }
-            }
+            TongueState::MoveToTarget => self.move_toward_prey(cx, memories, target),
+            TongueState::CatchAnimation => self.run_catch_animation(cx, target),
+            TongueState::EatAnimation => self.run_eat_animation(),
             TongueState::Done => {}
+        }
+    }
+
+    /// Closing in: inside eating range the catch starts; otherwise the walk to
+    /// the prey is refreshed when the path counter runs out and the counter
+    /// itself counts down while it has not.
+    fn move_toward_prey(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        target: EntityRef,
+    ) {
+        let Some(prey) = cx.mob.living(target) else {
+            return;
+        };
+        let gap = length(sub(prey.pos, cx.mob.base().pos));
+        if gap < EATING_DISTANCE {
+            self.begin_catch(cx, target, prey.pos);
+        } else if self.calculate_path_counter <= 0 {
+            walk_to_target(cx, memories, target);
+            self.calculate_path_counter = 10;
+        } else {
+            self.calculate_path_counter -= 1;
+        }
+    }
+
+    /// The catch itself, in order: the tongue sound, the using-tongue pose, the
+    /// pull written onto the prey, then the animation timer reset.
+    fn begin_catch(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef, prey_pos: Vec3) {
+        if let Some(sound) = crate::blocks::sign::sound_id(self.tongue_sound) {
+            cx.mob.sound(sound, 2.0, 1.0);
+        }
+        set_pose(cx, POSE_USING_TONGUE);
+        let pull_direction = normalize(sub(cx.mob.base().pos, prey_pos));
+        let pull_motion = scale(pull_direction, EATING_MOVEMENT_FACTOR);
+        if let EntityRef::Stored(id) = target
+            && let Some(record) = cx.mob.world.context().entities.get_mut(id)
+        {
+            record.base.motion = pull_motion;
+        }
+        self.eat_animation_timer = 0;
+        self.state = TongueState::CatchAnimation;
+    }
+
+    /// Counts one tick of the current animation; true once the count has reached
+    /// `duration`. The increment/threshold split runs on every tick.
+    fn animation_expired(&mut self, duration: i32) -> bool {
+        if self.eat_animation_timer >= duration {
+            true
+        } else {
+            self.eat_animation_timer += 1;
+            false
+        }
+    }
+
+    /// The catch animation: on expiry the prey is eaten.
+    fn run_catch_animation(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        if self.animation_expired(CATCH_ANIMATION_DURATION) {
+            self.state = TongueState::EatAnimation;
+            eat_entity(cx, target, self.eat_sound);
+        }
+    }
+
+    /// The eat animation: on expiry the behaviour is done.
+    fn run_eat_animation(&mut self) {
+        if self.animation_expired(TONGUE_ANIMATION_DURATION) {
+            self.state = TongueState::Done;
         }
     }
 }
@@ -1123,19 +1238,23 @@ fn can_pathfind_to_target(cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
 /// `addUnreachableTargetToMemory`: the target appended (the oldest dropped at 5), kept for
 /// 100 ticks.
 fn add_unreachable_target(memories: &mut Memories, target: EntityRef) {
-    let mut unreachable = memories
-        .entities(MemoryId::UnreachableTongueTargets)
-        .to_vec();
-    let should_add = !unreachable.contains(&target);
-    if unreachable.len() == MAX_UNREACHABLE_TONGUE_TARGETS && should_add {
-        unreachable.remove(0);
-    }
-    if should_add {
-        unreachable.push(target);
+    let remembered = memories.entities(MemoryId::UnreachableTongueTargets);
+    // Membership comes first: an already remembered target changes nothing but
+    // the expiry. A newcomer at the cap pushes the oldest entry out; the next
+    // list is built from the old one, then written back with its expiry.
+    let already_remembered = remembered.contains(&target);
+    let drop_oldest = remembered.len() == MAX_UNREACHABLE_TONGUE_TARGETS && !already_remembered;
+    let mut next_list: Vec<EntityRef> = remembered
+        .iter()
+        .copied()
+        .skip(usize::from(drop_oldest))
+        .collect();
+    if !already_remembered {
+        next_list.push(target);
     }
     memories.set_with_expiry(
         MemoryId::UnreachableTongueTargets,
-        MemoryValue::Entities(unreachable),
+        MemoryValue::Entities(next_list),
         UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION,
     );
 }
@@ -1226,5 +1345,204 @@ fn normalize(a: Vec3) -> Vec3 {
         Vec3::ZERO
     } else {
         scale(a, 1.0 / length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::Harness;
+
+    const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
+
+    fn stone_at(h: &mut Harness, x: i32, y: i32, z: i32) {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        h.world.put(BlockPos::new(x, y, z), stone);
+    }
+
+    /// The launch arithmetic keeps its operation grouping: the vector for a level
+    /// four-block shot at 70 degrees is pinned bit for bit, the speed cap and the
+    /// impossible-velocity case reject, and a wall on the arc rejects only when the
+    /// collision check runs.
+    #[test]
+    fn frog_ai6_jump_vector_pins_the_launch_arithmetic() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let gravity = h.mob(|cx| cx.attribute("minecraft:gravity"));
+        assert_eq!(gravity, 0.08, "the scenario gravity");
+        let target = Vec3::new(12.5, 64.0, 8.5);
+        let open = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, false));
+        let open = open.expect("a level shot");
+        assert_eq!(
+            (open.x.to_bits(), open.y.to_bits(), open.z.to_bits()),
+            (4_596_894_296_674_731_527, 4_603_482_164_017_080_697, 0),
+            "launch vector {open:?}"
+        );
+        let capped = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 0.1, 70, false));
+        assert_eq!(capped, None, "over the speed cap");
+        let overhead = h.run(|cx| {
+            calculate_jump_vector_for_angle(cx, Vec3::new(8.5, 70.0, 8.5), 100.0, 70, false)
+        });
+        assert_eq!(
+            overhead,
+            Some(Vec3::ZERO),
+            "straight up: zero level distance gives a zero launch"
+        );
+        let clear = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, true));
+        assert_eq!(clear, Some(open), "an empty level does not change the shot");
+        for y in 64..=67 {
+            stone_at(&mut h, 10, y, 8);
+        }
+        let blocked = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, true));
+        assert_eq!(blocked, None, "a wall on the arc");
+        let unchecked = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, false));
+        assert_eq!(unchecked, Some(open), "the same wall is ignored unchecked");
+    }
+
+    /// The sampled walk along a segment: intermediate points step by the smallest
+    /// dimension, the last point checked is the target itself, and a non-positive
+    /// dimension skips the walk.
+    #[test]
+    fn frog_ai6_clear_transition_checks_the_final_point() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let from = Vec3::new(8.5, 64.5, 8.5);
+        let to = Vec3::new(12.5, 64.5, 8.5);
+        let clear = h.run(|cx| is_clear_transition(cx, 0.5, 0.5, from, to));
+        assert!(clear, "open air");
+        stone_at(&mut h, 10, 64, 8);
+        let blocked = h.run(|cx| is_clear_transition(cx, 0.5, 0.5, from, to));
+        assert!(!blocked, "a stone on an intermediate sample");
+        let mut h = Harness::new("minecraft:frog", AT);
+        stone_at(&mut h, 13, 64, 8);
+        let far_to = Vec3::new(13.0, 64.5, 8.5);
+        let at_target = h.run(|cx| is_clear_transition(cx, 0.5, 0.5, from, far_to));
+        assert!(
+            !at_target,
+            "only the final point (the target) touches the stone"
+        );
+        let skipped = h.run(|cx| is_clear_transition(cx, 0.0, 0.5, from, far_to));
+        assert!(skipped, "a zero dimension skips the walk");
+    }
+
+    /// The unreachable list: membership is tested before eviction, the oldest entry
+    /// drops only when a new target arrives at the cap, and every write refreshes
+    /// the 100-tick expiry.
+    #[test]
+    fn frog_ai6_unreachable_targets_evict_only_for_newcomers() {
+        let mut memories = Memories::default();
+        memories.register(MemoryId::UnreachableTongueTargets);
+        let stored = |id: i32| EntityRef::Stored(id);
+        for id in 1..=5 {
+            add_unreachable_target(&mut memories, stored(id));
+        }
+        assert_eq!(
+            memories.entities(MemoryId::UnreachableTongueTargets),
+            [stored(1), stored(2), stored(3), stored(4), stored(5)],
+            "filled to the cap"
+        );
+        assert_eq!(
+            memories.ttl(MemoryId::UnreachableTongueTargets),
+            Some(UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION)
+        );
+        memories.set_with_expiry(
+            MemoryId::UnreachableTongueTargets,
+            MemoryValue::Entities(vec![stored(1), stored(2), stored(3), stored(4), stored(5)]),
+            7,
+        );
+        add_unreachable_target(&mut memories, stored(3));
+        assert_eq!(
+            memories.entities(MemoryId::UnreachableTongueTargets),
+            [stored(1), stored(2), stored(3), stored(4), stored(5)],
+            "an existing target evicts nobody and duplicates nothing"
+        );
+        assert_eq!(
+            memories.ttl(MemoryId::UnreachableTongueTargets),
+            Some(UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION),
+            "the expiry is refreshed"
+        );
+        add_unreachable_target(&mut memories, stored(9));
+        assert_eq!(
+            memories.entities(MemoryId::UnreachableTongueTargets),
+            [stored(2), stored(3), stored(4), stored(5), stored(9)],
+            "the oldest drops for the newcomer"
+        );
+    }
+
+    /// The launch tick: before the prepare time passes nothing moves; at the prepare
+    /// time the chosen vector becomes the motion (unboosted here, so the scale is
+    /// one) and the mid-jump memory is set. Without a chosen jump the tick spends
+    /// one find try.
+    #[test]
+    fn frog_ai6_long_jump_tick_waits_then_launches() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let mut memories = Memories::default();
+        for memory in [MemoryId::LongJumpMidJump, MemoryId::LookTarget] {
+            memories.register(memory);
+        }
+        let chosen = Vec3::new(0.3, 0.6, 0.0);
+        let BehaviorNode::Leaf(leaf) = LongJumpToPreferredBlock::frog_node() else {
+            panic!("a timed leaf");
+        };
+        let BehaviorKind::LongJumpToPreferredBlock(mut jumper) = leaf.behavior else {
+            panic!("a long jump");
+        };
+        jumper.chosen_jump = Some(chosen);
+        jumper.prepare_jump_start = 1000;
+        jumper.find_jump_tries = 5;
+        h.run(|cx| jumper.tick(cx, &mut memories, 1039));
+        assert_eq!(h.mob(|cx| cx.base().motion), Vec3::ZERO, "not yet launched");
+        assert!(!memories.has(MemoryId::LongJumpMidJump), "no mid jump yet");
+        assert_eq!(jumper.find_jump_tries, 5, "no try spent while waiting");
+        h.run(|cx| jumper.tick(cx, &mut memories, 1040));
+        assert_eq!(
+            h.mob(|cx| cx.base().motion),
+            chosen,
+            "launched one prepare duration after the pick"
+        );
+        assert!(memories.has(MemoryId::LongJumpMidJump), "mid jump set");
+        jumper.chosen_jump = None;
+        h.run(|cx| jumper.tick(cx, &mut memories, 1041));
+        assert_eq!(jumper.find_jump_tries, 4, "one try spent looking");
+    }
+
+    /// The tongue tick away from eating range: the path counter runs down, then a
+    /// walk target is set and the counter resets; a target exactly at the eating
+    /// distance is not yet eaten.
+    #[test]
+    fn frog_ai6_tongue_tick_counts_down_then_walks() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let prey = h
+            .world
+            .add_mob("minecraft:magma_cube", Vec3::new(10.25, 64.0, 8.5));
+        let mut memories = Memories::default();
+        for memory in [MemoryId::WalkTarget, MemoryId::AttackTarget] {
+            memories.register(memory);
+        }
+        memories.set(
+            MemoryId::AttackTarget,
+            MemoryValue::Entity(EntityRef::Stored(prey)),
+        );
+        let mut tongue = ShootTongue {
+            eat_animation_timer: 0,
+            calculate_path_counter: 2,
+            tongue_sound: "minecraft:entity.frog.tongue",
+            eat_sound: "minecraft:entity.frog.eat",
+            state: TongueState::MoveToTarget,
+        };
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+        assert_eq!(
+            tongue.state,
+            TongueState::MoveToTarget,
+            "exactly 1.75 is not eaten"
+        );
+        assert_eq!(tongue.calculate_path_counter, 1, "counting down");
+        assert!(!memories.has(MemoryId::WalkTarget), "no walk target yet");
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+        assert_eq!(tongue.calculate_path_counter, 0);
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+        assert_eq!(
+            tongue.calculate_path_counter, 10,
+            "reset after the walk order"
+        );
+        assert!(memories.has(MemoryId::WalkTarget), "walking to the prey");
     }
 }

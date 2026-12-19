@@ -611,6 +611,10 @@ pub fn state_for_placement(
             world, axis_state, pos,
         ));
     }
+    // `JukeboxBlock.getStateForPlacement` (26.4): the playlist mode of the container above.
+    if reactor(default) == Reactor::Jukebox {
+        return Some(jukebox::placement_state(world, fresh, pos));
+    }
     match family(default) {
         F::Plain
         | F::Deferred
@@ -815,6 +819,10 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     // M11c2 CK: the creaking heart schedules its 1-tick state check on any shape update.
     if super::creaking_heart::is_heart(state) {
         return super::creaking_heart::update_shape(world, update);
+    }
+    // `JukeboxBlock.updateShape` (26.4): the playlist mode follows the block above.
+    if reactor(state) == Reactor::Jukebox {
+        return jukebox::update_shape(world, update);
     }
     let water_after_survival = waterlogged(state) && water_tick_after_survival(state);
     if waterlogged(state) && !water_after_survival {
@@ -1026,6 +1034,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::FrostedIce => growth::ice::neighbor_changed(world, state, pos, source, moved),
             R::Rail(_) => rail::neighbor_changed(world, state, pos, source, moved),
             R::Shelf => shelf::neighbor_changed(world, state, pos, source, moved),
+            R::Jukebox => jukebox::neighbor_changed(world, state, pos),
             R::Tnt => crate::blocks::tnt::neighbor_changed(world, state, pos),
             R::BigDripleaf => crate::blocks::dripleaf::neighbor_changed(world, state, pos),
             _ => {}

@@ -369,19 +369,25 @@ fn affect_entities_around(
     for candidate in java_hash_order(to_extinguish) {
         match candidate.entity {
             EntityRef::Player(player) => {
-                let random = &mut world.context().entity_random;
-                let first = random.next_float();
-                let second = random.next_float();
-                let pitch = 1.6 + (first - second) * 0.4;
-                if let Some(sound) = crate::blocks::sign::sound_id(EXTINGUISH_SOUND) {
-                    world.context().events.entities.push(EntityEvent::Sound {
-                        sound,
-                        source: SoundSource::Players,
-                        pos: candidate.feet,
-                        volume: 0.7,
-                        pitch,
-                        except: None,
-                    });
+                // `Entity.extinguishFire`: 26.4 plays at most once per 20 ticks.
+                let on_cooldown = plank_data::game_data::current()
+                    == plank_data::GameVersion::V26_4
+                    && players.extinguish_cooldown(player) > 0;
+                if !on_cooldown {
+                    let random = &mut world.context().entity_random;
+                    let first = random.next_float();
+                    let second = random.next_float();
+                    let pitch = 1.6 + (first - second) * 0.4;
+                    if let Some(sound) = crate::blocks::sign::sound_id(EXTINGUISH_SOUND) {
+                        world.context().events.entities.push(EntityEvent::Sound {
+                            sound,
+                            source: SoundSource::Players,
+                            pos: candidate.feet,
+                            volume: 0.7,
+                            pitch,
+                            except: None,
+                        });
+                    }
                 }
                 players.apply(world, player, PlayerChange::Extinguish);
             }

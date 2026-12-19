@@ -320,11 +320,13 @@ fn nested_shulker() -> ItemStack {
     let mut bundle_patch = plank_items::ComponentPatch::new();
     bundle_patch.set(
         plank_items::ComponentType::BUNDLE_CONTENTS,
-        plank_items::ComponentValue::BundleContents(Arc::new(vec![ItemStackTemplate {
-            item: ItemId::from_name(items[0]).unwrap(),
-            count: 1,
-            patch: sword_patch,
-        }])),
+        plank_items::ComponentValue::BundleContents(Arc::new(
+            plank_items::components::container::BundleContents::new(vec![ItemStackTemplate {
+                item: ItemId::from_name(items[0]).unwrap(),
+                count: 1,
+                patch: sword_patch,
+            }]),
+        )),
     );
     let mut shulker_patch = plank_items::ComponentPatch::new();
     shulker_patch.set(
@@ -696,6 +698,71 @@ fn swapping_hands_resyncs_both_slots_next_tick() {
         .map(|s| (s.slot, s.state_id.0))
         .collect();
     assert_eq!(slots, vec![(36, 5), (45, 6)]);
+}
+
+/// A bundle stack holding `items`, with nothing selected.
+fn bundle(items: &[ItemStack]) -> ItemStack {
+    use plank_items::components::container::BundleContents;
+    use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
+    let templates: Vec<ItemStackTemplate> = items
+        .iter()
+        .filter_map(ItemStackTemplate::from_stack)
+        .collect();
+    let mut bundle = ItemStack::of(ItemId::from_name("minecraft:bundle").unwrap(), 1);
+    bundle.set(
+        ComponentType::BUNDLE_CONTENTS,
+        ComponentValue::BundleContents(Arc::new(BundleContents::new(templates))),
+    );
+    bundle
+}
+
+/// The selected entry index of a bundle (−1 for none).
+fn bundle_selection(stack: &ItemStack) -> i32 {
+    match stack.get(plank_items::ComponentType::BUNDLE_CONTENTS) {
+        Some(plank_items::ComponentValue::BundleContents(contents)) => contents.selected(),
+        _ => -1,
+    }
+}
+
+#[test]
+fn bundle_item_selected_toggles_the_menu_slot() {
+    let dirt = ItemStack::of(ItemId::from_name("minecraft:dirt").unwrap(), 5);
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(9, bundle(&[stone(3), dirt]));
+    game.take();
+    let select = |index: i32| {
+        play::Serverbound::BundleItemSelected(play::BundleItemSelected {
+            slot_id: VarInt(9),
+            selected_item_index: VarInt(index),
+        })
+    };
+    // The selection is kept on the slot's stack and nothing is sent back.
+    game.packet(select(1));
+    assert!(game.take().is_empty());
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), 1);
+    // The same index toggles it off; -1 always deselects.
+    game.packet(select(1));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
+    game.packet(select(0));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), 0);
+    game.packet(select(-1));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
+    // An out-of-bounds index or slot changes nothing.
+    game.packet(select(4));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
+    game.packet(play::Serverbound::BundleItemSelected(
+        play::BundleItemSelected {
+            slot_id: VarInt(200),
+            selected_item_index: VarInt(0),
+        },
+    ));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
 }
 
 #[test]
