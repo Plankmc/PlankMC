@@ -658,26 +658,34 @@ impl GossipContainer {
         results
     }
 
-    /// `transferFrom`: samples from `source`, reduces each selected value by its transfer
-    /// decay and merges it by maximum. Returns the number of selected entries, including the
-    /// ones whose decayed value is discarded (vanilla's `newGossips.size()`).
+    /// Merges one selected gossip into this container after its transfer decay.
+    fn merge_incoming(&mut self, incoming: &GossipEntry) {
+        let decayed = incoming.value.wrapping_sub(incoming.kind.transfer_decay());
+        if decayed >= Self::DISCARD_THRESHOLD {
+            let record = self
+                .subjects
+                .get_or_insert_with(incoming.target, EntityGossips::default);
+            record.merge_max(incoming.kind, decayed);
+        }
+    }
+
+    /// `GossipContainer.transferFrom`: samples from `source`, reduces each selected value
+    /// by its transfer decay and merges it by maximum. Returns the number of selected
+    /// entries, including the ones whose decayed value is discarded.
     pub fn transfer_from(
         &mut self,
         source: &Self,
         random: &mut JavaRandom,
-        max_count: i32,
+        topic_limit: i32,
     ) -> usize {
-        let selected = source.select_gossips_for_transfer(random, max_count);
-        for entry in &selected {
-            let value = entry.value.wrapping_sub(entry.kind.transfer_decay());
-            if value >= Self::DISCARD_THRESHOLD {
-                let gossips = self
-                    .subjects
-                    .get_or_insert_with(entry.target, EntityGossips::default);
-                gossips.merge_max(entry.kind, value);
-            }
+        // Selection, with all of its draws, finishes before anything is merged, and
+        // entries are then merged in selection order.
+        let chosen = source.select_gossips_for_transfer(random, topic_limit);
+        let selected_count = chosen.len();
+        for incoming in &chosen {
+            self.merge_incoming(incoming);
         }
-        selected.len()
+        selected_count
     }
 
     /// `Villager#gossip`'s container part: exchanges gossip with `target` when both parties
