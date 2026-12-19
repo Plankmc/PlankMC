@@ -211,7 +211,8 @@ fn hurt_weapon(cx: &mut MobCtx<'_>, weapon: &ItemStack) {
 
 /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`: the weapon's effects enchanted by
 /// the attacker (Fire Aspect) and the victim's equipment's (Thorns), applied to whom they
-/// name. Wind Burst's explosion and item damage are not applied to mob attackers.
+/// name. `change_item_damage` wears the item its effect names (Thorns' piece is the
+/// victim's); Wind Burst's explosion is not applied to mob attackers.
 pub(crate) fn post_attack(
     cx: &mut MobCtx<'_>,
     target: EntityRef,
@@ -293,7 +294,58 @@ pub(crate) fn post_attack(
                     }
                 }
             }
-            PostAttackEffect::ChangeItemDamage { .. } | PostAttackEffect::Explode { .. } => {}
+            PostAttackEffect::ChangeItemDamage {
+                amount,
+                owner,
+                slot,
+            } => {
+                damage_equipment(cx, resolve(owner), slot, amount);
+            }
+            PostAttackEffect::Explode { .. } => {}
+        }
+    }
+}
+
+/// `change_item_damage` of a mob melee's post-attack effects on `entity`'s `slot`: a
+/// player's through the port, a mob's own equipment through Unbreaking (a broken piece
+/// leaves the slot). The owner is the item's holder — for Thorns the victim, not the
+/// attacking mob.
+fn damage_equipment(cx: &mut MobCtx<'_>, entity: EntityRef, slot: EquipmentSlot, amount: i32) {
+    if amount == 0 {
+        return;
+    }
+    match entity {
+        EntityRef::Player(player) => {
+            cx.players.apply(
+                &mut *cx.world,
+                player,
+                PlayerChange::DamageEquipment { slot, amount },
+            );
+        }
+        EntityRef::Stored(record) => {
+            let Some(mut stack) = cx
+                .world
+                .context_ref()
+                .entities
+                .get(record)
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => Some(mob.mob.equipment.get(slot).clone()),
+                    _ => None,
+                })
+            else {
+                return;
+            };
+            let outcome = hurt_and_break(&mut stack, amount, false, &mut cx.world.context().random);
+            if outcome != crate::inventory::durability::Durability::Unchanged
+                && let Some(EntityKind::Mob(mob)) = cx
+                    .world
+                    .context()
+                    .entities
+                    .get_mut(record)
+                    .map(|entity| &mut entity.kind)
+            {
+                mob.mob.equipment.set(slot, stack);
+            }
         }
     }
 }
@@ -695,5 +747,36 @@ mod tests {
         *world.memory_players_mut() = players;
         assert!(hurt);
         assert!(world.living(1).unwrap().health < 20.0);
+    }
+
+    /// Thorns on the victim's armour wears the piece by 2 when it triggers against a
+    /// mob's melee attack (`change_item_damage`, through Unbreaking): the effect's
+    /// owner is the victim, not the attacking mob.
+    #[test]
+    fn thorns_wears_the_victim_armour_on_mob_melee() {
+        let mut triggered = false;
+        for i in 0..200 {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            world.seed_randoms(0, i * 7_919, 0);
+            let chest = tool("minecraft:diamond_chestplate", &[("thorns", 3)]);
+            mob_mut(&mut world, v)
+                .mob
+                .equipment
+                .set(EquipmentSlot::Chest, chest);
+            let attacker_before = health(&mut world, a);
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            if health(&mut world, a) < attacker_before {
+                triggered = true;
+                let worn = mob_mut(&mut world, v)
+                    .mob
+                    .equipment
+                    .get(EquipmentSlot::Chest)
+                    .clone();
+                // One durability from the hit itself, two from Thorns' change_item_damage.
+                assert_eq!(worn.damage(), 3, "the thorns piece wears by 2 more");
+                break;
+            }
+        }
+        assert!(triggered, "Thorns III triggers within 200 seeds");
     }
 }
