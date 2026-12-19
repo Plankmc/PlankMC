@@ -410,27 +410,23 @@ impl MerchantOffers {
             .collect()
     }
 
-    /// `getRecipeFor(buyA, buyB, selectionHint)`: the hinted offer when it still matches,
-    /// else the first match.
+    /// `MerchantOffers.getRecipeFor(buyA, buyB, selectionHint)`: a positive hinted slot
+    /// whose offer still takes both payments wins; otherwise the first offer that does.
     pub fn recipe_for(
         &self,
-        buy_a: &ItemStack,
-        buy_b: &ItemStack,
-        selection_hint: i32,
+        paid_first: &ItemStack,
+        paid_second: &ItemStack,
+        hinted_slot: i32,
     ) -> Option<&Offer> {
-        let decoded: Vec<&Offer> = self.offers().collect();
-        if selection_hint > 0
-            && let Some(offer) = usize::try_from(selection_hint)
-                .ok()
-                .and_then(|hint| decoded.get(hint))
-                .copied()
-            && offer.satisfied_by(buy_a, buy_b)
+        if hinted_slot > 0
+            && let Ok(slot) = usize::try_from(hinted_slot)
+            && let Some(hinted) = self.offers().nth(slot)
+            && hinted.satisfied_by(paid_first, paid_second)
         {
-            return Some(offer);
+            return Some(hinted);
         }
-        decoded
-            .into_iter()
-            .find(|offer| offer.satisfied_by(buy_a, buy_b))
+        self.offers()
+            .find(|offer| offer.satisfied_by(paid_first, paid_second))
     }
 
     /// `needsRestock`: any offer has a use taken.
