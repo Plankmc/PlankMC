@@ -468,33 +468,27 @@ impl StalkGoal {
         }
     }
 
-    /// Gaze on the prey first, then close in: inside six blocks the fox drops into
-    /// the stalk posture at a halt, outside them it keeps walking.
+    /// Gaze on the prey first, then close in by distance: inside six blocks the
+    /// fox drops into the stalk posture at a halt, outside them it keeps walking,
+    /// and a prey that no longer resolves ends the tick after the gaze.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let Some(target) = cx.mob.target() else {
             return;
         };
         look_at_target(cx, target);
-        advance_on_prey(cx, target);
+        match cx.mob.living(target) {
+            Some(facts) if dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0 => {
+                stalk_posture(cx.mob, true);
+                cx.nav.stop();
+            }
+            Some(_) => cx.nav.move_to_entity(cx.mob, target, 1.5),
+            None => {}
+        }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
-    }
-}
-
-/// Close on the prey after the gaze: crouch at a halt inside six blocks, walk on
-/// outside them. Nothing happens for a target that no longer resolves.
-fn advance_on_prey(cx: &mut AiCx<'_, '_>, target: EntityRef) {
-    let Some(facts) = cx.mob.living(target) else {
-        return;
-    };
-    if dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0 {
-        stalk_posture(cx.mob, true);
-        cx.nav.stop();
-    } else {
-        cx.nav.move_to_entity(cx.mob, target, 1.5);
     }
 }
 
