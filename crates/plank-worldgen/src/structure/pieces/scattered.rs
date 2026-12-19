@@ -238,31 +238,21 @@ impl ScatteredBase {
     /// false when none of its columns is inside.
     fn update_average_ground_height(
         &mut self,
-        level: &FeatureLevel<'_>,
-        chunk_box: &BoundingBox,
-        offset: i32,
+        ground: &FeatureLevel<'_>,
+        visible_box: &BoundingBox,
+        lift: i32,
     ) -> bool {
         if self.height_position >= 0 {
             return true;
         }
-        let bbox = self.header.bbox;
-        let mut total = 0;
-        let mut count = 0;
-        for z in bbox.min_z..=bbox.max_z {
-            for x in bbox.min_x..=bbox.max_x {
-                if chunk_box.is_inside_xyz(x, 64, z) {
-                    total += level.height_at(HeightmapKind::MotionBlockingNoLeaves, x, z);
-                    count += 1;
-                }
-            }
-        }
-        if count == 0 {
+        let footprint = self.header.bbox;
+        let Some(mean_height) = average_inside_columns(ground, visible_box, &footprint) else {
             return false;
-        }
-        self.height_position = total / count;
+        };
+        self.height_position = mean_height;
         self.header
             .bbox
-            .move_by(0, self.height_position - bbox.min_y + offset, 0);
+            .move_by(0, self.height_position - footprint.min_y + lift, 0);
         true
     }
 
@@ -291,6 +281,28 @@ impl ScatteredBase {
             .move_by(0, self.height_position - bbox.min_y + offset, 0);
         true
     }
+}
+
+/// The mean `MOTION_BLOCKING_NO_LEAVES` height over the footprint's columns inside
+/// `visible_box`, scanned row by row; `None` when no column is inside. The probe height
+/// is sixty-four for every column, and the mean truncates.
+fn average_inside_columns(
+    ground: &FeatureLevel<'_>,
+    visible_box: &BoundingBox,
+    footprint: &BoundingBox,
+) -> Option<i32> {
+    let mut height_sum = 0;
+    let mut inside_columns = 0;
+    for row in footprint.min_z..=footprint.max_z {
+        for column_x in footprint.min_x..=footprint.max_x {
+            if visible_box.is_inside_xyz(column_x, 64, row) {
+                height_sum +=
+                    ground.height_at(HeightmapKind::MotionBlockingNoLeaves, column_x, row);
+                inside_columns += 1;
+            }
+        }
+    }
+    (inside_columns > 0).then(|| height_sum / inside_columns)
 }
 
 // ---------------------------------------------------------------------------------------------
