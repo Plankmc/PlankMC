@@ -175,6 +175,8 @@ pub struct TravelInput {
     pub fluid_jump_threshold: f64,
     /// Gliding (`isFallFlying`).
     pub fall_flying: bool,
+    /// `discardFriction`: `travelInAir` applies no air drag while set.
+    pub discard_friction: bool,
     /// Yaw (the input's frame and the glide's look).
     pub yaw: f32,
     /// Pitch (the glide's look and lean).
@@ -256,6 +258,7 @@ impl TravelInput {
         input.water_movement_efficiency = attributes.value("minecraft:water_movement_efficiency");
         input.water_slow_down = crate::entity::mob::kinds::water_slow_down(mob);
         input.fall_flying = mob.living.fall_flying;
+        input.discard_friction = mob.living.discard_friction;
         let feet = mob
             .mob
             .equipment
@@ -445,6 +448,12 @@ fn travel_in_air(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Tra
         y += (0.05 * f64::from(amplifier + 1) - movement.y) * 0.2;
     } else {
         y -= input.effective_gravity(movement);
+    }
+    // `travelInAir`: with discard-friction the motion goes out undragged (gravity
+    // already applied above); otherwise the horizontal and vertical air drags apply.
+    if input.discard_friction {
+        state.motion = Vec3::new(movement.x, y, movement.z);
+        return;
     }
     let air_drag = modified_friction(0.91, input.air_drag_modifier);
     let friction = f64::from(block_friction * air_drag);

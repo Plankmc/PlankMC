@@ -751,6 +751,8 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         fluids: input.fluids,
         fluid_jump_threshold: travel::FLUID_JUMP_THRESHOLD,
         fall_flying: input.fall_flying,
+        // Players never set discard-friction (only the breeze's long jump does).
+        discard_friction: false,
         yaw: input.yaw,
         pitch: input.pitch,
         drive: None,

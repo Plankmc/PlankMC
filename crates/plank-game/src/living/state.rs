@@ -95,6 +95,9 @@ pub struct LivingState {
     /// the last living attacker, with the game time it was set (transient; forgotten
     /// after 100 ticks or when that entity is not alive).
     pub last_hurt_by_mob: Option<(crate::entity::EntityRef, i64)>,
+    /// `discardFriction` (`setDiscardFriction`): while set, `travelInAir` applies no
+    /// air drag (the breeze's long jump). Transient.
+    pub discard_friction: bool,
     /// Kill credit: the player (entity id) who hurt this entity and the time (100 ticks).
     pub kill_credit: Option<(i32, i64)>,
     /// `combatTracker`.
@@ -179,6 +182,7 @@ impl LivingState {
             last_damage: None,
             last_hurt_mob: None,
             last_hurt_by_mob: None,
+            discard_friction: false,
             kill_credit: None,
             combat: CombatTracker::default(),
             attributes: AttributeMap::for_player(),

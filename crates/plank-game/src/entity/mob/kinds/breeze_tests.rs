@@ -365,10 +365,13 @@ fn m11c2_br_long_jump_memory_flow() {
     h.run(|cx| jump.tick(cx, &mut m, 1));
     assert_eq!(h.mob(|cx| cx.mob().breeze_pose()), BreezePose::LongJumping);
     assert!(h.mob(|cx| cx.base().motion.y > 0.0));
+    // `LongJump.tick` sets discard-friction for the jump (no air drag), cleared on landing.
+    assert!(h.mob(|cx| cx.mob().living.discard_friction));
     // Landing: standing, the 10-tick cooldown and the shoot memory for 100 ticks.
     h.mob(|cx| cx.base_mut().on_ground = true);
     h.run(|cx| jump.tick(cx, &mut m, 2));
     assert_eq!(h.mob(|cx| cx.mob().breeze_pose()), BreezePose::Standing);
+    assert!(!h.mob(|cx| cx.mob().living.discard_friction));
     assert_eq!(m.ttl(MemoryId::BreezeJumpCooldown), Some(10));
     assert_eq!(m.ttl(MemoryId::BreezeShoot), Some(100));
     // A hurt breeze lands with the 2-tick cooldown.

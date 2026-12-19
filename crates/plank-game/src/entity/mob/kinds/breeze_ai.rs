@@ -24,8 +24,7 @@
 //! * [`Slide`]: strides to a spot around the target (away from it in the inner circle, behind
 //!   it or at a middle-circle point), at speed 0.6, close enough 1.
 //!
-//! Known differences: `setDiscardFriction` during a long jump is not modelled (the jump keeps
-//! the normal air drag); a player target's head yaw reads 0 (the player facts carry no
+//! Known differences: a player target's head yaw reads 0 (the player facts carry no
 //! rotation).
 
 use plank_types::{BlockPos, Vec3};
@@ -760,6 +759,8 @@ impl LongJump {
                 cx.mob.sound(sound, 1.0, 1.0);
             }
             set_pose(cx.mob, BreezePose::LongJumping);
+            // `LongJump.tick`: `setDiscardFriction(true)` for the whole jump.
+            cx.mob.mob_mut().living.discard_friction = true;
             let body_yaw = cx.mob.mob().mob.body.body_yaw;
             let base = cx.mob.base_mut();
             base.yaw = body_yaw;
@@ -770,6 +771,7 @@ impl LongJump {
                 cx.mob.sound(sound, 1.0, 1.0);
             }
             set_pose(cx.mob, BreezePose::Standing);
+            cx.mob.mob_mut().living.discard_friction = false;
             let hurt = memories.has(MemoryId::HurtBy);
             memories.set_with_expiry(
                 MemoryId::BreezeJumpCooldown,
