@@ -330,50 +330,72 @@ impl Placer for BlueIce {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let known = known();
-        if origin.y > level.sea_level() - 1 {
+        if !blue_ice_seed_fits(level, origin) {
             return false;
         }
-        if block_index(level.block(origin)) != known.water_block
-            && block_index(level.block(offset(origin, 0, -1, 0))) != known.water_block
-        {
-            return false;
-        }
-        let packed_ice_near = DIRECTIONS[1..].iter().any(|&(dx, dy, dz)| {
-            block_index(level.block(offset(origin, dx, dy, dz))) == known.packed_ice_block
-        });
-        if !packed_ice_near {
-            return false;
-        }
-        level.set_block(origin, known.blue_ice, UPDATE_CLIENTS);
+        level.set_block(origin, known().blue_ice, UPDATE_CLIENTS);
         for _ in 0..200 {
-            let y_off = random.next_int_bounded(5) - random.next_int_bounded(6);
-            let mut spread = 3;
-            if y_off < 2 {
-                spread += y_off / 2;
-            }
-            if spread < 1 {
-                continue;
-            }
-            let x = random.next_int_bounded(spread) - random.next_int_bounded(spread);
-            let z = random.next_int_bounded(spread) - random.next_int_bounded(spread);
-            let pos = offset(origin, x, y_off, z);
-            let state = level.block(pos);
-            let block = block_index(state);
-            if is_air(state)
-                || block == known.water_block
-                || block == known.packed_ice_block
-                || block == known.ice_block
-            {
-                let touches_blue_ice = DIRECTIONS.iter().any(|&(dx, dy, dz)| {
-                    block_index(level.block(offset(pos, dx, dy, dz))) == known.blue_ice_block
-                });
-                if touches_blue_ice {
-                    level.set_block(pos, known.blue_ice, UPDATE_CLIENTS);
-                }
+            if let Some(cell) = drawn_attempt_cell(random, origin) {
+                grow_blue_ice_at(level, cell);
             }
         }
         true
+    }
+}
+
+/// Whether a blue ice seed can start at the origin: at or below the sea surface,
+/// in water here or directly below, with packed ice beside it (the cell below
+/// does not count as beside). Tests run in that order.
+fn blue_ice_seed_fits(level: &FeatureLevel<'_>, origin: BlockPos) -> bool {
+    if origin.y > level.sea_level() - 1 {
+        return false;
+    }
+    let known = known();
+    if block_index(level.block(origin)) != known.water_block
+        && block_index(level.block(offset(origin, 0, -1, 0))) != known.water_block
+    {
+        return false;
+    }
+    DIRECTIONS[1..].iter().any(|&(dx, dy, dz)| {
+        block_index(level.block(offset(origin, dx, dy, dz))) == known.packed_ice_block
+    })
+}
+
+/// Draws one growth attempt cell around the seed. Attempt draw order matters: the
+/// vertical offset draws come first, and when the resulting spread is too small the
+/// attempt is spent without the sideways draws.
+fn drawn_attempt_cell(random: &mut Random, origin: BlockPos) -> Option<BlockPos> {
+    let rise = random.next_int_bounded(5) - random.next_int_bounded(6);
+    let mut spread = 3;
+    if rise < 2 {
+        spread += rise / 2;
+    }
+    if spread < 1 {
+        return None;
+    }
+    let sideways = random.next_int_bounded(spread) - random.next_int_bounded(spread);
+    let depthwise = random.next_int_bounded(spread) - random.next_int_bounded(spread);
+    Some(offset(origin, sideways, rise, depthwise))
+}
+
+/// Grows blue ice into one attempt cell when it holds air, water, packed ice or ice
+/// and touches blue ice somewhere around it.
+fn grow_blue_ice_at(level: &mut FeatureLevel<'_>, pos: BlockPos) {
+    let known = known();
+    let state = level.block(pos);
+    let block = block_index(state);
+    if !(is_air(state)
+        || block == known.water_block
+        || block == known.packed_ice_block
+        || block == known.ice_block)
+    {
+        return;
+    }
+    let touches_blue_ice = DIRECTIONS.iter().any(|&(dx, dy, dz)| {
+        block_index(level.block(offset(pos, dx, dy, dz))) == known.blue_ice_block
+    });
+    if touches_blue_ice {
+        level.set_block(pos, known.blue_ice, UPDATE_CLIENTS);
     }
 }
 
