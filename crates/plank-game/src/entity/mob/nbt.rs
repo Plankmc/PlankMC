@@ -93,6 +93,12 @@ pub fn decode(
     base.width = entity.base.width;
     base.height = entity.base.height;
     entity.base = base;
+    // Paper's `Paper.SpawnReason` (the Bukkit enum name): owned by the record, no longer
+    // an unknown key. A name Paper does not have leaves it unset for the load default.
+    if let Some(name) = stored.string("Paper.SpawnReason") {
+        entity.base.spawn_reason = crate::hooks::SpawnReason::from_paper_name(name);
+        entity.base.unknown.remove("Paper.SpawnReason");
+    }
     if let EntityKind::Mob(mob) = &mut entity.kind {
         // `Entity.load`: the rotation (0 without a `Rotation` key, over the constructor's random
         // yaw) is also the head's and the body's.
@@ -111,6 +117,9 @@ pub fn decode(
         }
     }
     super::spawn::sync_data(&mut entity);
+    // `Entity.load`'s default: without a saved (valid) reason the mob takes the mob-spawner,
+    // animal/fish or `DEFAULT` reason Paper assigns, and saves it from then on.
+    entity.base.spawn_reason = Some(super::despawn::paper_spawn_reason(&entity));
     if let EntityKind::Mob(mob) = &entity.kind
         && mob.mob.sleeping_pos.is_some()
     {
@@ -258,7 +267,10 @@ fn load_waypoint_icon(living: &mut crate::living::LivingState, stored: &Compound
 
 /// Writes the mob's keys (`addAdditionalSaveData`) after the common keys of `base`.
 pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
-    let _ = base;
+    // Paper's `Entity.saveWithoutId` stamp: the spawn reason's Bukkit name.
+    if let Some(reason) = base.spawn_reason {
+        out.insert("Paper.SpawnReason", reason.paper_name());
+    }
     let living = &mob.living;
     out.insert("Health", Tag::Float(living.health));
     out.insert("HurtTime", Tag::Short(short(living.hurt_time)));

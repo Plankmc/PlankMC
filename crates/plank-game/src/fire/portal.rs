@@ -294,7 +294,8 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
 /// `level.isSpawningMonsters() && difficulty != PEACEFUL &&
 /// gameplay/nether_portal_spawns_piglin && random.nextInt(2000) < difficulty id &&
 /// anyPlayerCloseEnoughForSpawning(pos)`: walk down through the portal, and when the block it
-/// stands on is a valid spawn floor, spawn a zombified piglin above it (`STRUCTURE`) and set
+/// stands on is a valid spawn floor, spawn a zombified piglin above it (finalized for
+/// `STRUCTURE`, added with Paper's `NETHER_PORTAL` spawn reason) and set
 /// its portal cooldown. The player check is a non-spectator player within 128 blocks of the
 /// chunk's centre (horizontal only).
 pub fn random_tick(
@@ -348,12 +349,12 @@ pub fn random_tick(
     crate::entity::mob::spawn::finalize_spawn(
         world,
         &mut entity,
-        crate::hooks::SpawnReason::Structure,
+        crate::hooks::SpawnReason::NetherPortal,
         &mut group,
     );
     // `entity.setPortalCooldown()`: a mob's dimension changing delay.
     entity.base.portal_cooldown = process::dimension_changing_delay(false);
-    crate::entity::mob::spawn::add_mob(world, entity, crate::hooks::SpawnReason::Structure);
+    crate::entity::mob::spawn::add_mob(world, entity, crate::hooks::SpawnReason::NetherPortal);
 }
 
 /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`: a non-spectator player whose horizontal

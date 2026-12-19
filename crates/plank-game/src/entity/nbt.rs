@@ -995,6 +995,70 @@ mod tests {
         }
     }
 
+    /// Paper's spawn reason (`Paper.SpawnReason`, the Bukkit enum name): a saved reason is
+    /// owned by the mob (not kept as an unknown key) and written back; without one, the load
+    /// default applies (mob-spawner mobs are `SPAWNER`, a non-persistent animal or fish that
+    /// would not despawn is `NATURAL`, everything else `DEFAULT`).
+    #[test]
+    fn mob_spawn_reason_loads_saves_and_defaults_as_paper() {
+        fn mob(id: &str, extra: &Compound) -> Compound {
+            let mut stored = Compound::new().with("id", id).with(
+                "Pos",
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            );
+            for (key, value) in extra.iter() {
+                stored.insert(key, value.clone());
+            }
+            stored
+        }
+        fn reason_of(stored: &Compound) -> (Option<String>, bool) {
+            let Decoded::Record(record) = decode(stored) else {
+                panic!("expected a mob record for {stored:?}");
+            };
+            let unknown_keeps = record.base.unknown.contains_key("Paper.SpawnReason");
+            let saved = encode(&record).expect("the mob encodes");
+            (
+                saved.string("Paper.SpawnReason").map(str::to_owned),
+                unknown_keeps,
+            )
+        }
+
+        let breeding = mob(
+            "minecraft:cow",
+            &Compound::new().with("Paper.SpawnReason", "BREEDING"),
+        );
+        assert_eq!(reason_of(&breeding), (Some("BREEDING".to_owned()), false));
+        assert_eq!(
+            reason_of(&mob("minecraft:cow", &Compound::new())),
+            (Some("NATURAL".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob(
+                "minecraft:cow",
+                &Compound::new().with("PersistenceRequired", true)
+            )),
+            (Some("DEFAULT".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob("minecraft:zombie", &Compound::new())),
+            (Some("DEFAULT".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob(
+                "minecraft:zombie",
+                &Compound::new().with("Paper.FromMobSpawner", true)
+            )),
+            (Some("SPAWNER".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob(
+                "minecraft:zombie",
+                &Compound::new().with("Paper.SpawnReason", "NOPE")
+            )),
+            (Some("DEFAULT".to_owned()), false)
+        );
+    }
+
     /// A state's name follows the running version: 26.4's extra jukebox property is read
     /// leniently (ignored) and never written by a 26.3 session.
     #[test]

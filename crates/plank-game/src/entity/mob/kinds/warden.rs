@@ -273,7 +273,12 @@ pub(crate) fn finalize(
     yaw: f32,
 ) {
     let _ = (pos, yaw);
-    let triggered = fin.reason == crate::hooks::SpawnReason::Triggered;
+    // Vanilla's `TRIGGERED` finalize reason (a shrieker's warden, or an enchantment-summoned
+    // one) emerges; Paper adds the shrieker's warden with the `NATURAL` spawn reason.
+    let triggered = matches!(
+        fin.reason,
+        crate::hooks::SpawnReason::Triggered | crate::hooks::SpawnReason::Enchantment
+    );
     if let Some(brain) = fin
         .mob
         .ai
@@ -1215,7 +1220,7 @@ impl crate::world::game_event::ShriekWarden for WardenSummoner {
             if let EntityKind::Mob(mob) = &mut entity.kind {
                 mob.mob.persistence_required = true;
             }
-            super::super::spawn::add_mob(world, entity, crate::hooks::SpawnReason::Triggered);
+            super::super::spawn::add_mob(world, entity, crate::hooks::SpawnReason::Natural);
             return true;
         }
         false

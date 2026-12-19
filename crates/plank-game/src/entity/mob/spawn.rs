@@ -1400,10 +1400,13 @@ pub enum SoundKind {
 /// M11b (design D11): a mob already discarded (its jockey chicken was cancelled) is not added
 /// and asks nothing; a cancel also discards its stored vehicle and passengers (Paper), so no
 /// half of a jockey stays.
-pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) -> Option<i32> {
+pub fn add_mob(world: &mut dyn BlockWorld, mut entity: Entity, reason: SpawnReason) -> Option<i32> {
     if entity.base.removal.is_some() {
         return None;
     }
+    // Paper's `addFreshEntityWithPassengers(entity, reason)` stamps the spawn reason on
+    // the entity (saved as `Paper.SpawnReason`); the caps read it back.
+    entity.base.spawn_reason = Some(reason);
     let context = world.context_ref();
     let type_name = crate::entity::types::type_name(entity.base.type_id).unwrap_or("");
     let decision = context.hooks.ask(|hooks| {

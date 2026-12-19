@@ -98,6 +98,15 @@ impl SpawnState {
                 ) {
                     return None;
                 }
+                // Paper's `count-all-mobs-for-spawning` defaults to false: only natural and
+                // chunk-generation spawns count (toward the caps and the spawn-cost
+                // potential alike).
+                if !matches!(
+                    super::despawn::paper_spawn_reason(entity),
+                    SpawnReason::Natural | SpawnReason::ChunkGen
+                ) {
+                    return None;
+                }
                 Some((entity.base.block_pos(), entity.base.type_id, info.category))
             })
             .collect();

@@ -1143,6 +1143,83 @@ fn natural_spawning_two_players() {
 }
 
 // =============================================================================================
+// Spawner mobs and the caps
+// =============================================================================================
+
+/// Cow spawners fill the creature cap many times over (more than ten cows alive), yet natural
+/// animals still spawn beside them: Paper counts only natural and chunk-generation spawns
+/// toward the caps (`count-all-mobs-for-spawning` false by default).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn spawner_mobs_do_not_fill_natural_caps() {
+    let (paper, plank) = both(
+        &TickSetup::default()
+            .with_operators(&[ALPHA])
+            .with_distances(8, 8),
+        |lab| Box::pin(spawner_caps_body(lab)),
+    );
+    let count = |lines: &[String], prefix: &str| -> u32 {
+        lines
+            .iter()
+            .find_map(|l| l.strip_prefix(prefix))
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no `{prefix}` line in {lines:?}"))
+    };
+    for (name, lines) in [("Paper", &paper), ("Plank", &plank)] {
+        let cows = count(lines, "spawner cows ");
+        let other = count(lines, "other animals ");
+        println!("{name}: {cows} spawner cows, {other} natural animals");
+        assert!(cows >= 11, "{name}: only {cows} spawner cows (cap is 10)");
+        assert!(
+            other >= 1,
+            "{name}: no natural animal beside {cows} spawner cows"
+        );
+    }
+}
+
+async fn spawner_caps_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 6000",
+        "gamerule advance_time false",
+        "difficulty normal",
+        "gamerule spawn_mobs true",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    lab.cmd("kill @e[type=!minecraft:player]").await?;
+    for x in 4..=13 {
+        lab.cmd(&format!(
+            "setblock {x} -60 0 minecraft:spawner{{SpawnData:{{entity:{{id:\"minecraft:cow\",\
+             Silent:1b,NoAI:1b}}}},Delay:10s,MinSpawnDelay:40s,MaxSpawnDelay:40s,SpawnCount:4s,\
+             SpawnRange:2s,RequiredPlayerRange:16s,MaxNearbyEntities:6s}}"
+        ))
+        .await?;
+    }
+    for _ in 0..6 {
+        lab.s.run_ticks("farm", 200).await?;
+    }
+    lab.s.save().await?;
+    let chunks = square(0, 0, 10);
+    let mut cows = 0_u32;
+    let mut other = 0_u32;
+    for chunk in lab.s.server().entity_records(&chunks)?.values() {
+        for e in plank_testkit::tick_cases::saved_entities(chunk) {
+            match saved_kind(e).as_str() {
+                "cow" => cows += 1,
+                "pig" | "sheep" | "chicken" | "horse" | "donkey" | "mule" | "llama" | "goat"
+                | "rabbit" | "fox" | "cat" => other += 1,
+                _ => {}
+            }
+        }
+    }
+    lab.out.push(format!("spawner cows {cows}"));
+    lab.out.push(format!("other animals {other}"));
+    Ok(())
+}
+
+// =============================================================================================
 // InhabitedTime
 // =============================================================================================
 

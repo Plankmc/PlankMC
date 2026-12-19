@@ -92,6 +92,49 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// The entity's spawn reason as Paper's load reads it (`Entity.load`): the saved
+/// `Paper.SpawnReason` when present, else `SPAWNER` for a mob-spawner mob
+/// (`Paper.FromMobSpawner`), else `NATURAL` for a non-persistent `Animal` or fish that
+/// would not despawn at distance zero, else `DEFAULT`. An entity whose reason was never
+/// set (added without one, or not yet materialised by the mob codec) resolves the same
+/// way, which is also Paper's generic-add default for the kinds it leaves unset.
+pub(super) fn paper_spawn_reason(entity: &crate::entity::Entity) -> crate::hooks::SpawnReason {
+    use crate::hooks::SpawnReason;
+    if let Some(reason) = entity.base.spawn_reason {
+        return reason;
+    }
+    let from_spawner = entity
+        .base
+        .unknown
+        .boolean("Paper.FromMobSpawner")
+        .unwrap_or(false);
+    if from_spawner {
+        return SpawnReason::Spawner;
+    }
+    if let EntityKind::Mob(mob) = &entity.kind
+        && !mob.mob.persistence_required
+        && (is_animal(&mob.species) || super::kinds::fish::is_fish(&mob.species))
+        && !remove_when_far_away(
+            &mob.species,
+            entity.base.custom_name.is_some(),
+            entity.base.tick_count,
+        )
+    {
+        return SpawnReason::Natural;
+    }
+    SpawnReason::Default
+}
+
+/// Whether the species is vanilla's `Animal` (an `AgeableMob` that is not one of the cube
+/// mobs or the dolphin, which are ageable without being animals).
+fn is_animal(species: &Species) -> bool {
+    species.is_ageable()
+        && !matches!(
+            species,
+            Species::Slime(_) | Species::SulfurCube(_) | Species::Dolphin(_)
+        )
+}
+
 fn requires_custom_persistence(species: &Species) -> bool {
     match species {
         Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,

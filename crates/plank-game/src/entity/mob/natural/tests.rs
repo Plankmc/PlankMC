@@ -56,7 +56,18 @@ impl GameHooks for PreHooks {
 fn add(world: &mut MemoryWorld, name: &str, x: f64) -> i32 {
     let ty = type_id(&format!("minecraft:{name}")).unwrap();
     let entity = spawn::create(world, ty, Vec3::new(x, 64.0, 0.5));
-    crate::entity::add_fresh_entity(world, entity)
+    spawn::add_mob(world, entity, crate::hooks::SpawnReason::Natural).unwrap()
+}
+
+fn add_with_reason(
+    world: &mut MemoryWorld,
+    name: &str,
+    x: f64,
+    reason: crate::hooks::SpawnReason,
+) -> i32 {
+    let ty = type_id(&format!("minecraft:{name}")).unwrap();
+    let entity = spawn::create(world, ty, Vec3::new(x, 64.0, 0.5));
+    spawn::add_mob(world, entity, reason).unwrap()
 }
 
 #[test]
@@ -84,6 +95,42 @@ fn m11b_spawn_state_build_counts_the_store_once_and_seeds_every_owner() {
     assert_eq!(
         *nearby.existing.borrow(),
         vec![(0, MobCategory::Monster), (1, MobCategory::Monster),]
+    );
+}
+
+/// Paper's `count-all-mobs-for-spawning` defaults to false: only natural and chunk-generation
+/// spawns fill the caps (and the spawn-cost potential); spawner, split, bred, egg and default
+/// spawns are invisible to them.
+#[test]
+fn spawn_state_counts_only_natural_and_chunk_generation_spawns() {
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    add_with_reason(&mut world, "zombie", 0.5, SpawnReason::Natural);
+    add_with_reason(&mut world, "zombie", 1.5, SpawnReason::Spawner);
+    add_with_reason(&mut world, "slime", 2.5, SpawnReason::SlimeSplit);
+    add_with_reason(&mut world, "pig", 16.5, SpawnReason::ChunkGen);
+    add_with_reason(&mut world, "cow", 17.5, SpawnReason::Breeding);
+    add_with_reason(&mut world, "chicken", 18.5, SpawnReason::Egg);
+    add_with_reason(&mut world, "zombie", 3.5, SpawnReason::Default);
+
+    let nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let state = SpawnState::build(
+        &mut world,
+        &[ChunkPos::new(0, 0), ChunkPos::new(1, 0)],
+        &nearby,
+    );
+
+    assert_eq!(
+        state.category_counts[0], 1,
+        "only the natural zombie counts"
+    );
+    assert_eq!(state.category_counts[1], 1, "only the chunk-gen pig counts");
+    assert_eq!(
+        *nearby.existing.borrow(),
+        vec![(0, MobCategory::Monster), (0, MobCategory::Creature)]
     );
 }
 
