@@ -614,6 +614,78 @@ fn elder_curses_survival_players_within_50() {
     );
 }
 
+/// Puts the stored mob `id` on the scoreboard team "red" (its `stringUUID` is the member
+/// name, `Entity.getScoreboardName` in both versions) and returns the team id.
+fn mob_on_red_team(world: &mut MemoryWorld, id: i32) -> u16 {
+    let uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
+    let name = crate::lockstep::java_uuid(uuid);
+    let mut board = crate::scoreboard::Scoreboard::new();
+    board.add_team(crate::scoreboard::Team::new("red"));
+    board.join_team(&name, "red");
+    let rules = crate::scoreboard::TeamRules::from_scoreboard(&board);
+    let team = rules.member_id(&name).unwrap();
+    world.context().teams = rules;
+    team
+}
+
+/// `MobEffectUtil.addEffectToPlayersAround` skips players allied to the source
+/// (`!source.isAlliedTo(player)`, both versions): a warden's darkness and the elder
+/// guardian's curse miss a same-team player.
+#[test]
+fn darkness_and_the_curse_skip_teammates() {
+    use crate::entity::mob::kinds::warden;
+
+    // The elder guardian's curse.
+    let mut world = MemoryWorld::new();
+    let elder = world.add_mob("minecraft:elder_guardian", AT);
+    let team = mob_on_red_team(&mut world, elder);
+    let mut mate = PlayerFacts::standing(911, Vec3::new(20.5, 64.0, 0.5));
+    mate.team = Some(team);
+    let stranger = PlayerFacts::standing(912, Vec3::new(20.5, 64.0, 0.5));
+    world.add_player(mate);
+    world.add_player(stranger);
+    let mut players = std::mem::take(world.memory_players_mut());
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: elder,
+    };
+    elder_guardian::curse(&mut cx);
+    *world.memory_players_mut() = players;
+    let fatigue =
+        u32::from(plank_data::effects::mob_effect_id("minecraft:mining_fatigue").unwrap());
+    let has = |world: &MemoryWorld, id: i32, effect: u32| {
+        world
+            .living(id)
+            .is_some_and(|state| state.effects.has(effect))
+    };
+    assert!(!has(&world, 911, fatigue), "the teammate is not cursed");
+    assert!(has(&world, 912, fatigue), "the stranger is cursed");
+
+    // The warden's darkness.
+    let mut world = MemoryWorld::new();
+    let warden = world.add_mob("minecraft:warden", AT);
+    let team = mob_on_red_team(&mut world, warden);
+    let mut mate = PlayerFacts::standing(921, Vec3::new(2.5, 64.0, 0.5));
+    mate.team = Some(team);
+    let stranger = PlayerFacts::standing(922, Vec3::new(2.5, 64.0, 0.5));
+    world.add_player(mate);
+    world.add_player(stranger);
+    let mut players = std::mem::take(world.memory_players_mut());
+    warden::apply_darkness(
+        &mut world,
+        &mut players,
+        AT,
+        10,
+        300,
+        Some(EntityRef::Stored(warden)),
+    );
+    *world.memory_players_mut() = players;
+    let darkness = u32::from(plank_data::effects::mob_effect_id("minecraft:darkness").unwrap());
+    assert!(!has(&world, 921, darkness), "the teammate stays lit");
+    assert!(has(&world, 922, darkness), "the stranger gets darkness");
+}
+
 #[test]
 fn elder_takes_a_home_and_drops_a_wet_sponge() {
     let mut h = Harness::new("minecraft:elder_guardian", AT);
