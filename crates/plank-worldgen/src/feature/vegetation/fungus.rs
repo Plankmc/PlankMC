@@ -25,6 +25,19 @@ use crate::random::Random;
 /// `Block.UPDATE_NONE` (260): the origin cleared before the stem.
 const UPDATE_NONE: u32 = 260;
 
+/// One cap cell: where it is, where it sits in the cap, and the cap's measures.
+#[derive(Debug, Clone, Copy)]
+struct CapCell {
+    at: BlockPos,
+    dx: i32,
+    dz: i32,
+    half: i32,
+    level: i32,
+    base: i32,
+    height: i32,
+    vines: bool,
+}
+
 /// A compiled huge fungus.
 #[derive(Debug)]
 pub(super) struct HugeFungus {
@@ -102,59 +115,93 @@ impl HugeFungus {
         }
     }
 
-    fn place_hat(
+    fn build_cap(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         origin: BlockPos,
-        height: i32,
-        huge: bool,
+        stem_height: i32,
+        wide_stem: bool,
     ) {
-        let vines = name(self.hat) == "minecraft:nether_wart_block";
-        let hat_height = (random.next_int_bounded(1 + height / 3) + 5).min(height);
-        let start = height - hat_height;
-        for dy in start..=height {
-            let mut radius = if dy < height - random.next_int_bounded(3) {
-                2
-            } else {
-                1
-            };
-            if hat_height > 8 && dy < start + 4 {
-                radius = 3;
+        let vines_grow = name(self.hat) == "minecraft:nether_wart_block";
+        let cap_thickness = (random.next_int_bounded(1 + stem_height / 3) + 5).min(stem_height);
+        let cap_base = stem_height - cap_thickness;
+        let mut level_offset = cap_base;
+        while level_offset <= stem_height {
+            let frame = (
+                origin,
+                level_offset,
+                cap_base,
+                cap_thickness,
+                stem_height,
+                wide_stem,
+                vines_grow,
+            );
+            self.dress_cap_level(level, random, frame);
+            level_offset += 1;
+        }
+    }
+
+    fn dress_cap_level(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        frame: (BlockPos, i32, i32, i32, i32, bool, bool),
+    ) {
+        let (origin, level_offset, cap_base, cap_thickness, stem_height, wide_stem, vines_grow) =
+            frame;
+        // Draw order matters: one bounded draw per cap level, before the width adjustments.
+        let mut half_width =
+            2 - i32::from(level_offset >= stem_height - random.next_int_bounded(3));
+        if cap_thickness > 8 && level_offset < cap_base + 4 {
+            half_width = 3;
+        }
+        if wide_stem {
+            half_width += 1;
+        }
+        for dx in -half_width..=half_width {
+            for dz in -half_width..=half_width {
+                let cell = CapCell {
+                    at: offset(origin, dx, level_offset, dz),
+                    dx,
+                    dz,
+                    half: half_width,
+                    level: level_offset,
+                    base: cap_base,
+                    height: stem_height,
+                    vines: vines_grow,
+                };
+                self.dress_cap_cell(level, random, cell);
             }
-            if huge {
-                radius += 1;
+        }
+    }
+
+    fn dress_cap_cell(&self, level: &mut FeatureLevel<'_>, random: &mut Random, cell: CapCell) {
+        let pos = cell.at;
+        let touches_x = cell.dx == -cell.half || cell.dx == cell.half;
+        let touches_z = cell.dz == -cell.half || cell.dz == cell.half;
+        let sheltered = !touches_x && !touches_z && cell.level != cell.height;
+        let at_corner = touches_x && touches_z;
+        let near_base = cell.level < cell.base + 3;
+        if !self.is_replaceable(level, pos, false) {
+            return;
+        }
+        if self.planted {
+            Self::break_in_the_way(level, pos);
+        }
+        if near_base {
+            if !sheltered {
+                self.place_drop_block(level, random, pos, cell.vines);
             }
-            for dx in -radius..=radius {
-                for dz in -radius..=radius {
-                    let edge_x = dx == -radius || dx == radius;
-                    let edge_z = dz == -radius || dz == radius;
-                    let inside = !edge_x && !edge_z && dy != height;
-                    let corner = edge_x && edge_z;
-                    let bottom = dy < start + 3;
-                    let pos = offset(origin, dx, dy, dz);
-                    if !self.is_replaceable(level, pos, false) {
-                        continue;
-                    }
-                    if self.planted {
-                        Self::break_in_the_way(level, pos);
-                    }
-                    if bottom {
-                        if !inside {
-                            self.place_drop_block(level, random, pos, vines);
-                        }
-                    } else if inside {
-                        let vine = if vines { 0.1 } else { 0.0 };
-                        self.place_hat_block(level, random, pos, 0.1, 0.2, vine);
-                    } else if corner {
-                        let vine = if vines { 0.083 } else { 0.0 };
-                        self.place_hat_block(level, random, pos, 0.01, 0.7, vine);
-                    } else {
-                        let vine = if vines { 0.07 } else { 0.0 };
-                        self.place_hat_block(level, random, pos, 5.0e-4, 0.98, vine);
-                    }
-                }
-            }
+        } else if sheltered {
+            let vine = if cell.vines { 0.1 } else { 0.0 };
+            self.place_hat_block(level, random, pos, 0.1, 0.2, vine);
+        } else if at_corner {
+            let vine = if cell.vines { 0.083 } else { 0.0 };
+            self.place_hat_block(level, random, pos, 0.01, 0.7, vine);
+        } else {
+            let vine = if cell.vines { 0.07 } else { 0.0 };
+            self.place_hat_block(level, random, pos, 5.0e-4, 0.98, vine);
         }
     }
 
@@ -246,7 +293,7 @@ impl Placer for HugeFungus {
         let huge = !self.planted && random.next_float() < 0.06;
         level.set_block(origin, 0, UPDATE_NONE);
         self.place_stem(level, random, origin, height, huge);
-        self.place_hat(level, random, origin, height, huge);
+        self.build_cap(level, random, origin, height, huge);
         true
     }
 }
