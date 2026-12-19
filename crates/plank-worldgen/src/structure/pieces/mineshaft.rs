@@ -654,7 +654,7 @@ fn create_random_shaft_piece(
             Variant::Stairs,
         ))
     } else {
-        let bbox = find_corridor_size(builder, random, foot, direction)?;
+        let bbox = plan_corridor_box(builder, random, foot, direction)?;
         let has_rails = random.next_int_bounded(3) == 0;
         let spider_corridor = !has_rails && random.next_int_bounded(23) == 0;
         let num_sections = if matches!(direction, Direction::North | Direction::South) {
@@ -686,30 +686,33 @@ const fn at_foot(
     BoundingBox::new(x0 + x, y0 + y, z0 + z, x1 + x, y1 + y, z1 + z)
 }
 
-/// `findCorridorSize`: the longest corridor of 2 to 4 sections (drawn, then shortened until
-/// it fits) that touches no piece.
-fn find_corridor_size(
-    builder: &PiecesBuilder,
-    random: &mut Random,
+/// Plans a corridor at `foot`: between two and four five-block sections, drawn once, then
+/// shortened one section at a time until the box touches no placed piece. Draw order
+/// matters: the single length draw comes before every collision test.
+fn plan_corridor_box(
+    placed: &PiecesBuilder,
+    draws: &mut Random,
     foot: (i32, i32, i32),
-    direction: Direction,
+    facing: Direction,
 ) -> Option<BoundingBox> {
-    let mut sections = random.next_int_bounded(3) + 2;
-    while sections > 0 {
-        let length = sections * 5;
-        let relative = match direction {
-            Direction::South => (0, 0, 0, 2, 2, length - 1),
-            Direction::West => (-(length - 1), 0, 0, 0, 2, 2),
-            Direction::East => (0, 0, 0, length - 1, 2, 2),
-            _ => (0, 0, -(length - 1), 2, 2, 0),
-        };
-        let bbox = at_foot(relative, foot);
-        if builder.find_collision(&bbox).is_none() {
-            return Some(bbox);
-        }
-        sections -= 1;
-    }
-    None
+    let drawn_sections = draws.next_int_bounded(3) + 2;
+    (1..=drawn_sections)
+        .rev()
+        .map(|sections_left| corridor_box_for(sections_left, foot, facing))
+        .find(|candidate| !builder_touches(placed, candidate))
+}
+
+/// The box of a corridor of `sections` five-block sections running from `foot` towards
+/// `facing`: three blocks wide and three high at the foot, reaching to the far edge.
+fn corridor_box_for(sections: i32, foot: (i32, i32, i32), facing: Direction) -> BoundingBox {
+    let reach = sections * 5;
+    let relative = match facing {
+        Direction::South => (0, 0, 0, 2, 2, reach - 1),
+        Direction::West => (-(reach - 1), 0, 0, 0, 2, 2),
+        Direction::East => (0, 0, 0, reach - 1, 2, 2),
+        _ => (0, 0, -(reach - 1), 2, 2, 0),
+    };
+    at_foot(relative, foot)
 }
 
 /// Plans a 5 by 5 crossing at `foot`, two floored one time in four. Draw order matters:
@@ -2084,7 +2087,7 @@ mod tests {
                 let builder = PiecesBuilder::new();
                 let mut draws = Random::legacy(seed);
                 assert_eq!(
-                    find_corridor_size(&builder, &mut draws, foot, direction),
+                    plan_corridor_box(&builder, &mut draws, foot, direction),
                     Some(want)
                 );
                 assert_eq!(
@@ -2101,7 +2104,7 @@ mod tests {
             )));
             let mut draws = Random::legacy(seed);
             assert_eq!(
-                find_corridor_size(&builder, &mut draws, foot, Direction::South),
+                plan_corridor_box(&builder, &mut draws, foot, Direction::South),
                 Some(BoundingBox::new(10, 20, 20, 12, 22, 14 + length))
             );
             // A blocker over every form: nothing fits, still only the one draw spent.
@@ -2112,7 +2115,7 @@ mod tests {
             )));
             let mut draws = Random::legacy(seed);
             assert_eq!(
-                find_corridor_size(&builder, &mut draws, foot, Direction::South),
+                plan_corridor_box(&builder, &mut draws, foot, Direction::South),
                 None
             );
             assert_eq!(draws.next_int_bounded(1000), expected_after);
