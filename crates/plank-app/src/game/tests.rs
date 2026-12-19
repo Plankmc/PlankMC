@@ -1586,3 +1586,51 @@ fn panic_recovery_kicks_the_player_and_rate_limits_the_save() {
     state.recover_from_panic(&"boom later", None);
     assert_eq!(level_saves(&storage), before + 2);
 }
+
+/// In play, nobody asked for a switch to the configuration state or for a cookie answer:
+/// an unrequested `configuration_acknowledged` disconnects like the official throw does,
+/// and a `cookie_response` disconnects with the unexpected-query message.
+#[test]
+fn unrequested_config_acknowledgement_and_cookie_response_disconnect_in_play() {
+    use plank_protocol::packets::play::{ConfigurationAcknowledged, CookieResponse};
+    use plank_types::Identifier;
+
+    let key = Identifier::parse("minecraft:brand").unwrap();
+    let cases = [
+        (
+            play::Serverbound::ConfigurationAcknowledged(ConfigurationAcknowledged),
+            "disconnect.genericReason",
+        ),
+        (
+            play::Serverbound::CookieResponse(CookieResponse { key, payload: None }),
+            "multiplayer.disconnect.unexpected_query_response",
+        ),
+    ];
+    for (packet, needle) in cases {
+        let (mut state, storage, rx) = state(2);
+        let client = join(&mut state, &storage, &rx, 1, "Alex");
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet,
+            },
+            Instant::now(),
+        );
+        assert!(
+            state.players.get(&1).is_some_and(Player::is_disconnected),
+            "the packet disconnects its sender"
+        );
+        let sent = client.0.lock().unwrap();
+        let text: String = sent
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            text.contains(needle),
+            "the disconnect reason names {needle}: {text}"
+        );
+    }
+}

@@ -869,6 +869,30 @@ impl ServerState {
             ),
             // ADR 0022: plugin messages, routed by channel (`channels`).
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
+            // Plank never asks for the switch back to the configuration state from play:
+            // the official listener throws on the acknowledgement and the connection is
+            // closed with the generic internal-exception reason.
+            S::ConfigurationAcknowledged(_) => {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "disconnect.genericReason",
+                        vec![TextComponent::text(
+                            "Internal Exception: configuration acknowledgement was not \
+                             requested",
+                        )],
+                    ));
+                }
+            }
+            // No cookie was asked for in play: disconnect with the unexpected-query
+            // message, as the official common listener does in both versions.
+            S::CookieResponse(_) => {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "multiplayer.disconnect.unexpected_query_response",
+                        vec![],
+                    ));
+                }
+            }
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
             // Leaving a bed: the client's "Leave Bed" button.

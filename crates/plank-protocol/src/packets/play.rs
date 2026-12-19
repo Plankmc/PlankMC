@@ -17,7 +17,7 @@ use crate::ids::play::{clientbound as cb, serverbound as sb};
 use crate::packets::configuration::ClientInformation;
 use crate::packets::serverbound_enum;
 use crate::types::{
-    BitSet, BoundedRawBytes, ByteArray, Nbt, RawBytes, VarInt, VarLong,
+    BitSet, BoundedByteArray, BoundedRawBytes, ByteArray, Nbt, RawBytes, VarInt, VarLong,
     read_profile_name_and_properties, write_profile_name_and_properties,
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
@@ -1102,6 +1102,25 @@ impl ServerboundPlayerAbilities {
 #[packet(id = sb::PUNCH)]
 pub struct Punch;
 
+/// `minecraft:configuration_acknowledged` (play, serverbound, empty): answers a requested
+/// switch to the configuration state. Plank never requests that switch from play, so the
+/// game refuses it (see `game::ServerState`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CONFIGURATION_ACKNOWLEDGED)]
+pub struct ConfigurationAcknowledged;
+
+/// `minecraft:cookie_response` (play, serverbound): the answer to a cookie query. The
+/// server asks for none in play, so the game refuses it with the unexpected-query
+/// disconnect, as the official common listener does.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::COOKIE_RESPONSE)]
+pub struct CookieResponse {
+    /// The cookie key being answered.
+    pub key: Identifier,
+    /// The cookie payload (at most 5120 bytes), when the client has the cookie.
+    pub payload: Option<BoundedByteArray<5120>>,
+}
+
 serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
@@ -1118,10 +1137,12 @@ serverbound_enum! {
         ClientTickEnd(ClientTickEnd),
         ClientInformation(ClientInformationPacket),
         CommandSuggestion(CommandSuggestion),
+        ConfigurationAcknowledged(ConfigurationAcknowledged),
         ContainerButtonClick(ContainerButtonClick),
         ContainerClick(ContainerClick),
         ContainerClose(ServerboundContainerClose),
         ContainerSlotStateChanged(ContainerSlotStateChanged),
+        CookieResponse(CookieResponse),
         CustomPayload(ServerboundCustomPayload),
         CustomClickAction(CustomClickAction),
         DebugSubscriptionRequest(DebugSubscriptionRequest),
@@ -1190,6 +1211,41 @@ mod tests {
         assert!(decode_exact::<ServerboundCustomPayload>(&body).is_ok());
         body.push(7);
         assert!(decode_exact::<ServerboundCustomPayload>(&body).is_err());
+    }
+
+    /// `configuration_acknowledged` and `cookie_response` are play packets with no payload
+    /// beyond the cookie key and its optional data; both decode as their own variants so
+    /// the game can refuse them (neither was asked for in play).
+    #[test]
+    fn configuration_acknowledged_and_cookie_response_decode_in_play() {
+        assert_eq!(
+            Serverbound::decode(sb::CONFIGURATION_ACKNOWLEDGED, &[]).unwrap(),
+            Serverbound::ConfigurationAcknowledged(ConfigurationAcknowledged)
+        );
+        let key = Identifier::parse("minecraft:brand").unwrap();
+        let mut body = Vec::new();
+        key.encode(&mut body).unwrap();
+        body.push(0);
+        assert_eq!(
+            Serverbound::decode(sb::COOKIE_RESPONSE, &body).unwrap(),
+            Serverbound::CookieResponse(CookieResponse {
+                key: key.clone(),
+                payload: None,
+            })
+        );
+        let mut body = Vec::new();
+        key.encode(&mut body).unwrap();
+        body.push(1);
+        crate::types::BoundedByteArray::<5120>(vec![1, 2, 3])
+            .encode(&mut body)
+            .unwrap();
+        assert_eq!(
+            Serverbound::decode(sb::COOKIE_RESPONSE, &body).unwrap(),
+            Serverbound::CookieResponse(CookieResponse {
+                key,
+                payload: Some(crate::types::BoundedByteArray(vec![1, 2, 3])),
+            })
+        );
     }
 
     #[test]

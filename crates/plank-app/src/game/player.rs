@@ -1328,8 +1328,12 @@ impl Player {
                 self.apply_view(view);
             }
             // M9 D30 and ADR 0022: debug subscriptions and plugin messages are handled by the
-            // game state before the player.
-            S::CustomPayload(_) | S::DebugSubscriptionRequest(_) => {}
+            // game state before the player; so are the refused configuration acknowledgement
+            // and cookie response.
+            S::CustomPayload(_)
+            | S::DebugSubscriptionRequest(_)
+            | S::ConfigurationAcknowledged(_)
+            | S::CookieResponse(_) => {}
             // Chat, commands and suggestions are dispatched by the game loop, which owns the
             // player map and ports. Never `Debug`-print the signed packets: they carry
             // signatures and session keys.
