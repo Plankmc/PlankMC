@@ -261,6 +261,8 @@ fn compute_prefetched_rings(
                 spec.spread,
                 spec.count,
                 &spec.preferred_biomes,
+                // Cores left for the start-up work this overlaps.
+                available_threads().saturating_sub(2).max(1),
             )))
         });
         results.insert(spec.set_index, result);
@@ -294,7 +296,16 @@ pub fn ring_positions(
         spread,
         count,
         preferred_biomes,
+        available_threads(),
     )
+}
+
+/// The thread budget of a ring computation that runs on its own thread: every
+/// available core, as first use has always run it.
+fn available_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 16)
 }
 
 /// [`ring_positions`] from the biome source and router alone (the only parts of the
@@ -309,6 +320,7 @@ pub(crate) fn ring_positions_with(
     spread: i32,
     count: i32,
     preferred_biomes: &BiomeSet,
+    threads_budget: usize,
 ) -> Vec<ChunkPos> {
     let candidates = ring_candidates(rings_seed, distance, spread, count);
     let search = |candidate: &mut RingCandidate| -> ChunkPos {
@@ -329,9 +341,7 @@ pub(crate) fn ring_positions_with(
         })
     };
     let mut candidates = candidates;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, 16);
+    let threads = threads_budget.clamp(1, 16);
     if threads == 1 || candidates.len() < 2 {
         return candidates.iter_mut().map(search).collect();
     }
