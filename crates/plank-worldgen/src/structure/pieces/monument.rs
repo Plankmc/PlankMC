@@ -2440,6 +2440,246 @@ mod tests {
         }
     }
 
+    /// The source search marks each room it enters before looking at its faces, never
+    /// marks the entry room itself, ignores closed faces without entering, and stops
+    /// as soon as a face reaches the entry room.
+    #[test]
+    fn source_search_marks_rooms_in_face_order() {
+        let mut graph = RoomGraph::default();
+        let start = graph.add(0);
+        let closed = graph.add(1);
+        let middle = graph.add(2);
+        let beyond = graph.add(3);
+        let upper = graph.add(4);
+        let entry = graph.add(5);
+        let late = graph.add(6);
+        graph.connect(start, DOWN, closed);
+        graph.connect(start, UP, middle);
+        graph.connect(start, NORTH, late);
+        graph.connect(middle, EAST, beyond);
+        graph.connect(middle, UP, upper);
+        graph.connect(upper, EAST, entry);
+        for (room, face) in [
+            (start, UP),
+            (start, NORTH),
+            (middle, EAST),
+            (middle, UP),
+            (upper, EAST),
+        ] {
+            graph.rooms[room].has_opening[face] = true;
+        }
+        graph.rooms[entry].is_source = true;
+
+        assert!(graph.find_source(start, 77));
+        for room in [start, middle, upper] {
+            assert_eq!(graph.rooms[room].scan_index, 77, "room {room}");
+        }
+        for room in [closed, beyond, entry, late] {
+            assert_eq!(graph.rooms[room].scan_index, 0, "room {room}");
+        }
+    }
+
+    /// The core column is the graph plan's first draw from its random (before the
+    /// fitting order is shuffled), the special rooms close the fitting order, and
+    /// every room still reaches the entry room.
+    #[test]
+    fn core_pick_uses_the_first_draw() {
+        for seed in 0..16 {
+            let mut probe = Random::legacy(seed);
+            let column = probe.next_int_bounded(4);
+            let plan = generate_room_graph(&mut Random::legacy(seed));
+            assert_eq!(
+                plan.graph.rooms[plan.core].index,
+                room_index(column, 0, 2),
+                "seed {seed}"
+            );
+            let tail: Vec<i32> = plan.order[plan.order.len() - 3..]
+                .iter()
+                .map(|&room| plan.graph.rooms[room].index)
+                .collect();
+            assert_eq!(tail, [1003, 1001, 1002], "seed {seed}");
+        }
+    }
+
+    /// Cells where one placement overwrites another with a different block: the
+    /// treasure room's grey wall levels, lamp over black, and water over the
+    /// penthouse floor; the penthouse lamps over its light rim, black over light
+    /// and pillar light over black; each wing design's lamp interleavings; and the
+    /// shell's wall dots over water, the pillar column skipped under the entrance
+    /// (and painted at the far end instead), a skipped inner pillar footprint, and
+    /// the moat rings. Checked in every orientation on the same seed as
+    /// `placement_builds_the_treasure_and_three_elders`.
+    #[test]
+    fn overwrite_sensitive_cells_keep_their_painted_order() {
+        use rustc_hash::FxHashMap;
+
+        use crate::feature::level::ProtoChunk;
+        use plank_world::Chunk;
+        plank_mojang::testing::install_templates().expect("official server jar");
+
+        let generator = OverworldGenerator::new(0).unwrap();
+        let env = generator.structure_env();
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let pal = palette();
+        for direction in HORIZONTAL_FOR_TEST {
+            let mut chunks = FxHashMap::default();
+            for z in -3..=2 {
+                for x in -3..=2 {
+                    let pos = ChunkPos::new(x, z);
+                    chunks.insert(
+                        pos,
+                        ProtoChunk::new(Chunk::empty(pos, dimension, crate::plains_biome_id())),
+                    );
+                }
+            }
+            let mut building = MonumentBuilding::new(&mut Random::legacy(7), -29, -29, direction);
+            let fallback = |_: i32, _: i32, _: i32| crate::plains_biome_id();
+            for z in -2..=1 {
+                for x in -2..=1 {
+                    let pos = ChunkPos::new(x, z);
+                    let mut level = FeatureLevel::new(&mut chunks, pos, 0, 63, &fallback);
+                    let mut random = Random::legacy(0);
+                    let chunk_box = BoundingBox::writable_area(pos, -64, 384);
+                    let mut context = PostProcessContext {
+                        level: &mut level,
+                        env,
+                        random: &mut random,
+                        chunk_box,
+                        chunk: pos,
+                        reference_pos: BlockPos::new(0, 0, 0),
+                    };
+                    if building.bbox().intersects(&chunk_box) {
+                        building.post_process(&mut context);
+                    }
+                    let _ = building.take_entities();
+                }
+            }
+            let at = |pos: BlockPos| {
+                let chunk = &chunks[&ChunkPos::new(pos.x >> 4, pos.z >> 4)].chunk;
+                let local = |v: i32| usize::try_from(v & 15).unwrap();
+                chunk.block(local(pos.x), pos.y, local(pos.z))
+            };
+            let part_at = |kind: &dyn Fn(PartKind) -> bool| {
+                building
+                    .parts()
+                    .iter()
+                    .find(|part| kind(part.kind()))
+                    .unwrap()
+                    .header
+                    .clone()
+            };
+            let core = part_at(&|kind| kind == PartKind::Core);
+            let penthouse = part_at(&|kind| kind == PartKind::Penthouse);
+            let wing0 = part_at(&|kind| kind == PartKind::Wing { design: 0 });
+            let wing1 = part_at(&|kind| kind == PartKind::Wing { design: 1 });
+            let shell = building.header;
+            let checks: Vec<(&str, BlockPos, u16)> = vec![
+                ("core wall y1", core.world_pos(0, 1, 0), pal.light),
+                ("core wall y2", core.world_pos(0, 2, 0), pal.gray),
+                ("core wall y5", core.world_pos(0, 5, 0), pal.light),
+                ("core wall y6", core.world_pos(0, 6, 0), pal.gray),
+                ("core ceiling", core.world_pos(0, 7, 8), pal.light),
+                ("core black slab", core.world_pos(7, 3, 7), pal.black),
+                ("core gold", core.world_pos(7, 4, 7), pal.gold),
+                ("core lamp corner", core.world_pos(6, 3, 6), pal.lamp),
+                ("core light pillar", core.world_pos(5, 2, 6), pal.light),
+                ("core centre stub", core.world_pos(2, 1, 3), pal.light),
+                ("penthouse floor", penthouse.world_pos(5, -1, 5), pal.light),
+                (
+                    "penthouse black over floor",
+                    penthouse.world_pos(6, -1, 7),
+                    pal.black,
+                ),
+                (
+                    "penthouse water over floor",
+                    penthouse.world_pos(6, -1, 3),
+                    pal.water,
+                ),
+                (
+                    "penthouse side lamp",
+                    penthouse.world_pos(0, 0, 2),
+                    pal.lamp,
+                ),
+                (
+                    "penthouse front lamp",
+                    penthouse.world_pos(2, 0, 0),
+                    pal.lamp,
+                ),
+                (
+                    "penthouse black inset",
+                    penthouse.world_pos(3, 0, 3),
+                    pal.black,
+                ),
+                (
+                    "penthouse pillar over black",
+                    penthouse.world_pos(3, 0, 5),
+                    pal.light,
+                ),
+                (
+                    "penthouse black bar",
+                    penthouse.world_pos(6, 0, 10),
+                    pal.black,
+                ),
+                ("wing0 top step", wing0.world_pos(11, 3, 20), pal.light),
+                (
+                    "wing0 corner stack low",
+                    wing0.world_pos(4, 0, 4),
+                    pal.light,
+                ),
+                ("wing0 corner stack mid", wing0.world_pos(4, 1, 4), pal.lamp),
+                (
+                    "wing0 corner stack top",
+                    wing0.world_pos(4, 2, 4),
+                    pal.light,
+                ),
+                ("wing0 side lamp", wing0.world_pos(6, 3, 18), pal.lamp),
+                ("wing0 far light bar", wing0.world_pos(6, 4, 21), pal.light),
+                ("wing1 top slab", wing1.world_pos(11, 3, 19), pal.light),
+                ("wing1 stack lamp", wing1.world_pos(9, 5, 20), pal.lamp),
+                ("wing1 stack top", wing1.world_pos(9, 6, 20), pal.light),
+                (
+                    "wing1 pillar lamp low",
+                    wing1.world_pos(10, 0, 10),
+                    pal.lamp,
+                ),
+                ("wing1 pillar body", wing1.world_pos(10, 1, 10), pal.light),
+                (
+                    "wing1 pillar lamp high",
+                    wing1.world_pos(10, 4, 12),
+                    pal.lamp,
+                ),
+                ("wing1 black bar", wing1.world_pos(8, 3, 10), pal.black),
+                ("lower wall dot", shell.world_pos(5, 5, 52), pal.light),
+                ("lower wall diagonal", shell.world_pos(2, 3, 30), pal.light),
+                ("lower wall grey pair", shell.world_pos(5, 2, 52), pal.gray),
+                ("front wall diagonal", shell.world_pos(20, 4, 54), pal.light),
+                ("front wall floor", shell.world_pos(20, 0, 52), pal.gray),
+                (
+                    "entrance pillar skipped",
+                    shell.world_pos(27, 0, 0),
+                    pal.water,
+                ),
+                (
+                    "entrance pillar far end",
+                    shell.world_pos(27, 0, 54),
+                    pal.light,
+                ),
+                ("inner pillar skipped", shell.world_pos(9, 0, 9), pal.gray),
+                (
+                    "middle wall cluster dot",
+                    shell.world_pos(12, 10, 45),
+                    pal.light,
+                ),
+                ("upper wall dot", shell.world_pos(21, 13, 38), pal.light),
+                ("moat first ring", shell.world_pos(-1, 0, 30), pal.water),
+                ("moat second ring", shell.world_pos(-2, 2, 30), pal.water),
+            ];
+            for (label, pos, expected) in checks {
+                assert_eq!(at(pos), expected, "{direction:?} {label} at {pos:?}");
+            }
+        }
+    }
+
     #[test]
     fn elder_guardian_nbt_is_centred() {
         plank_mojang::testing::install_templates().expect("official server jar");
