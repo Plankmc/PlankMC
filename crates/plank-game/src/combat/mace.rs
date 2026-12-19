@@ -11,8 +11,9 @@
 //! * [`hurt_enemy`] (the resolver's [`AttackEffect::Smash`], resolved at apply time): the
 //!   attacker's motion and impulse ([`AttackEffect::SmashAttacker`]), the smash sound (heavy
 //!   strictly above 5 on a grounded victim, `smash_air` for an airborne one), level event 2013
-//!   data 750 at the victim's on-position, then the area knockback of every player within 3.5
-//!   blocks of the victim (not the attacker, the victim, spectators or creative fliers).
+//!   data 750 at the victim's on-position, then the area knockback of every living entity
+//!   within 3.5 blocks of the victim its predicate accepts (not the attacker, the victim,
+//!   spectators, allies, the victim's tamed animals, marker stands or creative fliers).
 //! * Wind Burst (B44): its `explode` post-attack effect is queued on the attacker
 //!   ([`super::attack::WeaponMemory::pending_explosions`]) and runs from the attacker's next
 //!   living tick ([`explode_pending`]; X2 S11 saw it one tick later), centred on the attacker,
@@ -22,8 +23,7 @@
 //! Breach (`armor_effectiveness`) needs nothing here: the damage pipeline already adds it to
 //! the armor's reduction fraction (`living::damage`).
 //!
-//! Not modelled: the mace's area knockback of living entities that are not players (armor
-//! stands and mobs, M11); Paper's `EntityAttemptSmashAttackEvent` (no plugins).
+//! Not modelled: Paper's `EntityAttemptSmashAttackEvent` (no plugins).
 
 use plank_data::shapes::Aabb;
 use plank_items::{ItemId, ItemStack};
@@ -168,9 +168,10 @@ fn intersects(a: &Aabb, b: &Aabb) -> bool {
 /// `MaceItem.hurtEnemy` after a smash that hurt its target (B43), with the victim on the
 /// ground or not: [`AttackEffect::SmashAttacker`], the smash sound at the attacker to
 /// everyone, level event 2013 data 750 at the victim's on-position, then one
-/// [`AttackEffect::AreaPush`] per player of the level in the victim's box inflated by 3.5 and
-/// within 3.5 blocks of its feet (not the attacker, the victim, spectators, dead players or
-/// creative fliers), in the level's player order.
+/// [`AttackEffect::AreaPush`] per living entity `knockbackPredicate` accepts in the victim's
+/// box inflated by 3.5 (not the attacker or the victim, no spectator, ally or victim-tamed
+/// animal, no marker armor stand, no creative flier, within 3.5 blocks of the victim), in
+/// query order; players known only by their facts follow as in [`super::sweep::victims`].
 pub fn hurt_enemy(
     world: &dyn BlockWorld,
     smash: &Smash,
@@ -200,21 +201,93 @@ pub fn hurt_enemy(
         b[4] + AREA_RADIUS,
         b[5] + AREA_RADIUS,
     ];
+    // `MaceItem.knockback`'s `getEntitiesOfClass(LivingEntity.class, …)` with its
+    // `knockbackPredicate`: the victim's own UUID spares its tamed animals.
+    let victim_uuid = match smash.target {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|p| p.entity_id == id)
+            .map(|p| p.uuid),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.uuid),
+    };
+    let store = &world.context_ref().entities;
+    let mut entries = store.query(&area, |_| true);
     for player in world.players() {
-        let entity = EntityRef::Player(player.entity_id);
-        if player.entity_id == smash.attacker
-            || entity == smash.target
-            || player.spectator
-            || !player.alive
-            || player.creative_flying
-            || !intersects(&player.bounding_box, &area)
+        let entry = crate::entity::index::IndexEntry::Player(player.entity_id);
+        if !entries.contains(&entry)
+            && !store.index().contains(entry)
+            && intersects(&player.bounding_box, &area)
         {
-            continue;
+            entries.push(entry);
         }
+    }
+    for entry in entries {
+        use crate::entity::index::IndexEntry;
+        let (entity, nearby_feet) = match entry {
+            IndexEntry::Player(id) => {
+                if id == smash.attacker || EntityRef::Player(id) == smash.target {
+                    continue;
+                }
+                let Some(player) = world.players().iter().find(|p| p.entity_id == id) else {
+                    continue;
+                };
+                if player.spectator
+                    || !player.alive
+                    || player.creative_flying
+                    || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
+                {
+                    continue;
+                }
+                (EntityRef::Player(id), player.feet)
+            }
+            IndexEntry::Entity(id) => {
+                if EntityRef::Stored(id) == smash.target {
+                    continue;
+                }
+                let Some(record) = store.get(id) else {
+                    continue;
+                };
+                if !record.base.is_alive() {
+                    continue;
+                }
+                let is_stand = crate::entity::static_entity::armor_stand::is_armor_stand(record);
+                let marker = match &record.kind {
+                    crate::entity::EntityKind::Static(stored) => {
+                        crate::entity::static_entity::armor_stand::is_marker(&stored.raw)
+                    }
+                    _ => false,
+                };
+                if marker
+                    || !(matches!(record.kind, crate::entity::EntityKind::Mob(_)) || is_stand)
+                    || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
+                {
+                    continue;
+                }
+                // `animal.isTame() && animal.isOwnedBy(livingAttacker)` with the victim as
+                // the owner it tests.
+                let tamed_by_victim = match &record.kind {
+                    crate::entity::EntityKind::Mob(mob) => {
+                        crate::entity::ai::goal::tame::tame_data(mob).is_some_and(|tame| {
+                            tame.tame && victim_uuid.is_some() && tame.owner == victim_uuid
+                        })
+                    }
+                    _ => false,
+                };
+                if tamed_by_victim {
+                    continue;
+                }
+                (EntityRef::Stored(id), record.base.pos)
+            }
+        };
         let direction = Vec3::new(
-            player.feet.x - center.x,
-            player.feet.y - center.y,
-            player.feet.z - center.z,
+            nearby_feet.x - center.x,
+            nearby_feet.y - center.y,
+            nearby_feet.z - center.z,
         );
         let distance_sqr =
             direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;

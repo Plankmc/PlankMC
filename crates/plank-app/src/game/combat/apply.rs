@@ -357,6 +357,35 @@ impl ServerState {
     /// player gets its motion at once, its trackers at the next tracker pass (`needsSync`).
     fn area_push(&mut self, target: EntityRef, dx: f64, dz: f64, power: f64) {
         let EntityRef::Player(id) = target else {
+            // A stored mob is pushed by its own knockback resistance; a stand survives
+            // unmoved, as under an explosion. The tracker sends the motion.
+            let EntityRef::Stored(id) = target else {
+                return;
+            };
+            let mut world = self.level_blocks();
+            let resistance = match world
+                .context_ref()
+                .entities
+                .get(id)
+                .map(|entity| &entity.kind)
+            {
+                Some(EntityKind::Mob(mob)) => {
+                    Some(mob.living.attributes.value(names::KNOCKBACK_RESISTANCE))
+                }
+                _ => None,
+            };
+            let Some(resistance) = resistance else {
+                return;
+            };
+            let Some(push) = mace::area_push(dx, dz, power, resistance) else {
+                return;
+            };
+            if let Some(entity) = world.context().entities.get_mut(id) {
+                let motion = entity.base.motion;
+                entity.base.motion =
+                    Vec3::new(motion.x + push.x, motion.y + push.y, motion.z + push.z);
+                entity.base.needs_sync = true;
+            }
             return;
         };
         let Some(connection) = self.connection_of(id) else {
