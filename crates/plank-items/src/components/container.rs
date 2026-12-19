@@ -639,6 +639,7 @@ mod tests {
 
     #[test]
     fn mutable_bundle_takes_the_selected_entry() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut contents = BundleContents::new(vec![
             ItemStackTemplate::of(item("dirt")),
             ItemStackTemplate::of(item("stone")),
@@ -662,6 +663,7 @@ mod tests {
 
     #[test]
     fn strict_validation_checks_nested_counts() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut patch = ComponentPatch::new();
         patch.set(
             ComponentType::CONTAINER,

@@ -1218,6 +1218,7 @@ fn check_ominous_spawn_order(item: plank_items::ItemStack, projectile: bool) {
 #[test]
 fn close_fixes_ominous_item_spawner_orders_the_events_after_a_plain_item() {
     use plank_items::{ItemId, ItemStack};
+    plank_mojang::testing::install_registries().expect("official server jar");
     check_ominous_spawn_order(
         ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 1),
         false,
@@ -1227,6 +1228,7 @@ fn close_fixes_ominous_item_spawner_orders_the_events_after_a_plain_item() {
 #[test]
 fn close_fixes_ominous_item_spawner_orders_the_events_after_a_projectile() {
     use plank_items::{ItemId, ItemStack};
+    plank_mojang::testing::install_registries().expect("official server jar");
     check_ominous_spawn_order(
         ItemStack::of(ItemId::from_name("minecraft:arrow").unwrap(), 1),
         true,

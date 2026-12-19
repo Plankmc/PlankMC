@@ -34,22 +34,176 @@ impl Lake {
             can_replace_with_barrier: predicate("can_replace_with_barrier")?,
         })
     }
+
+    /// Checks every rim cell against the terrain it would touch: liquid in the upper
+    /// half, anything but solid rock or the lake fluid itself in the lower half, and
+    /// the placement predicate last. The first failure decides.
+    fn rim_fits(
+        &self,
+        volume: &BlobVolume,
+        level: &FeatureLevel<'_>,
+        base: BlockPos,
+        fluid: u16,
+    ) -> bool {
+        for (x, y, z) in visit_order() {
+            if !volume.bordering(x, y, z) {
+                continue;
+            }
+            let pos = at(base, x, y, z);
+            let state = level.block(pos);
+            if y >= 4 && is_liquid(state) {
+                return false;
+            }
+            if y < 4 && !is_solid(state) && state != fluid {
+                return false;
+            }
+            if !self.can_place_feature.test(level, pos) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Fills the blob: fluid below the middle, cave air at and above it. Each air cell
+    /// is scheduled and marked for post-processing right after it is placed.
+    fn carve(&self, volume: &BlobVolume, level: &mut FeatureLevel<'_>, base: BlockPos, fluid: u16) {
+        let known = known();
+        for (x, y, z) in visit_order() {
+            if !volume.contains(x, y, z) {
+                continue;
+            }
+            let pos = at(base, x, y, z);
+            if self.can_replace_with_air_or_fluid.test(level, pos) {
+                let air_cap = y >= 4;
+                level.set_block(pos, if air_cap { known.cave_air } else { fluid }, 2);
+                if air_cap {
+                    level.schedule_block_tick(pos, known.cave_air_block, 0);
+                    mark_above_for_post_processing(level, pos);
+                }
+            }
+        }
+    }
+
+    /// Lines the rim with the barrier block where the terrain is solid and replaceable.
+    /// Draw order matters: the coin roll for an upper rim cell happens only on rim
+    /// cells, so lower cells never draw.
+    fn lay_barrier(
+        &self,
+        volume: &BlobVolume,
+        level: &mut FeatureLevel<'_>,
+        base: BlockPos,
+        random: &mut Random,
+    ) {
+        let barrier = self.barrier.state(level, random, base);
+        if is_air(barrier) {
+            return;
+        }
+        for (x, y, z) in visit_order() {
+            if volume.bordering(x, y, z) && (y < 4 || random.next_int_bounded(2) != 0) {
+                let pos = at(base, x, y, z);
+                if is_solid(level.block(pos)) && self.can_replace_with_barrier.test(level, pos) {
+                    level.set_block(pos, barrier, 2);
+                    mark_above_for_post_processing(level, pos);
+                }
+            }
+        }
+    }
+
+    /// Freezes the surface row of a water lake where the biome is cold enough.
+    fn freeze_surface(&self, level: &mut FeatureLevel<'_>, base: BlockPos, fluid: u16) {
+        if !fluid_of(fluid).is_water() {
+            return;
+        }
+        let known = known();
+        for x in 0..16usize {
+            for z in 0..16usize {
+                let pos = at(base, x, 4, z);
+                let biome = level.biome(pos);
+                if plank_game::world::weather::should_freeze(level, biome, pos, false)
+                    && self.can_replace_with_air_or_fluid.test(level, pos)
+                {
+                    level.set_block(pos, known.ice, 2);
+                }
+            }
+        }
+    }
 }
 
-/// The index of `(x, y, z)` in the 16×8×16 grid.
-const fn cell(x: usize, y: usize, z: usize) -> usize {
-    (x * 16 + z) * 8 + y
+/// One ellipsoidal spot of the lake blob: a reach and a centre per axis.
+struct FluidSpot {
+    reach: [f64; 3],
+    centre: [f64; 3],
 }
 
-/// Whether the cell is outside the blob but touches it on a face.
-fn is_edge(grid: &[bool; 2048], x: usize, y: usize, z: usize) -> bool {
-    !grid[cell(x, y, z)]
-        && (x < 15 && grid[cell(x + 1, y, z)]
-            || x > 0 && grid[cell(x - 1, y, z)]
-            || z < 15 && grid[cell(x, y, z + 1)]
-            || z > 0 && grid[cell(x, y, z - 1)]
-            || y < 7 && grid[cell(x, y + 1, z)]
-            || y > 0 && grid[cell(x, y - 1, z)])
+impl FluidSpot {
+    /// Draws a spot. Draw order matters: the three reaches first, then the three centres.
+    fn draw(random: &mut Random) -> Self {
+        let reach_x = random.next_double() * 6.0 + 3.0;
+        let reach_y = random.next_double() * 4.0 + 2.0;
+        let reach_z = random.next_double() * 6.0 + 3.0;
+        let centre_x = random.next_double() * (16.0 - reach_x - 2.0) + 1.0 + reach_x / 2.0;
+        let centre_y = random.next_double() * (8.0 - reach_y - 4.0) + 2.0 + reach_y / 2.0;
+        let centre_z = random.next_double() * (16.0 - reach_z - 2.0) + 1.0 + reach_z / 2.0;
+        Self {
+            reach: [reach_x, reach_y, reach_z],
+            centre: [centre_x, centre_y, centre_z],
+        }
+    }
+}
+
+/// The union of all spots inside the 16×8×16 box, kept as a flat grid.
+struct BlobVolume {
+    filled: [bool; 2048],
+}
+
+impl BlobVolume {
+    const fn new() -> Self {
+        Self {
+            filled: [false; 2048],
+        }
+    }
+
+    const fn contains(&self, x: usize, y: usize, z: usize) -> bool {
+        self.filled[(x * 16 + z) * 8 + y]
+    }
+
+    /// Whether the cell sits outside the blob but touches it on a face.
+    fn bordering(&self, x: usize, y: usize, z: usize) -> bool {
+        !self.contains(x, y, z)
+            && (x < 15 && self.contains(x + 1, y, z)
+                || x > 0 && self.contains(x - 1, y, z)
+                || z < 15 && self.contains(x, y, z + 1)
+                || z > 0 && self.contains(x, y, z - 1)
+                || y < 7 && self.contains(x, y + 1, z)
+                || y > 0 && self.contains(x, y - 1, z))
+    }
+
+    /// Adds one spot to the blob and scatters the spot count first.
+    fn scatter(&mut self, random: &mut Random) {
+        let spot_count = random.next_int_bounded(4) + 4;
+        for _ in 0..spot_count {
+            let spot = FluidSpot::draw(random);
+            for xx in 1..15usize {
+                for zz in 1..15usize {
+                    for yy in 1..7usize {
+                        #[allow(clippy::cast_precision_loss, reason = "small grid indices")]
+                        let (fx, fy, fz) = (xx as f64, yy as f64, zz as f64);
+                        let nx = (fx - spot.centre[0]) / (spot.reach[0] / 2.0);
+                        let ny = (fy - spot.centre[1]) / (spot.reach[1] / 2.0);
+                        let nz = (fz - spot.centre[2]) / (spot.reach[2] / 2.0);
+                        if nx * nx + ny * ny + nz * nz < 1.0 {
+                            self.filled[(xx * 16 + zz) * 8 + yy] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every cell of the box in the order the phases visit it: x outermost, then z, then y.
+fn visit_order() -> impl Iterator<Item = (usize, usize, usize)> {
+    (0..16usize).flat_map(|x| (0..16usize).flat_map(move |z| (0..8usize).map(move |y| (x, y, z))))
 }
 
 #[allow(
@@ -62,10 +216,6 @@ fn at(origin: BlockPos, x: usize, y: usize, z: usize) -> BlockPos {
 }
 
 impl Placer for Lake {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one vanilla method, kept in its order"
-    )]
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
@@ -76,108 +226,18 @@ impl Placer for Lake {
         if origin.y <= level.min_y() + 4 {
             return false;
         }
-        let origin = offset(origin, -8, -4, -8);
-        let mut grid = [false; 2048];
-        let spots = random.next_int_bounded(4) + 4;
-        for _ in 0..spots {
-            let xr = random.next_double() * 6.0 + 3.0;
-            let yr = random.next_double() * 4.0 + 2.0;
-            let zr = random.next_double() * 6.0 + 3.0;
-            let xp = random.next_double() * (16.0 - xr - 2.0) + 1.0 + xr / 2.0;
-            let yp = random.next_double() * (8.0 - yr - 4.0) + 2.0 + yr / 2.0;
-            let zp = random.next_double() * (16.0 - zr - 2.0) + 1.0 + zr / 2.0;
-            for xx in 1..15usize {
-                for zz in 1..15usize {
-                    for yy in 1..7usize {
-                        #[allow(clippy::cast_precision_loss, reason = "small grid indices")]
-                        let (fx, fy, fz) = (xx as f64, yy as f64, zz as f64);
-                        let xd = (fx - xp) / (xr / 2.0);
-                        let yd = (fy - yp) / (yr / 2.0);
-                        let zd = (fz - zp) / (zr / 2.0);
-                        let d = xd * xd + yd * yd + zd * zd;
-                        if d < 1.0 {
-                            grid[cell(xx, yy, zz)] = true;
-                        }
-                    }
-                }
-            }
+        let base = offset(origin, -8, -4, -8);
+        let mut volume = BlobVolume::new();
+        volume.scatter(random);
+        // Placement happens in phase order: the blob is carved before the barrier
+        // provider is drawn, and the surface freezes last.
+        let fluid = self.fluid.state(level, random, base);
+        if !self.rim_fits(&volume, level, base, fluid) {
+            return false;
         }
-
-        let fluid = self.fluid.state(level, random, origin);
-        for xx in 0..16 {
-            for zz in 0..16 {
-                for yy in 0..8 {
-                    if !is_edge(&grid, xx, yy, zz) {
-                        continue;
-                    }
-                    let pos = at(origin, xx, yy, zz);
-                    let state = level.block(pos);
-                    if yy >= 4 && is_liquid(state) {
-                        return false;
-                    }
-                    if yy < 4 && !is_solid(state) && state != fluid {
-                        return false;
-                    }
-                    if !self.can_place_feature.test(level, pos) {
-                        return false;
-                    }
-                }
-            }
-        }
-
-        let known = known();
-        for xx in 0..16 {
-            for zz in 0..16 {
-                for yy in 0..8 {
-                    if !grid[cell(xx, yy, zz)] {
-                        continue;
-                    }
-                    let pos = at(origin, xx, yy, zz);
-                    if self.can_replace_with_air_or_fluid.test(level, pos) {
-                        let place_air = yy >= 4;
-                        level.set_block(pos, if place_air { known.cave_air } else { fluid }, 2);
-                        if place_air {
-                            level.schedule_block_tick(pos, known.cave_air_block, 0);
-                            mark_above_for_post_processing(level, pos);
-                        }
-                    }
-                }
-            }
-        }
-
-        let barrier = self.barrier.state(level, random, origin);
-        if !is_air(barrier) {
-            for xx in 0..16 {
-                for zz in 0..16 {
-                    for yy in 0..8 {
-                        if is_edge(&grid, xx, yy, zz) && (yy < 4 || random.next_int_bounded(2) != 0)
-                        {
-                            let pos = at(origin, xx, yy, zz);
-                            if is_solid(level.block(pos))
-                                && self.can_replace_with_barrier.test(level, pos)
-                            {
-                                level.set_block(pos, barrier, 2);
-                                mark_above_for_post_processing(level, pos);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if fluid_of(fluid).is_water() {
-            for xx in 0..16 {
-                for zz in 0..16 {
-                    let pos = at(origin, xx, 4, zz);
-                    let biome = level.biome(pos);
-                    if plank_game::world::weather::should_freeze(level, biome, pos, false)
-                        && self.can_replace_with_air_or_fluid.test(level, pos)
-                    {
-                        level.set_block(pos, known.ice, 2);
-                    }
-                }
-            }
-        }
+        self.carve(&volume, level, base, fluid);
+        self.lay_barrier(&volume, level, base, random);
+        self.freeze_surface(level, base, fluid);
         true
     }
 }

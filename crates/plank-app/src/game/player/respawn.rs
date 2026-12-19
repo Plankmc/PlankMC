@@ -203,11 +203,18 @@ impl ServerState {
         self.tracking.add_player(&mut player, &self.players);
         player.take_moved_chunk();
         let center = player.ticket_chunk();
+        // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+        let ignored = player.is_spectator()
+            && !self
+                .world
+                .level_state
+                .rules()
+                .get_bool("spectators_generate_chunks");
         self.players.insert(connection, player);
         // The player's tickets in this level: moved, or new after a change of level.
         self.world
             .chunks
-            .add_player(connection, center, self.tick_count);
+            .add_player_with(connection, center, self.tick_count, ignored);
         self.resend_player_effects(connection);
         if let Some(anchor) = destination.anchor.filter(|_| !all) {
             self.send_deplete_sound(connection, anchor);
@@ -554,7 +561,7 @@ impl Player {
         }
         living.health = living.max_health();
         self.living = living;
-        self.health_reset = false;
+        self.saved_dead = false;
         let vitals = &mut self.movement.vitals;
         // Paper reuses the entity: a pending motion sync (the killing hurt's) survives and
         // sends the reset motion, zero (`reset`: SPIGOT-6948).

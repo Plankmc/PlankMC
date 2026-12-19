@@ -32,6 +32,7 @@ fn profession(name: &str) -> u32 {
 }
 
 fn stack(name: &str, count: i32) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), count)
 }
 
@@ -961,6 +962,64 @@ fn a_murder_by_a_mob_is_gossip_too() {
         gossip_after_a_murder(&mut world, None, uuid),
         [None, None],
         "an accident"
+    );
+}
+
+/// A witnessed kill queues the trading witness's price refresh inside the death handling,
+/// before the death's own entity event: the application then updates and resends its
+/// offers in that order (the packet-order test is on the application side).
+#[test]
+fn witnessed_kill_refreshes_the_trading_witness_prices() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::NearestVisible;
+    use crate::entity::events::EntityEvent;
+
+    let mut world = MemoryWorld::new();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(1.5, 64.0, 2.5));
+    player.uuid = 0xabc;
+    world.set_players(vec![player]);
+    let victim = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let witness = world.add_mob("minecraft:villager", Vec3::new(4.5, 64.0, 0.5));
+    state_of_mut(&mut world, witness).trading_player = Some(9000);
+    let brain = store_mob_mut(&mut world, victim)
+        .ai
+        .as_mut()
+        .unwrap()
+        .brain
+        .as_deref_mut()
+        .unwrap();
+    brain.memories.set(
+        crate::entity::ai::brain::memory::MemoryId::NearestVisibleLivingEntities,
+        crate::entity::ai::brain::memory::MemoryValue::Visible(NearestVisible::new(vec![
+            EntityRef::Stored(witness),
+        ])),
+    );
+    let source = crate::living::damage::DamageSource {
+        causing: Some(EntityRef::Player(9000)),
+        direct: Some(EntityRef::Player(9000)),
+        ..crate::living::damage::DamageSource::of("minecraft:player_attack")
+    };
+    crate::entity::mob::death::die(&mut world, victim, &source);
+    let events = world.context_ref().events.entities.events();
+    let refresh = events.iter().position(|event| {
+        matches!(
+            event,
+            EntityEvent::MerchantPrices { merchant, player }
+                if *merchant == witness && *player == 9000
+        )
+    });
+    let death = events.iter().position(|event| {
+        matches!(
+            event,
+            EntityEvent::EntityEvent { id, event }
+                if *id == victim && *event == crate::entity::mob::death::DEATH_EVENT
+        )
+    });
+    let refresh = refresh.expect("the kill queued the trading witness's price refresh");
+    let death = death.expect("the victim's death event");
+    assert!(
+        refresh < death,
+        "the prices refresh in the death handling, before its event (refresh {refresh}, death {death})"
     );
 }
 

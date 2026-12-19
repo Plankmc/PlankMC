@@ -89,6 +89,7 @@ mod tests {
     use plank_items::{ItemId, ItemStack};
 
     fn entry(slot: i8, id: &str, count: i32) -> Compound {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut c = Compound::new();
         c.insert("Slot", Tag::Byte(slot));
         c.insert("id", Tag::String(id.into()));

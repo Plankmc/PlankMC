@@ -389,6 +389,7 @@ fn paper_reversed_list() {
 
 #[test]
 fn collector_16() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dirt = || ItemStack::of(ItemId::from_name("minecraft:dirt").unwrap(), 1);
     let mut drops = ExplosionDrops::default();
     for i in 0..94 {

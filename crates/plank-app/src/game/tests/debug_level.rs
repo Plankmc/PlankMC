@@ -42,6 +42,7 @@ impl ChunkGenerator for DebugTestGenerator {
 }
 
 fn state_of(generator: Arc<dyn ChunkGenerator>) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let settings = Arc::new(ServerSettings {

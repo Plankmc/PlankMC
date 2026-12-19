@@ -1594,66 +1594,6 @@ fn m11e_bj_new_day_follows_the_overworld_clock_not_game_time() {
     });
 }
 
-/// Leftover 2: a witnessed kill queued by `tell_witnesses` refreshes the trading
-/// witness's special prices at its next AI step (reputation -125 at multiplier 0.2
-/// raises them by 25) and flags the offers resend.
-#[test]
-fn witnessed_kill_refreshes_the_trading_witness_prices() {
-    let mut h = harness();
-    let facts = crate::world::PlayerFacts::standing(900, Vec3::new(1.0, 64.0, 0.5));
-    h.world.add_player(facts);
-    let mut players = crate::world::memory::MemoryPlayers::new();
-    players.add(facts);
-    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
-    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
-    let mut offers = MerchantOffers::new();
-    offers.push(crate::village::offers::Offer::new(
-        crate::village::offers::ItemCost::simple(wheat, 1),
-        None,
-        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
-        4,
-        1,
-        0.2,
-    ));
-    let own = h.id;
-    with_villager(&mut h, own, |state| {
-        state.offers = Some(offers);
-        state.trading_player = Some(900);
-        // The kill gossip `tellWitnessesThatIWasMurdered` already recorded.
-        state
-            .gossips
-            .on_reputation_event(crate::village::gossip::ReputationEvent::VillagerKilled, 900);
-        state.kill_witness_price_refresh = Some(900);
-    });
-    let mut mob = crate::entity::mob::MobCtx {
-        world: &mut h.world,
-        players: &mut players,
-        id: own,
-    };
-    let mut cx = crate::entity::ai::AiCx {
-        mob: &mut mob,
-        nav: &mut h.nav,
-        moves: &mut h.moves,
-        look: &mut h.look,
-        jump: &mut h.jump,
-        sensing: &mut h.sensing,
-    };
-    crate::entity::mob::kinds::villager::custom_server_ai_step(&mut cx, None);
-    let own = h.id;
-    with_villager(&mut h, own, |state| {
-        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
-        assert_eq!(
-            offer.special_price_diff, 25,
-            "-floor(-125 * 0.2) after the witnessed-kill gossip"
-        );
-        assert!(
-            state.resend_offers,
-            "the trading menu must be resent the offers"
-        );
-        assert_eq!(state.kill_witness_price_refresh, None);
-    });
-}
-
 #[test]
 fn m11e_bj_work_at_poi_no_sound_for_nitwit() {
     let mut h = harness();

@@ -26,20 +26,25 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use plank_app::ServerSettings;
 use plank_nbt::Tag;
+use plank_net::RconSettings;
 use plank_protocol::Encode;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::play::{clientbound as cb, serverbound as sb};
 use plank_protocol::packets::play::{
-    AddEntity, Chat, EntityPositionSync, LastSeenUpdate, Login, MoveEntityPos, MoveEntityPosRot,
-    PlayerChat, PlayerInfoRemove, PlayerInfoUpdate, PlayerPosition, PositionPath, RemoveEntities,
-    SetEntityLink, SetPassengers, VecDelta, Waypoint, WaypointData, WaypointIcon, WaypointId,
-    WaypointOperation,
+    AddEntity, Chat, ClientTickEnd, EntityPositionSync, LastSeenUpdate, Login, MoveEntityPos,
+    MoveEntityPosRot, MovePlayerPos, PlayerChat, PlayerInfoRemove, PlayerInfoUpdate,
+    PlayerPosition, PositionPath, RemoveEntities, SetEntityLink, SetPassengers, VecDelta, Waypoint,
+    WaypointData, WaypointIcon, WaypointId, WaypointOperation, move_flags,
 };
 use plank_protocol::types::{BoundedString, LpVec3};
 use plank_testkit::client::{Captured, JoinTrace, Session, decode, operators_json};
-use plank_testkit::harness::{TempWorld, reference_settings, reference_world, start_plank_in};
+use plank_testkit::harness::{
+    TempWorld, launch_config, reference_settings, reference_world, start_plank_in,
+    start_plank_launch,
+};
 use plank_testkit::movement_cases::{self as cases, RelativeTeleport};
-use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
+use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
+use plank_testkit::rcon::{Rcon, RconTarget};
 use plank_types::offline_uuid;
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
@@ -109,6 +114,47 @@ where
         let config = reference_world(world.path());
         let plank = start_plank_in(world, plank_settings(), config, None).unwrap();
         let out = runtime().block_on(script(plank.local_addr()));
+        plank.shutdown();
+        out
+    });
+    (
+        (paper_out, paper_log),
+        (plank_out.context("on Plank").unwrap(), plank_log),
+    )
+}
+
+/// [`on_both`] with each server's RCON console handed to the script (Plank runs with its
+/// remote console enabled).
+fn on_both_rcon<F, T>(script: impl Fn(SocketAddr, Rcon) -> F) -> ((T, String), (T, String))
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let paper = start_paper();
+    let paper_rcon = paper
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .unwrap();
+    let paper_out = runtime()
+        .block_on(script(paper.addr(), paper_rcon))
+        .context("on Paper")
+        .unwrap();
+    // Paper writes its log asynchronously.
+    std::thread::sleep(Duration::from_secs(1));
+    let paper_log = paper.log().unwrap();
+    drop(paper);
+
+    let (plank_out, plank_log) = capture_logs(|| {
+        let world = TempWorld::empty().unwrap();
+        let config = reference_world(world.path());
+        let mut launch = launch_config(&world, plank_settings(), config, None).unwrap();
+        launch.rcon = Some(RconSettings {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            password: THROWAWAY_RCON_PASSWORD.to_owned(),
+        });
+        let plank = start_plank_launch(world, launch).unwrap();
+        let target = RconTarget::new(plank.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD);
+        let rcon = target.wait_ready(Duration::from_secs(60)).unwrap();
+        let out = runtime().block_on(script(plank.local_addr(), rcon));
         plank.shutdown();
         out
     });
@@ -1085,4 +1131,91 @@ fn late_joiner_pairing_matches_paper() {
         );
     }
     assert_eq!(paper, plank, "Paper and Plank pairing facts differ");
+}
+
+// 5. Game rules the movement and waypoint code read
+// ---------------------------------------------------------------------------------------------
+
+/// With `player_movement_check` off, +11 blocks in one tick is accepted; on again, it is
+/// corrected back to the spawn, as on Paper.
+async fn movement_check_rule(
+    addr: SocketAddr,
+    mut rcon: Rcon,
+) -> Result<(Vec<RelativeTeleport>, Vec<RelativeTeleport>)> {
+    rcon.command("gamerule player_movement_check false")?;
+    let off = cases::eleven_blocks_unchecked(addr).await?;
+    rcon.command("gamerule player_movement_check true")?;
+    let on = cases::eleven_blocks(addr).await?;
+    Ok((off, on))
+}
+
+#[test]
+fn movement_check_rule_matches_paper() {
+    let ((paper, _), (plank, _)) = on_both_rcon(movement_check_rule);
+    assert!(paper.0.is_empty(), "Paper: {:?}", paper.0);
+    assert_eq!(plank.0, paper.0, "checks off: no correction");
+    assert_eq!(paper.1, [RelativeTeleport::BACK_TO_SPAWN], "Paper");
+    assert_eq!(plank.1, paper.1, "checks on: the same correction");
+}
+
+/// The waypoint packets Alpha and Bravo receive after `locator_bar` is turned off and Bravo
+/// moves: none, as on Paper (turning it off drops the links).
+async fn locator_bar_rule(addr: SocketAddr, mut rcon: Rcon) -> Result<(Vec<Social>, Vec<Social>)> {
+    let (mut alpha, mut bravo) = two_players(addr).await?;
+    let names = Names::of(&[("Alpha", &alpha), ("Bravo", &bravo)])?;
+    let alpha_spawn = spawn_of(alpha.trace())?;
+    let bravo_spawn = spawn_of(bravo.trace())?;
+    rcon.command("gamerule locator_bar false")?;
+    pump_both(
+        &mut alpha,
+        &mut bravo,
+        Duration::from_secs(1),
+        Duration::from_millis(100),
+    )
+    .await?;
+    let mark_alpha = play(alpha.trace()).len();
+    let mark_bravo = play(bravo.trace()).len();
+    // Bravo moves: with the bar off no waypoint follows.
+    bravo
+        .send(&MovePlayerPos {
+            x: bravo_spawn[0] + 2.0,
+            y: bravo_spawn[1],
+            z: bravo_spawn[2],
+            flags: move_flags::ON_GROUND,
+        })
+        .await?;
+    bravo.send(&ClientTickEnd).await?;
+    pump_both(
+        &mut alpha,
+        &mut bravo,
+        Duration::from_secs(1),
+        Duration::from_millis(100),
+    )
+    .await?;
+    let waypoints = |packets: Vec<Social>| -> Vec<Social> {
+        packets
+            .into_iter()
+            .filter(|packet| matches!(packet, Social::Waypoint { .. }))
+            .collect()
+    };
+    Ok((
+        waypoints(social(
+            &play(alpha.trace())[mark_alpha..],
+            &names,
+            alpha_spawn,
+        )?),
+        waypoints(social(
+            &play(bravo.trace())[mark_bravo..],
+            &names,
+            bravo_spawn,
+        )?),
+    ))
+}
+
+#[test]
+fn locator_bar_rule_matches_paper() {
+    let ((paper, _), (plank, _)) = on_both_rcon(locator_bar_rule);
+    assert!(paper.0.is_empty() && paper.1.is_empty(), "Paper: {paper:?}");
+    assert_eq!(plank.0, paper.0, "Alpha's waypoints with the bar off");
+    assert_eq!(plank.1, paper.1, "Bravo's waypoints with the bar off");
 }

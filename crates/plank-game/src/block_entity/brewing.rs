@@ -597,6 +597,7 @@ mod tests {
     /// item worth no uses.
     #[test]
     fn brew_400_fuel_20() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state = plank_data::blocks::default_state("minecraft:brewing_stand").unwrap();
         let mut random = LegacyRandom::new(1);
         let mut contents = ContainerContents::empty(SLOTS);

@@ -481,6 +481,7 @@ fn patches_keep_the_rectangle() {
 
 #[test]
 fn target_decorations_go_on_the_item() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut stack = ItemStack::of(
         plank_items::ItemId::from_name("minecraft:filled_map").unwrap(),
         1,

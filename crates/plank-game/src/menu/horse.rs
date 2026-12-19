@@ -211,6 +211,7 @@ mod tests {
     use plank_items::hash::HashedStackRef;
 
     fn stack(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), count)
     }
 
@@ -219,6 +220,7 @@ mod tests {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         }
     }
@@ -358,6 +360,7 @@ mod tests {
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: crate::menu::TakeCraft::Removed,
             };
             logic.quick_move_stack(core, &mut access, &player(), hotbar, &mut out)
         };

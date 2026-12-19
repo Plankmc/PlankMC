@@ -461,6 +461,7 @@ mod tests {
 
     #[test]
     fn stacks_with_components_round_trip_through_the_explicit_measure() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut sword = stack("diamond_sword", 1).unwrap();
         sword.set(ComponentType::DAMAGE, ComponentValue::Int(5));
         let encoded = encode_stack(&sword).unwrap();
@@ -479,6 +480,7 @@ mod tests {
 
     #[test]
     fn hashed_and_delimited_forms() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(hashed(&ItemStack::EMPTY).unwrap(), HashedStack::EMPTY);
         let stone = stack("stone", 3).unwrap();
         let HashedStack(Some(item)) = hashed(&stone).unwrap() else {
@@ -543,6 +545,7 @@ mod tests {
 
     #[test]
     fn menu_view_follows_contents_slots_and_cursor() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = encode_stack(&stack("stone", 2).unwrap()).unwrap();
         let mut content = enc(&VarInt(0));
         content.extend(enc(&VarInt(1)));
@@ -714,6 +717,7 @@ mod normalize_tests {
 
     #[test]
     fn locked_stack_is_kept_raw_while_the_rest_translate() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stacks = unhex(PAPER_CHEST_Y);
         let mut body = vec![2, 1, 63];
         body.extend_from_slice(&stacks);

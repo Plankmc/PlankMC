@@ -389,6 +389,12 @@ pub fn decode_table(value: &Value, predicates: &Map<String, Value>) -> Result<Lo
     decode_table_of(value, predicates, "minecraft:block")
 }
 
+/// Decodes an inline table value (the `loot_table` argument's SNBT form): the strict table
+/// codec with no `type` to match, as vanilla's direct codec reads it.
+pub fn decode_inline_table(value: &Value) -> Result<LootTable> {
+    decode_table_with(value, &Map::new(), false, None)
+}
+
 /// Decodes an entity or gift table of `loot_entities.json` (`type` `minecraft:entity` or
 /// `minecraft:gift`). Entity sub-predicates of species M11a does not simulate (sheep colour,
 /// slime size, raider captain) decode to a predicate that never matches.

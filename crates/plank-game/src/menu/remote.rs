@@ -57,6 +57,7 @@ mod tests {
 
     #[test]
     fn hashed_match_upgrades_to_forced() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut cache = HashCache::new();
         let stone = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 5);
         let mut remote = RemoteSlot::default();

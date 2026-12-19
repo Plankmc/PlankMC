@@ -116,6 +116,7 @@ fn a_button_enchants_and_spends_levels_and_lapis() {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 30,
         };
         logic.click_button(core, access, &player, 2, &mut MenuOutput::default())
@@ -157,6 +158,7 @@ fn a_button_records_the_enchanted_award() {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 30,
         };
         logic.click_button(core, access, &player, 2, &mut out)
@@ -184,6 +186,7 @@ fn a_button_needs_levels_and_lapis() {
                 creative: false,
                 spectator: false,
                 present: true,
+                immobile: false,
                 levels,
             };
             logic.click_button(core, access, &player, button, &mut MenuOutput::default())
@@ -214,6 +217,7 @@ fn a_book_becomes_an_enchanted_book() {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 30,
         };
         logic.click_button(core, access, &player, 2, &mut MenuOutput::default())

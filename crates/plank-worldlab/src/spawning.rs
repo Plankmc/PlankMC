@@ -2357,6 +2357,7 @@ count_floor 5
 
     #[test]
     fn categories() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(Category::of("zombie"), Some(Category::Monster));
         assert_eq!(
             Category::of("glow_squid"),
@@ -2406,6 +2407,7 @@ count_floor 5
 
     #[test]
     fn derives_the_natural_metrics() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let s = SpawnScenario::parse(NATURAL, "x").unwrap();
         let data = RunData {
             snaps: vec![

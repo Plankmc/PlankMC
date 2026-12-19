@@ -373,6 +373,7 @@ mod tests {
 
     #[test]
     fn gives_in_stacks_and_drops_what_does_not_fit() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut inventory = Room {
             free: 100,
             added: Vec::new(),
