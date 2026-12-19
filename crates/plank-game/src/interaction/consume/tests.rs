@@ -556,7 +556,7 @@ fn a_missing_sound_draws_no_random_numbers() {
     let before = ctx.world.context().entity_random.clone();
     emit_sound(&mut ctx, &no_sound, &apple_stack);
     let mut expected = before;
-    let _ = expected.next_int(2);
+    let _ = expected.next_boolean();
     let _ = triangle(&mut expected, 1.0, 0.2);
     let _ = expected.next_float();
     assert_eq!(
@@ -763,7 +763,7 @@ fn consume_sound_override_and_draws_by_version() {
         &milk,
     );
     let mut expected = before.clone();
-    let _ = expected.next_int(2);
+    let _ = expected.next_boolean();
     let _ = triangle(&mut expected, 1.0, 0.2);
     let _ = expected.next_float();
     assert_eq!(
@@ -771,4 +771,50 @@ fn consume_sound_override_and_draws_by_version() {
         expected.state(),
         "26.3 drink draws all three"
     );
+}
+
+/// The eat volume is `nextBoolean() ? 0.5 : 1.0` in both versions: with a fixed seed the
+/// drawn bit decides it (seed 42's first boolean is true, so the volume is 0.5, not 1.0).
+#[test]
+fn eat_volume_follows_next_boolean() {
+    use plank_data::{GameVersion, game_data};
+
+    let apple = stack("apple", 1);
+    let apple_consumable = consumable(&apple).unwrap().as_ref().clone();
+    assert_eq!(apple_consumable.animation, ItemUseAnimation::Eat);
+    let volume_for = |version: GameVersion, seed: i64| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.context().entity_random = JavaRandom::new(seed);
+            let mut ctx = Ctx {
+                world: &mut world,
+                main: apple.clone(),
+                off: ItemStack::EMPTY,
+                empty: ItemStack::EMPTY,
+                abilities: Abilities::default(),
+                events: LivingEvents::new(),
+                silent: false,
+                kind: "minecraft:player",
+            };
+            emit_sound(&mut ctx, &apple_consumable, &apple);
+            match &ctx.events.take()[..] {
+                [LivingEvent::Sound { volume, .. }] => *volume,
+                other => panic!("one sound expected: {other:?}"),
+            }
+        })
+    };
+    // Small consecutive seeds all give true first (their scrambled seeds share the top bit
+    // after one step), so step through the seed space.
+    let false_seed = (0..10000)
+        .map(|i| i * 7919)
+        .find(|&seed| !JavaRandom::new(seed).next_boolean())
+        .expect("a seed whose first boolean is false");
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        assert_eq!(volume_for(version, 42), 0.5, "{version:?} boolean true");
+        assert_eq!(
+            volume_for(version, false_seed),
+            1.0,
+            "{version:?} boolean false"
+        );
+    }
 }

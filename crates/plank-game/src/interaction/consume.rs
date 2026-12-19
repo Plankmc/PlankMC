@@ -179,15 +179,14 @@ fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable, stack: &ItemStac
         if drink {
             (0.5, random.next_float() * 0.1 + 0.9, sound)
         } else {
-            #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
-            let volume = 0.5 + 0.5 * random.next_int(2) as f32;
+            // `nextBoolean() ? 0.5 : 1.0`.
+            let volume = if random.next_boolean() { 0.5 } else { 1.0 };
             let pitch = triangle(random, 1.0, 0.2);
             (volume, pitch, sound)
         }
     } else {
         let random = &mut ctx.world().context().entity_random;
-        #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
-        let eat_volume = 0.5 + 0.5 * random.next_int(2) as f32;
+        let eat_volume = if random.next_boolean() { 0.5 } else { 1.0 };
         let eat_pitch = triangle(random, 1.0, 0.2);
         let drink_pitch = random.next_float() * 0.1 + 0.9;
         let Some(sound) = override_id.flatten().or(holder_id) else {
