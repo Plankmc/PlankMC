@@ -1172,20 +1172,20 @@ impl PhantomGoal {
         hover: &mut f32,
         bank: f32,
     ) {
-        let perch = cx.mob.base().block_pos();
+        let here = cx.mob.base().block_pos();
         let own_height = cx.mob.base().pos.y;
         let aimed = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
         if aimed < own_height {
-            let footing = BlockPos::new(perch.x, perch.y - 1, perch.z);
-            if !is_air(cx.mob.world.state(footing)) {
+            let below = BlockPos::new(here.x, here.y - 1, here.z);
+            if !is_air(cx.mob.world.state(below)) {
                 *hover = hover.max(1.0);
                 select_next(cx, sweep, radius, *hover, bank);
             }
         }
         let aimed = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
         if aimed > own_height {
-            let lintel = BlockPos::new(perch.x, perch.y + 1, perch.z);
-            if !is_air(cx.mob.world.state(lintel)) {
+            let above = BlockPos::new(here.x, here.y + 1, here.z);
+            if !is_air(cx.mob.world.state(above)) {
                 *hover = hover.min(-1.0);
                 select_next(cx, sweep, radius, *hover, bank);
             }
