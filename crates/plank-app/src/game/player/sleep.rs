@@ -168,20 +168,22 @@ impl ServerState {
         player.movement.vitals.body.needs_sync = true;
         player.set_sleeping_pose();
         player.rest.reset();
-        player.stats_mut().reset(plank_game::stat::StatKey::custom(
-            plank_game::stat::custom::TIME_SINCE_REST,
-        ));
-        // `awardStat(Stats.SLEEP_IN_BED)`.
-        player.stats_mut().award(
-            plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED),
-            1,
-        );
         let bed = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + sleep_height + 0.125,
             f64::from(pos.z) + 0.5,
         );
         player.teleport_to(bed, yaw, pitch);
+        // `resetStat(TIME_SINCE_REST)` and `awardStat(Stats.SLEEP_IN_BED)`.
+        self.reset_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::TIME_SINCE_REST),
+        );
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED),
+            1,
+        );
         // Both values change in the same tick in vanilla, so the tracker sends them in one
         // `set_entity_data` (sorted by index: pose 6, sleeping position 14).
         self.tracking.sync_sleeping_pos(connection, Some(pos));

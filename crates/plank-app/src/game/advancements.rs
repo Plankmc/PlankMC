@@ -37,6 +37,7 @@ use serde_json::{Map, Value};
 
 use super::ServerState;
 use super::player::Player;
+use super::scoreboard::StatScoreChange;
 use super::stats::data_version;
 
 /// A criterion's obtained time, in milliseconds since the epoch (`Instant`).
@@ -1008,6 +1009,56 @@ impl ServerState {
         self.flush_awards();
     }
 
+    /// `ServerPlayer.awardStat`: the player's counter and every objective on the
+    /// statistic. The only place a statistic is awarded.
+    pub(in crate::game) fn award_stat(
+        &mut self,
+        connection: ConnectionId,
+        key: plank_game::stat::StatKey,
+        amount: i32,
+    ) {
+        let holder = self.players.get_mut(&connection).map(|player| {
+            player.stats_mut().award(key.clone(), amount);
+            player.name().to_owned()
+        });
+        if let Some(holder) = holder {
+            self.mirror_stat_score(&key, &holder, StatScoreChange::Add(amount));
+        }
+    }
+
+    /// `ServerPlayer.resetStat`: the counter set to zero and every objective on the
+    /// statistic set to zero.
+    pub(in crate::game) fn reset_stat(
+        &mut self,
+        connection: ConnectionId,
+        key: plank_game::stat::StatKey,
+    ) {
+        let holder = self.players.get_mut(&connection).map(|player| {
+            player.stats_mut().reset(key.clone());
+            player.name().to_owned()
+        });
+        if let Some(holder) = holder {
+            self.mirror_stat_score(&key, &holder, StatScoreChange::Set(0));
+        }
+    }
+
+    /// `StatsCounter.setValue`: the counter and every objective on the statistic set to
+    /// `value`.
+    pub(in crate::game) fn set_stat(
+        &mut self,
+        connection: ConnectionId,
+        key: plank_game::stat::StatKey,
+        value: i32,
+    ) {
+        let holder = self.players.get_mut(&connection).map(|player| {
+            player.stats_mut().set(key.clone(), value);
+            player.name().to_owned()
+        });
+        if let Some(holder) = holder {
+            self.mirror_stat_score(&key, &holder, StatScoreChange::Set(value));
+        }
+    }
+
     /// Applies the awards queued so far and sends the advancement updates and their
     /// announcements: the tail of [`Self::tick_advancements`], also run at once where a
     /// rule's own point precedes the packets around it (a hurt a shield blocked in
@@ -1021,16 +1072,8 @@ impl ServerState {
                     key,
                     amount,
                 } => {
-                    let holder = self
-                        .players
-                        .values_mut()
-                        .find(|p| p.entity_id() == player)
-                        .map(|p| {
-                            p.stats_mut().award(key.clone(), amount);
-                            p.name().to_owned()
-                        });
-                    if let Some(holder) = holder {
-                        self.mirror_stat_score(&key, &holder, amount);
+                    if let Some(connection) = self.connection_of(player) {
+                        self.award_stat(connection, key, amount);
                     }
                 }
                 AwardRecord::Trigger { player, trigger } => {
@@ -1393,15 +1436,17 @@ impl ServerState {
                 ..plank_game::award::EntityFact::default()
             }
         });
-        if let Some(p) = self.players.get_mut(&connection) {
-            p.stats_mut().award(
-                StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
-                1,
-            );
-            // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
-            p.stats_mut()
-                .award(StatKey::custom(plank_game::stat::custom::MOB_KILLS), 1);
-        }
+        self.award_stat(
+            connection,
+            StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
+            1,
+        );
+        // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
+        self.award_stat(
+            connection,
+            StatKey::custom(plank_game::stat::custom::MOB_KILLS),
+            1,
+        );
         self.trigger_now(
             connection,
             TriggerEvent::KilledEntity {

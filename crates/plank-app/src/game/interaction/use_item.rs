@@ -215,11 +215,7 @@ impl ServerState {
         if name != "minecraft:written_book" && name != "minecraft:writable_book" {
             return false;
         }
-        if let Some(player) = self.players.get_mut(&connection) {
-            player
-                .stats_mut()
-                .award(StatKey::new(StatKind::Used, name), 1);
-        }
+        self.award_stat(connection, StatKey::new(StatKind::Used, name), 1);
         if stack.has(ComponentType::WRITTEN_BOOK_CONTENT)
             && let Some(player) = self.players.get_mut(&connection)
         {

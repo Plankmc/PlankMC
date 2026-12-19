@@ -42,6 +42,9 @@ mod world_state;
 /// Signed chat through the game loop and the relay (M5 W1-C).
 mod signed_chat;
 
+/// Statistics through the game loop: every award reaches the scoreboard (M11).
+mod statistics;
+
 /// The auth ports for tests: no keys and no cached names.
 pub(super) fn test_ports() -> AppPorts {
     AppPorts {

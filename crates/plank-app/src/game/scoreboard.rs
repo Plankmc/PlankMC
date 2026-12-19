@@ -511,6 +511,16 @@ fn write_format(format: &NumberFormat) -> plank_nbt::Tag {
 // The server's board
 // =============================================================================================
 
+/// What a statistic award does to a scoreboard entry (`ScoreAccess`): `awardStat` adds
+/// the count, `resetStat` sets the entry to zero, a counter set writes the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) enum StatScoreChange {
+    /// `ScoreAccess.add(count)`.
+    Add(i32),
+    /// `ScoreAccess.set(value)` (a reset sets 0).
+    Set(i32),
+}
+
 impl ServerState {
     /// The board, marked changed.
     pub(in crate::game) fn scoreboard_change(&mut self) -> &mut Scoreboard {
@@ -580,14 +590,14 @@ impl ServerState {
         }
     }
 
-    /// The scoreboard half of a statistic award (`ServerPlayer.awardStat`): the amount
-    /// is added to the holder's entry in every objective whose criteria is this
-    /// statistic, and the new scores go out to everyone.
+    /// The scoreboard half of a statistic award (`ServerPlayer.awardStat` /
+    /// `resetStat`): `change` is applied to the holder's entry in every objective whose
+    /// criteria is this statistic, and the new scores go out to everyone.
     pub(in crate::game) fn mirror_stat_score(
         &mut self,
         key: &plank_game::stat::StatKey,
         holder: &str,
-        amount: i32,
+        change: StatScoreChange,
     ) {
         let criteria = key.criteria_name();
         let mut packets = Vec::new();
@@ -603,7 +613,11 @@ impl ServerState {
                 .map(str::to_owned)
                 .collect();
             for name in names {
-                if let Some(value) = board.add_score(&name, holder, amount)
+                let value = match change {
+                    StatScoreChange::Add(amount) => board.add_score(&name, holder, amount),
+                    StatScoreChange::Set(value) => board.set_score(&name, holder, value),
+                };
+                if let Some(value) = value
                     && let Some(score) = board.score(&name, holder)
                 {
                     packets.push(SetScore {

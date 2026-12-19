@@ -58,6 +58,7 @@ use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use super::super::ServerState;
+use super::super::scoreboard::StatScoreChange;
 use super::super::tracking::LivingData;
 use super::Player;
 use plank_game::stat::{StatKey, custom};
@@ -613,28 +614,43 @@ impl ServerState {
         // them, before the entity phase.
         self.tracking
             .sync_players_before_phase(&mut self.players, &self.world.chunks);
-        for player in self.players.values_mut() {
+        // `ServerPlayer.doTick`: the time statistics, applied after the loop through the
+        // award path (the players are borrowed by it). TIME_SINCE_REST stays the value the
+        // phantom spawner reads (`PlayerRest`), kept in the statistics too.
+        let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
+        for (connection, player) in &mut self.players {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
-            // `ServerPlayer.doTick`: the time statistics. TIME_SINCE_REST stays the value
-            // the phantom spawner reads (`PlayerRest`), kept in the statistics too.
-            player
-                .stats_mut()
-                .award(StatKey::custom(custom::PLAY_TIME), 1);
-            player
-                .stats_mut()
-                .award(StatKey::custom(custom::TOTAL_WORLD_TIME), 1);
+            changes.push((
+                *connection,
+                StatKey::custom(custom::PLAY_TIME),
+                StatScoreChange::Add(1),
+            ));
+            changes.push((
+                *connection,
+                StatKey::custom(custom::TOTAL_WORLD_TIME),
+                StatScoreChange::Add(1),
+            ));
             if !player.is_dead() {
-                player
-                    .stats_mut()
-                    .award(StatKey::custom(custom::TIME_SINCE_DEATH), 1);
+                changes.push((
+                    *connection,
+                    StatKey::custom(custom::TIME_SINCE_DEATH),
+                    StatScoreChange::Add(1),
+                ));
             }
             if player.sleeping().is_none() {
                 player.rest.tick();
-                let ticks = player.rest.ticks();
-                player
-                    .stats_mut()
-                    .set(StatKey::custom(custom::TIME_SINCE_REST), ticks);
+                changes.push((
+                    *connection,
+                    StatKey::custom(custom::TIME_SINCE_REST),
+                    StatScoreChange::Set(player.rest.ticks()),
+                ));
+            }
+        }
+        for (connection, key, change) in changes {
+            match change {
+                StatScoreChange::Add(amount) => self.award_stat(connection, key, amount),
+                StatScoreChange::Set(value) => self.set_stat(connection, key, value),
             }
         }
     }

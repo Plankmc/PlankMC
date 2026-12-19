@@ -305,12 +305,11 @@ fn deliver_award(
             );
         }
         MenuAward::EnchantedItem { item, levels, .. } => {
-            if let Some(player) = state.players.get_mut(&connection) {
-                player.stats_mut().award(
-                    plank_game::stat::StatKey::custom(plank_game::award::stat::ENCHANT_ITEM),
-                    1,
-                );
-            }
+            state.award_stat(
+                connection,
+                plank_game::stat::StatKey::custom(plank_game::award::stat::ENCHANT_ITEM),
+                1,
+            );
             state.trigger_now(
                 connection,
                 TriggerEvent::Facts {

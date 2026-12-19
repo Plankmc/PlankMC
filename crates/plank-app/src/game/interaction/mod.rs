@@ -245,32 +245,41 @@ impl ServerState {
             return;
         }
         let mut stack = items.main_hand_stack();
+        // The breaking hit empties the stack, so the stack before it is kept for the
+        // trigger and the award.
+        let before = stack.clone();
         let random = &mut self.interaction.random.level;
         let result = hurt_and_break(&mut stack, amount, infinite_materials, random);
         if result == Durability::Unchanged {
             return;
         }
         items.set_main_hand(stack.clone());
+        let mut worn = stack.clone();
         if result == Durability::Broke {
             self.broadcast_entity_event_and_self(connection, MAINHAND_BREAK_EVENT);
+            worn = before;
+            let max = worn.max_damage().unwrap_or(0);
+            worn.set(
+                plank_items::components::ComponentType::DAMAGE,
+                plank_items::components::ComponentValue::Int(max),
+            );
         }
         // `ItemStack.hurtAndBreak`: the `item_durability_changed` trigger with the new damage
         // value, and `onEquippedItemBroken` awards the `broken` statistic.
-        let remaining = stack
+        let remaining = worn
             .max_damage()
-            .map_or(0, |max| max.saturating_sub(stack.damage()));
-        let broken = (result == Durability::Broke).then(|| stack.item().name().to_owned());
+            .map_or(0, |max| max.saturating_sub(worn.damage()));
+        let broken = (result == Durability::Broke).then(|| worn.item().name().to_owned());
         self.trigger(
             connection,
             super::advancements::TriggerEvent::ItemDurabilityChanged {
-                item: stack,
+                item: worn,
                 durability: remaining,
             },
         );
-        if let Some(item) = broken
-            && let Some(player) = self.players.get_mut(&connection)
-        {
-            player.stats_mut().award(
+        if let Some(item) = broken {
+            self.award_stat(
+                connection,
                 plank_game::stat::StatKey::new(plank_game::stat::StatKind::Broken, item),
                 1,
             );

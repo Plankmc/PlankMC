@@ -1102,12 +1102,11 @@ impl ServerState {
             reason = "vanilla narrows the rounded damage to int"
         )]
         let amount = (dealt * 10.0).round() as i32;
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.stats_mut().award(
-                plank_game::stat::StatKey::custom(plank_game::stat::custom::DAMAGE_DEALT),
-                amount,
-            );
-        }
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::DAMAGE_DEALT),
+            amount,
+        );
     }
 
     /// `damage_indicator` particles for the health the victim lost: `⌊dealt × 0.5⌋` above 2.
