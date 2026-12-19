@@ -175,6 +175,10 @@ fn a_cow_dismounting_a_boat_sends_one_empty_set_passengers() {
 /// water below the spot blocks the beside spots (`isWaterAt`); lava below
 /// still yields the slab spot beside the boat.
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's floor to int for block positions"
+)]
 fn a_cow_dismounts_beside_a_boat_even_with_lava_below_the_spot() {
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
     let at = state.players[&1].pos();
