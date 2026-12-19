@@ -417,7 +417,10 @@ impl<'a> FeatureLevel<'a> {
 
     /// Adds every biome stored in the chunk at `pos` to `biomes`; whether the chunk is in
     /// the level. A section whose palette is a single value holds it in every cell, so it is
-    /// added once instead of read 64 times.
+    /// added once instead of read 64 times. Otherwise one pass over the packed storage marks
+    /// the palette indices that occur (as the official container's `getAll` goes through the
+    /// storage, not the palette list), and each marked index contributes its value once: a
+    /// palette entry no cell uses, as a disk-loaded palette can carry, never appears.
     pub fn extend_chunk_biomes(
         &self,
         pos: ChunkPos,
@@ -432,9 +435,53 @@ impl<'a> FeatureLevel<'a> {
                 plank_world::Palette::Single(value) => {
                     biomes.insert(*value);
                 }
-                plank_world::Palette::Indirect(_) | plank_world::Palette::Global => {
-                    for index in 0..container.kind().size() {
-                        biomes.insert(container.get(index));
+                plank_world::Palette::Indirect(ids) => {
+                    // The marked palette indices: a 256-bit set on the stack covers every
+                    // indirect palette the configurations above produce; a longer palette
+                    // (none is built today) falls back to a heap bit set of its own size.
+                    let words = ids.len().div_ceil(64);
+                    let mut stack = [0u64; 4];
+                    let mut heap: Vec<u64> = Vec::new();
+                    let marks: &mut [u64] = if words <= 4 {
+                        &mut stack[..words]
+                    } else {
+                        heap.resize(words, 0);
+                        &mut heap
+                    };
+                    // A storage value past the palette reads as 0, as `get` answers for it.
+                    let mut stray = false;
+                    for raw in container.storage().iter() {
+                        let index = raw as usize;
+                        if index >= ids.len() {
+                            stray = true;
+                            continue;
+                        }
+                        marks[index >> 6] |= 1u64 << (index & 63);
+                    }
+                    for (index, &id) in ids.iter().enumerate() {
+                        if marks[index >> 6] >> (index & 63) & 1 == 1 {
+                            biomes.insert(id);
+                        }
+                    }
+                    if stray {
+                        biomes.insert(0);
+                    }
+                }
+                plank_world::Palette::Global => {
+                    // Storage values are the biome ids themselves. They are few per section,
+                    // so a short remembered list replaces an insert per cell; past its
+                    // length the set itself answers whether the value is already in.
+                    let mut seen = [0u32; 64];
+                    let mut count = 0usize;
+                    for raw in container.storage().iter() {
+                        if seen[..count].contains(&raw) {
+                            continue;
+                        }
+                        if count < seen.len() {
+                            seen[count] = raw;
+                            count += 1;
+                        }
+                        biomes.insert(raw);
                     }
                 }
             }
@@ -975,6 +1022,131 @@ impl BlockWorld for FeatureLevel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plank_world::{BitStorage, ChunkParts, PalettedContainer, Section};
+
+    /// Packs palette `indices` at `bits` bits, for disk-form containers.
+    fn pack_indices(bits: u32, indices: &[u32]) -> Vec<u64> {
+        let mut storage = BitStorage::new(bits, indices.len());
+        for (index, &raw) in indices.iter().enumerate() {
+            storage.set(index, raw);
+        }
+        storage.into_words()
+    }
+
+    /// A chunk whose first sections hold `containers` as their biome containers and whose
+    /// remaining sections are single-biome 10: the set `extend_chunk_biomes` must collect is
+    /// every value any cell holds, plus 10.
+    fn chunk_with_biome_sections(containers: Vec<PalettedContainer>) -> Chunk {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let base = Chunk::empty(ChunkPos::new(0, 0), dimension, 10);
+        let mut sections: Vec<Section> = base.sections().iter().map(|s| (**s).clone()).collect();
+        for (section, biomes) in sections.iter_mut().zip(containers) {
+            *section = Section::from_containers(
+                PalettedContainer::filled(ContainerKind::BlockStates, 0),
+                biomes,
+            );
+        }
+        Chunk::from_parts(ChunkParts {
+            pos: base.pos(),
+            dimension,
+            sections,
+            light: base.light().clone(),
+            heightmaps: base.heightmaps().clone(),
+            block_entities: base.block_entities().clone(),
+            inhabited_time: base.inhabited_time(),
+            carried: base.carried().clone(),
+            post_processing: base.post_processing().clone(),
+        })
+        .unwrap()
+    }
+
+    /// The set `extend_chunk_biomes` collects for a chunk holding `containers`.
+    fn collected_biomes(containers: Vec<PalettedContainer>) -> std::collections::BTreeSet<u32> {
+        let pos = ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(pos, ProtoChunk::new(chunk_with_biome_sections(containers)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+        let mut biomes = std::collections::BTreeSet::new();
+        assert!(level.extend_chunk_biomes(pos, &mut biomes));
+        biomes
+    }
+
+    /// The collected biomes are the values the cells hold (`PalettedContainer.getAll` goes
+    /// through the storage): a palette entry no cell uses never appears, in both container
+    /// sizes, and a single-valued section contributes its one value.
+    #[test]
+    fn extend_chunk_biomes_lists_only_the_biomes_that_occur() {
+        let set = |values: &[u32]| {
+            values
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<u32>>()
+        };
+        // Single-valued sections, on both grids.
+        assert_eq!(
+            collected_biomes(vec![PalettedContainer::filled(ContainerKind::Biomes, 7)]),
+            set(&[7, 10])
+        );
+        assert_eq!(
+            collected_biomes(vec![PalettedContainer::filled(
+                ContainerKind::BlockBiomes,
+                8
+            )]),
+            set(&[8, 10])
+        );
+        // An indirect palette whose third entry no cell uses, on the 64-entry grid.
+        let indices: Vec<u32> = (0..64).map(|i| u32::try_from(i % 2).unwrap()).collect();
+        let unused_64 = PalettedContainer::from_disk(
+            ContainerKind::Biomes,
+            vec![11, 22, 33],
+            Some(pack_indices(2, &indices)),
+        )
+        .unwrap();
+        assert_eq!(collected_biomes(vec![unused_64]), set(&[10, 11, 22]));
+        // The same on the 4096-entry grid.
+        let indices: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 2).unwrap()).collect();
+        let unused_4096 = PalettedContainer::from_disk(
+            ContainerKind::BlockBiomes,
+            vec![11, 22, 33],
+            Some(pack_indices(2, &indices)),
+        )
+        .unwrap();
+        assert_eq!(collected_biomes(vec![unused_4096]), set(&[10, 11, 22]));
+        // A duplicated palette entry: both entries spell the same biome, used by some cells.
+        let indices: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 3).unwrap()).collect();
+        let duplicated = PalettedContainer::from_disk(
+            ContainerKind::BlockBiomes,
+            vec![11, 11, 22],
+            Some(pack_indices(2, &indices)),
+        )
+        .unwrap();
+        assert_eq!(collected_biomes(vec![duplicated]), set(&[10, 11, 22]));
+        // A global palette on the 64-entry grid: more distinct values than the indirect
+        // limit, held as global ids.
+        let mut global_64 = PalettedContainer::filled(ContainerKind::Biomes, 41);
+        for i in 0..16u32 {
+            global_64.set(i as usize, 100 + i);
+        }
+        assert_eq!(global_64.palette(), &plank_world::Palette::Global);
+        let mut expected = set(&[10, 41]);
+        expected.extend(100..116);
+        assert_eq!(collected_biomes(vec![global_64]), expected);
+        // A global palette on the 4096-entry grid, loaded from disk: the collected set is
+        // exactly what the cells read back.
+        let palette: Vec<u32> = (0..257).map(|i| i % 64).collect();
+        let indices: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 257).unwrap()).collect();
+        let global_4096 = PalettedContainer::from_disk(
+            ContainerKind::BlockBiomes,
+            palette,
+            Some(pack_indices(9, &indices)),
+        )
+        .unwrap();
+        assert_eq!(global_4096.palette(), &plank_world::Palette::Global);
+        let mut expected = set(&[10]);
+        expected.extend((0..4096).map(|i| global_4096.get(i)));
+        assert_eq!(collected_biomes(vec![global_4096]), expected);
+    }
 
     /// Above the world 26.4 reads the biome of the top block; 26.3 zooms at the height itself.
     #[test]
