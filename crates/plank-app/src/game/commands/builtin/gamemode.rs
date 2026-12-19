@@ -122,6 +122,9 @@ impl ServerState {
                 receiver.send(&update);
             }
         }
+        // `changeGameModeForPlayer` also refreshes the level's sleeping player list (a
+        // spectator stops counting as an active player).
+        self.update_sleeping_player_list();
         if let Some(player) = self.players.get_mut(&connection) {
             player.finish_game_mode_change();
         }

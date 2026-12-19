@@ -7,7 +7,7 @@ use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ClientCommand, ClientCommandAction, PlayerInfoUpdate, PlayerLoaded, PlayerPosition,
-    RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, UpdateAttributes,
+    RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat, UpdateAttributes,
 };
 use plank_types::Vec3;
 
@@ -383,6 +383,140 @@ fn hardcore_respawn_broadcasts_the_spectator_game_mode() {
                 && update.entries[0].game_mode == i32::from(GameMode::Spectator.id())
         }),
         "Bravo's tab list never learned Alex is a spectator: {updates:?}"
+    );
+}
+
+/// The sleep-status overlays sent to `recorder` so far, as `(key, overlay)`.
+fn sleep_overlays(recorder: &Recorder) -> Vec<(String, bool)> {
+    use plank_types::text::Content;
+
+    all::<SystemChat>(recorder)
+        .into_iter()
+        .filter_map(|chat| match chat.content.content {
+            Content::Translatable { key, .. } if key.starts_with("sleep.") => {
+                Some((key, chat.overlay))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alex in bed at night with Bravo awake beside the spawn, sleeping counted 1 of 2.
+fn alex_sleeping(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    rx: &Channel,
+) -> (Recorder, Recorder) {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    let alex = join(state, storage, rx, 1, "Alex");
+    let bravo = join(state, storage, rx, 2, "Bravo");
+    state.tick(Instant::now());
+    pump(state, storage, rx);
+    state.tick(Instant::now());
+    let spawn = state.players.get(&1).unwrap().pos();
+    walk(state, 1, spawn.x, spawn.y, spawn.z);
+    let _ = state
+        .world
+        .level_state
+        .set_clock_total_ticks("minecraft:overworld", 18_000);
+    state.tick(Instant::now());
+    let feet = state.players.get(&1).unwrap().pos();
+    #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+    let (x, y, z) = (
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
+    for (pos, part) in [
+        (BlockPos::new(x, y, z), "foot"),
+        (BlockPos::new(x, y, z + 1), "head"),
+    ] {
+        assert!(
+            state.level_blocks().set_block_default(
+                pos,
+                bed.state_with(&[("facing", "south"), ("part", part)])
+                    .unwrap(),
+                UpdateFlags::ALL,
+            )
+        );
+    }
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: Serverbound::UseItemOn(plank_protocol::packets::play::UseItemOn {
+                hand: plank_protocol::packets::play::InteractionHand::MainHand,
+                hit: plank_protocol::types::BlockHitResult {
+                    pos: BlockPos::new(x, y, z),
+                    face: 1,
+                    cursor: [0.5, 0.5, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(0),
+            }),
+        },
+        Instant::now(),
+    );
+    assert!(state.players.get(&1).unwrap().sleeping().is_some());
+    (alex, bravo)
+}
+
+/// Paper's sleep announcement: the last sleeper getting up says nothing (no sleeper is
+/// left to announce), while the sleep starting itself reports the count.
+#[test]
+fn the_last_sleeper_leaving_sends_no_sleep_status() {
+    let (mut state, storage, rx) = state(2);
+    let (alex, bravo) = alex_sleeping(&mut state, &storage, &rx);
+    assert_eq!(
+        sleep_overlays(&bravo),
+        [("sleep.players_sleeping".to_owned(), true)],
+        "starting to sleep announces the count"
+    );
+    clear(&alex);
+    clear(&bravo);
+    let id = state.players.get(&1).unwrap().entity_id();
+    send(
+        &mut state,
+        1,
+        Serverbound::PlayerCommand(plank_protocol::packets::play::PlayerCommand {
+            entity_id: VarInt(id),
+            action: VarInt(plank_protocol::packets::play::player_command_action::STOP_SLEEPING),
+            data: VarInt(0),
+        }),
+    );
+    assert!(state.players.get(&1).unwrap().sleeping().is_none());
+    assert!(
+        sleep_overlays(&bravo).is_empty(),
+        "no 0/N overlay when the last sleeper gets up: {:?}",
+        sleep_overlays(&bravo)
+    );
+    assert!(sleep_overlays(&alex).is_empty());
+}
+
+/// A player joining the level while another sleeps refreshes the count overlay
+/// (`onTrackingStart` updates the sleeping player list).
+#[test]
+fn a_join_while_someone_sleeps_updates_the_sleep_status() {
+    let (mut state, storage, rx) = state(2);
+    let (alex, bravo) = alex_sleeping(&mut state, &storage, &rx);
+    clear(&alex);
+    clear(&bravo);
+    let charlie = join(&mut state, &storage, &rx, 3, "Charlie");
+    assert_eq!(
+        sleep_overlays(&bravo),
+        [("sleep.players_sleeping".to_owned(), true)],
+        "the join re-announces the count to the level"
+    );
+    assert_eq!(
+        sleep_overlays(&alex),
+        [("sleep.players_sleeping".to_owned(), true)]
+    );
+    assert!(
+        !sleep_overlays(&charlie).is_empty(),
+        "the newcomer sees the status too"
     );
 }
 

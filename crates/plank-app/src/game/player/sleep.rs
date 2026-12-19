@@ -98,6 +98,14 @@ fn deep_sleepers(players: &FxHashMap<ConnectionId, Player>) -> i32 {
     deep
 }
 
+/// `SleepStatus.update` with Paper's change: whether the counts `(active, sleeping)`
+/// changed enough to announce — someone is asleep now (Paper's `anySleep`, which covers
+/// the vanilla was-asleep clause) and either count moved. The last sleeper getting up
+/// therefore says nothing.
+fn sleep_status_changed(old: (i32, i32), new: (i32, i32)) -> bool {
+    new.1 > 0 && (old.0 != new.0 || old.1 != new.1)
+}
+
 /// `ServerLevel.announceSleepStatus`: the skipping message or the "x/y players sleeping"
 /// one, above the hotbar of every player of the level.
 fn announce_status(players: &mut FxHashMap<ConnectionId, Player>, percentage: i32) {
@@ -212,7 +220,7 @@ impl ServerState {
         if percentage > 100 {
             self.send_player_message(connection, "sleep.not_possible", true);
         }
-        self.announce_sleep_status();
+        self.update_sleeping_player_list();
         // `CriteriaTriggers.SLEPT_IN_BED.trigger(player)`, only when the bed rule can set
         // the spawn (never for a straw bed).
         if can_set_spawn {
@@ -306,6 +314,8 @@ impl ServerState {
         for connection in sleepers {
             self.wake_player(connection, false, false);
         }
+        // `SleepStatus.removeAllSleepers` of the night skip.
+        self.sleep_status.1 = 0;
         if self.world.level_state.rules().get_bool("advance_weather")
             && self.world.level_state.weather().is_raining()
         {
@@ -339,39 +349,53 @@ impl ServerState {
         .with_building_entities()
         .with_players(inputs.players)
         .with_viewers(inputs.viewers);
+        let announce = update_list.then_some((&mut self.sleep_status, percentage));
         wake_up_player(
             &mut self.players,
             &mut self.tracking,
             &mut world,
             connection,
             forceful,
-            update_list.then_some(percentage),
+            announce,
         );
     }
 
-    /// `ServerLevel.announceSleepStatus` of the level worked on.
-    fn announce_sleep_status(&mut self) {
+    /// `ServerLevel.updateSleepingPlayerList`: recompute the sleep counts of the level
+    /// worked on and announce the status above the hotbar only when they changed (with
+    /// Paper's `anySleep` gate in [`sleep_status_changed`]). An empty level keeps the
+    /// last counts, as the official guard does.
+    pub(in crate::game) fn update_sleeping_player_list(&mut self) {
+        if self.players.is_empty() {
+            return;
+        }
         let percentage = self
             .world
             .level_state
             .rules()
             .get_int(PLAYERS_SLEEPING_PERCENTAGE)
             .unwrap_or(100);
-        announce_status(&mut self.players, percentage);
+        let current = sleep_counts(&self.players);
+        let changed = sleep_status_changed(self.sleep_status, current);
+        self.sleep_status = current;
+        if changed {
+            announce_status(&mut self.players, percentage);
+        }
     }
 }
 
 /// Wakes a sleeping player from any context that holds the players, the tracker and a block
 /// world (the application, or the entity phase's player port): see
-/// [`ServerState::wake_player`]. `percentage` announces the level's sleeping status when it
-/// is known.
+/// [`ServerState::wake_player`]. `announce` carries the level's last sleep counts and the
+/// `players_sleeping_percentage` rule when the wake updates the level's sleeping list
+/// (`stopSleepInBed`'s `updateLevelList`); the status is announced only when the counts
+/// changed, as in [`ServerState::update_sleeping_player_list`].
 pub(in crate::game) fn wake_up_player(
     players: &mut FxHashMap<ConnectionId, Player>,
     tracking: &mut Tracking,
     world: &mut dyn BlockWorld,
     connection: ConnectionId,
     forceful: bool,
-    percentage: Option<i32>,
+    announce: Option<(&mut (i32, i32), i32)>,
 ) {
     let Some(sleep) = players.get(&connection).and_then(Player::sleeping) else {
         return;
@@ -423,8 +447,13 @@ pub(in crate::game) fn wake_up_player(
         connection,
         plank_protocol::packets::play::entity::pose::STANDING,
     );
-    if let Some(percentage) = percentage {
-        announce_status(players, percentage);
+    if let Some((status, percentage)) = announce {
+        let current = sleep_counts(players);
+        let changed = sleep_status_changed(*status, current);
+        *status = current;
+        if changed {
+            announce_status(players, percentage);
+        }
     }
 }
 
@@ -468,6 +497,19 @@ mod tests {
         assert_eq!(sleepers_needed(3, 1), 1);
         assert_eq!(sleepers_needed(0, 100), 1);
         assert_eq!(sleepers_needed(6, 101), 7);
+    }
+
+    #[test]
+    fn sleep_status_announces_only_on_a_change_with_a_sleeper() {
+        // `SleepStatus.update` + Paper's `anySleep`: a start, a join and a leave while
+        // someone sleeps announce; the last sleeper getting up does not.
+        assert!(sleep_status_changed((2, 0), (2, 1)));
+        assert!(sleep_status_changed((2, 1), (3, 1)));
+        assert!(sleep_status_changed((3, 1), (2, 1)));
+        assert!(sleep_status_changed((2, 2), (2, 1)));
+        assert!(!sleep_status_changed((2, 1), (2, 0)));
+        assert!(!sleep_status_changed((2, 0), (3, 0)));
+        assert!(!sleep_status_changed((2, 1), (2, 1)));
     }
 
     #[test]
