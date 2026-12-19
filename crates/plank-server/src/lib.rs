@@ -589,12 +589,18 @@ fn app_ports(
 /// later start (R83).
 ///
 /// Any reason to refuse the world (held lock, refused or unreadable `level.dat`, orphaned
-/// data, a storage failure during pregeneration) is an error.
+/// data, a storage failure during pregeneration) is an error, and so is a start whose EULA is
+/// not accepted ([`eula::EulaNotAccepted`], returned before anything is downloaded or opened).
 #[allow(clippy::too_many_lines, reason = "the startup sequence in order")]
 pub fn launch_cancellable(
     config: LaunchConfig,
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
+    // The official server's EULA gate comes first: no world is opened and, on a first
+    // start, the official server jar is not downloaded before the agreement.
+    if !eula::check(server_dir(&config)) {
+        return Err(anyhow::Error::new(eula::EulaNotAccepted));
+    }
     let config = apply_plank_settings(config);
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
@@ -628,10 +634,6 @@ pub fn launch_cancellable(
 
     let inbox = GameInbox::new();
     load_game_assets(&config)?;
-    // The official server's EULA gate, before any world is opened.
-    if !eula::check(server_dir(&config)) {
-        return Err(anyhow::Error::new(eula::EulaNotAccepted));
-    }
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
         return Ok(None);
     };
@@ -1550,6 +1552,24 @@ mod tests {
         // The world was created (and is valid), and nothing holds its lock any more.
         assert!(world_dir.join("level.dat").is_file());
         drop(plank_anvil::SessionLock::acquire(&world_dir).expect("lock released"));
+    }
+
+    #[test]
+    fn a_start_without_an_accepted_eula_downloads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let config = LaunchConfig {
+            mojang_cache: Some(cache.path().to_path_buf()),
+            ..config(dir.path())
+        };
+        let error = launch(config).err().expect("the server must not start");
+        assert!(eula::not_accepted(&error), "{error:#}");
+        assert!(!dir.path().join("world").exists(), "the world was opened");
+        assert_eq!(
+            std::fs::read_dir(cache.path()).unwrap().count(),
+            0,
+            "the official server jar was requested before the EULA was accepted"
+        );
     }
 
     #[test]
