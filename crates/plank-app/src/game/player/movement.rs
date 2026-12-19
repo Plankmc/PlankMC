@@ -3,13 +3,13 @@
 //! "moved too quickly", "moved wrongly", the clip-into-block rejection, the flying kick and the
 //! player's server-side motion.
 //!
-//! It ports vanilla 26.3 `ServerGamePacketListenerImpl` (`handleMovePlayer`,
-//! `handlePlayerPositionChange`, `handleAcceptTeleportPacket`, `updateAwaitingTeleport`,
-//! `teleport`, `tickPlayer`) with Paper's changes where they differ: the speed check uses
-//! Spigot's `moved-too-quickly-multiplier`, the "large move vectors" fix and the wall-clock
-//! `allowedPlayerTicks` allowance; "moved wrongly" rejects at once (Paper's fail-move event
-//! with no listener) and the clip check is Paper's `hasNewCollision` after the player was
-//! placed at the target. Vanilla's own formula is noted where it differs.
+//! It follows the behaviour of the official 26.3 `ServerGamePacketListenerImpl`
+//! (`handleMovePlayer`, `handlePlayerPositionChange`, `handleAcceptTeleportPacket`,
+//! `updateAwaitingTeleport`, `teleport`, `tickPlayer`) with Paper's changes where they differ:
+//! the speed check uses Spigot's `moved-too-quickly-multiplier`, the "large move vectors" fix
+//! and the wall-clock `allowedPlayerTicks` allowance; "moved wrongly" rejects at once (Paper's
+//! fail-move event with no listener) and the clip check is Paper's `hasNewCollision` after the
+//! player was placed at the target. Vanilla's own formula is noted where it differs.
 //!
 //! The speed check expects the player's server-side motion (`PlayerBody::motion`: knockback,
 //! explosion pushes, jumps), which the server-side travel ([`physics::travel`]) evolves once
@@ -19,8 +19,8 @@
 //! something", so the first move up from the ground is not counted by the flying kick.
 //!
 //! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
-//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not ported:
-//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`).
+//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not
+//! implemented: the sneaking edge back-off (see `docs/known-differences.md`).
 //!
 //! M10b (design B31): a gliding player's moves are checked against 300 squared blocks a move
 //! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
@@ -39,7 +39,7 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, Vec3};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
 use super::super::ServerState;
@@ -140,6 +140,8 @@ pub(super) struct Movement {
     /// `verticalCollisionBelow` (M10 D42): the last move with a vertical part (the client's or
     /// the server-side travel's) was stopped from below; "stands on something".
     vertical_collision_below: bool,
+    /// `lastSupportedBlocksSend`: the listener tick of the last support-block resend.
+    last_supported_blocks_send: i32,
     /// The ground state the server-side travel left (`onGround` between packets); `None`
     /// once a move packet set the client's.
     travel_on_ground: Option<bool>,
@@ -253,6 +255,7 @@ impl Movement {
             vitals: super::living::Vitals::default(),
             runs_normally: true,
             vertical_collision_below: false,
+            last_supported_blocks_send: 0,
             travel_on_ground: None,
             travel_due: 0,
             shift_key_down: false,
@@ -452,6 +455,52 @@ impl Player {
         self.abilities.flying = packet.is_flying() && self.abilities.may_fly;
     }
 
+    /// `forceSendPlayerSupportBlocks`: when the client claims ground but the server
+    /// knows nothing is below, resend the blocks just below the feet (the four box
+    /// corners, distinct) and their block-entity data, at most once per 200 ticks.
+    /// Corners in chunks Plank has not loaded are skipped (Plank never loads a chunk
+    /// on the spot, like the rest of its movement reads).
+    #[allow(clippy::cast_possible_truncation, reason = "block coordinates fit i32")]
+    fn force_send_player_support_blocks(&mut self, chunks: &ChunkManager) {
+        if self.movement.tick_count < self.movement.last_supported_blocks_send + 200 {
+            return;
+        }
+        self.movement.last_supported_blocks_send = self.movement.tick_count;
+        info!(
+            "Player {} standing on air - force-sending blocks below",
+            self.profile.name
+        );
+        let bbox = self.pose_box(self.pos);
+        let below = bbox[1] - 1.0e-5;
+        let corner = |x: f64, z: f64| {
+            BlockPos::new(x.floor() as i32, below.floor() as i32, z.floor() as i32)
+        };
+        let mut sent: Vec<BlockPos> = Vec::new();
+        for pos in [
+            corner(bbox[0], bbox[2]),
+            corner(bbox[3], bbox[2]),
+            corner(bbox[0], bbox[5]),
+            corner(bbox[3], bbox[5]),
+        ] {
+            if sent.contains(&pos) {
+                continue;
+            }
+            sent.push(pos);
+            let Some(chunk) = chunks.get(pos.chunk()) else {
+                continue;
+            };
+            let local = |v: i32| usize::try_from(v.rem_euclid(16)).unwrap_or(16);
+            let state = chunk.block(local(pos.x), pos.y, local(pos.z));
+            self.send(&play::BlockUpdate {
+                pos,
+                state: VarInt(i32::from(state)),
+            });
+            if let Some(packet) = super::super::broadcast::block_entity_packet(chunk, pos, state) {
+                self.send(&packet);
+            }
+        }
+    }
+
     /// `handlePlayerPositionChange`: a passenger's position packets only snap the
     /// rotation (Paper also resets the packet allowance); the rider follows the
     /// vehicle. Sleeping players never reach here (`handle_move` returns first).
@@ -541,6 +590,9 @@ impl Player {
             self.jump_from_ground(chunks);
         }
         let stands_on_something = self.movement.vertical_collision_below;
+        if on_ground && !stands_on_something {
+            self.force_send_player_support_blocks(chunks);
+        }
         let was_on_ground = self.on_ground;
         let world = ChunkBlocks::new(chunks, None);
         let old_box = self.pose_box(start);
@@ -1008,8 +1060,9 @@ impl Player {
     /// of walking later. In water, a step past the next one that makes no block step plays
     /// `entity.player.swim` and posts `swim` (M10b FX4). No emission at all while flying or
     /// sneaking on the ground (`Player.getMovementEmission`), and a swimming player makes no
-    /// step. Not ported: the amethyst chime and the carpet and snow combinations (the block
-    /// above the step). `swim_motion` is the motion after a travel's move in water.
+    /// step. Not implemented: the amethyst chime and the carpet and snow combinations (the block
+    /// above the step; see `docs/known-differences.md`). `swim_motion` is the motion after a
+    /// travel's move in water.
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's emission method, step by step"
@@ -1560,6 +1613,7 @@ impl Player {
             eyes: Vec3::new(pos.x, pos.y + self.box_pose().eye_height(scale), pos.z),
             game_mode: self.game_mode,
             alive: !self.living.is_dead_or_dying(),
+            invulnerable_time: self.living.invulnerable_time,
             sneaking: crouching,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,

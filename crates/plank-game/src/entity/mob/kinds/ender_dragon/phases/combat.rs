@@ -1,8 +1,8 @@
 //! `DragonStrafePlayerPhase` and `DragonChargePlayerPhase`: the two attack flights.
 //!
 //! The strafe circles a player on the node graph and, when it lines up within ten degrees,
-//! shoots a dragon fireball (the fireball entity is not simulated yet: the charge and the
-//! aim are, and the phase returns to the holding pattern as vanilla does after a shot). The
+//! shoots a dragon fireball (the charge and the aim are, and the phase returns to the
+//! holding pattern as vanilla does after a shot). The
 //! charge flies straight at the target position at speed 3.
 //!
 //! Draws: the strafe draws the node choice (`E.nextInt(8)`) and the target height

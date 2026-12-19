@@ -496,82 +496,161 @@ impl GenState {
             ),
             _ => return,
         };
-        self.generate_and_add_piece(builder, random, foot, direction, parent.gen_depth, castle);
+        self.grow_piece_from_exit(builder, random, foot, direction, parent.gen_depth, castle);
     }
 
-    /// `generateAndAddPiece`: a drawn child (added and pending) within reach of the start;
-    /// beyond it only a filler is created, and dropped.
-    fn generate_and_add_piece(
+    /// Grows a piece from an exit foot within reach of the start, inserts it, and
+    /// records it for later expansion. Beyond reach only a filler is created and
+    /// dropped.
+    ///
+    /// Order matters: the reach test is inclusive on both axes, the drafted piece is
+    /// grown at the next depth, insertion precedes the pending record, and beyond
+    /// reach the discarded filler's seed draw is still spent.
+    fn grow_piece_from_exit(
         &mut self,
-        builder: &mut PiecesBuilder,
-        random: &mut Random,
-        foot: (i32, i32, i32),
-        direction: Direction,
-        depth: i32,
-        castle: bool,
+        placed_pieces: &mut PiecesBuilder,
+        draws: &mut Random,
+        exit_foot: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
+        castle_side: bool,
     ) {
-        if (foot.0 - self.start_box.min_x).abs() > MAX_REACH
-            || (foot.2 - self.start_box.min_z).abs() > MAX_REACH
-        {
-            let _dropped = end_filler(builder, random, foot, direction, depth);
+        if exit_beyond_reach(&self.start_box, exit_foot) {
+            let _discarded_filler =
+                end_filler_beyond_exit(placed_pieces, draws, exit_foot, facing, nesting_depth);
             return;
         }
-        if let Some(piece) =
-            self.generate_piece(builder, random, foot, direction, depth + 1, castle)
-        {
-            builder.add(Box::new(piece));
-            self.pending.push(builder.pieces.len() - 1);
+        let drafted_piece = self.draft_weighted_piece_at_exit(
+            placed_pieces,
+            draws,
+            exit_foot,
+            facing,
+            nesting_depth + 1,
+            castle_side,
+        );
+        if let Some(fresh_piece) = drafted_piece {
+            self.record_inserted_piece(placed_pieces, fresh_piece);
         }
     }
 
-    /// `generatePiece`: up to five weighted draws from the exit's table, then a filler.
-    fn generate_piece(
+    /// Inserts a drafted piece among the placed pieces, then records its slot as pending
+    /// so it is expanded later.
+    fn record_inserted_piece(
         &mut self,
-        builder: &PiecesBuilder,
-        random: &mut Random,
-        foot: (i32, i32, i32),
-        direction: Direction,
-        depth: i32,
-        castle: bool,
-    ) -> Option<FortressPiece> {
-        let previous = self.previous;
-        let table = if castle {
+        placed_pieces: &mut PiecesBuilder,
+        drafted_piece: FortressPiece,
+    ) {
+        placed_pieces.add(Box::new(drafted_piece));
+        let inserted_slot = placed_pieces.pieces.len() - 1;
+        self.pending.push(inserted_slot);
+    }
+
+    /// The weight table an exit draws from: the castle table for a castle exit, the
+    /// bridge table otherwise.
+    fn table_for_exit_side(&mut self, castle_side: bool) -> &mut Vec<Weight> {
+        if castle_side {
             &mut self.castle
         } else {
             &mut self.bridge
-        };
-        // `updatePieceWeight`: the total weight, or nothing when no capped type has room.
-        let total: i32 = table.iter().map(|weight| weight.value).sum();
-        let has_capped = table
+        }
+    }
+
+    /// Drafts the piece grown from an exit foot: up to five weighted draws from the
+    /// exit side's table, then the bridge end filler.
+    ///
+    /// Order matters: the attempt guard runs before any draw, each attempt spends one
+    /// selection draw, and the filler is built only after the attempts exhaust.
+    fn draft_weighted_piece_at_exit(
+        &mut self,
+        placed_pieces: &PiecesBuilder,
+        draws: &mut Random,
+        exit_foot: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
+        castle_side: bool,
+    ) -> Option<FortressPiece> {
+        let previous_kind = self.previous;
+        let chosen_table = self.table_for_exit_side(castle_side);
+        let summed_weight: i32 = chosen_table.iter().map(|entry| entry.value).sum();
+        let capped_room_left = chosen_table
             .iter()
-            .any(|weight| weight.max > 0 && weight.placed < weight.max);
-        if has_capped && total > 0 && depth <= MAX_DEPTH {
-            for _ in 0..5 {
-                let mut selection = random.next_int_bounded(total);
-                for index in 0..table.len() {
-                    let weight = table[index];
-                    selection -= weight.value;
-                    if selection >= 0 {
-                        continue;
-                    }
-                    if !weight.has_room() || (Some(weight.kind) == previous && !weight.in_row) {
-                        break;
-                    }
-                    if let Some(piece) =
-                        create_piece(weight.kind, builder, random, foot, direction, depth)
-                    {
-                        table[index].placed += 1;
-                        if !table[index].has_room() {
-                            table.remove(index);
-                        }
-                        self.previous = Some(weight.kind);
-                        return Some(piece);
-                    }
+            .any(|entry| entry.max > 0 && entry.placed < entry.max);
+        if capped_room_left && summed_weight > 0 && nesting_depth <= MAX_DEPTH {
+            let scan = ExitTableScan {
+                placed_pieces,
+                exit_foot,
+                facing,
+                nesting_depth,
+                previous_kind,
+            };
+            for _attempt in 0..5 {
+                if let Some((chosen_kind, drafted_piece)) =
+                    scan_weight_table_once(chosen_table, &scan, draws, summed_weight)
+                {
+                    self.previous = Some(chosen_kind);
+                    return Some(drafted_piece);
                 }
             }
         }
-        end_filler(builder, random, foot, direction, depth)
+        end_filler_beyond_exit(placed_pieces, draws, exit_foot, facing, nesting_depth)
     }
+}
+
+/// The fixed surroundings of one weighted scan of an exit table.
+struct ExitTableScan<'a> {
+    placed_pieces: &'a PiecesBuilder,
+    exit_foot: (i32, i32, i32),
+    facing: Direction,
+    nesting_depth: i32,
+    previous_kind: Option<Kind>,
+}
+
+/// One weighted attempt over `chosen_table`: a single selection draw walks the entries
+/// in table order, subtracting each weight. The first entry landing below zero is the
+/// selected one; if it has no room left, or repeats the previous kind without being
+/// allowed in a row, the scan stops. A created piece is counted and its entry leaves
+/// the table at its cap; the caller records the returned kind as the previous type.
+fn scan_weight_table_once(
+    chosen_table: &mut Vec<Weight>,
+    scan: &ExitTableScan<'_>,
+    draws: &mut Random,
+    summed_weight: i32,
+) -> Option<(Kind, FortressPiece)> {
+    let mut remaining = draws.next_int_bounded(summed_weight);
+    for slot in 0..chosen_table.len() {
+        let entry = chosen_table[slot];
+        remaining -= entry.value;
+        if remaining >= 0 {
+            continue;
+        }
+        if !entry.has_room() || (Some(entry.kind) == scan.previous_kind && !entry.in_row) {
+            break;
+        }
+        let Some(drafted_piece) = create_piece(
+            entry.kind,
+            scan.placed_pieces,
+            draws,
+            scan.exit_foot,
+            scan.facing,
+            scan.nesting_depth,
+        ) else {
+            continue;
+        };
+        chosen_table[slot].placed += 1;
+        if !chosen_table[slot].has_room() {
+            chosen_table.remove(slot);
+        }
+        return Some((entry.kind, drafted_piece));
+    }
+    None
+}
+
+/// Whether an exit foot lies more than the reach from the start corner on either
+/// horizontal axis (the boundary itself is within reach).
+fn exit_beyond_reach(start_corner: &BoundingBox, exit_foot: (i32, i32, i32)) -> bool {
+    let sideways_gap = (exit_foot.0 - start_corner.min_x).abs();
+    let along_gap = (exit_foot.2 - start_corner.min_z).abs();
+    sideways_gap > MAX_REACH || along_gap > MAX_REACH
 }
 
 /// `isOkBox` and no collision with a placed piece.
@@ -579,19 +658,34 @@ fn fits(builder: &PiecesBuilder, bbox: &BoundingBox) -> bool {
     bbox.min_y > LOWEST_Y && builder.find_collision(bbox).is_none()
 }
 
-/// `BridgeEndFiller.createPiece`: the filler at the exit when it fits (drawing its seed).
-fn end_filler(
-    builder: &PiecesBuilder,
-    random: &mut Random,
-    (x, y, z): (i32, i32, i32),
-    direction: Direction,
-    depth: i32,
+/// The oriented box of the bridge end filler beyond an exit foot, before any fit test.
+fn end_filler_box(exit_foot: (i32, i32, i32), facing: Direction) -> BoundingBox {
+    let (foot_x, foot_y, foot_z) = exit_foot;
+    BoundingBox::orient_box(foot_x, foot_y, foot_z, -1, -3, 0, 5, 10, 8, facing)
+}
+
+/// The bridge end filler piece at an exit foot, when its box fits among the placed pieces.
+///
+/// Order matters: the box is oriented before any test, and its seed is drawn only on
+/// the fitting path, before the piece is built with the given depth and facing.
+fn end_filler_beyond_exit(
+    placed_pieces: &PiecesBuilder,
+    draws: &mut Random,
+    exit_foot: (i32, i32, i32),
+    facing: Direction,
+    nesting_depth: i32,
 ) -> Option<FortressPiece> {
-    let bbox = BoundingBox::orient_box(x, y, z, -1, -3, 0, 5, 10, 8, direction);
-    fits(builder, &bbox).then(|| {
-        let seed = random.next_int();
-        FortressPiece::new(Room::BridgeEndFiller { seed }, depth, bbox, direction)
-    })
+    let filler_box = end_filler_box(exit_foot, facing);
+    if !fits(placed_pieces, &filler_box) {
+        return None;
+    }
+    let filler_seed = draws.next_int();
+    Some(FortressPiece::new(
+        Room::BridgeEndFiller { seed: filler_seed },
+        nesting_depth,
+        filler_box,
+        facing,
+    ))
 }
 
 /// `findAndCreateBridgePieceFactory`: the piece of type `kind` at the exit, or `None` when its
@@ -1370,5 +1464,359 @@ mod tests {
         let mut tag = Compound::new();
         filler.save(&mut tag);
         assert_eq!(tag.get("Seed"), Some(&Tag::Int(-7)));
+    }
+
+    fn exit_state() -> GenState {
+        GenState::new(BoundingBox::new(0, 60, 0, 18, 73, 18))
+    }
+
+    fn table_weight(kind: Kind, value: i32, max: i32, placed: i32, in_row: bool) -> Weight {
+        Weight {
+            kind,
+            value,
+            placed,
+            max,
+            in_row,
+        }
+    }
+
+    /// A weighted success draws the selection once, creates the piece (no further draws
+    /// for this type), counts it, records the previous type, and removes the entry at
+    /// its cap. The castle flag chooses the castle table, leaving the bridge table alone.
+    #[test]
+    fn weighted_success_counts_and_removes_at_cap_from_the_chosen_table() {
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 1, 0, false)];
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(11);
+        let piece = state
+            .draft_weighted_piece_at_exit(
+                &builder,
+                &mut draws,
+                (20, 64, 20),
+                Direction::South,
+                4,
+                false,
+            )
+            .expect("the only bridge entry is selected and fits");
+        assert_eq!(piece.room, Room::MonsterThrone { has_spawner: false });
+        assert_eq!(piece.header.gen_depth, 4);
+        assert_eq!(piece.header.orientation(), Some(Direction::South));
+        assert_eq!(piece.header.bbox, BoundingBox::new(18, 64, 20, 24, 71, 28));
+        assert!(state.bridge.is_empty());
+        assert_eq!(state.previous, Some(Kind::MonsterThrone));
+        let mut probe = Random::legacy(11);
+        probe.next_int_bounded(10);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::BridgeStraight, 10, 5, 0, true)];
+        state.castle = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(11);
+        let piece = state
+            .draft_weighted_piece_at_exit(
+                &builder,
+                &mut draws,
+                (20, 64, 20),
+                Direction::South,
+                4,
+                true,
+            )
+            .expect("the only castle entry is selected and fits");
+        assert_eq!(piece.room, Room::MonsterThrone { has_spawner: false });
+        assert_eq!(state.castle[0].placed, 1);
+        assert_eq!(state.castle.len(), 1);
+        assert_eq!(state.bridge[0].placed, 0);
+        assert_eq!(state.previous, Some(Kind::MonsterThrone));
+    }
+
+    /// The attempt guard runs before any draw: too deep, no capped type with room, and a
+    /// zero total all skip the weighted draws entirely and go straight to the end filler,
+    /// whose seed is the first draw.
+    #[test]
+    fn attempt_guard_precedes_any_draw_and_falls_to_the_filler() {
+        for (depth, bridge) in [
+            (31, weights(&BRIDGE_WEIGHTS)),
+            (1, vec![table_weight(Kind::BridgeStraight, 10, 0, 0, true)]),
+            (1, vec![table_weight(Kind::MonsterThrone, 0, 2, 0, false)]),
+        ] {
+            let mut state = exit_state();
+            state.bridge = bridge;
+            let builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(9);
+            let piece = state
+                .draft_weighted_piece_at_exit(
+                    &builder,
+                    &mut draws,
+                    (20, 64, 20),
+                    Direction::South,
+                    depth,
+                    false,
+                )
+                .expect("the end filler fits the empty builder");
+            let mut probe = Random::legacy(9);
+            let expected_seed = probe.next_int();
+            assert_eq!(
+                piece.room,
+                Room::BridgeEndFiller {
+                    seed: expected_seed
+                }
+            );
+            assert_eq!(piece.header.gen_depth, depth);
+            assert_eq!(piece.header.bbox, BoundingBox::new(19, 61, 20, 23, 70, 27));
+            assert_eq!(state.previous, None);
+            assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        }
+    }
+
+    /// A selected type repeating the previous type breaks the scan (one draw per attempt,
+    /// five attempts) unless the type may repeat in a row; the filler seed is drawn only
+    /// after the attempts exhaust.
+    #[test]
+    fn previous_repeat_breaks_five_draws_then_the_filler_seed_is_drawn() {
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
+        state.previous = Some(Kind::MonsterThrone);
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(5);
+        let piece = state
+            .draft_weighted_piece_at_exit(
+                &builder,
+                &mut draws,
+                (20, 64, 20),
+                Direction::South,
+                2,
+                false,
+            )
+            .expect("the end filler fits the empty builder");
+        let mut probe = Random::legacy(5);
+        for _ in 0..5 {
+            probe.next_int_bounded(10);
+        }
+        let expected_seed = probe.next_int();
+        assert_eq!(
+            piece.room,
+            Room::BridgeEndFiller {
+                seed: expected_seed
+            }
+        );
+        assert_eq!(piece.header.gen_depth, 2);
+        assert_eq!(state.bridge[0].placed, 0);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, true)];
+        state.previous = Some(Kind::MonsterThrone);
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(5);
+        let piece = state
+            .draft_weighted_piece_at_exit(
+                &builder,
+                &mut draws,
+                (20, 64, 20),
+                Direction::South,
+                2,
+                false,
+            )
+            .expect("a type allowed in a row is created despite repeating");
+        assert_eq!(piece.room, Room::MonsterThrone { has_spawner: false });
+        assert_eq!(state.bridge[0].placed, 1);
+        let mut probe = Random::legacy(5);
+        probe.next_int_bounded(10);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// A selected type whose box does not fit falls through to the next table entry in
+    /// the same scan, without another selection draw and without counting the failure.
+    #[test]
+    fn failed_creation_falls_through_in_the_same_scan() {
+        let seed = (0_i64..200)
+            .find(|seed| Random::legacy(*seed).next_int_bounded(20) < 10)
+            .expect("a seed whose first selection lands on the first entry");
+        let mut state = exit_state();
+        state.bridge = vec![
+            table_weight(Kind::CastleEntrance, 10, 1, 0, false),
+            table_weight(Kind::MonsterThrone, 10, 2, 0, false),
+        ];
+        let mut builder = PiecesBuilder::new();
+        builder.add(Box::new(FortressPiece::new(
+            Room::BridgeStraight,
+            0,
+            BoundingBox::new(5, 61, 9, 7, 74, 12),
+            Direction::South,
+        )));
+        let mut draws = Random::legacy(seed);
+        let piece = state
+            .draft_weighted_piece_at_exit(
+                &builder,
+                &mut draws,
+                (0, 64, 0),
+                Direction::South,
+                1,
+                false,
+            )
+            .expect("the second entry fits after the first collides");
+        assert_eq!(piece.room, Room::MonsterThrone { has_spawner: false });
+        assert_eq!(state.bridge[0].placed, 0);
+        assert_eq!(state.bridge[1].placed, 1);
+        assert_eq!(state.previous, Some(Kind::MonsterThrone));
+        let mut probe = Random::legacy(seed);
+        probe.next_int_bounded(20);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// Beyond reach on either axis only the filler is created (drawing its seed) and
+    /// dropped: nothing inserted, nothing pending. The inclusive boundary grows a piece
+    /// at the next depth and records it after insertion; a missing piece records nothing.
+    #[test]
+    fn exit_growth_beyond_reach_drops_the_filler_and_records_only_inserted_pieces() {
+        for foot in [(113, 64, 20), (20, 64, -113)] {
+            let mut state = exit_state();
+            state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
+            let mut builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(3);
+            state.grow_piece_from_exit(&mut builder, &mut draws, foot, Direction::South, 3, false);
+            assert!(builder.pieces.is_empty());
+            assert!(state.pending.is_empty());
+            assert_eq!(state.bridge[0].placed, 0);
+            assert_eq!(state.previous, None);
+            let mut probe = Random::legacy(3);
+            probe.next_int();
+            assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        }
+
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
+        let mut builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(3);
+        state.grow_piece_from_exit(
+            &mut builder,
+            &mut draws,
+            (112, 64, 0),
+            Direction::South,
+            3,
+            false,
+        );
+        assert_eq!(builder.pieces.len(), 1);
+        assert_eq!(state.pending, vec![0]);
+        let grown = builder.pieces[0].downcast_ref::<FortressPiece>().unwrap();
+        assert_eq!(grown.room, Room::MonsterThrone { has_spawner: false });
+        assert_eq!(grown.header.gen_depth, 4);
+        assert_eq!(state.bridge[0].placed, 1);
+        let mut probe = Random::legacy(3);
+        probe.next_int_bounded(10);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
+        state.previous = Some(Kind::MonsterThrone);
+        let mut builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(3);
+        state.grow_piece_from_exit(
+            &mut builder,
+            &mut draws,
+            (20, 64, 20),
+            Direction::South,
+            3,
+            false,
+        );
+        assert_eq!(builder.pieces.len(), 1);
+        assert_eq!(state.pending, vec![0]);
+        let grown = builder.pieces[0].downcast_ref::<FortressPiece>().unwrap();
+        let mut probe = Random::legacy(3);
+        for _ in 0..5 {
+            probe.next_int_bounded(10);
+        }
+        let expected_seed = probe.next_int();
+        assert_eq!(
+            grown.room,
+            Room::BridgeEndFiller {
+                seed: expected_seed
+            }
+        );
+        assert_eq!(grown.header.gen_depth, 4);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+
+        let mut state = exit_state();
+        state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
+        state.previous = Some(Kind::MonsterThrone);
+        let mut builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(3);
+        state.grow_piece_from_exit(
+            &mut builder,
+            &mut draws,
+            (20, 12, 20),
+            Direction::South,
+            3,
+            false,
+        );
+        assert!(builder.pieces.is_empty());
+        assert!(state.pending.is_empty());
+        let mut probe = Random::legacy(3);
+        for _ in 0..5 {
+            probe.next_int_bounded(10);
+        }
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// The end filler orients its box before any test, draws its seed only when the box
+    /// fits, and carries the given depth and facing only on that path.
+    #[test]
+    fn end_filler_draws_its_seed_only_when_the_box_fits() {
+        for direction in [
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            let builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(13);
+            let piece = end_filler_beyond_exit(&builder, &mut draws, (20, 64, 20), direction, 5)
+                .expect("the filler box fits the empty builder");
+            let mut probe = Random::legacy(13);
+            let expected_seed = probe.next_int();
+            assert_eq!(
+                piece.room,
+                Room::BridgeEndFiller {
+                    seed: expected_seed
+                }
+            );
+            assert_eq!(piece.header.gen_depth, 5);
+            assert_eq!(piece.header.orientation(), Some(direction));
+            assert_eq!(
+                piece.header.bbox,
+                BoundingBox::orient_box(20, 64, 20, -1, -3, 0, 5, 10, 8, direction)
+            );
+            assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        }
+
+        let mut builder = PiecesBuilder::new();
+        builder.add(Box::new(FortressPiece::new(
+            Room::BridgeStraight,
+            0,
+            BoundingBox::new(19, 61, 20, 23, 70, 27),
+            Direction::South,
+        )));
+        let mut draws = Random::legacy(13);
+        assert_eq!(
+            end_filler_beyond_exit(&builder, &mut draws, (20, 64, 20), Direction::South, 5),
+            None
+        );
+        let mut probe = Random::legacy(13);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(13);
+        assert_eq!(
+            end_filler_beyond_exit(&builder, &mut draws, (20, 13, 20), Direction::South, 5),
+            None
+        );
+        let mut probe = Random::legacy(13);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        assert!(
+            end_filler_beyond_exit(&builder, &mut draws, (20, 14, 20), Direction::South, 5)
+                .is_some()
+        );
     }
 }

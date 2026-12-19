@@ -164,6 +164,10 @@ fn run_criterion(
     advancement: AdvancementIdx,
     criterion: &str,
 ) -> CommandOutcome {
+    let announce = exec
+        .state_ref()
+        .game_rules()
+        .get_bool("show_advancement_messages");
     let manager = AdvancementManager::vanilla();
     let Some(advancement_data) = manager.get(advancement) else {
         return Err(command_error_key("advancement.advancementNotFound", vec![]));
@@ -180,7 +184,7 @@ fn run_criterion(
     let mut changed_targets: Vec<&PlayerView> = Vec::new();
     for target in targets {
         let changed = match exec.state().players.get_mut(&target.connection) {
-            Some(player) => set_criterion(player, advancement, criterion, action.grant()),
+            Some(player) => set_criterion(player, advancement, criterion, action.grant(), announce),
             None => false,
         };
         if changed {
@@ -253,14 +257,31 @@ fn run(
             )
         })
     };
+    // `grant ... everything` is silent: vanilla flushes the pending changes with toasts,
+    // grants, then flushes the mass grant with `showAdvancements` false
+    // (`AdvancementCommands.Action.perform`). `revoke ... everything` keeps the toasts.
+    let silent = action == Action::Grant && mode == Mode::Everything;
+    if silent {
+        for target in targets {
+            if let Some(player) = exec.state().players.get_mut(&target.connection)
+                && let Some(packet) = player.advancements_mut().flush(true)
+            {
+                player.send(&packet);
+            }
+        }
+    }
     let mut changed_targets: Vec<&PlayerView> = Vec::new();
     let mut total = 0;
+    let announce = exec
+        .state_ref()
+        .game_rules()
+        .get_bool("show_advancement_messages");
     for target in targets {
         let changed = match exec.state().players.get_mut(&target.connection) {
             Some(player) => {
                 let mut changed = 0;
                 for &advancement in &list {
-                    if set_advancement(player, advancement, action.grant()) > 0 {
+                    if set_advancement(player, advancement, action.grant(), announce) > 0 {
                         changed += 1;
                     }
                 }
@@ -272,6 +293,15 @@ fn run(
             changed_targets.push(target);
         }
         total += changed;
+    }
+    if silent {
+        for target in targets {
+            if let Some(player) = exec.state().players.get_mut(&target.connection)
+                && let Some(packet) = player.advancements_mut().flush(false)
+            {
+                player.send(&packet);
+            }
+        }
     }
     let message = report(action, &list, targets, &changed_targets, total)?;
     exec.success(message, true);
@@ -304,6 +334,13 @@ fn report(
     let key = |suffix: &str| format!("commands.advancement.{}.{suffix}", action.name());
     let manager = AdvancementManager::vanilla();
     let target_count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+    // `CommandResponseTracker.dispatch(ANY, ...)` names the only target player, or counts
+    // them when there are several.
+    let target_arg = if targets.len() == 1 {
+        targets[0].display_name.clone()
+    } else {
+        TextComponent::text(target_count.to_string())
+    };
     let changed_count = i32::try_from(changed.len()).unwrap_or(i32::MAX);
     let first_name = changed
         .first()
@@ -316,7 +353,7 @@ fn report(
         return if total == 0 {
             Err(command_error_key(
                 failure_key(action, true, targets.len() == 1),
-                vec![name, TextComponent::text(target_count.to_string())],
+                vec![name, target_arg.clone()],
             ))
         } else if changed.len() == 1 {
             Ok(TextComponent::translatable_with(
@@ -340,10 +377,7 @@ fn report(
     if total == 0 {
         return Err(command_error_key(
             failure_key(action, false, targets.len() == 1),
-            vec![
-                TextComponent::text(count.to_string()),
-                TextComponent::text(target_count.to_string()),
-            ],
+            vec![TextComponent::text(count.to_string()), target_arg],
         ));
     }
     Ok(TextComponent::translatable_with(
@@ -365,7 +399,59 @@ fn report(
 
 #[cfg(test)]
 mod tests {
-    use super::super::setblock::test_support::{args, key, server};
+    use super::super::setblock::test_support::{Server, args, key, server};
+
+    /// The `select_advancements_tab` packets Alex received, in order (each with its tab).
+    fn selected_tabs(server: &Server) -> Vec<Option<plank_types::Identifier>> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode as _;
+        use plank_protocol::types::VarInt;
+
+        let mut recorded = server.alex.0.lock().unwrap();
+        let tabs = recorded
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    if id != plank_protocol::ids::play::clientbound::SELECT_ADVANCEMENTS_TAB {
+                        return None;
+                    }
+                    plank_protocol::packets::play::SelectAdvancementsTab::decode(&mut body)
+                        .ok()
+                        .map(|packet| packet.tab)
+                }
+                _ => None,
+            })
+            .collect();
+        recorded.clear();
+        tabs
+    }
+
+    /// The `update_advancements` packets Alex received, in order.
+    fn updates(server: &Server) -> Vec<plank_protocol::packets::play::UpdateAdvancements> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode as _;
+        use plank_protocol::types::VarInt;
+
+        // The stack component reader of the protocol adapter (installed at server startup).
+        crate::install_protocol_hooks();
+        let recorded = server.alex.0.lock().unwrap();
+        recorded
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    if id != plank_protocol::ids::play::clientbound::UPDATE_ADVANCEMENTS {
+                        return None;
+                    }
+                    plank_protocol::packets::play::UpdateAdvancements::decode(&mut body).ok()
+                }
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn grants_and_revokes_a_named_advancement() {
@@ -446,5 +532,145 @@ mod tests {
             server.only_key(),
             "commands.advancement.revoke.many.to.one.success"
         );
+    }
+
+    /// `grant ... everything` sends its mass update with `showAdvancements` false (no
+    /// toasts), after flushing the earlier changes with them; every other command keeps them.
+    #[test]
+    fn grant_everything_flushes_without_toasts() {
+        let mut server = server();
+        server.run("advancement grant Alex everything");
+        // The command's own flush; the tick tail then has nothing left to send.
+        server.state.flush_awards();
+        let sent = updates(&server);
+        let flags: Vec<(bool, usize, usize)> = sent
+            .iter()
+            .map(|u| (u.show_advancements, u.progress.len(), u.added.len()))
+            .collect();
+        assert!(!sent.is_empty(), "the mass grant sends an update");
+        assert!(
+            sent.iter().all(|update| !update.show_advancements),
+            "grant everything hides its toasts: {flags:?}"
+        );
+        assert!(
+            sent.iter().any(|update| !update.progress.is_empty()),
+            "the mass grant's progress is in the silent update: {flags:?}"
+        );
+        // A normal grant still shows them.
+        server.run("advancement revoke Alex only minecraft:story/root");
+        server.state.flush_awards();
+        let sent = updates(&server);
+        assert!(
+            sent.iter().any(|update| update.show_advancements),
+            "a named grant keeps its toasts"
+        );
+    }
+
+    /// The chat announcement of a command grant follows `show_advancement_messages`
+    /// (`PlayerAdvancements.award` checks it for commands too).
+    #[test]
+    fn grants_respect_show_advancement_messages() {
+        let mut server = server();
+        server.run("gamerule show_advancement_messages false");
+        server.chats();
+        server.run("advancement grant Alex only minecraft:story/mine_stone");
+        server.state.flush_awards();
+        let keys: Vec<String> = server.chats().iter().map(key).collect();
+        assert!(
+            keys.iter()
+                .any(|k| k == "commands.advancement.grant.one.to.one.success"),
+            "the grant reports success: {keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|k| k.starts_with("chat.type.advancement")),
+            "no announcement under the rule: {keys:?}"
+        );
+        // With the rule on, the same grant announces.
+        server.run("gamerule show_advancement_messages true");
+        server.chats();
+        server.run("advancement revoke Alex only minecraft:story/mine_stone");
+        server.chats();
+        server.run("advancement grant Alex only minecraft:story/mine_stone");
+        server.state.flush_awards();
+        let keys: Vec<String> = server.chats().iter().map(key).collect();
+        assert!(
+            keys.iter().any(|k| k == "chat.type.advancement.task"),
+            "the announcement with the rule on: {keys:?}"
+        );
+    }
+
+    /// An advancement already done (one alternative of its requirement obtained) grants
+    /// nothing: the official `Action.GRANT.perform` returns false before awarding.
+    #[test]
+    fn granting_a_done_advancement_fails() {
+        let mut server = server();
+        server.run("advancement grant Alex only minecraft:adventure/kill_a_mob minecraft:zombie");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.grant.criterion.to.one.success"
+        );
+        server.run("advancement grant Alex only minecraft:adventure/kill_a_mob");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.grant.one.to.one.failure"
+        );
+    }
+
+    /// The failure messages name the only target player; with several they count them
+    /// (`CommandResponseTracker.dispatch(ANY, ...)`).
+    #[test]
+    fn failure_messages_name_the_only_target() {
+        let mut server = server();
+        server.run("advancement grant Alex only minecraft:story/root");
+        server.run("advancement grant Alex only minecraft:story/root");
+        let chats = server.chats();
+        let last = chats.last().unwrap();
+        assert_eq!(key(last), "commands.advancement.grant.one.to.one.failure");
+        assert_eq!(args(last).last().map(String::as_str), Some("Alex"));
+        server.run("advancement grant Alex everything");
+        server.run("advancement grant Alex everything");
+        let chats = server.chats();
+        let last = chats.last().unwrap();
+        assert_eq!(key(last), "commands.advancement.grant.many.to.one.failure");
+        assert_eq!(args(last).last().map(String::as_str), Some("Alex"));
+    }
+
+    /// Opening a root tab echoes it back as the selected tab; opening the same tab again or
+    /// closing the screen sends nothing, and a tab that is not a root clears the selection.
+    #[test]
+    fn seen_advancements_selects_the_tab() {
+        use plank_protocol::packets::play::{
+            SeenAdvancements, SeenAdvancementsAction, Serverbound,
+        };
+        use plank_types::Identifier;
+
+        let tab = |id: &str| Identifier::minecraft(id).unwrap();
+        let open = |server: &mut Server, id: &str| {
+            server.state.handle_packet(
+                1,
+                Serverbound::SeenAdvancements(SeenAdvancements {
+                    action: SeenAdvancementsAction::OpenedTab,
+                    tab: Some(tab(id)),
+                }),
+            );
+        };
+        let mut server = server();
+        open(&mut server, "story/root");
+        assert_eq!(selected_tabs(&server), [Some(tab("story/root"))]);
+        open(&mut server, "story/root");
+        let tabs = selected_tabs(&server);
+        assert!(tabs.is_empty(), "the same tab again: {tabs:?}");
+        open(&mut server, "story/mine_stone");
+        assert_eq!(selected_tabs(&server), [None], "a non-root clears it");
+        open(&mut server, "adventure/root");
+        assert_eq!(selected_tabs(&server), [Some(tab("adventure/root"))]);
+        server.state.handle_packet(
+            1,
+            Serverbound::SeenAdvancements(SeenAdvancements {
+                action: SeenAdvancementsAction::ClosedScreen,
+                tab: None,
+            }),
+        );
+        assert!(selected_tabs(&server).is_empty(), "closing sends nothing");
     }
 }

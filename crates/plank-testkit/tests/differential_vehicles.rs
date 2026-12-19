@@ -25,13 +25,10 @@
     clippy::cast_precision_loss
 )]
 
-use anyhow::{Context, Result};
-use plank_protocol::packets::play::input_flags;
-use plank_testkit::tick_cases::RenderExtras;
-
-use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup, shape_only,
-};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Instant;
 
 /// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
 async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
@@ -357,6 +354,21 @@ fn slime_sneak() {
         Box::pin(slime_sneak_body(lab))
     });
 }
+use anyhow::{Context, Result};
+use plank_protocol::State;
+use plank_protocol::decode_exact;
+use plank_protocol::ids_26_3::play::clientbound as cb26;
+use plank_protocol::packets::play::entity::{EntityPositionSync, SetEntityData};
+use plank_protocol::packets::play::input_flags;
+use plank_protocol::packets::play::{EntityDataValue, MoveVehicle, PaddleBoat, PlayerInput};
+use plank_testkit::inventory_cases::{Report, side_by_side};
+use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer, TickSetup};
+
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, runtime, setup, shape_only,
+};
+
+const BRAVO: &str = "Bravo";
 
 /// The boat and minecart kinds, each with the data of its family.
 const KINDS: [(&str, &str, &str); 11] = [
@@ -504,6 +516,263 @@ fn boat_ride() {
             Ok(())
         })
     });
+}
+
+// =============================================================================================
+// A player-driven boat is moved by the client, not the server (two clients)
+// =============================================================================================
+
+type BoatScript = for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 'a>>;
+
+fn run_boat_script(kind: Kind, script: BoatScript) -> Report {
+    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    let server =
+        TickServer::start(kind, &setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    let report = runtime().block_on(script(&server));
+    let stopped = server.stop();
+    let report = report.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    report
+}
+
+fn differential_boats(test: &str, script: BoatScript) {
+    let t0 = Instant::now();
+    let (paper, plank) = side_by_side(
+        |_started| run_boat_script(Kind::Paper, script),
+        || run_boat_script(Kind::Plank, script),
+    );
+    let paper_rows: BTreeMap<&str, &str> = paper
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let plank_rows: BTreeMap<&str, &str> = plank
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let mut problems: Vec<String> = Vec::new();
+    for label in paper_rows.keys().chain(plank_rows.keys()) {
+        let (a, b) = (paper_rows.get(label), plank_rows.get(label));
+        if a != b {
+            problems.push(format!(
+                "{label}:\n  Paper: {}\n  Plank: {}",
+                a.map_or("(none)", |v| *v),
+                b.map_or("(none)", |v| *v)
+            ));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    println!(
+        "{test}: Paper {} rows, Plank {} rows, {} differences, {:.1} s",
+        paper.rows.len(),
+        plank.rows.len(),
+        problems.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences\n\n{}",
+        problems.len(),
+        problems.join("\n\n")
+    );
+}
+
+/// The boat's position as the server holds it (`data get entity ... Pos`).
+async fn boat_pos(s: &mut TickScript<'_>) -> Result<[f64; 3]> {
+    let answer = s
+        .command(
+            "execute at @a[name=Alpha] run data get entity \
+             @e[type=minecraft:oak_boat,tag=m,distance=..15,limit=1] Pos",
+        )
+        .await?;
+    answer_pos(&answer).with_context(|| format!("the boat position: {answer:?}"))
+}
+
+/// The end positions of Bravo's boat position syncs since `from`, and how many of
+/// Bravo's packets since `from` carry a paddling (boolean true) synched value of the boat.
+fn bravo_boat_packets(
+    s: &TickScript<'_>,
+    from: usize,
+    boat_id: i32,
+) -> (Vec<[f64; 3]>, usize, usize) {
+    let mut syncs = Vec::new();
+    let mut paddles = 0;
+    let mut any_data = 0;
+    let bravo = &s.players()[1].session;
+    for packet in bravo.trace().packets.get(from..).unwrap_or_default() {
+        if packet.state != State::Play {
+            continue;
+        }
+        match packet.id {
+            cb26::ENTITY_POSITION_SYNC => {
+                if let Ok(sync) = decode_exact::<EntityPositionSync>(&packet.body)
+                    && sync.entity_id.0 == boat_id
+                    && let Some(pos) = sync.position.end_position()
+                {
+                    syncs.push([pos.x, pos.y, pos.z]);
+                }
+            }
+            cb26::SET_ENTITY_DATA => {
+                if let Ok(data) = decode_exact::<SetEntityData>(&packet.body)
+                    && data.entity_id.0 == boat_id
+                {
+                    any_data += 1;
+                    if data
+                        .items
+                        .iter()
+                        .any(|item| item.value == EntityDataValue::Boolean(true))
+                    {
+                        paddles += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (syncs, paddles, any_data)
+}
+
+async fn boat_player_driven(server: &TickServer) -> Result<Report> {
+    let mut report = Report::default();
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
+    s.set_movement_quiet(true);
+    s.commands(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "time set 18000",
+        "difficulty normal",
+        "fill -5 -61 -5 9 -61 9 minecraft:stone",
+        "tp Alpha 0.5 -60 0.5",
+        "tp Bravo 2.5 -60 3.5 0 0",
+    ])
+    .await?;
+    s.steps("settle", 5).await?;
+    let label = s
+        .summon(
+            "boat",
+            "oak_boat",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b}",
+        )
+        .await?
+        .with_context(|| "Alpha saw no boat")?;
+    s.steps("float", 5).await?;
+    let boat_id = s
+        .labels()
+        .id_of(&label)
+        .with_context(|| format!("no entity labelled {label}"))?;
+    let floated = boat_pos(&mut s).await?;
+    // Alpha mounts (by command, so the mount does not depend on the interact packet);
+    // Bravo watches.
+    s.command("ride Alpha mount @e[type=minecraft:oak_boat,tag=m,limit=1]")
+        .await?;
+    s.steps("mounted", 5).await?;
+    let alpha_answer = s.command("data get entity Alpha Pos").await?;
+    let alpha_pos =
+        answer_pos(&alpha_answer).with_context(|| format!("Alpha's position: {alpha_answer:?}"))?;
+    let floated_now = boat_pos(&mut s).await?;
+    anyhow::ensure!(
+        (alpha_pos[0] - floated_now[0]).abs() < 1.0 && (alpha_pos[2] - floated_now[2]).abs() < 1.0,
+        "Alpha is not mounted on the boat: alpha={alpha_pos:?} boat={floated_now:?}"
+    );
+    let mounted = boat_pos(&mut s).await?;
+    anyhow::ensure!(
+        (mounted[0] - floated[0]).abs() < 1.0e-6
+            && (mounted[1] - floated[1]).abs() < 1.0e-6
+            && (mounted[2] - floated[2]).abs() < 1.0e-6,
+        "the boat moved between floating and mounting (no mount?): {floated:?} -> {mounted:?}"
+    );
+    let bravo_mark = s.players()[1].session.mark();
+    // Alpha holds forward for 15 ticks without sending any move of its own: on the
+    // official server the boat stays put (the client does the steering and moving).
+    s.session(ALPHA)?
+        .send(&PlayerInput {
+            flags: input_flags::FORWARD,
+        })
+        .await?;
+    s.steps("forward held", 15).await?;
+    let held = boat_pos(&mut s).await?;
+    anyhow::ensure!(
+        (held[0] - mounted[0]).abs() < 1.0e-6
+            && (held[1] - mounted[1]).abs() < 1.0e-6
+            && (held[2] - mounted[2]).abs() < 1.0e-6,
+        "the server moved the boat while forward was held: {mounted:?} -> {held:?}"
+    );
+    let (syncs, _, _) = bravo_boat_packets(&s, bravo_mark, boat_id);
+    anyhow::ensure!(
+        syncs.iter().all(|pos| (pos[0] - mounted[0]).abs() < 1.0e-6
+            && (pos[1] - mounted[1]).abs() < 1.0e-6
+            && (pos[2] - mounted[2]).abs() < 1.0e-6),
+        "Bravo saw the boat at another place while forward was held: {syncs:?} (mounted {mounted:?})"
+    );
+    report.put(
+        "boat syncs to the watcher while forward held",
+        syncs.len().to_string(),
+    );
+    // The rider's paddle report reaches the watcher as synched data.
+    let paddle_mark = s.players()[1].session.mark();
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PaddleBoat {
+            left: true,
+            right: true,
+        })
+        .await?;
+    s.end("paddling", &marks).await?;
+    s.steps("paddling ticks", 3).await?;
+    let (_, paddles, any_data) = bravo_boat_packets(&s, paddle_mark, boat_id);
+    anyhow::ensure!(
+        paddles >= 1,
+        "Bravo saw no paddle data for the boat ({paddles} paddling, {any_data} data packets)"
+    );
+    report.put("watcher saw the paddles", "yes");
+    // The client's own move of the boat (`move_vehicle`) does move it on the server.
+    let move_mark = s.players()[1].session.mark();
+    s.session(ALPHA)?
+        .send(&MoveVehicle {
+            x: held[0] + 0.3,
+            y: held[1],
+            z: held[2] + 0.2,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        })
+        .await?;
+    s.steps("client moved the boat", 3).await?;
+    let moved = boat_pos(&mut s).await?;
+    let dist = ((moved[0] - held[0]).powi(2)
+        + (moved[1] - held[1]).powi(2)
+        + (moved[2] - held[2]).powi(2))
+    .sqrt();
+    anyhow::ensure!(
+        dist > 0.2,
+        "the boat did not follow the client's move: {held:?} -> {moved:?}"
+    );
+    let (syncs, _, _) = bravo_boat_packets(&s, move_mark, boat_id);
+    anyhow::ensure!(
+        !syncs.is_empty(),
+        "Bravo saw no boat sync after the client's move"
+    );
+    report.put("boat moved by the client", "yes");
+    report.put("watcher saw the client move", "yes");
+    Ok(report)
+}
+
+fn boat_player_driven_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(boat_player_driven(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, two clients watching a boat"]
+fn boat_player_driven_is_client_moved() {
+    differential_boats(
+        "vehicles_boat_player_driven_is_client_moved",
+        boat_player_driven_boxed,
+    );
 }
 
 // =============================================================================================

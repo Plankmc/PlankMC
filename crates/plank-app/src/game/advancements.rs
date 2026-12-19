@@ -28,7 +28,7 @@ use plank_items::wire::Wire;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
     AdvancementProgress, AdvancementUpdate, CriterionProgress, DisplayInfo, PositionedAdvancement,
-    ProgressEntry, UpdateAdvancements,
+    ProgressEntry, SeenAdvancementsAction, SelectAdvancementsTab, UpdateAdvancements,
 };
 use plank_protocol::types::EncodedStackTemplate;
 use plank_types::text::{HoverEvent, NamedColor, TextColor};
@@ -62,6 +62,8 @@ pub struct PlayerAdvancements {
     roots_to_update: BTreeSet<AdvancementIdx>,
     progress_changed: BTreeSet<AdvancementIdx>,
     first_packet: bool,
+    /// The tab the client was last told to show (`PlayerAdvancements.lastSelectedTab`).
+    last_selected_tab: Option<AdvancementIdx>,
     /// Vanilla's per-trigger listener maps, reduced to what their iteration order needs: the
     /// table (capacity and size) of each trigger that has listeners
     /// (see [`plank_game::advancement::listeners`]).
@@ -92,6 +94,7 @@ impl PlayerAdvancements {
             roots_to_update: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
             first_packet: true,
+            last_selected_tab: None,
             listeners: HashMap::new(),
             reinserted: HashMap::new(),
             next_rank: 0,
@@ -296,6 +299,28 @@ impl PlayerAdvancements {
         text
     }
 
+    /// Starts (empty) progress for `a` if it has none, like `getOrStartProgress`; returns
+    /// whether `a` is a real advancement.
+    fn start_progress(&mut self, a: AdvancementIdx) -> bool {
+        let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+            return false;
+        };
+        if self.progress.get(a).is_some_and(Option::is_none)
+            && let Some(slot) = self.progress.get_mut(a)
+        {
+            *slot = Some(Progress {
+                criteria: vec![None; advancement.criteria.len()],
+            });
+        }
+        true
+    }
+
+    /// `getOrStartProgress(a).isDone()`: the visibility evaluator's predicate.
+    fn is_done_or_start(&mut self, a: AdvancementIdx) -> bool {
+        self.start_progress(a);
+        self.is_done(a)
+    }
+
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {
@@ -388,6 +413,27 @@ impl PlayerAdvancements {
         if let Some(advancement) = AdvancementManager::vanilla().get(a) {
             self.roots_to_update.insert(advancement.root);
         }
+    }
+
+    /// `setSelectedTab`: a root with a display becomes the selected tab, anything else
+    /// clears it. Returns the packet to send when the selection changed.
+    fn set_selected_tab(&mut self, a: AdvancementIdx) -> Option<SelectAdvancementsTab> {
+        let manager = AdvancementManager::vanilla();
+        let advancement = manager.get(a)?;
+        let selected = if advancement.parent.is_none() && advancement.display.is_some() {
+            Some(a)
+        } else {
+            None
+        };
+        if selected == self.last_selected_tab {
+            return None;
+        }
+        self.last_selected_tab = selected;
+        Some(SelectAdvancementsTab {
+            tab: selected
+                .and_then(|a| manager.get(a))
+                .map(|advancement| identifier(&advancement.id)),
+        })
     }
 
     /// The update packet of the pending changes, if any (`PlayerAdvancements.flushDirty`).
@@ -516,7 +562,9 @@ fn evaluate(
     let Some(advancement) = manager.get(node) else {
         return false;
     };
-    let self_done = state.is_done(node);
+    // `updateTreeVisibility` asks `getOrStartProgress(node).isDone()`, which starts empty
+    // progress for every node it visits.
+    let self_done = state.is_done_or_start(node);
     let rule = visibility_rule(advancement, self_done);
     let mut self_or_descendant_done = self_done;
     stack.push(rule);
@@ -528,9 +576,10 @@ fn evaluate(
     if visibility {
         if state.visible.insert(node) {
             added.insert(node);
-            if state.progress.get(node).is_some_and(Option::is_some) {
-                state.progress_changed.insert(node);
-            }
+            // The evaluation above started progress for every visited node, so vanilla's
+            // `progress.containsKey` is always true here: a newly visible advancement also
+            // gets its (possibly empty) progress entry in the same packet.
+            state.progress_changed.insert(node);
         }
     } else if state.visible.remove(&node) {
         removed.insert(node);
@@ -860,26 +909,40 @@ impl ServerState {
             let Some(pos) = self.players.get(&connection).map(Player::pos) else {
                 continue;
             };
-            let block = BlockPos::new(
+            // `Entity.checkInsideBlocks` for this tick's movement: every block the
+            // bounding box (deflated by 1e-5) intersects is visited in
+            // `BlockPos.betweenClosed` order (x fastest, then y, then z), air skipped,
+            // and each non-air one fires `ENTER_BLOCK` from `onInsideBlock`.
+            if let Some(bbox) = self.players.get(&connection).map(|p| p.pose_box(pos)) {
+                const DEFLATE: f64 = 1.0e-5;
                 #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.x.floor() as i32
-                },
+                let (min_x, min_y, min_z) = (
+                    (bbox[0] + DEFLATE).floor() as i32,
+                    (bbox[1] + DEFLATE).floor() as i32,
+                    (bbox[2] + DEFLATE).floor() as i32,
+                );
                 #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.y.floor() as i32
-                },
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.z.floor() as i32
-                },
-            );
-            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
-                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
-                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
-                chunk.block(x, block.y, z)
-            });
-            self.trigger(connection, TriggerEvent::EnterBlock(state));
+                let (max_x, max_y, max_z) = (
+                    (bbox[3] - DEFLATE).floor() as i32,
+                    (bbox[4] - DEFLATE).floor() as i32,
+                    (bbox[5] - DEFLATE).floor() as i32,
+                );
+                for z in min_z..=max_z {
+                    for y in min_y..=max_y {
+                        for x in min_x..=max_x {
+                            let block = BlockPos::new(x, y, z);
+                            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
+                                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
+                                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
+                                chunk.block(x, block.y, z)
+                            });
+                            if !plank_data::blocks::is_air(state) {
+                                self.trigger(connection, TriggerEvent::EnterBlock(state));
+                            }
+                        }
+                    }
+                }
+            }
             if location {
                 self.trigger(connection, TriggerEvent::Location);
             }
@@ -1361,6 +1424,32 @@ impl ServerState {
         }
     }
 
+    /// `ServerGamePacketListenerImpl.handleSeenAdvancements`: opening a tab tells the
+    /// advancement screen which root to show (`PlayerAdvancements.setSelectedTab`); closing
+    /// the screen sends nothing.
+    pub(in crate::game) fn seen_advancements(
+        &mut self,
+        connection: ConnectionId,
+        action: SeenAdvancementsAction,
+        tab: Option<&Identifier>,
+    ) {
+        if action != SeenAdvancementsAction::OpenedTab {
+            return;
+        }
+        let Some(id) = tab else {
+            return;
+        };
+        let Some(a) = AdvancementManager::vanilla().by_id(id.as_str()) else {
+            return;
+        };
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if let Some(packet) = player.advancements_mut().set_selected_tab(a) {
+            player.send(&packet);
+        }
+    }
+
     /// A player killed a mob: its `killed` statistic and its `player_killed_entity`
     /// advancement trigger (`ServerPlayer.awardKillScore`).
     #[allow(
@@ -1424,7 +1513,7 @@ impl ServerState {
 /// What happened, for the advancement triggers. Each variant names the trigger ids it fires.
 #[allow(
     dead_code,
-    reason = "the variants are fired by rules as they are ported; the engine evaluates them all"
+    reason = "the variants are fired by rules as they are implemented; the engine evaluates them all"
 )]
 #[derive(Debug, Clone)]
 pub enum TriggerEvent {
@@ -2013,7 +2102,7 @@ fn apply_rewards(player: &mut Player, announce: bool, a: AdvancementIdx) {
         if let Some(recipe) = plank_game::recipe::manager().by_id(recipe) {
             // `ServerPlayer.awardRecipesByKey` adds the recipe to the book and fires the
             // `recipe_unlocked` trigger of every listener.
-            super::recipes::award(player, &[recipe]);
+            super::recipes::award(player, &[recipe], announce);
         }
     }
     if let Some(display) = &advancement.display
@@ -2092,6 +2181,7 @@ pub(crate) fn set_criterion(
     a: AdvancementIdx,
     name: &str,
     grant: bool,
+    announce: bool,
 ) -> bool {
     let Some(advancement) = AdvancementManager::vanilla().get(a) else {
         return false;
@@ -2102,7 +2192,7 @@ pub(crate) fn set_criterion(
     if grant {
         let (changed, became_done) = player.advancements_mut().grant(a, c, now_ms());
         if became_done {
-            apply_rewards(player, true, a);
+            apply_rewards(player, announce, a);
         }
         changed
     } else {
@@ -2112,8 +2202,12 @@ pub(crate) fn set_criterion(
 
 /// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
 /// Returns how many criteria changed.
-#[allow(dead_code, reason = "the /advancement command is not ported yet")]
-pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: bool) -> i32 {
+pub(crate) fn set_advancement(
+    player: &mut Player,
+    a: AdvancementIdx,
+    grant: bool,
+    announce: bool,
+) -> i32 {
     let manager = AdvancementManager::vanilla();
     let Some(advancement) = manager.get(a) else {
         return 0;
@@ -2121,12 +2215,16 @@ pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: boo
     let count = advancement.criteria.len();
     let mut changed = 0;
     if grant {
+        // `Action.GRANT.perform`: an advancement already done grants nothing at all.
+        if player.advancements().is_done(a) {
+            return 0;
+        }
         for c in 0..count {
             let (did, became_done) = player.advancements_mut().grant(a, c, now_ms());
             if did {
                 changed += 1;
                 if became_done {
-                    apply_rewards(player, true, a);
+                    apply_rewards(player, announce, a);
                 }
             }
         }
@@ -2364,6 +2462,59 @@ mod tests {
         assert!(packet.added.iter().any(|a| a.id.as_str()
             == "minecraft:recipes/decorations/crafting_table"
             && a.advancement.display.is_none()));
+    }
+
+    /// `updateTreeVisibility` starts progress for every node it visits, so every newly
+    /// visible advancement is also in `progressChanged` and gets its (empty) progress entry
+    /// in the same packet.
+    #[test]
+    fn newly_visible_advancements_get_an_empty_progress_entry() {
+        let manager = AdvancementManager::vanilla();
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let criterion = manager
+            .get(root)
+            .unwrap()
+            .criterion("crafting_table")
+            .unwrap();
+        let mut state = PlayerAdvancements::load(None);
+        state.grant(root, criterion, 0);
+        let packet = state.flush(true).unwrap();
+        assert!(packet.added.len() > 1, "children became visible");
+        for added in &packet.added {
+            let entry = packet
+                .progress
+                .iter()
+                .find(|p| p.id == added.id)
+                .unwrap_or_else(|| panic!("no progress entry for {}", added.id));
+            let advancement = manager.by_id(added.id.as_str()).unwrap();
+            let advancement = manager.get(advancement).unwrap();
+            assert_eq!(entry.progress.criteria.len(), advancement.criteria.len());
+            assert_eq!(
+                entry
+                    .progress
+                    .criteria
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>(),
+                advancement
+                    .criteria
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>()
+            );
+            if added.id.as_str() != "minecraft:story/root" {
+                // Untouched: every criterion is un-obtained.
+                assert!(
+                    entry
+                        .progress
+                        .criteria
+                        .iter()
+                        .all(|c| c.progress.0.is_none()),
+                    "{} has no obtained criterion",
+                    added.id
+                );
+            }
+        }
     }
 
     // ----- The order of simultaneous completions (the listener maps) -----
@@ -2661,6 +2812,42 @@ mod tests {
             .get_mut(ChunkPos::new(0, 0))
             .unwrap()
             .set_block(0, -60, 0, water);
+        fx.state.tick_advancements();
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:recipes/transportation/oak_boat",
+            "in_water"
+        ));
+    }
+
+    /// `ServerPlayer.onInsideBlock` comes from `Entity.checkInsideBlocks`, which visits every
+    /// block the player's bounding box intersects: water at head height counts with the feet
+    /// in air.
+    #[test]
+    fn enter_block_fires_for_the_whole_box() {
+        let (mut fx, conn) = adv_fixture();
+        let water = block_state("minecraft:water");
+        fx.state
+            .world
+            .chunks
+            .get_mut(ChunkPos::new(0, 0))
+            .unwrap()
+            .set_block(0, -59, 0, water);
+        let feet = fx.state.players[&conn].pos().y;
+        assert_eq!(
+            plank_data::blocks::block_of_state(
+                fx.state
+                    .world
+                    .chunks
+                    .get(ChunkPos::new(0, 0))
+                    .unwrap()
+                    .block(0, -60, 0)
+            )
+            .map(|b| b.name),
+            Some("minecraft:air"),
+            "the feet are in air (feet y {feet})"
+        );
         fx.state.tick_advancements();
         assert!(criterion_done(
             &fx.state,

@@ -40,6 +40,7 @@ mod map;
 mod packet_limiter;
 mod player;
 mod player_data;
+mod player_packets;
 mod portal;
 mod recipes;
 mod riding;
@@ -819,6 +820,8 @@ impl ServerState {
             S::PlaceRecipe(_) | S::RecipeBookChangeSettings(_) | S::RecipeBookSeenRecipe(_) => {
                 recipes::handle_packet(self, connection, &packet);
             }
+            // The advancement screen's selected tab.
+            S::SeenAdvancements(p) => self.seen_advancements(connection, p.action, p.tab.as_ref()),
             S::PlayerAction(ref action)
                 if action.action == play::block::PlayerActionKind::SwapItemWithOffhand =>
             {
@@ -839,9 +842,8 @@ impl ServerState {
             S::PlayerAction(action) if action.action == play::PlayerActionKind::CancelUseItem => {
                 self.stop_using_item(connection);
             }
-            // M10 (D35, D36, D38, D32): combat and respawn packets (W0 stubs until CI and DR).
             // M10 (D29, D32, D35, D36, D38): combat, respawn, releasing the used item and the
-            // spear stab (ignored until M10b).
+            // spear stab.
             ref packet if combat::is_combat_packet(packet) => {
                 self.handle_combat_packet(connection, packet);
             }
@@ -862,6 +864,25 @@ impl ServerState {
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
+            // The controlling rider's paddle report for its boat.
+            S::PaddleBoat(packet) => riding::on_paddle_boat(self, connection, &packet),
+            // The spectator teleport and the gamemode/difficulty switchers (each with its
+            // operator check).
+            S::TeleportToEntity(packet) => {
+                self.on_teleport_to_entity(connection, &packet);
+            }
+            S::ChangeGameMode(packet) => {
+                self.on_change_game_mode(connection, &packet);
+            }
+            S::ChangeDifficulty(packet) => {
+                self.on_change_difficulty(connection, &packet);
+            }
+            S::LockDifficulty(packet) => {
+                self.on_lock_difficulty(connection, &packet);
+            }
+            S::PingRequest(packet) => {
+                self.on_ping_request(connection, &packet);
+            }
             // Leaving a bed: the client's "Leave Bed" button.
             S::PlayerCommand(command)
                 if command.action.0 == play::player_command_action::STOP_SLEEPING =>

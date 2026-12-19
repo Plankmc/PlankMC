@@ -182,8 +182,7 @@ pub(crate) struct Player {
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
-    /// The living state (M10 D22). W0: a fresh player's; PL (W2) loads it from the player's
-    /// file and moves its keys out of `raw` in one go.
+    /// The living state (M10 D22), loaded from the player's file and saved back.
     living: plank_game::living::LivingState,
     /// The ender pearls the player owns (M10b B22, `player/pearls.rs`).
     pearls: pearls::PlayerPearls,
@@ -858,7 +857,6 @@ impl Player {
     }
 
     /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
-    #[cfg(test)]
     pub(in crate::game) fn camera(&self) -> Option<i32> {
         self.camera
     }
@@ -1025,7 +1023,13 @@ impl Player {
                     P::NAME,
                     self.profile.name
                 );
-                self.disconnected = true;
+                // The official `Connection.exceptionCaught`: a first outbound encode
+                // fault sends the play disconnect with `disconnect.genericReason`
+                // ("Internal Exception: <cause>") before closing the channel.
+                self.kick(TextComponent::translatable(
+                    "disconnect.genericReason",
+                    vec![TextComponent::text(format!("Internal Exception: {e}"))],
+                ));
             }
         }
     }
@@ -1331,7 +1335,17 @@ impl Player {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             // Combat and respawn packets are dispatched by the game loop (M10).
-            S::Attack(_) | S::Interact(_) | S::SpectatorAction(_) | S::ClientCommand(_) => {
+            S::Attack(_)
+            | S::Interact(_)
+            | S::SpectatorAction(_)
+            | S::ClientCommand(_)
+            | S::PaddleBoat(_)
+            | S::ChangeDifficulty(_)
+            | S::ChangeGameMode(_)
+            | S::LockDifficulty(_)
+            | S::SeenAdvancements(_)
+            | S::PingRequest(_)
+            | S::TeleportToEntity(_) => {
                 trace!(
                     "{}: combat packet handled by the game loop",
                     self.profile.name

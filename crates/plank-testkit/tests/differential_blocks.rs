@@ -1254,6 +1254,23 @@ async fn blocks_script(server: &Server) -> Report {
         direction::UP,
     )
     .await;
+    // Packed ice in 26.3 takes the glass sound type (26.4 gave it its own set): the place
+    // sound Bravo hears and the break level event are the glass ones.
+    s.hold(Some("packed_ice")).await;
+    s.place(
+        "packed ice (the 26.3 glass place sound)",
+        Who::Alpha,
+        p(11, FLOOR - 1, 22),
+        direction::UP,
+    )
+    .await;
+    s.start_dig(
+        "break packed ice (the 26.3 glass break event)",
+        Who::Alpha,
+        p(11, FLOOR, 22),
+        direction::NORTH,
+    )
+    .await;
 
     // ---- Redstone, scheduled ticks, mobs (station 14, 20) -----------------------------------
     s.station(14, 20).await;

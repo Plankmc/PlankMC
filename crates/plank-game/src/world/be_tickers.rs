@@ -173,13 +173,15 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
 /// Whether a block entity of type `kind` on `state` has a server ticker in `environment`
 /// (`getTicker` is not null; M9b D24's predicate): every ticking kind, except that a daylight
 /// detector ticks only where the dimension has sky light and a jukebox only while it holds a
-/// record (`has_record`).
+/// record (`has_record`), or in 26.4 while it is in playlist mode without one.
 pub fn ticks(kind: u32, state: u16, environment: &Environment) -> bool {
     match ticking_kind(kind) {
         None => false,
         Some(TickingKind::DaylightDetector) => crate::redstone::daylight::has_ticker(environment),
         Some(TickingKind::Jukebox) => {
             plank_data::blocks::property_of(state, "has_record") == Some("true")
+                || (plank_data::game_data::current() == plank_data::GameVersion::V26_4
+                    && plank_data::blocks::property_of(state, "playlist_mode") == Some("true"))
         }
         // A creaking heart ticks only while it is not uprooted (`getTicker`).
         Some(TickingKind::CreakingHeart) => {
@@ -682,6 +684,20 @@ mod tests {
             with("minecraft:jukebox", &[("has_record", "false")]),
             &env
         ));
+        // 26.4: a playlist jukebox without a record ticks too; in 26.3 it does not.
+        let playlist = with(
+            "minecraft:jukebox",
+            &[("has_record", "false"), ("playlist_mode", "true")],
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert!(ticks(jukebox, playlist, &env), "26.4 playlist ticker");
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert!(
+                !ticks(jukebox, playlist, &env),
+                "26.3 has no playlist ticker"
+            );
+        });
         // Types without a server ticker.
         for entity in [
             "minecraft:chest",

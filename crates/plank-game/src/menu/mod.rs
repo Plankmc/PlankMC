@@ -31,6 +31,7 @@ pub mod grindstone;
 pub mod hopper;
 pub mod horse;
 pub mod inventory_menu;
+pub mod jukebox;
 pub mod lectern;
 pub mod loom;
 pub mod merchant;

@@ -22,7 +22,7 @@
 //! registered listener, allocates nothing on that path, and nothing else runs. A system that
 //! emits an event but has no listener therefore produces the same output as before.
 //!
-//! # The shrieker-to-warden stub
+//! # The shrieker-to-warden summon
 //!
 //! The sculk shrieker summons a warden through [`ShriekWarden`]. GE ships
 //! [`NoShriekWarden`] (never summons); WD installs the real implementation in
@@ -51,7 +51,7 @@ pub use vibration::{
     VibrationSelector, VibrationUser,
 };
 
-/// What a shrieker asks to summon a warden (M11c2 GE stub; WD implements it).
+/// What a shrieker asks to summon a warden (M11c2 GE; WD implements it).
 pub trait ShriekWarden: fmt::Debug + Send + Sync {
     /// Tries to summon a warden near the shrieker at `pos`, which reached `warning_level`;
     /// returns whether one was summoned.

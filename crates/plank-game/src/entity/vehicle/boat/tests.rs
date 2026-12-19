@@ -431,6 +431,72 @@ fn m11d_bt_boat_tick_floats_and_falls() {
     assert_eq!(base(&wet, floating).motion.y, expected);
 }
 
+/// A boat a player steers is client-authoritative: the server tick neither floats,
+/// steers nor moves it (its motion and turn are zeroed; the client moves it and reports
+/// the position with `move_vehicle`). A mob-ridden boat stays server-authoritative:
+/// its paddles clear and it floats.
+#[test]
+fn play_gaps_player_driven_boat_stays_put_in_the_server_tick() {
+    use crate::entity::players::PlayerPort as _;
+    use crate::entity::riding::RideInput;
+
+    let mut world = MemoryWorld::new();
+    fill(&mut world, 63, water());
+    let start = Vec3::new(8.5, 63.5, 8.5);
+    let id = spawn(&mut world, "minecraft:oak_boat", start);
+    world.add_player(crate::world::PlayerFacts::standing(5, start));
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, 5, id));
+    players.set_ride_input(
+        5,
+        RideInput {
+            forward: true,
+            left: true,
+            ..RideInput::default()
+        },
+    );
+    {
+        let base = world.context().entities.get_mut(id).unwrap();
+        base.base.motion = Vec3::new(0.1, 0.05, 0.2);
+        base.base.yaw = 30.0;
+    }
+    let mut data = boat_data(&world, id);
+    data.paddle_left = true;
+    data.delta_rotation = 2.0;
+    set_boat_data(&mut world, id, data);
+    for _ in 0..3 {
+        vehicle::tick::tick(&mut world, &mut players, id);
+    }
+    let after = base(&world, id);
+    assert_eq!(after.pos, start, "the server moved a player-driven boat");
+    assert_eq!(after.yaw, 30.0, "the server turned a player-driven boat");
+    assert_eq!(after.motion, Vec3::ZERO, "the motion is not zeroed");
+    let data = boat_data(&world, id);
+    assert_eq!(data.delta_rotation, 0.0);
+    assert!(data.paddle_left, "the packet-set paddle was cleared");
+
+    // The mob-ridden boat is the server's to move.
+    let mut wet = MemoryWorld::new();
+    fill(&mut wet, 63, water());
+    let mob_boat = spawn(&mut wet, "minecraft:oak_boat", start);
+    let zombie = wet.add_mob("minecraft:zombie", start);
+    assert!(mount(&mut wet, zombie, mob_boat));
+    let mut data = boat_data(&wet, mob_boat);
+    data.paddle_left = true;
+    set_boat_data(&mut wet, mob_boat, data);
+    let mut nobody = NoPlayers;
+    vehicle::tick::tick(&mut wet, &mut nobody, mob_boat);
+    assert!(
+        base(&wet, mob_boat).pos.y > start.y,
+        "a mob-ridden boat no longer floats"
+    );
+    let data = boat_data(&wet, mob_boat);
+    assert!(
+        !data.paddle_left && !data.paddle_right,
+        "the paddles were not cleared"
+    );
+}
+
 // =============================================================================================
 // Passenger rotation, paddles, push and boarding
 // =============================================================================================

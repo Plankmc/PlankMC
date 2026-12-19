@@ -8,12 +8,13 @@ license and copyright notice; each ported file keeps the notice in its header.
 | Plank file | Origin | License | Copyright |
 |---|---|---|---|
 | `crates/plank-brigadier/src/**`, `crates/plank-brigadier/tests/upstream/**` | [Mojang Brigadier](https://github.com/Mojang/brigadier) 1.3.11 (library and its JUnit tests) | MIT | Copyright (c) Microsoft Corporation |
-| `crates/plank-world/src/light/**` (engine; `storage.rs` nibble states) | Starlight, part of Moonrise by Spottedleaf, as shipped in Paper 26.3 (`paper-server/patches/features/0003-Moonrise-optimisation-patches.patch`) | GPL-3.0 | Copyright (c) Spottedleaf and the Paper contributors |
+| `crates/plank-world/src/light/*.rs` except `pending.rs` (engine; `storage.rs` nibble states) | Starlight, part of Moonrise by Spottedleaf, as shipped in Paper 26.3 (`paper-server/patches/features/0003-Moonrise-optimisation-patches.patch`) | GPL-3.0 | Copyright (c) Spottedleaf and the Paper contributors |
 
 ### Mojang Brigadier
 
 `plank-brigadier` is a Rust port of Brigadier 1.3.11, Mojang's command parsing and dispatching
-library, and of its test suite. Brigadier is distributed under the following license:
+library, and of its test suite (`tests/upstream/`; the other tests are Plank's own). Brigadier
+is distributed under the following license:
 
 ```text
 MIT License
@@ -47,7 +48,18 @@ engine of Spottedleaf's Moonrise, as shipped in Paper 26.3 inside the patch
 `ca.spottedleaf.moonrise.patches.starlight`). Paper is distributed under the GNU General Public
 License version 3, and Spottedleaf is not among the authors who released their Paper
 contributions under MIT, so the ported code is GPLv3, the same license as Plank. Each ported
-file says so in its header.
+file carries this header:
+
+```text
+Portions ported from Starlight, part of Moonrise by Spottedleaf, as shipped in Paper 26.3
+(paper-server/patches/features/0003-Moonrise-optimisation-patches.patch).
+Copyright (c) Spottedleaf and the Paper contributors.
+Licensed under the GNU General Public License v3.0. See LICENSE and THIRD_PARTY_NOTICES.md.
+```
+
+The full text of the GNU General Public License version 3 is in [`LICENSE`](LICENSE).
+`pending.rs` (Paper's order of pending block changes) and the engine tests under `tests/` are
+Plank's own code.
 
 ## Data
 
