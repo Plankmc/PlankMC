@@ -133,7 +133,7 @@ fn end_state(
         storage: storage.clone(),
         features: Some(Arc::new(Placer(Arc::clone(&recording)))),
     };
-    let GameInbox { tx, rx } = inbox;
+    let GameInbox { tx, rx, .. } = inbox;
     let state = ServerState::new(
         settings,
         Arc::new(SharedState::default()),

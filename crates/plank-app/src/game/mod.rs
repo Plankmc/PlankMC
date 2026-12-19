@@ -190,15 +190,23 @@ impl TickTimes {
 pub struct GameLoop {
     state: ServerState,
     inbox: flume::Receiver<Inbound>,
+    /// Hands back the network credit each received packet or join took (see
+    /// [`crate::GameInbox`]); never blocks, by the credit invariant.
+    credit_tx: flume::Sender<()>,
 }
 
 impl GameLoop {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one per collaborator of the loop"
+    )]
     pub(crate) fn new(
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         world: WorldSetup,
         admin: AdminState,
         inbox: flume::Receiver<Inbound>,
+        credit_tx: flume::Sender<()>,
         io_sink: &Arc<dyn IoCompletionSink>,
         ports: AppPorts,
     ) -> Self {
@@ -206,7 +214,11 @@ impl GameLoop {
         state.io_sink = Some(Arc::clone(io_sink));
         // ADR 0004: slow generators run on workers whose results come back through the inbox.
         state.offload_generation(io_sink);
-        Self { state, inbox }
+        Self {
+            state,
+            inbox,
+            credit_tx,
+        }
     }
 
     /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped (the
@@ -240,6 +252,11 @@ impl GameLoop {
                         return;
                     }
                     Ok(message) => {
+                        // A network packet or join took a credit to be queued here;
+                        // receiving it frees the slot for the next one.
+                        if matches!(message, Inbound::Packet { .. } | Inbound::Join(_)) {
+                            let _ = self.credit_tx.try_send(());
+                        }
                         // A panic while handling one message must not lose the world: the
                         // player behind it is disconnected (their quit path saves them) and
                         // everything else is saved before the loop continues.

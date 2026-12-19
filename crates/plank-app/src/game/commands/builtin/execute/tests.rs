@@ -162,7 +162,7 @@ fn levels() -> Levels {
         storage: storage.clone(),
         features: None,
     };
-    let GameInbox { tx, rx } = inbox;
+    let GameInbox { tx, rx, .. } = inbox;
     let state = ServerState::new(
         settings,
         Arc::new(SharedState::default()),
