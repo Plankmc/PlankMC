@@ -2166,6 +2166,11 @@ pub fn histogram_text(counts: &BTreeMap<String, u32>) -> String {
 
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
+    // The packet id differs per protocol version (131 in 26.3, 132 in 26.4).
+    let ticking_step = match trace.version {
+        plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::TICKING_STEP,
+        plank_data::GameVersion::V26_3 => cb::TICKING_STEP,
+    };
     trace
         .packets
         .iter()
@@ -2173,7 +2178,7 @@ pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<u
         .skip(from)
         .find(|(_, p)| {
             p.state == State::Play
-                && p.id == cb::TICKING_STEP
+                && p.id == ticking_step
                 && decode_exact::<VarInt>(&p.body).is_ok_and(|v| v.0 == steps)
         })
         .map(|(index, _)| index)
