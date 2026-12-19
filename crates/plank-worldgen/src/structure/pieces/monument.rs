@@ -258,6 +258,28 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         ]);
     }
 
+    /// [`Self::fill_on_water`] over one slab described like [`Self::span`].
+    fn on_water_span(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
+        self.fill_on_water(
+            [
+                near[0],
+                near[1],
+                near[2],
+                near[0] + extent[0] - 1,
+                near[1] + extent[1] - 1,
+                near[2] + extent[2] - 1,
+            ],
+            state,
+        );
+    }
+
+    /// [`Self::span`] for every (near corner, extent) pair, in order.
+    fn spans(&mut self, slabs: &[([i32; 3], [i32; 3])], state: u16) {
+        for &(near, extent) in slabs {
+            self.span(near, extent, state);
+        }
+    }
+
     /// Single blocks along a straight dotted line: `count` points starting at
     /// `start`, each `stride` past the one before.
     fn dot_run(&mut self, state: u16, start: [i32; 3], stride: [i32; 3], count: i32) {
@@ -1670,78 +1692,103 @@ fn closed_room_walls<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>) {
     );
 }
 
-/// `OceanMonumentCoreRoom.postProcess`: the treasure chamber.
+/// The treasure chamber.
 fn core_room<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>) {
-    let k = palette();
-    p.fill_on_water([1, 8, 0, 14, 8, 14], k.gray);
-    p.fill_all(
+    paint_treasure_room(p);
+}
+
+/// The treasure chamber's blocks. Placement order matters: the grey slab on
+/// the water first, then the ceiling rim, then the wall storeys, the black
+/// slab and gold, the lamps over the slab's corners, and the light pillars
+/// and beams last.
+fn paint_treasure_room<P: Piece + ?Sized>(brush: &mut Painter<'_, '_, '_, P>) {
+    let pal = palette();
+    brush.on_water_span([1, 8, 0], [14, 1, 15], pal.gray);
+    brush.spans(
         &[
-            [0, 7, 0, 0, 7, 15],
-            [15, 7, 0, 15, 7, 15],
-            [1, 7, 0, 15, 7, 0],
-            [1, 7, 15, 14, 7, 15],
+            ([0, 7, 0], [1, 1, 16]),
+            ([15, 7, 0], [1, 1, 16]),
+            ([1, 7, 0], [15, 1, 1]),
+            ([1, 7, 15], [14, 1, 1]),
         ],
-        k.light,
+        pal.light,
     );
-    for y in 1..=6 {
-        let state = if y == 2 || y == 6 { k.gray } else { k.light };
-        for x in [0, 15] {
-            p.fill_all(
-                &[[x, y, 0, x, y, 1], [x, y, 6, x, y, 9], [x, y, 14, x, y, 15]],
-                state,
+    // Wall storeys, lowest first; the second and sixth are grey, the rest light.
+    for (storey, wall_state) in [
+        (1, pal.light),
+        (2, pal.gray),
+        (3, pal.light),
+        (4, pal.light),
+        (5, pal.light),
+        (6, pal.gray),
+    ] {
+        for edge in [0, 15] {
+            brush.spans(
+                &[
+                    ([edge, storey, 0], [1, 1, 2]),
+                    ([edge, storey, 6], [1, 1, 4]),
+                    ([edge, storey, 14], [1, 1, 2]),
+                ],
+                wall_state,
             );
         }
-        p.fill_all(
+        brush.spans(
             &[
-                [1, y, 0, 1, y, 0],
-                [6, y, 0, 9, y, 0],
-                [14, y, 0, 14, y, 0],
-                [1, y, 15, 14, y, 15],
+                ([1, storey, 0], [1, 1, 1]),
+                ([6, storey, 0], [4, 1, 1]),
+                ([14, storey, 0], [1, 1, 1]),
+                ([1, storey, 15], [14, 1, 1]),
             ],
-            state,
+            wall_state,
         );
     }
-    p.fill([6, 3, 6, 9, 6, 9], k.black);
-    p.fill([7, 4, 7, 8, 5, 8], k.gold);
-    for y in [3, 6] {
-        for x in [6, 9] {
-            p.set(k.lamp, x, y, 6);
-            p.set(k.lamp, x, y, 9);
+    brush.span([6, 3, 6], [4, 4, 4], pal.black);
+    brush.span([7, 4, 7], [2, 2, 2], pal.gold);
+    // Lamp order matters: height by height, each corner's near lamp before its
+    // far one, and all lamps after the gold they sit beside.
+    for lamp_y in [3, 6] {
+        for lamp_x in [6, 9] {
+            brush.set(pal.lamp, lamp_x, lamp_y, 6);
+            brush.set(pal.lamp, lamp_x, lamp_y, 9);
         }
     }
-    p.fill_all(
-        &[
-            [5, 1, 6, 5, 2, 6],
-            [5, 1, 9, 5, 2, 9],
-            [10, 1, 6, 10, 2, 6],
-            [10, 1, 9, 10, 2, 9],
-            [6, 1, 5, 6, 2, 5],
-            [9, 1, 5, 9, 2, 5],
-            [6, 1, 10, 6, 2, 10],
-            [9, 1, 10, 9, 2, 10],
-            [5, 2, 5, 5, 6, 5],
-            [5, 2, 10, 5, 6, 10],
-            [10, 2, 5, 10, 6, 5],
-            [10, 2, 10, 10, 6, 10],
-            [5, 7, 1, 5, 7, 6],
-            [10, 7, 1, 10, 7, 6],
-            [5, 7, 9, 5, 7, 14],
-            [10, 7, 9, 10, 7, 14],
-            [1, 7, 5, 6, 7, 5],
-            [1, 7, 10, 6, 7, 10],
-            [9, 7, 5, 14, 7, 5],
-            [9, 7, 10, 14, 7, 10],
-            [2, 1, 2, 2, 1, 3],
-            [3, 1, 2, 3, 1, 2],
-            [13, 1, 2, 13, 1, 3],
-            [12, 1, 2, 12, 1, 2],
-            [2, 1, 12, 2, 1, 13],
-            [3, 1, 13, 3, 1, 13],
-            [13, 1, 12, 13, 1, 13],
-            [12, 1, 13, 12, 1, 13],
-        ],
-        k.light,
-    );
+    // The light dressing, group by group in placement order: the short
+    // pillars that carry the slab lamps, the tall corner pillars, the
+    // ceiling beams along each axis, then the corner stubs.
+    for pillar_x in [5, 10] {
+        for pillar_z in [6, 9] {
+            brush.span([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
+        }
+    }
+    for pillar_x in [6, 9] {
+        for pillar_z in [5, 10] {
+            brush.span([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
+        }
+    }
+    for pillar_x in [5, 10] {
+        for pillar_z in [5, 10] {
+            brush.span([pillar_x, 2, pillar_z], [1, 5, 1], pal.light);
+        }
+    }
+    for beam_z in [1, 9] {
+        for beam_x in [5, 10] {
+            brush.span([beam_x, 7, beam_z], [1, 1, 6], pal.light);
+        }
+    }
+    for beam_x in [1, 9] {
+        for beam_z in [5, 10] {
+            brush.span([beam_x, 7, beam_z], [6, 1, 1], pal.light);
+        }
+    }
+    for (corner_x, corner_z, step_x, second_z) in [
+        (2, 2, 1, 2),
+        (13, 2, -1, 2),
+        (2, 12, 1, 13),
+        (13, 12, -1, 13),
+    ] {
+        brush.span([corner_x, 1, corner_z], [1, 1, 2], pal.light);
+        brush.span([corner_x + step_x, 1, second_z], [1, 1, 1], pal.light);
+    }
 }
 
 /// `OceanMonumentWingRoom.postProcess`.
