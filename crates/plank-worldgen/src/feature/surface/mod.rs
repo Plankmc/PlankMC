@@ -499,7 +499,7 @@ impl Placer for Iceberg {
                     let radius = if ellipse {
                         radius_ellipse(y_off, over, width)
                     } else {
-                        radius_round(random, y_off, over, width)
+                        tapered_round_radius(random, y_off, over, width)
                     };
                     if ellipse || xo < radius {
                         self.iceberg_block(level, random, &shape, over, (xo, y_off, zo), radius, a);
@@ -656,20 +656,41 @@ fn ellipse_distance(
     along * along + across * across - 1.0
 }
 
-/// `heightDependentRadiusRound`.
+/// Half-width of a round iceberg layer at `lift`, tapering with height. Draw order
+/// matters: the falloff draw comes first, then the tall-berg test draw, then (only
+/// for a tall berg) the draw that jogs the lift used by the second taper.
 #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotions")]
-fn radius_round(random: &mut Random, y_off: i32, height: i32, width: i32) -> i32 {
-    let k = 3.5 - random.next_float();
-    let mut scale = (1.0 - (y_off * y_off) as f32 / (height as f32 * k)) * width as f32;
-    if height > 15 + random.next_int_bounded(5) {
-        let temp = if y_off < 3 + random.next_int_bounded(6) {
-            y_off / 2
-        } else {
-            y_off
-        };
-        scale = (1.0 - temp as f32 / (height as f32 * k * 0.4)) * width as f32;
-    }
-    mth_ceil(scale / 2.0)
+fn tapered_round_radius(random: &mut Random, lift: i32, total_height: i32, girth: i32) -> i32 {
+    let falloff = 3.5 - random.next_float();
+    let plain_radius =
+        radius_from_falloff((lift * lift) as f32, total_height as f32 * falloff, girth);
+    let chosen_radius = if is_tall_berg(random, total_height) {
+        radius_from_falloff(
+            jogged_lift(random, lift) as f32,
+            total_height as f32 * falloff * 0.4,
+            girth,
+        )
+    } else {
+        plain_radius
+    };
+    mth_ceil(chosen_radius / 2.0)
+}
+
+/// Layer width for a height drop over a falloff span, before halving.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+fn radius_from_falloff(drop: f32, span: f32, girth: i32) -> f32 {
+    (1.0 - drop / span) * girth as f32
+}
+
+/// Whether this berg counts as tall enough for the jogged taper. Draws once.
+fn is_tall_berg(random: &mut Random, total_height: i32) -> bool {
+    total_height > 15 + random.next_int_bounded(5)
+}
+
+/// The lift the tall taper uses: halved for low layers, whole lift above the margin.
+fn jogged_lift(random: &mut Random, lift: i32) -> i32 {
+    let margin = 3 + random.next_int_bounded(6);
+    if lift < margin { lift / 2 } else { lift }
 }
 
 /// `heightDependentRadiusEllipse`.
@@ -753,7 +774,7 @@ fn cut_out_notch(
         random.next_double() * 2.0 * std::f64::consts::PI
     };
     for y_off in 0..height - 3 {
-        let radius = radius_round(random, y_off, height, width);
+        let radius = tapered_round_radius(random, y_off, height, width);
         carve(level, shape, radius, y_off, false, angle, centre);
     }
     let mut y_off = -1;
