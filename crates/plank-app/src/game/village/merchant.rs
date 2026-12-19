@@ -448,6 +448,10 @@ pub(crate) fn open_merchant_screen(
     }
     ensure_offers(state, merchant);
     update_special_prices(state, connection, merchant);
+    // The open itself sends the offers; no brain-flagged resend is outstanding.
+    if let Some(villager) = villager_state(state, merchant) {
+        villager.resend_offers = false;
+    }
     let Some((data, title)) = merchant_data(state, merchant) else {
         return;
     };
@@ -565,6 +569,8 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
     if !still_valid(state, connection) {
         return;
     }
+    // The selection's costs read the live prices, like the source's shared list.
+    sync_live_offers(state, connection);
     let Some(player) = state.players.get(&connection) else {
         return;
     };
@@ -675,6 +681,7 @@ fn clear_trading_player(state: &mut ServerState, merchant: i32, player_id: i32) 
     match &mut mob.species {
         Species::Villager(villager) if villager.trading_player == Some(player_id) => {
             villager.stop_trading();
+            villager.resend_offers = false;
         }
         Species::WanderingTrader(trader) if trader.trading_player == Some(player_id) => {
             trader.trading_player = None;
@@ -744,6 +751,8 @@ pub(crate) fn tick(state: &mut ServerState) {
             menu_removed(state, connection);
             continue;
         }
+        // Brain-side offer changes of this tick's entity phase reach the open menu now.
+        sync_live_offers(state, connection);
         if still_valid(state, connection) {
             continue;
         }
@@ -899,6 +908,8 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     let Some(session) = state.containers.merchants.get(connection).copied() else {
         return;
     };
+    // Brain-side changes since the last tick reach the menu before the trade reads it.
+    sync_live_offers(state, connection);
     let Some((pending, offer, who)) = pending_facts(state, connection) else {
         return;
     };
@@ -984,7 +995,15 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         menus.broadcast_changes(items, external, &mut out);
     });
     deliver_now(state, connection, out);
-    // `MerchantContainer.updateSellItem`'s trade-updated yes/no sound, once per operation.
+    play_trade_updated_sound(state, connection, session.merchant);
+    // Paper's `QUICK_MOVE` loop on the result slot repeats while the slot still holds the
+    // same item as the one taken (the result is recomputed from the payment left): finish the
+    // next take as well.
+    repeat_quick_move(state, connection, &completed, pending.quick_move);
+}
+
+/// `MerchantContainer.updateSellItem`'s trade-updated yes/no sound, once per operation.
+fn play_trade_updated_sound(state: &mut ServerState, connection: ConnectionId, merchant: i32) {
     let updated = state
         .players
         .get_mut(&connection)
@@ -997,12 +1016,8 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         } else {
             "minecraft:entity.villager.no"
         };
-        play_merchant_sound(state, session.merchant, sound);
+        play_merchant_sound(state, merchant, sound);
     }
-    // Paper's `QUICK_MOVE` loop on the result slot repeats while the slot still holds the
-    // same item as the one taken (the result is recomputed from the payment left): finish the
-    // next take as well.
-    repeat_quick_move(state, connection, &completed, pending.quick_move);
 }
 
 /// Re-arms and finishes the next take of Paper's repeated quick move (see
@@ -1032,6 +1047,71 @@ fn repeat_quick_move(
     if repeats.flatten() == Some(true) {
         process_pending_trade(state, connection);
     }
+}
+
+/// `Villager.updateSpecialPrices`'s menu half: the brain changed the merchant's live
+/// offers (restock, catch-up demand, gossip, a reputation event) — copy them into the
+/// open menu, recompute the result from the payment slots (`menu.updateSellItem`) and
+/// resend the offers packet, as the source does at each such update. Runs when the brain
+/// flagged the trading player's prices, or when the live list diverges from the menu's
+/// copy for any other reason; without either, the menu already matches and nothing is
+/// sent (an ordinary trade neither flags nor diverges once its use is synced back). The
+/// packet is skipped for an empty list. Returns whether anything was applied.
+pub(crate) fn sync_live_offers(state: &mut ServerState, connection: ConnectionId) -> bool {
+    let Some(session) = state.containers.merchants.get(connection).copied() else {
+        return false;
+    };
+    let flagged = villager_state(state, session.merchant)
+        .is_some_and(|villager| std::mem::take(&mut villager.resend_offers));
+    let Some((data, _)) = merchant_data(state, session.merchant) else {
+        return false;
+    };
+    let current = state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .and_then(|menu| menu.logic.as_merchant())
+        .map(|merchant| merchant.data().clone());
+    let Some(current) = current else {
+        return false;
+    };
+    if !flagged && current.offers == data.offers {
+        return false;
+    }
+    let send = !data.offers.is_empty();
+    let mut out = MenuOutput::default();
+    let applied = with_menus(state, connection, |menus, items, _external, _| {
+        let Some(menu) = menus.open_menu_mut() else {
+            return false;
+        };
+        if menu.container_id() != session.container_id {
+            return false;
+        }
+        {
+            let mut access = plank_game::menu::Access {
+                inventory: &mut *items,
+                local: &mut menu.local,
+                external: None,
+                local_changed: false,
+                local_notifications: 0,
+            };
+            let Some(merchant) = menu.logic.as_merchant() else {
+                return false;
+            };
+            merchant.set_data(data.clone());
+            merchant.update_sell_item(&mut access);
+        }
+        menus.broadcast_changes(items, None, &mut out);
+        true
+    });
+    if applied != Some(true) {
+        return false;
+    }
+    deliver_now(state, connection, out);
+    if send {
+        send_offers(state, connection);
+    }
+    true
 }
 
 /// Copies the entity's offers, level and experience into the open menu (after a level-up).

@@ -44,7 +44,7 @@ use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::brain::behaviors::villager_job::poi_matches;
+use crate::entity::ai::brain::behaviors::villager_job::{poi_matches, update_special_prices_mob};
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
@@ -86,6 +86,10 @@ pub struct VillagerState {
     pub unhappy_counter: i32,
     /// `tradingPlayer`'s entity id (not saved).
     pub trading_player: Option<i32>,
+    /// `Villager.updateSpecialPrices` ran for the trading player: the open menu must be
+    /// refreshed from this list and resent the offers packet (not saved). The application
+    /// consumes it; the brain sets it.
+    pub resend_offers: bool,
     /// `lastTradedPlayer`'s entity id (not saved): the reputation event waits for the next
     /// AI step.
     pub last_traded_player: Option<i32>,
@@ -535,8 +539,9 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
         }
         brain.tick(cx);
     }
-    // `lastTradedPlayer`: the TRADE reputation event and the happy particles; the
-    // special-price update is TR's.
+    // `lastTradedPlayer`: the TRADE reputation event and the happy particles. Like
+    // `onReputationEventFrom`, the event then refreshes the trading player's special
+    // prices when the trader is still the source's customer.
     let traded = state_mut(cx.mob.mob_mut()).and_then(|state| state.last_traded_player.take());
     if let Some(player) = traded {
         let uuid = player_uuid(cx.mob, player);
@@ -546,6 +551,10 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
             state
                 .gossips
                 .on_reputation_event(crate::village::gossip::ReputationEvent::Trade, uuid);
+        }
+        let trading = state(cx.mob.mob()).and_then(|state| state.trading_player);
+        if trading == Some(player) {
+            update_special_prices_mob(cx.mob, player);
         }
         cx.mob.entity_event(14);
     }
@@ -926,6 +935,14 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
         state
             .gossips
             .on_reputation_event(crate::village::gossip::ReputationEvent::VillagerHurt, uuid);
+    }
+    // `onReputationEventFrom`'s tail: the trading player who hurt the villager sees the
+    // raised prices at once.
+    if let Some(EntityRef::Player(player)) = responsible {
+        let trading = state(cx.mob()).and_then(|state| state.trading_player);
+        if trading == Some(player) {
+            update_special_prices_mob(cx, player);
+        }
     }
     if matches!(responsible, Some(EntityRef::Player(_))) && cx.is_alive() {
         cx.entity_event(13);

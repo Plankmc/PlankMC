@@ -769,6 +769,132 @@ fn m11e_me_modified_trade_uses_the_replacement_and_the_flags() {
     );
 }
 
+/// T3: a brain-side restock (the entity's offers change while the menu is open) reaches
+/// the menu and the client as an offers packet, and the next trade counts its use on the
+/// restocked offer instead of copying the stale menu list back over the restock.
+#[test]
+fn m11e_me_restock_reaches_the_open_menu_and_is_not_undone_by_a_trade() {
+    let mut game = Game::new();
+    let mut list = offers(vec![offer(
+        ("minecraft:emerald", 2),
+        ("minecraft:bread", 3),
+        4,
+        2,
+    )]);
+    list.offers_mut().next().unwrap().uses = 4; // sold out
+    let id = open_villager(&mut game, list);
+    game.take();
+    // The brain restocks: uses back, demand updated (as `Villager.restock` leaves it).
+    {
+        let villager = villager_state(&mut game.state, id).unwrap();
+        let offer = villager
+            .offers
+            .as_mut()
+            .unwrap()
+            .offers_mut()
+            .next()
+            .unwrap();
+        offer.uses = 0;
+        offer.demand = 4;
+    }
+    game.ticks(1);
+    let packets = game.take();
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert!(
+        sent.iter().any(|packet| {
+            packet
+                .offers
+                .first()
+                .is_some_and(|offer| offer.uses == 0 && offer.demand == 4)
+        }),
+        "the restock reached the client: {sent:?}"
+    );
+    {
+        let menu = game
+            .state
+            .players
+            .get_mut(&ALEX)
+            .unwrap()
+            .inventory_mut()
+            .menus
+            .open_menu_mut()
+            .unwrap();
+        let merchant = menu.logic.as_merchant().unwrap();
+        assert_eq!(
+            merchant.offers().offers().next().unwrap().uses,
+            0,
+            "the menu sees the restocked offer"
+        );
+    }
+    // Trading now counts the use on the restocked list; the restock's demand survives.
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    let offer = villager.offers.as_ref().unwrap().offers().next().unwrap();
+    assert_eq!(offer.uses, 1, "the trade counted on the restocked offer");
+    assert_eq!(
+        offer.demand, 4,
+        "syncing the trade back did not undo the restock"
+    );
+    assert_eq!(villager.xp, 2, "the restocked offer could be traded");
+}
+
+/// T3: the TRADE reputation gossip from a completed trade refreshes the trading player's
+/// special prices during the same session (reputation 9 -> 11 at multiplier 0.2 crosses
+/// the floor from -1 to -2) and the client gets the new offers packet.
+#[test]
+fn m11e_me_trade_reputation_refreshes_prices_in_the_open_menu() {
+    let mut game = Game::new();
+    let list = offers(vec![{
+        let mut offer = offer(("minecraft:emerald", 2), ("minecraft:bread", 3), 12, 1);
+        offer.price_multiplier = 0.2;
+        offer
+    }]);
+    let id = summon_villager(&mut game, list);
+    {
+        let uuid = game.state.players[&ALEX].uuid().as_u128();
+        let villager = villager_state(&mut game.state, id).unwrap();
+        villager.gossips.add(
+            uuid,
+            plank_game::village::gossip::GossipType::MinorPositive,
+            9,
+        );
+    }
+    open_merchant_screen(&mut game.state, ALEX, id);
+    game.take(); // the open's packet carries special -1 at reputation 9
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    game.ticks(2);
+    let packets = game.take();
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert!(
+        sent.iter().any(|packet| {
+            packet
+                .offers
+                .first()
+                .is_some_and(|offer| offer.special_price_diff == -2)
+        }),
+        "the TRADE gossip refreshed the prices for the client: {sent:?}"
+    );
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .special_price_diff,
+        -2,
+        "floor(11 * 0.2) on the villager too"
+    );
+}
+
 #[test]
 fn m11e_me_disconnect_returns_the_payment_and_stops_the_trade() {
     let mut game = Game::new();

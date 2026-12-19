@@ -1315,6 +1315,61 @@ fn m11e_bj_work_at_poi_does_not_generate_offers_when_restock_not_allowed() {
     });
 }
 
+/// T3: the TRADE reputation event runs `onReputationEventFrom`'s tail — for the trading
+/// player it refreshes the special prices (here: reputation 100 + the trade's 2 trading
+/// gossip at multiplier 0.2 discounts 20).
+#[test]
+fn trade_reputation_event_updates_special_prices() {
+    let mut h = harness();
+    // The port player's UUID is its entity id (900), as `MemoryPlayers::add` assigns.
+    let facts = crate::world::PlayerFacts::standing(900, Vec3::new(1.0, 64.0, 0.5));
+    h.world.add_player(facts);
+    let mut players = crate::world::memory::MemoryPlayers::new();
+    players.add(facts);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.2,
+    ));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.trading_player = Some(900);
+        state.last_traded_player = Some(900);
+        state
+            .gossips
+            .add(900, crate::village::gossip::GossipType::MajorPositive, 20);
+    });
+    let mut mob = crate::entity::mob::MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: own,
+    };
+    let mut cx = crate::entity::ai::AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    crate::entity::mob::kinds::villager::custom_server_ai_step(&mut cx, None);
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(
+            offer.special_price_diff, -20,
+            "floor(102 * 0.2) after the TRADE gossip"
+        );
+    });
+}
+
 #[test]
 fn m11e_bj_work_at_poi_no_sound_for_nitwit() {
     let mut h = harness();

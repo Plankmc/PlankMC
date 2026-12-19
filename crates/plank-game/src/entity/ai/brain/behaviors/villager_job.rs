@@ -1053,18 +1053,28 @@ fn hero_modifier(living: &crate::entity::players::PlayerLiving) -> f32 {
 
 /// `Villager.updateSpecialPrices`: reset every special price, then apply the player's
 /// reputation and hero effect. The merchant menu refresh and the offer packet are the
-/// merchant package's (ME). `pub(crate)` for the cure's oracle replay (ZC), which needs the
-/// same private update the capture invoked.
+/// merchant package's (ME), driven by the resend flag set here for the trading player.
+/// `pub(crate)` for the cure's oracle replay (ZC), which needs the same private update
+/// the capture invoked, and for the hurt path, which has no brain context.
 pub(crate) fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
-    let Some(living) = cx.mob.players.living(player) else {
+    update_special_prices_mob(cx.mob, player);
+}
+
+/// [`update_special_prices`] over a bare mob context (the reputation events outside a
+/// brain tick: TRADE in `customServerAiStep` has an `AiCx`, `VILLAGER_HURT` does not).
+pub(crate) fn update_special_prices_mob(mob: &mut MobCtx<'_>, player: i32) {
+    let Some(living) = mob.players.living(player) else {
         return;
     };
     let uuid = living.uuid;
     let hero = hero_modifier(&living);
-    let reputation = villager_state(cx.mob.mob()).map_or(0, |state| state.player_reputation(uuid));
-    let Some(state) = villager::state_mut(cx.mob.mob_mut()) else {
+    let reputation = villager_state(mob.mob()).map_or(0, |state| state.player_reputation(uuid));
+    let Some(state) = villager::state_mut(mob.mob_mut()) else {
         return;
     };
+    if state.trading_player == Some(player) {
+        state.resend_offers = true;
+    }
     let Some(offers) = state.offers.as_mut() else {
         return;
     };
