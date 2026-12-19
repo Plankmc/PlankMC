@@ -478,7 +478,7 @@ impl Placer for ChorusPlant {
         if level.is_empty(origin) && supports_chorus(level.block(offset(origin, 0, -1, 0))) {
             let plant = connected_plant(level, origin);
             level.set_block(origin, plant, UPDATE_CLIENTS);
-            grow_chorus(level, origin, random, origin, 8, 0);
+            spread_chorus(level, origin, random, origin, 8, 0);
             true
         } else {
             false
@@ -519,8 +519,9 @@ fn all_neighbors_empty(level: &FeatureLevel<'_>, pos: BlockPos, ignore: Option<D
         .all(|direction| level.is_empty(step(pos, direction)))
 }
 
-/// `ChorusFlowerBlock.growTreeRecursive`.
-fn grow_chorus(
+/// Grows one chorus run upward from its base, then sideways runs from the run's top;
+/// a run that grows no sideways stem ends in a flower.
+fn spread_chorus(
     level: &mut FeatureLevel<'_>,
     current: BlockPos,
     random: &mut Random,
@@ -528,50 +529,92 @@ fn grow_chorus(
     max_spread: i32,
     depth: i32,
 ) {
-    let mut height = random.next_int_bounded(4) + 1;
-    if depth == 0 {
-        height += 1;
-    }
-    for i in 0..height {
-        let target = offset(current, 0, i + 1, 0);
-        if !all_neighbors_empty(level, target, None) {
-            return;
-        }
-        let state = connected_plant(level, target);
-        level.set_block(target, state, UPDATE_CLIENTS);
-        let below = offset(target, 0, -1, 0);
-        let state = connected_plant(level, below);
-        level.set_block(below, state, UPDATE_CLIENTS);
-    }
-    let mut placed_stem = false;
+    let Some(run_height) = raise_chorus_run(level, current, random, depth) else {
+        return;
+    };
+    let run_top = offset(current, 0, run_height, 0);
+    let mut grew_sideways = false;
     if depth < 4 {
-        let mut stems = random.next_int_bounded(4);
+        // Draw order matters: the stem count first, then one direction per attempted stem.
+        let mut stem_attempts = random.next_int_bounded(4);
         if depth == 0 {
-            stems += 1;
+            stem_attempts += 1;
         }
-        for _ in 0..stems {
-            let direction = HORIZONTAL[usize::try_from(random.next_int_bounded(4)).unwrap_or(0)];
-            let target = step(offset(current, 0, height, 0), direction);
-            if (target.x - start.x).abs() < max_spread
-                && (target.z - start.z).abs() < max_spread
-                && level.is_empty(target)
-                && level.is_empty(offset(target, 0, -1, 0))
-                && all_neighbors_empty(level, target, Some(direction.opposite()))
-            {
-                placed_stem = true;
-                let state = connected_plant(level, target);
-                level.set_block(target, state, UPDATE_CLIENTS);
-                let back = step(target, direction.opposite());
-                let state = connected_plant(level, back);
-                level.set_block(back, state, UPDATE_CLIENTS);
-                grow_chorus(level, target, random, start, max_spread, depth + 1);
+        for _ in 0..stem_attempts {
+            let side_direction =
+                HORIZONTAL[usize::try_from(random.next_int_bounded(4)).unwrap_or(0)];
+            let frame = (run_top, start, max_spread, depth, side_direction);
+            if try_sideways_run(level, random, frame) {
+                grew_sideways = true;
             }
         }
     }
-    if !placed_stem {
+    if !grew_sideways {
         let flower = with_property(default_state("minecraft:chorus_flower"), "age", "5");
-        level.set_block(offset(current, 0, height, 0), flower, UPDATE_CLIENTS);
+        level.set_block(run_top, flower, UPDATE_CLIENTS);
     }
+}
+
+/// Raises one upward run from `current`; `None` when a cell above the base is hemmed
+/// in, which ends the whole growth (no sideways runs and no flower follow).
+fn raise_chorus_run(
+    level: &mut FeatureLevel<'_>,
+    current: BlockPos,
+    random: &mut Random,
+    depth: i32,
+) -> Option<i32> {
+    // Draw order matters: the run length is drawn before any sideways draws in the caller.
+    let mut run_height = random.next_int_bounded(4) + 1;
+    if depth == 0 {
+        run_height += 1;
+    }
+    for step_index in 0..run_height {
+        let upward = offset(current, 0, step_index + 1, 0);
+        if !all_neighbors_empty(level, upward, None) {
+            return None;
+        }
+        let upward_state = connected_plant(level, upward);
+        level.set_block(upward, upward_state, UPDATE_CLIENTS);
+        let below = offset(upward, 0, -1, 0);
+        let below_state = connected_plant(level, below);
+        level.set_block(below, below_state, UPDATE_CLIENTS);
+    }
+    Some(run_height)
+}
+
+/// Tries one sideways stem from the top of a run, the direction already drawn by the
+/// caller. On success the sideways cell and the cell back toward the run are placed,
+/// and only then does the next run grow from the sideways cell.
+fn try_sideways_run(
+    level: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    frame: (BlockPos, BlockPos, i32, i32, Direction),
+) -> bool {
+    let (run_top, anchor, spread_limit, depth, side_direction) = frame;
+    let sideways_cell = step(run_top, side_direction);
+    if (sideways_cell.x - anchor.x).abs() >= spread_limit
+        || (sideways_cell.z - anchor.z).abs() >= spread_limit
+        || !level.is_empty(sideways_cell)
+        || !level.is_empty(offset(sideways_cell, 0, -1, 0))
+        || !all_neighbors_empty(level, sideways_cell, Some(side_direction.opposite()))
+    {
+        return false;
+    }
+    // Placement order matters: sideways cell, then the cell back toward the run, then the run above it.
+    let sideways_state = connected_plant(level, sideways_cell);
+    level.set_block(sideways_cell, sideways_state, UPDATE_CLIENTS);
+    let back_cell = step(sideways_cell, side_direction.opposite());
+    let back_state = connected_plant(level, back_cell);
+    level.set_block(back_cell, back_state, UPDATE_CLIENTS);
+    spread_chorus(
+        level,
+        sideways_cell,
+        random,
+        anchor,
+        spread_limit,
+        depth + 1,
+    );
+    true
 }
 
 // --- end_podium --------------------------------------------------------------------------------
