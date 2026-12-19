@@ -120,7 +120,7 @@ async fn ride_long(
     );
     lab.cmd(&format!("kill @e[tag={tag}]")).await?;
     // The dismount's boarding cooldown (60 ticks) must pass before the next mount.
-    lab.steps("vehicle cleared", 65).await?;
+    lab.steps("vehicle cleared", 61).await?;
     Ok(())
 }
 
