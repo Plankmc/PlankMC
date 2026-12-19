@@ -537,6 +537,44 @@ pub(crate) const fn tracking_range(class: TrackingClass) -> Option<i32> {
     }
 }
 
+/// `ChunkMap.TrackedEntity.getEffectiveRange` (Paper applies Spigot's range to each
+/// passenger too): the largest tracking range of the entity `id` and all its indirect
+/// passengers, so a vehicle stays visible as long as its farthest-ranging rider does (a
+/// ridden boat or minecart at a player's 128 blocks, a mounted animal at 96).
+fn effective_range(
+    id: i32,
+    store: &EntityStore,
+    players: &FxHashMap<plank_ports::ConnectionId, Player>,
+) -> i32 {
+    let Some(entity) = store.get(id) else {
+        return 0;
+    };
+    let mut effective = type_info(entity.base.type_id)
+        .and_then(|info| tracking_range(info.tracking))
+        .unwrap_or(0);
+    let mut visited = FxHashSet::default();
+    let mut stack = entity.base.passenger_ids.clone();
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        if players.values().any(|p| p.entity_id() == pid) {
+            effective = effective.max(tracking_range(TrackingClass::Player).unwrap_or(128));
+            continue;
+        }
+        let Some(passenger) = store.get(pid) else {
+            continue;
+        };
+        if let Some(range) =
+            type_info(passenger.base.type_id).and_then(|info| tracking_range(info.tracking))
+        {
+            effective = effective.max(range);
+        }
+        stack.extend(passenger.base.passenger_ids.iter().copied());
+    }
+    effective
+}
+
 /// `Direction.from2DDataValue(v).get3DDataValue()` (south, west, north, east).
 fn direction_2d_to_3d(value: i32) -> i32 {
     match value.rem_euclid(4) {
@@ -820,12 +858,17 @@ impl ServerState {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
             }
+            // Tracking review 3: the visibility range reaches over the passengers.
+            let range = effective_range(id, &self.block_changes.context.entities, &self.players);
             let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
                 continue;
             };
-            let Some((view, mut extras)) = tracked(entity) else {
+            let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if range > view.range {
+                view.range = range;
+            }
             // The base's dirty values and the effects' (one packet, in index order, like
             // Paper's `sendDirtyEntityData`).
             let mut dirty = mob_view::take_effect_data(entity);
@@ -1241,9 +1284,13 @@ impl ServerState {
         if !store.visibility(id).is_some_and(Visibility::is_loaded) {
             return;
         }
-        let Some((view, extras)) = store.get(id).and_then(tracked) else {
+        let Some((mut view, extras)) = store.get(id).and_then(tracked) else {
             return;
         };
+        let range = effective_range(id, store, &self.players);
+        if range > view.range {
+            view.range = range;
+        }
         // The `add_entity` data of a projectile: its owner's id, any stored entity.
         let owner_of = |uuid: u128| {
             store

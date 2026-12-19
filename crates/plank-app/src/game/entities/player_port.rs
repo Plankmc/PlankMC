@@ -995,10 +995,15 @@ impl GamePlayers<'_> {
     fn send_event(&mut self, world: &mut dyn BlockWorld, event: EntityEvent) {
         match event {
             EntityEvent::Spawned { id } => {
-                let Some((view, extras)) = world.context_ref().entities.get(id).and_then(tracked)
+                let Some((mut view, extras)) =
+                    world.context_ref().entities.get(id).and_then(tracked)
                 else {
                     return;
                 };
+                let range = super::effective_range(id, &world.context_ref().entities, self.players);
+                if range > view.range {
+                    view.range = range;
+                }
                 // The `add_entity` data of a projectile: its owner's id, any stored entity.
                 let owner_of = |uuid: u128| {
                     world

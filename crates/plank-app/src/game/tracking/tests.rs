@@ -2196,3 +2196,48 @@ fn a_riding_players_pairing_bundle_names_his_vehicle() {
         "the rider's pairing bundle names his vehicle: {bundles:?}"
     );
 }
+
+#[test]
+fn a_vehicle_is_seen_at_its_riders_range() {
+    // View distance 10: the boat's own 64-block range would cap it long before the
+    // viewer-distance cap, so only the rider's range can keep it visible 100 blocks out.
+    let mut game = game(10);
+    let alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([108.5, -60.0, 8.5], true)), 10);
+    game.walk(1, Vec3::new(8.5, -60.0, 8.5), true);
+    game.walk(2, Vec3::new(108.5, -60.0, 8.5), true);
+    game.ticks(20);
+    assert!(
+        game.player(1).is_chunk_sent(chunk_of(game.player(2).pos())),
+        "the boat's chunk is sent to Alpha"
+    );
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_boat", Vec3::new(108.5, -60.0, 8.5), None)
+        .unwrap();
+    let boat_seen = |alpha: &Recorder| {
+        decoded::<AddEntity>(alpha, cb::ADD_ENTITY)
+            .iter()
+            .any(|a| a.entity_id.0 == boat)
+    };
+    game.ticks(3);
+    assert!(
+        !boat_seen(&alpha),
+        "an empty boat 100 blocks out is not seen"
+    );
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+    }
+    game.ticks(3);
+    assert!(
+        boat_seen(&alpha),
+        "the boat stays visible at its rider's 128-block range"
+    );
+}
