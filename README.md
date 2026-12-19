@@ -1,31 +1,34 @@
-# Plank
+# PlankMC
 
-**Plank** is a from-scratch reimplementation of the [PaperMC](https://papermc.io) Minecraft:
+**PlankMC** (Plank for short) is a from-scratch reimplementation of the [PaperMC](https://papermc.io) Minecraft:
 Java Edition server in Rust.
 
 Goals:
 
-- **Vanilla clients join unmodified.** Plank speaks the Java Edition protocol of a single
-  Minecraft version at a time, like Paper (currently **26.3**).
+- **Vanilla clients join unmodified.** Plank speaks the Java Edition protocol of one Minecraft
+  version per start, like Paper. One build serves **26.3** and **26.4**; the version is chosen
+  with `game-version` in the `[world]` table of `plank.toml` or with `--game-version` (26.3 by
+  default).
 - **Behaves like Paper.** Parity is proven by *differential tests* that drive a real Paper
   server (in Docker) and Plank with the same scripted client and compare the results.
 - **Low resource usage.** No JVM, no garbage collector, compact data layouts.
 - **Clean, hexagonal architecture** that can grow into Folia-style regionised multithreading
   without rewriting game logic.
 
-> **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join and build
-> in: breaking and placing blocks, inventories, storage containers, crafting, Paper's light,
-> scheduled ticks, water and lava, redstone and pistons, crops and other plants, fire,
-> furnaces, brewing stands and hoppers, and survive in: health and damage, effects, food,
-> experience, falling blocks, TNT, death and respawn, and melee combat.
-> See [`docs/roadmap.md`](docs/roadmap.md) for what works today and what comes next.
+> **Status: preparing v1.0 "Survival".** Plank generates and hosts survival worlds (the
+> overworld, the nether and the end, with their structures) that vanilla clients join and play
+> in: blocks, inventories, containers and workstations, crafting, Paper's light, redstone and
+> pistons, growth and fire, players with damage, effects, food and combat, projectiles, every
+> mob, villagers and raids, vehicles, and the ender dragon fight. Data packs come in v1.1 and
+> plugins later. See [`docs/roadmap.md`](docs/roadmap.md) for what works today and what comes
+> next, and [`docs/known-differences.md`](docs/known-differences.md) for what differs from Paper.
 
 ## Non-goals
 
 - Running Bukkit/Spigot/Paper plugins *today*. A plugin API (WASM first, then a JVM bridge for
-  the public Paper API) is planned for a late phase.
-- Fabric/Forge mods, multiple protocol versions in one server (use a ViaVersion proxy), Bedrock
-  (use Geyser).
+  the public Paper API) is planned after v1.0. Data packs are planned for v1.1.
+- Fabric/Forge mods, several protocol versions at once in one running server (use a ViaVersion
+  proxy), Bedrock (use Geyser).
 
 ## Repository layout
 
@@ -57,7 +60,8 @@ cargo build --release
 cargo run --release -p plank-server
 ```
 
-Then add `localhost:25565` to the server list of a Minecraft 26.3 client.
+Then add `localhost:25565` to the server list of a Minecraft client of the configured version
+(26.3 unless `game-version` or `--game-version` says 26.4).
 
 ## First start
 
@@ -119,7 +123,7 @@ clients can no longer connect, exactly as in Paper.
 
 ## Worlds with data packs
 
-Plank v1.0 loads Minecraft's built-in data only. A world that uses data packs (anything in its
+Plank v1.0 loads Minecraft's built-in data only; data packs are planned for v1.1. A world that uses data packs (anything in its
 `datapacks/` folder, or a non-built-in pack enabled in `level.dat`) would silently change or lose
 content, so Plank refuses to open it and offers to work on a numbered copy instead:
 
@@ -195,8 +199,9 @@ inventory (creative mode included), storage containers (chests, barrels, ender c
 boxes, dispensers, droppers and hoppers) and the crafting table with the recipe book; dropped
 items fall, are picked up and are saved with their chunk. The commands `/give`, `/clear`,
 `/setblock`, `/fill` and `/recipe` are available. Light is computed by a port of Paper's
-Starlight engine. Furnaces, smokers, blast furnaces, brewing stands and lecterns open their
-menus; the other workstations, trees, and mobs come later; what differs from Paper is listed in
+Starlight engine. Furnaces, smokers, blast furnaces, brewing stands, lecterns and the
+workstations (anvil, enchanting table, grindstone, stonecutter, smithing table, loom,
+cartography table, beacon) open their menus; what differs from Paper is listed in
 `docs/known-differences.md`.
 
 `spawn-protection` and `max-chained-neighbor-updates` in `server.properties` work as in
@@ -224,8 +229,7 @@ buttons, lamps, copper bulbs, note blocks, bells, powered doors, trapdoors and f
 dispensers, droppers and the crafter), and pistons move blocks with Paper's changes. The game
 rules `random_tick_speed`, `water_source_conversion` and `lava_source_conversion` apply.
 Operators can subscribe to the `minecraft:neighbor_updates` debug channel to watch the update
-order. Since M10 pistons push entities, pressure plates and tripwire react to them and TNT is
-primed, and anything involving mobs waits for M11.
+order. Pistons push entities, pressure plates and tripwire react to them and TNT is primed.
 
 Blocks grow, decay and burn as on Paper: crops, stems, berries, cocoa, sugar cane, cactus,
 bamboo, kelp, vines, chorus, mushrooms and eyeblossoms grow, farmland dries and gets wet, grass,
@@ -233,10 +237,10 @@ mycelium and nylium spread, leaves decay, ice and snow melt by block light, rain
 water, pile snow and fill cauldrons by biome temperature, and fire spreads, burns out and is
 lit by lava, flint and steel and fire charges (nether portals light in their frames). Coral
 dies out of water, budding amethyst grows, copper weathers and pointed dripstone grows and drips;
-bone meal grows what does not need world generation. Furnaces, smokers and blast furnaces cook,
+bone meal grows plants, trees and huge mushrooms. Furnaces, smokers and blast furnaces cook,
 campfires cook food, brewing stands brew, hoppers move items between containers (the composter
-included), and the daylight detector, rails, jukeboxes, lecterns and shelves work. Saplings only
-advance their stage until world generation arrives, and mob eggs hatch no mob. The game rules
+included), and the daylight detector, rails, jukeboxes, lecterns and shelves work. Saplings grow
+into trees, and eggs hatch their mobs. The game rules
 `fire_spread_radius_around_player`, `max_snow_accumulation_height` and `spread_vines` apply;
 Paper's growth, fire, frosted-ice and hopper settings are fixed to their defaults.
 
@@ -270,9 +274,8 @@ Dropped items, experience orbs, falling blocks and primed TNT behave as on Paper
 entity activation range: items glide, float, merge and are pulled by hoppers, orbs follow
 players and repair with Mending, sand, gravel, concrete powder, anvils and stalactites fall,
 and TNT is primed by power, fire, flint and steel, fire charges and dispensers and explodes with
-vanilla's rays and Paper's block order. Item frames, paintings, armor stands, minecarts, boats,
-end crystals and leash knots stored in a world are shown and saved as they are, but do not move
-or break yet. Players have health, armor and attributes, take fall, fire, lava, contact,
+vanilla's rays and Paper's block order. Item frames, paintings and armor stands are placed,
+filled, posed and broken, minecarts and boats are ridden, and leashes hold mobs. Players have health, armor and attributes, take fall, fire, lava, contact,
 drowning, suffocation and void damage, get every status effect, eat and drink, gain
 experience, die with Paper's drops and messages and respawn at beds, respawn anchors or
 `/spawnpoint`; they fight with Paper's attack strength, crits, sweeps, knockback and enchantment
@@ -280,7 +283,10 @@ effects, and the server replays their moves with real collisions. The commands `
 `/kill`, `/damage`, `/effect`, `/spawnpoint`, `/experience` and `/attribute` are available, and
 selectors reach entities. The game rules for drops, TNT, damage kinds, regeneration,
 `keep_inventory`, death messages, `immediate_respawn` and `pvp` apply; Paper's entity, hunger,
-TNT and explosion settings are fixed to their defaults. Projectiles (arrows, tridents, throwables, potions, fireballs, wind charges, fireworks), bows, crossbows, dispensers shooting, shields, the mace, spears and elytra gliding follow Paper (M10b, in progress); vehicles and mobs come later.
+TNT and explosion settings are fixed to their defaults. Projectiles (arrows, tridents,
+throwables, potions, fireballs, wind charges, fireworks), bows, crossbows, dispensers shooting,
+shields, the mace, spears and elytra gliding follow Paper, and so do mobs, natural spawning,
+villagers and raids.
 
 ## Development
 
@@ -314,7 +320,15 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the clean-room rules and the commit
 
 ## License
 
-Plank is licensed under the [GNU General Public License v3.0](LICENSE).
+Copyright (C) 2026 PlankMC contributors
 
-Plank is not an official Minecraft product and is not approved by or associated with Mojang or
-Microsoft. It contains no Mojang code; you need your own copy of Minecraft to play.
+PlankMC is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License v3.0](LICENSE) as published by the Free Software Foundation. It is
+distributed WITHOUT ANY WARRANTY; see the license for details. Ported third-party code keeps its
+own notices; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+PlankMC is not an official Minecraft product and is not approved by or associated with Mojang
+or Microsoft. It contains no Minecraft game code or assets. It does include a Rust port of
+Brigadier, Mojang's command library, which Mojang publishes under the MIT license. The official
+Minecraft server jar is downloaded from Mojang at first start (see "First start") and is not
+redistributed. You need your own copy of Minecraft to play.
