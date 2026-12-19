@@ -71,36 +71,43 @@ impl RootPlacer {
         level: &mut FeatureLevel<'_>,
         sets: &mut TreeSets,
         random: &mut Random,
-        origin: BlockPos,
-        trunk_origin: BlockPos,
+        trunk_base: BlockPos,
+        trunk_centre: BlockPos,
     ) -> bool {
-        let mut column = origin;
-        while column.y < trunk_origin.y {
-            if !self.can_place_root(level, column) {
+        // The trunk column is checked upward before any root is collected.
+        let mut rising_cell = trunk_base;
+        while rising_cell.y < trunk_centre.y {
+            if !self.can_place_root(level, rising_cell) {
                 return false;
             }
-            column = off(column, 0, 1, 0);
+            rising_cell = off(rising_cell, 0, 1, 0);
         }
-        let mut positions = vec![off(trunk_origin, 0, -1, 0)];
-        for direction in HORIZONTAL {
-            let pos = rel(trunk_origin, direction, 1);
-            let mut in_direction = Vec::new();
-            if !self.simulate(
+        let mut collected_roots = vec![off(trunk_centre, 0, -1, 0)];
+        for growth_direction in HORIZONTAL {
+            let neighbour_cell = rel(trunk_centre, growth_direction, 1);
+            let mut direction_roots = Vec::new();
+            // A failed simulation aborts before any placement and before the
+            // later directions are simulated.
+            match self.simulate(
                 level,
                 random,
-                pos,
-                direction,
-                trunk_origin,
-                &mut in_direction,
+                neighbour_cell,
+                growth_direction,
+                trunk_centre,
+                &mut direction_roots,
                 0,
             ) {
-                return false;
+                true => {
+                    collected_roots.extend(direction_roots);
+                    collected_roots.push(neighbour_cell);
+                }
+                false => return false,
             }
-            positions.extend(in_direction);
-            positions.push(rel(trunk_origin, direction, 1));
         }
-        for pos in positions {
-            self.place_root(level, sets, random, pos);
+        // Placements (and their state draws) happen only after every
+        // direction has simulated, in collected order.
+        for root_cell in collected_roots {
+            self.place_root(level, sets, random, root_cell);
         }
         true
     }
