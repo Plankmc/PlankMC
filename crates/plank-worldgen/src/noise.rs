@@ -1114,4 +1114,51 @@ mod tests {
         let sampler = blended.compile(&mut random);
         let _ = sampler.sample(0, 0, 0);
     }
+
+    #[test]
+    fn parity_normalization_uses_the_span_between_active_octaves() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let three_active = compute_parity_normalization_factor(1.0, 3, &[1.0, 1.0, 1.0]);
+        let ends_only = compute_parity_normalization_factor(1.0, 5, &[0.0, 1.0, 0.0, 1.0, 0.0]);
+        let one_active = compute_parity_normalization_factor(1.0, 3, &[0.0, 0.0, 1.0]);
+        // Only the first and last active octaves set the span: both lists span two steps.
+        assert_eq!(three_active.to_bits(), ends_only.to_bits());
+        assert_ne!(three_active.to_bits(), one_active.to_bits());
+        // Doubling the base amplitude doubles the factor exactly (a power-of-two scale).
+        let doubled = compute_parity_normalization_factor(2.0, 3, &[1.0, 1.0, 1.0]);
+        assert_eq!(doubled.to_bits(), (three_active * 2.0).to_bits());
+    }
+
+    #[test]
+    fn octave_building_advances_both_progressions_past_skipped_octaves() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let octaves = build_octaves(-1, 1.0, 4, false, &[1.0, 0.0, 2.0]);
+        let shape: Vec<(i32, f64, f64)> = octaves
+            .iter()
+            .map(|o| (o.octave_index, o.frequency, o.amplitude))
+            .collect();
+        // The zero modifier at step 1 leaves no entry, but frequency and amplitude still
+        // advance, and a missing modifier past the list counts as one.
+        assert_eq!(shape, [(-1, 0.5, 1.0), (1, 2.0, 0.5), (2, 4.0, 0.125)]);
+    }
+
+    #[test]
+    fn parity_base_amplitude_guards_zero_before_the_old_factor() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // No active octave: the fitted factor is zero and the guard answers 1.0 without
+        // ever asking for the old factor (whose span would be meaningless here).
+        assert_eq!(
+            compute_parity_base_amplitude(-7, &[0.0, 0.0]).to_bits(),
+            1.0f64.to_bits()
+        );
+        let amplitudes = [1.0, 1.0, 1.0];
+        let octaves = build_octaves(-7, 1.0, 3, true, &amplitudes);
+        let target: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
+        let fitted = compute_normalization_factor(target, &octaves);
+        let legacy = compute_parity_normalization_factor(1.0, 3, &amplitudes);
+        assert_eq!(
+            compute_parity_base_amplitude(-7, &amplitudes).to_bits(),
+            (legacy / fitted).to_bits()
+        );
+    }
 }

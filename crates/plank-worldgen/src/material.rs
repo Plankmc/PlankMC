@@ -2705,4 +2705,25 @@ mod column_walk_tests {
             assert_eq!(a.random_ticks(), b.random_ticks(), "random-tick order");
         }
     }
+
+    /// One band run from a seed: the stroke count draw comes first, then width and start
+    /// per stroke, so the same seed must paint the same cells and a different seed other
+    /// cells.
+    #[test]
+    fn band_strokes_follow_the_seed() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let paint = |seed: i64| {
+            let mut bands = vec![0u16; 192];
+            make_bands(&mut Random::xoroshiro(seed), &mut bands, 1, 7);
+            bands
+        };
+        let first = paint(42);
+        assert_eq!(first, paint(42), "the same seed replays the same strokes");
+        assert_ne!(
+            first,
+            paint(43),
+            "a different seed paints different strokes"
+        );
+        assert!(first.contains(&7), "the strokes painted some cells");
+    }
 }
