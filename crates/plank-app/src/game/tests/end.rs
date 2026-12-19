@@ -495,6 +495,72 @@ fn four_crystals_start_the_respawn_and_it_summons_the_dragon() {
     assert_eq!(spikes, 10, "one spike per pillar");
 }
 
+/// `DragonRespawnStage.SUMMONING_DRAGON` at time 100: every ritual crystal explodes at its
+/// own position, even though an earlier crystal's blast destroys the later ones (the
+/// official loop reads each crystal's position and discards it after its explosion).
+#[test]
+fn all_four_ritual_crystals_explode_at_the_summoning() {
+    use plank_protocol::ids::play::clientbound as cb;
+
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+            state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(
+                        f64::from(center.x + dx) + 0.5,
+                        f64::from(center.y),
+                        f64::from(center.z + dz) + 0.5,
+                    ),
+                    None,
+                )
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let explode_packets = |alex: &Recorder| {
+        alex.packet_ids()
+            .iter()
+            .filter(|id| **id == cb::EXPLODE)
+            .count()
+    };
+    let mut before = None;
+    for _ in 0..900 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        let current = fight(&state);
+        if current.respawn_stage == Some(DragonRespawnStage::SummoningDragon)
+            && current.respawn_time >= 95
+            && before.is_none()
+        {
+            before = Some(explode_packets(&alex));
+        }
+        if before.is_some() && current.respawn_stage.is_none() && !current.dragon_killed {
+            break;
+        }
+    }
+    let before = before.expect("the summoning stage was reached");
+    run_frozen(&mut state, &storage, &rx, 2);
+    assert_eq!(
+        explode_packets(&alex) - before,
+        4,
+        "one explosion per ritual crystal"
+    );
+}
+
 /// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
 /// event: a ritual crystal still aborts the respawn.
 #[test]

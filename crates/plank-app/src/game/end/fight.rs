@@ -575,12 +575,26 @@ impl ServerState {
                 if time >= 100 {
                     self.set_respawn_stage(fight, DragonRespawnStage::End);
                     self.reset_spike_crystals(fight.seed);
-                    for id in ids {
+                    // `SUMMONING_DRAGON`: clear the beam, explode at the crystal, then
+                    // discard it. The positions are read first: an earlier crystal's blast
+                    // destroys the later crystals (they stand 6 blocks apart, inside the
+                    // radius), but each still gets its own explosion at its position.
+                    let spots: Vec<(i32, Vec3)> = ids
+                        .iter()
+                        .filter_map(|id| {
+                            self.block_changes
+                                .context
+                                .entities
+                                .get(*id)
+                                .map(|entity| (*id, entity.base.pos))
+                        })
+                        .collect();
+                    for (id, pos) in spots {
                         {
                             let mut world = self.level_blocks();
                             end_crystal::set_beam_target(&mut world, id, None);
                         }
-                        self.explode_crystal(id);
+                        self.explode_crystal(id, pos);
                     }
                 } else if time >= 80 {
                     self.level_event(RESPAWN_BEAM_EVENT, BlockPos::new(0, 128, 0), 0);
@@ -722,35 +736,29 @@ impl ServerState {
         );
     }
 
-    /// The crystal `id` explodes (the ritual's final step): power 6, no block interaction.
-    fn explode_crystal(&mut self, id: i32) {
-        let Some(pos) = self
-            .block_changes
-            .context
-            .entities
-            .get(id)
-            .map(|entity| entity.base.pos)
-        else {
-            return;
-        };
-        {
-            let mut world = self.level_blocks();
-            plank_game::entity::remove_entity(&mut world, id, RemovalReason::Killed);
-            explosion::explode(
-                &mut world,
-                ExplosionParams {
-                    center: pos,
-                    radius: 6.0,
-                    fire: false,
-                    interaction: explosion::BlockInteraction::Keep,
-                    source: None,
-                    damage_source: None,
-                    damage: ExplosionDamage::DEFAULT,
-                    particles: ExplosionVisuals::DEFAULT,
-                    sets_impulse: false,
-                },
-            );
-        }
+    /// The crystal `id` explodes at `pos` (the ritual's final step), then is discarded: the
+    /// official `explode(crystal, ...)` runs while the crystal is still there, so its
+    /// default damage source names it with its position, and `discard` follows.
+    fn explode_crystal(&mut self, id: i32, pos: Vec3) {
+        let mut world = self.level_blocks();
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:explosion");
+        source.direct = Some(EntityRef::Stored(id));
+        source.position = Some(pos);
+        explosion::explode(
+            &mut world,
+            ExplosionParams {
+                center: pos,
+                radius: 6.0,
+                fire: false,
+                interaction: explosion::BlockInteraction::Keep,
+                source: Some(EntityRef::Stored(id)),
+                damage_source: Some(source),
+                damage: ExplosionDamage::DEFAULT,
+                particles: ExplosionVisuals::DEFAULT,
+                sets_impulse: false,
+            },
+        );
+        plank_game::entity::remove_entity(&mut world, id, RemovalReason::Discarded);
     }
 
     /// `abortRespawnSequence`: forget the ritual, restore the spike crystals and activate the
