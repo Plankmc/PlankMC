@@ -670,6 +670,14 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
         return;
     }
     play_block_sound(world, pos, "minecraft:block.beehive.enter");
+    // `addOccupant`: `dropLeash` before the discard (the removal itself stops the
+    // bee riding and ejects its passengers, as `stopRiding`/`ejectPassengers` do).
+    crate::entity::mob::leash::drop_leash(
+        world,
+        bee_id,
+        true,
+        crate::hooks::UnleashReason::Unknown,
+    );
     crate::entity::remove_entity(world, bee_id, crate::entity::RemovalReason::Discarded);
     world.context().block_entities.set_changed(pos);
 }

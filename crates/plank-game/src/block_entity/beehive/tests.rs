@@ -613,6 +613,38 @@ fn a_baby_bee_grown_in_the_hive_leaves_as_an_adult() {
     );
 }
 
+/// A leashed bee entering its hive drops its lead (`BeehiveBlockEntity.addOccupant`
+/// calls `dropLeash` before storing it), instead of the lead vanishing with the bee.
+#[test]
+fn a_leashed_bee_drops_its_lead_when_entering_the_hive() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    let bee = world.add_mob("minecraft:bee", Vec3::new(0.5, 65.0, 0.5));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(bee).unwrap().kind {
+        mob.mob.leash = Some(crate::entity::leash::LeashData::new(
+            crate::entity::leash::Holder::Entity(42),
+        ));
+    }
+    add_occupant(&mut world, pos, bee);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        1,
+        "the bee entered the hive"
+    );
+    let leads = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Item(item) => item.stack().item().name() == "minecraft:lead",
+            _ => false,
+        })
+        .count();
+    assert_eq!(leads, 1, "the lead dropped in the world");
+}
+
 /// Summons a bee carrying nectar at `bee_pos`, stores it in the hive at `pos` and returns
 /// the bee's id.
 fn store_a_nectar_bee(world: &mut MemoryWorld, pos: BlockPos, bee_pos: Vec3) -> i32 {
