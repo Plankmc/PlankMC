@@ -135,6 +135,8 @@ async fn main() -> Result<()> {
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
         },

@@ -558,6 +558,8 @@ mod tests {
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: timeout,
+            max_connections: crate::DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_ip: crate::DEFAULT_MAX_CONNECTIONS_PER_IP,
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
         }
@@ -2017,6 +2019,105 @@ mod tests {
             "no rate disconnect reached the client"
         );
         client.expect_eof().await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_trickled_status_exchange_ends_at_the_deadline() {
+        let server = TestServer::start(
+            settings(Duration::from_millis(900)),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut stream = TcpStream::connect(server.address).await.expect("connect");
+        let encoder = FrameEncoder::new();
+        let mut frame = Vec::new();
+        encoder
+            .encode(
+                &encode_packet(&Intention {
+                    protocol_version: VarInt(GameVersion::default().protocol()),
+                    host: BoundedString::from("localhost"),
+                    port: 25565,
+                    intent: Intent::Status,
+                })
+                .expect("handshake"),
+                &mut frame,
+            )
+            .expect("frame handshake");
+        stream.write_all(&frame).await.expect("write handshake");
+
+        // A ping frame sent a few bytes at a time: the exchange makes progress without
+        // ever completing, which must not hold the connection open past its deadline.
+        let mut frame = Vec::new();
+        encoder
+            .encode(
+                &encode_packet(&plank_protocol::packets::status::PingRequest { payload: 42 })
+                    .expect("ping"),
+                &mut frame,
+            )
+            .expect("frame ping");
+        let (head, tail) = frame.split_at(3);
+        stream.write_all(head).await.expect("write ping head");
+        for byte in tail {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = stream.write_all(&[*byte]).await;
+        }
+
+        let mut buffer = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
+            .await
+            .expect("the trickled status connection stayed open past its deadline")
+            .expect("read");
+        assert_eq!(read, 0, "the trickled status exchange was answered");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn connections_over_the_per_ip_cap_are_refused() {
+        let mut net = settings(TIMEOUT);
+        net.max_connections_per_ip = 1;
+        let server = TestServer::start(
+            net,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut first = TcpStream::connect(server.address).await.expect("connect");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut second = TcpStream::connect(server.address).await.expect("connect");
+        let mut buffer = [0u8; 16];
+        let refused = tokio::time::timeout(Duration::from_secs(2), second.read(&mut buffer))
+            .await
+            .expect("the over-cap connection was not refused promptly")
+            .expect("read");
+        assert_eq!(refused, 0, "the over-cap connection stayed open");
+        // The first connection is untouched by the refusal.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), first.read(&mut buffer))
+                .await
+                .is_err(),
+            "the under-cap connection was closed too"
+        );
+
+        // Once it goes away its slot is free again.
+        drop(first);
+        let mut accepted = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut third = TcpStream::connect(server.address).await.expect("connect");
+            accepted = tokio::time::timeout(Duration::from_millis(150), third.read(&mut buffer))
+                .await
+                .is_err();
+            if accepted {
+                break;
+            }
+        }
+        assert!(accepted, "a freed per-IP slot was never handed out again");
         server.stop();
     }
 

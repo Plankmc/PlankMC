@@ -464,7 +464,9 @@ pub(crate) async fn handle(
     match intention.intent {
         Intent::Status => {
             conn.set_state(State::Status);
-            conn.set_deadline(None);
+            // The status exchange keeps the connection deadline from the accept: it is
+            // absolute, so bytes trickled in slowly cannot hold the connection open
+            // past it (a normal ping completes in milliseconds).
             conn.state = State::Status;
             status_phase(&mut conn, &shared).await
         }

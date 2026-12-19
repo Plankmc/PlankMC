@@ -263,6 +263,9 @@ impl LaunchConfig {
             accepts_transfers: props.accepts_transfers,
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
+            max_connections_per_ip: usize::try_from(props.max_connections_per_ip)
+                .unwrap_or(usize::MAX),
             game_version: plank.world.game_version,
             allowed_connection_ids: props.allowed_connection_ids.clone(),
         };
@@ -1313,6 +1316,8 @@ mod tests {
                 accepts_transfers: false,
                 proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
+                max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
+                max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
             },
@@ -1547,6 +1552,8 @@ mod tests {
         let mut props = Properties::default();
         props.set("prevent-proxy-connections", "true");
         props.set("accepts-transfers", "TRUE");
+        props.set("plank-max-connections", "7");
+        props.set("plank-max-connections-per-ip", "3");
         let parsed = ServerProperties::from_properties(&props).unwrap();
         let plank = plank_config((true, false, "secret"), (true, false));
         let config = LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone());
@@ -1555,6 +1562,18 @@ mod tests {
         assert!(config.net.accepts_transfers);
         assert_eq!(config.net.login_timeout, Duration::from_secs(30));
         assert_eq!(config.net.login_timeout, DEFAULT_LOGIN_TIMEOUT);
+        assert_eq!(config.net.max_connections, 7);
+        assert_eq!(config.net.max_connections_per_ip, 3);
+        let defaults = ServerProperties::from_properties(&Properties::default()).unwrap();
+        let config = LaunchConfig::from_parts(&defaults, None, Path::new("srv"), plank);
+        assert_eq!(
+            config.net.max_connections,
+            plank_net::DEFAULT_MAX_CONNECTIONS
+        );
+        assert_eq!(
+            config.net.max_connections_per_ip,
+            plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP
+        );
         assert_eq!(config.settings.online_mode, parsed.online_mode);
         assert!(config.settings.proxy_online_mode);
     }

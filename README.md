@@ -117,6 +117,12 @@ login (including IP bans and the session check), logs and the proxy forwarding c
 or malformed header closes the connection instead of falling back to the socket address, so direct
 clients can no longer connect, exactly as in Paper.
 
+Connection limits live in `server.properties` as Plank-only keys (read when present, never
+written): `plank-max-connections` caps how many connections may be open at once in total
+(default 4096, status, login and play together) and `plank-max-connections-per-ip` caps
+how many may come from one address (default 1024). A value of 0 disables that cap.
+Connections over a cap are closed as soon as they are accepted.
+
 ## Worlds with data packs
 
 Plank v1.0 loads Minecraft's built-in data only. A world that uses data packs (anything in its
