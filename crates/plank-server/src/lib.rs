@@ -626,8 +626,13 @@ pub fn launch_cancellable(
     }
 
     let inbox = GameInbox::new();
+    // The generator of a world this start creates exists already now (its seed and
+    // preset are in the configuration): building it here starts its ring positions in
+    // the background, so load_game_assets' template conversion overlaps them instead
+    // of the first terrain chunk joining them.
+    let early_generator = early_overworld_generator(&config);
     load_game_assets(&config)?;
-    let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
+    let Some(world) = prepare_world(&config, inbox.io_sink(), cancel, early_generator)? else {
         return Ok(None);
     };
     let (admin_store, lists) = match load_admin_lists(&config, inbox.io_sink()) {
@@ -823,6 +828,7 @@ fn prepare_world(
     config: &LaunchConfig,
     sink: Arc<dyn IoCompletionSink>,
     cancel: Arc<AtomicBool>,
+    early_generator: Option<(StoredGenerator, Arc<dyn ChunkGenerator>)>,
 ) -> Result<Option<WorldSetup>> {
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     std::thread::scope(|scope| {
@@ -831,7 +837,7 @@ fn prepare_world(
             .stack_size(LARGE_STACK)
             .spawn_scoped(scope, move || {
                 tracing::dispatcher::with_default(&dispatch, || {
-                    open_and_pregenerate(config, sink, &cancel)
+                    open_and_pregenerate(config, sink, &cancel, early_generator)
                 })
             })
             .context("spawning the world setup thread")?;
@@ -884,6 +890,7 @@ fn open_and_pregenerate(
     config: &LaunchConfig,
     sink: Arc<dyn IoCompletionSink>,
     cancel: &Arc<AtomicBool>,
+    early_generator: Option<(StoredGenerator, Arc<dyn ChunkGenerator>)>,
 ) -> Result<Option<WorldSetup>> {
     let world = &config.world;
     let overworld = dimension_type("minecraft:overworld")
@@ -920,12 +927,18 @@ fn open_and_pregenerate(
     // a new world, else the persistent chunks) and "Time elapsed" ends the last one.
     let prepare_started = Instant::now();
     let mut info = opened.info().clone();
-    let generator = choose_generator(
-        info.generator(),
-        overworld,
-        info.seed,
-        generation_radius(config, info.created),
-    );
+    // The generator built before the assets were prepared is this world's generator
+    // exactly when the world was just created with the stored settings it was built
+    // from; any other case (or none) chooses as before, which also starts the rings.
+    let generator = match early_generator {
+        Some((stored, generator)) if info.created && stored == *info.generator() => generator,
+        _ => choose_generator(
+            info.generator(),
+            overworld,
+            info.seed,
+            generation_radius(config, info.created),
+        ),
+    };
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
     if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
         info!("Selecting global world spawn...");
@@ -1115,7 +1128,9 @@ pub fn choose_generator(
                     for warning in &warnings {
                         warn!("{warning}");
                     }
-                    Arc::new(generator.unlit())
+                    let generator = Arc::new(generator.unlit());
+                    generator.start_rings_in_background();
+                    generator
                 }
                 Err(FlatSettingsError::UnknownBlock(block)) => {
                     error!(
@@ -1130,12 +1145,16 @@ pub fn choose_generator(
             biome_source,
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
-            Ok(generator) => Arc::new(
+            Ok(generator) => {
+                let generator = Arc::new(
+                    generator
+                        .with_structures(*generate_structures)
+                        .with_terrain_cache(terrain_cache_for_radius(generation_radius))
+                        .unlit(),
+                );
+                generator.start_rings_in_background();
                 generator
-                    .with_structures(*generate_structures)
-                    .with_terrain_cache(terrain_cache_for_radius(generation_radius))
-                    .unlit(),
-            ),
+            }
             Err(cause) => {
                 error!("The noise generator could not be built: {cause}");
                 let kind = settings.as_deref().map_or_else(
@@ -1248,18 +1267,65 @@ fn new_world_game_mode(generator: &StoredGenerator, configured: GameMode) -> Gam
     }
 }
 
+/// The stored generator of the overworld a new world of `preset` gets (the overworld
+/// stem of its preset settings), before the world exists.
+fn stored_overworld_generator(preset: &WorldPreset, seed: i64) -> Option<StoredGenerator> {
+    let data = world_gen_settings_for_preset(seed, preset, true);
+    parse_world_gen_settings(&data).ok().and_then(|(_, stems)| {
+        stems
+            .into_iter()
+            .find(|(level, _)| *level == LevelId::OVERWORLD)
+            .map(|(_, generator)| generator)
+    })
+}
+
+/// The overworld noise generator of the world this start is about to create, built
+/// before the game assets are prepared so its ring positions (the stronghold searches,
+/// the largest single cost of a fresh start) run in the background while the main
+/// thread converts the structure templates. The world open reuses it only when the
+/// stored generator it read back is this same one; anything else (a world that
+/// already exists, whose seed and generator are only known once opened, a preset
+/// without a noise overworld, a generator that cannot be built) returns `None` and
+/// the usual choice at open time applies, which also starts the rings in the
+/// background. Building a generator that turns out unusable is discarded silently:
+/// the open-time choice is what logs a generator it cannot build.
+fn early_overworld_generator(
+    config: &LaunchConfig,
+) -> Option<(StoredGenerator, Arc<dyn ChunkGenerator>)> {
+    if config.world.dir.join("level.dat").exists() {
+        return None;
+    }
+    let overworld = dimension_type("minecraft:overworld")?;
+    let seed = config.settings.seed;
+    let preset = parse_level_type(&config.world.level_type).preset;
+    let StoredGenerator::Noise {
+        settings,
+        biome_source,
+        ..
+    } = stored_overworld_generator(&preset, seed)?
+    else {
+        return None;
+    };
+    let generator = noise_generator(seed, settings.as_deref(), &biome_source, overworld).ok()?;
+    let stored = StoredGenerator::Noise {
+        settings,
+        biome_source,
+        generate_structures: config.world.generate_structures,
+    };
+    let generator = Arc::new(
+        generator
+            .with_structures(config.world.generate_structures)
+            .with_terrain_cache(terrain_cache_for_radius(generation_radius(config, true)))
+            .unlit(),
+    );
+    generator.start_rings_in_background();
+    Some((stored, generator))
+}
+
 /// The Y of the spawn block of a new world of `preset`: the surface at (0, 0) of the
 /// overworld its stored generator makes, or the debug world's fixed spawn height.
 fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static DimensionType) -> i32 {
-    let data = world_gen_settings_for_preset(seed, preset, true);
-    let stored = parse_world_gen_settings(&data)
-        .ok()
-        .and_then(|(_, stems)| {
-            stems
-                .into_iter()
-                .find(|(level, _)| *level == LevelId::OVERWORLD)
-        })
-        .map(|(_, generator)| generator);
+    let stored = stored_overworld_generator(preset, seed);
     match stored {
         Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld, seed)
             .map_or_else(
@@ -1394,7 +1460,7 @@ mod tests {
     /// returning the world values the server would start with.
     fn open_world_info(config: &LaunchConfig) -> WorldInfo {
         let cancel = Arc::new(AtomicBool::new(false));
-        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel)
+        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel, None)
             .unwrap()
             .unwrap();
         stop_storage(setup.storage.as_ref());

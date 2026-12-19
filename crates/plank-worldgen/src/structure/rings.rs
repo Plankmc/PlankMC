@@ -383,7 +383,6 @@ mod tests {
     /// for it in ring order).
     #[test]
     fn ring_positions_are_pinned_per_seed_and_version() {
-        plank_mojang::testing::install_templates().expect("official server jar");
         use plank_data::GameVersion;
         const SEEDS: [i64; 3] = [0, 1_234_567_890, -987_654_321];
         const EXPECTED_26_3: [u64; 3] = [
@@ -396,6 +395,7 @@ mod tests {
             0x4f5f_5f01_68cd_f3d8,
             0xcb42_a618_f79d_7dac,
         ];
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut actual = Vec::new();
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             let hashes = plank_data::game_data::with_version(version, || {
@@ -437,10 +437,10 @@ mod tests {
     /// can change the result.
     #[test]
     fn rings_started_in_background_match_the_pinned_positions() {
-        plank_mojang::testing::install_templates().expect("official server jar");
         use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
         use plank_data::GameVersion;
         use std::sync::Arc;
+        plank_mojang::testing::install_templates().expect("official server jar");
         // (seed, hash 26.3, hash 26.4) for the first two pinned seeds.
         let cases = [
             (0, 0x96b6_488d_a452_29e0u64, 0x110e_51ab_d02a_2ddd),

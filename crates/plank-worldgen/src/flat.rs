@@ -282,7 +282,7 @@ impl FlatWorld {
     /// world's fixed biome answers each search at once, so this only overlaps the
     /// trivial work with start-up; structures off, or a thread that cannot be started,
     /// leaves the usual first-use computation.
-    pub fn start_rings_in_background(self: &Arc<Self>) {
+    pub(crate) fn start_rings_in_background(self: &Arc<Self>) {
         if !self.structures_enabled() {
             return;
         }
