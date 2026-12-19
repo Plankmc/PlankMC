@@ -1121,6 +1121,7 @@ mod tests {
     /// container's.
     #[test]
     fn from_values_matches_setting_every_cell_on_random_sections() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // The single value, every indirect width 2..=16, then the shapes past 16.
         let counts = [
             1usize, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 32, 33, 48, 64, 65, 100, 128, 129,
