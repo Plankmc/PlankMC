@@ -721,6 +721,86 @@ fn wither_move_control_pushes_by_the_flying_speed_and_switches_gravity() {
     assert!(!base(&h.world, h.id).no_gravity);
 }
 
+/// On the ground the pace comes from the walking attribute; this control writes the pace
+/// only (the forward input keeps its previous value) and a target below takes the
+/// negative vertical input. A target at the wither's own position consumes the
+/// operation, switches gravity on before the tiny-distance exit, clears both inputs and
+/// leaves pace and yaw alone.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "expected pace narrows the same way"
+)]
+fn wither_move_control_ground_pace_keeps_forward_input_and_tiny_target() {
+    let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+    let walk = h.mob(|cx| cx.attribute("minecraft:movement_speed"));
+    base_mut(&mut h.world, h.id).on_ground = true;
+    {
+        let body = &mut mob_mut(&mut h.world, h.id).mob.body;
+        body.speed = 0.11;
+        body.zza = 0.44;
+        body.yya = 0.33;
+    }
+    h.moves.set_wanted_position(0.5, 60.0, 0.5, 2.0);
+    let Harness {
+        world,
+        id,
+        moves,
+        jump,
+        ..
+    } = &mut h;
+    with_cx(world, *id, |cx| move_control_tick(cx, moves, jump, false));
+    let pace = (2.0 * walk) as f32;
+    let body = mob(&h.world, h.id).mob.body;
+    assert_eq!(
+        body.speed.to_bits(),
+        pace.to_bits(),
+        "the ground pace, narrowed"
+    );
+    assert_eq!(
+        body.zza.to_bits(),
+        0.44_f32.to_bits(),
+        "the forward input is not written"
+    );
+    assert_eq!(
+        body.yya.to_bits(),
+        (-pace).to_bits(),
+        "below takes the negative input"
+    );
+    assert!(base(&h.world, h.id).no_gravity);
+    {
+        let body = &mut mob_mut(&mut h.world, h.id).mob.body;
+        body.speed = 0.11;
+        body.zza = 0.44;
+        body.yya = 0.33;
+    }
+    base_mut(&mut h.world, h.id).yaw = 12.0;
+    base_mut(&mut h.world, h.id).no_gravity = false;
+    h.moves.set_wanted_position(0.5, 64.0, 0.5, 3.0);
+    let Harness {
+        world,
+        id,
+        moves,
+        jump,
+        ..
+    } = &mut h;
+    with_cx(world, *id, |cx| move_control_tick(cx, moves, jump, false));
+    assert_eq!(h.moves.operation, MoveOperation::Wait, "consumed");
+    assert!(
+        base(&h.world, h.id).no_gravity,
+        "gravity switched before the tiny exit"
+    );
+    assert_eq!(base(&h.world, h.id).yaw.to_bits(), 12.0_f32.to_bits());
+    let body = mob(&h.world, h.id).mob.body;
+    assert_eq!(
+        body.speed.to_bits(),
+        0.11_f32.to_bits(),
+        "the pace is untouched"
+    );
+    assert_eq!(body.zza, 0.0);
+    assert_eq!(body.yya, 0.0);
+}
+
 // =============================================================================================
 // The skull
 // =============================================================================================

@@ -537,6 +537,170 @@ fn drowned_goes_to_water_by_day_and_swims_up_at_night() {
     assert!(!h.run(|cx| swim.can_use(cx)), "not 2 below the sea level");
 }
 
+/// Out of the water the control does not run: an airborne drowned sinks by 0.008 (grounded
+/// it does not), and in water while searching for land the lift of 0.002 lands before the
+/// idle branch zeroes the pace.
+#[test]
+fn drowned_move_control_sinks_dry_and_lifts_when_searching() {
+    use crate::entity::ai::control::{JumpControl, MoveControl};
+    use crate::entity::ai::goal::target::gl_test_support::harness;
+    use crate::entity::ai::test_support::Harness;
+
+    fn base_mut(h: &mut Harness, id: i32) -> &mut crate::entity::EntityBase {
+        &mut h.world.context().entities.get_mut(id).unwrap().base
+    }
+
+    let mut h = harness("drowned", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    let mut moves = MoveControl::default();
+    let mut jump = JumpControl::default();
+
+    base_mut(&mut h, id).physics.in_water = false;
+    base_mut(&mut h, id).on_ground = false;
+    base_mut(&mut h, id).motion = Vec3::new(0.1, 0.2, 0.3);
+    let ran = with_cx(&mut h.world, id, |cx| {
+        move_control_tick(cx, &mut moves, &mut jump, false)
+    });
+    assert!(!ran, "dry: the default control runs instead");
+    let motion = base_mut(&mut h, id).motion;
+    assert_eq!(motion.x.to_bits(), 0.1_f64.to_bits());
+    assert_eq!(
+        motion.y.to_bits(),
+        (0.2_f64 - 0.008).to_bits(),
+        "the dry sink"
+    );
+    assert_eq!(motion.z.to_bits(), 0.3_f64.to_bits());
+    base_mut(&mut h, id).on_ground = true;
+    let ran = with_cx(&mut h.world, id, |cx| {
+        move_control_tick(cx, &mut moves, &mut jump, false)
+    });
+    assert!(!ran);
+    assert_eq!(base_mut(&mut h, id).motion, motion, "grounded: no sink");
+    // Searching for land in water: the lift applies, then the idle branch zeroes the pace.
+    if let Species::Drowned(data) = &mut mob_mut(&mut h.world, id).species {
+        data.searching_for_land = true;
+    }
+    base_mut(&mut h, id).physics.in_water = true;
+    base_mut(&mut h, id).on_ground = false;
+    base_mut(&mut h, id).motion = Vec3::new(0.1, 0.2, 0.3);
+    {
+        let body = &mut mob_mut(&mut h.world, id).mob.body;
+        body.speed = 0.33;
+        body.zza = 0.22;
+    }
+    let ran = with_cx(&mut h.world, id, |cx| {
+        move_control_tick(cx, &mut moves, &mut jump, false)
+    });
+    assert!(ran, "swimming: this control runs");
+    assert_eq!(
+        base_mut(&mut h, id).motion.y.to_bits(),
+        (0.2_f64 + 0.002).to_bits(),
+        "the searching lift lands before the idle return"
+    );
+    let body = mob_mut(&mut h.world, id).mob.body;
+    assert_eq!(body.speed, 0.0);
+    assert_eq!(body.zza, 0.0);
+}
+
+/// With a target in the water the drowned swims without searching: a target above lifts
+/// it, a target below does not. The moving stroke then eases the pace by 1/8 and adds
+/// the lift first, then the stroke terms (raw horizontal gap at 0.005, the normalised
+/// vertical gap at 0.1).
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "expected pace narrows the same way"
+)]
+fn drowned_move_control_target_lift_and_stroke_terms() {
+    use crate::entity::ai::control::{JumpControl, MoveControl};
+    use crate::entity::ai::goal::target::gl_test_support::harness;
+    use crate::entity::ai::test_support::Harness;
+
+    fn base_mut(h: &mut Harness, id: i32) -> &mut crate::entity::EntityBase {
+        &mut h.world.context().entities.get_mut(id).unwrap().base
+    }
+
+    let mut h = harness("drowned", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(0.5, 66.0, 0.5));
+    h.world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .physics
+        .in_water = true;
+    mob_mut(&mut h.world, id).mob.target = Some(crate::entity::EntityRef::Stored(cow));
+
+    base_mut(&mut h, id).physics.in_water = true;
+    base_mut(&mut h, id).on_ground = false;
+    base_mut(&mut h, id).motion = Vec3::new(0.1, 0.2, 0.3);
+    let mut moves = MoveControl::default();
+    let mut jump = JumpControl::default();
+    let ran = with_cx(&mut h.world, id, |cx| {
+        move_control_tick(cx, &mut moves, &mut jump, false)
+    });
+    assert!(ran, "the target in water makes it swim");
+    assert_eq!(
+        base_mut(&mut h, id).motion.y.to_bits(),
+        (0.2_f64 + 0.002).to_bits(),
+        "target above lifts"
+    );
+    // The same target below: no lift, still swimming, pace zeroed by the idle branch.
+    h.world.context().entities.get_mut(cow).unwrap().base.pos = Vec3::new(0.5, 62.0, 0.5);
+    base_mut(&mut h, id).motion = Vec3::new(0.1, 0.2, 0.3);
+    mob_mut(&mut h.world, id).mob.body.speed = 0.33;
+    let ran = with_cx(&mut h.world, id, |cx| {
+        move_control_tick(cx, &mut moves, &mut jump, false)
+    });
+    assert!(ran);
+    assert_eq!(
+        base_mut(&mut h, id).motion.y.to_bits(),
+        0.2_f64.to_bits(),
+        "target below: no lift"
+    );
+    assert_eq!(mob_mut(&mut h.world, id).mob.body.speed, 0.0);
+    // The moving stroke, searching again so the lift lands first.
+    if let Species::Drowned(data) = &mut mob_mut(&mut h.world, id).species {
+        data.searching_for_land = true;
+    }
+    let walk = with_cx(&mut h.world, id, |cx| {
+        cx.attribute("minecraft:movement_speed")
+    });
+    base_mut(&mut h, id).motion = Vec3::new(0.1, 0.2, 0.3);
+    base_mut(&mut h, id).yaw = 0.0;
+    moves.set_wanted_position(10.5, 66.0, 0.5, 1.0);
+    let ran = with_cx(&mut h.world, id, |cx| {
+        move_control_tick(cx, &mut moves, &mut jump, false)
+    });
+    assert!(ran);
+    let pace_target = (1.0 * walk) as f32;
+    let pace = 0.0_f32 + 0.125 * (pace_target - 0.0);
+    let span = (10.0_f64 * 10.0 + 2.0 * 2.0 + 0.0 * 0.0).sqrt();
+    let rise = 2.0 / span;
+    let motion = base_mut(&mut h, id).motion;
+    assert_eq!(
+        motion.x.to_bits(),
+        (0.1 + f64::from(pace) * 10.0 * 0.005).to_bits()
+    );
+    assert_eq!(
+        motion.y.to_bits(),
+        (0.2_f64 + 0.002 + f64::from(pace) * rise * 0.1).to_bits(),
+        "lift first, then the normalised vertical term"
+    );
+    assert_eq!(motion.z.to_bits(), 0.3_f64.to_bits());
+    assert_eq!(base_mut(&mut h, id).yaw.to_bits(), 270.0_f32.to_bits());
+    assert_eq!(
+        mob_mut(&mut h.world, id).mob.body.body_yaw.to_bits(),
+        270.0_f32.to_bits()
+    );
+    assert_eq!(
+        mob_mut(&mut h.world, id).mob.body.speed.to_bits(),
+        pace.to_bits()
+    );
+}
+
 /// A zombie with its eyes in water starts converting after 600 ticks and becomes a drowned 301
 /// ticks later: level event 1040, the `DROWNED` transform, the equipment kept.
 #[test]

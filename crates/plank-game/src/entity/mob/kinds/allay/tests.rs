@@ -638,6 +638,75 @@ fn m11d_al_flying_move_control_hovers() {
     });
 }
 
+/// On the ground the pace comes from the walking attribute, a target below takes the
+/// negative vertical input, and a target at the mob's own position consumes the
+/// operation, clears both inputs and leaves pace and yaw alone.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "expected pace narrows the same way"
+)]
+fn m11d_al_flying_move_control_ground_pace_downward_and_tiny_target() {
+    use crate::entity::ai::control::{MoveControl, MoveOperation};
+
+    let mut h = harness();
+    let walk = h.mob(|cx| cx.attribute("minecraft:movement_speed"));
+    h.mob(|cx| {
+        cx.base_mut().on_ground = true;
+    });
+    let mut moves = MoveControl::default();
+    moves.set_wanted_position(AT.x, AT.y - 4.0, AT.z, 2.0);
+    h.mob(|cx| {
+        crate::entity::ai::goal::flying::flying_move_tick_with(
+            cx,
+            &mut moves,
+            crate::entity::ai::goal::flying::ALLAY_MAX_TURN,
+            true,
+        );
+    });
+    let pace = (2.0 * walk) as f32;
+    let body = h.mob(|cx| cx.mob().mob.body);
+    assert_eq!(
+        body.speed.to_bits(),
+        pace.to_bits(),
+        "the ground pace drives it"
+    );
+    assert_eq!(body.zza.to_bits(), pace.to_bits());
+    assert_eq!(
+        body.yya.to_bits(),
+        (-pace).to_bits(),
+        "a target below takes the negative vertical input"
+    );
+    h.mob(|cx| {
+        cx.base_mut().yaw = 12.0;
+        let body = &mut cx.mob_mut().mob.body;
+        body.speed = 0.77;
+        body.zza = 0.55;
+        body.yya = 0.44;
+    });
+    moves.set_wanted_position(AT.x, AT.y, AT.z, 3.0);
+    h.mob(|cx| {
+        crate::entity::ai::goal::flying::flying_move_tick_with(
+            cx,
+            &mut moves,
+            crate::entity::ai::goal::flying::ALLAY_MAX_TURN,
+            true,
+        );
+    });
+    assert_eq!(moves.operation, MoveOperation::Wait, "consumed");
+    let (yaw, body, no_gravity) =
+        h.mob(|cx| (cx.base().yaw, cx.mob().mob.body, cx.base().no_gravity));
+    assert!(no_gravity, "gravity is set before the tiny-target exit");
+    assert_eq!(yaw.to_bits(), 12.0_f32.to_bits(), "the yaw is untouched");
+    assert_eq!(
+        body.speed.to_bits(),
+        0.77_f32.to_bits(),
+        "the pace is untouched"
+    );
+    assert_eq!(body.zza, 0.0);
+    assert_eq!(body.yya, 0.0);
+}
+
 /// The allay travel moves by the motion and scales it by the air factor.
 #[test]
 fn m11d_al_travel_moves_and_scales_the_motion() {
