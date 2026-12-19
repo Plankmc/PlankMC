@@ -164,26 +164,43 @@ fn suitable_fly_to_position(cx: &mut MobCtx<'_>, distance_to_blocks: i32) -> Vec
 
 /// `isGoodTarget(target, distanceToBlocks)`: the target's block is air and some direction has
 /// a non-air block within `distanceToBlocks` (so the point is not in open sky).
-fn is_good_target(cx: &MobCtx<'_>, target: Vec3, distance_to_blocks: i32) -> bool {
-    if distance_to_blocks <= 0 {
+fn is_good_target(cx: &MobCtx<'_>, candidate: Vec3, reach: i32) -> bool {
+    // The reach guard comes first: a non-positive reach accepts the candidate sight unseen,
+    // before the starting cell is ever inspected.
+    if reach <= 0 {
         return true;
     }
-    let pos = crate::entity::ai::goal::target::block_of(target);
-    if !plank_data::blocks::is_air(cx.world.state(pos)) {
+    let cell = crate::entity::ai::goal::target::block_of(candidate);
+    if !plank_data::blocks::is_air(cx.world.state(cell)) {
         return false;
     }
-    for dir in crate::world::Direction::ALL {
-        let step = crate::world::relative(plank_types::BlockPos::new(0, 0, 0), dir);
-        for i in 1..distance_to_blocks {
-            let offset = plank_types::BlockPos::new(
-                pos.x + step.x * i,
-                pos.y + step.y * i,
-                pos.z + step.z * i,
-            );
-            if !plank_data::blocks::is_air(cx.world.state(offset)) {
-                return true;
-            }
+    // One direction at a time; any solid block short of the far endpoint makes the
+    // candidate good, whatever the search order between directions.
+    crate::world::Direction::ALL
+        .iter()
+        .any(|direction| solid_within_reach(cx, cell, *direction, reach))
+}
+
+/// Whether a solid block sits along `direction` from `cell`, strictly inside `reach`
+/// steps (the step at the far endpoint itself does not count).
+fn solid_within_reach(
+    cx: &MobCtx<'_>,
+    cell: plank_types::BlockPos,
+    direction: crate::world::Direction,
+    reach: i32,
+) -> bool {
+    let step = crate::world::relative(plank_types::BlockPos::new(0, 0, 0), direction);
+    let mut distance = 1;
+    while distance < reach {
+        let probe = plank_types::BlockPos::new(
+            cell.x + step.x * distance,
+            cell.y + step.y * distance,
+            cell.z + step.z * distance,
+        );
+        if !plank_data::blocks::is_air(cx.world.state(probe)) {
+            return true;
         }
+        distance += 1;
     }
     false
 }
@@ -209,5 +226,48 @@ fn adjust_to_terrain(cx: &MobCtx<'_>, center: Vec3, point: Vec3) -> Vec3 {
         Vec3::new(point.x, center.y - (center.y - point.y).abs(), point.z)
     } else {
         point
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test data")]
+
+    use plank_types::BlockPos;
+
+    use super::*;
+    use crate::entity::players::NoPlayers;
+    use crate::world::memory::MemoryWorld;
+
+    /// Whether the candidate at the origin block is a good target in a world whose only
+    /// stone blocks sit at `stones`.
+    fn accepted(stones: &[BlockPos], distance: i32) -> bool {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:happy_ghast", Vec3::new(0.5, 64.5, 0.5));
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for pos in stones {
+            world.put(*pos, stone);
+        }
+        let mut players = NoPlayers;
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        is_good_target(&cx, Vec3::new(0.5, 64.5, 0.5), distance)
+    }
+
+    #[test]
+    fn good_target_guard_precedes_the_starting_cell_and_excludes_the_far_endpoint() {
+        let at_target = BlockPos::new(0, 64, 0);
+        // A non-positive distance accepts without ever looking at the starting cell.
+        assert!(accepted(&[at_target], 0));
+        // With a positive distance, stone in the starting cell rejects the candidate.
+        assert!(!accepted(&[at_target], 3));
+        // Stone two steps away is inside the search, stone at the far endpoint is not.
+        assert!(accepted(&[BlockPos::new(2, 64, 0)], 3));
+        assert!(!accepted(&[BlockPos::new(3, 64, 0)], 3));
+        // Open air at every searched offset is not good.
+        assert!(!accepted(&[], 3));
     }
 }
