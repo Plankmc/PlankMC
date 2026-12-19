@@ -422,6 +422,9 @@ pub(crate) struct ServerState {
     command_players: FxHashMap<ConnectionId, commands::suggest::PlayerCommandState>,
     /// Commands waiting for an asynchronous completion (M6 D18).
     pending_commands: commands::dispatch::PendingCommands,
+    /// The quota of the command execution in progress (vanilla's `ExecutionContext`), shared
+    /// by the commands it dispatches and by a pending continuation.
+    command_quota: Option<commands::dispatch::CommandQuota>,
     /// Operators, whitelist and bans (M6 W1-C).
     admin: AdminState,
     /// `/tick`: rate, freeze, step and sprint (M6 D16).
@@ -546,6 +549,7 @@ impl ServerState {
             commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
             command_players: FxHashMap::default(),
             pending_commands: commands::dispatch::PendingCommands::default(),
+            command_quota: None,
             admin,
             tick_rate: TickRateManager::default(),
             player_idle_timeout,

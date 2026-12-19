@@ -359,6 +359,55 @@ fn pending_commands_finish_on_completion() {
     state.complete_command(crate::game::commands::PendingToken(1), Box::new(8_i32));
 }
 
+/// A command that suspends keeps its execution's quota: the command its continuation
+/// dispatches is charged against what the suspended execution had left, not a fresh quota.
+#[test]
+fn a_pending_continuation_stays_in_its_command_execution() {
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    let (mut state, _storage, _rx) = state(2);
+    let mut registry = CommandRegistry::new();
+    let nested = literal("nested").runs(&mut registry, |_, _| {
+        RAN.fetch_add(1, AtomicOrdering::SeqCst);
+        Ok(1.into())
+    });
+    registry.register(nested);
+    let wait = literal("wait").runs(&mut registry, |_, exec| {
+        let source = exec.source().clone();
+        Ok(exec.pending(move |exec, _completion: Completion| {
+            exec.state()
+                .dispatch_command(source.clone(), "nested", None);
+            Ok(1.into())
+        }))
+    });
+    registry.register(wait);
+    registry.finish();
+    state.commands = Arc::new(registry);
+
+    // One entry: the waiting command uses the whole quota, so the command its continuation
+    // dispatches is outside what is left.
+    state
+        .set_game_rule(
+            "max_command_sequence_length",
+            crate::game::world_state::game_rules::RuleValue::Int(1),
+        )
+        .unwrap();
+    let _answer = rcon(&mut state, "wait");
+    state.complete_command(crate::game::commands::PendingToken(1), Box::new(()));
+    assert_eq!(RAN.load(AtomicOrdering::SeqCst), 0);
+
+    // With quota to spare the continuation's command runs.
+    state
+        .set_game_rule(
+            "max_command_sequence_length",
+            crate::game::world_state::game_rules::RuleValue::Int(65536),
+        )
+        .unwrap();
+    let _answer = rcon(&mut state, "wait");
+    state.complete_command(crate::game::commands::PendingToken(2), Box::new(()));
+    assert_eq!(RAN.load(AtomicOrdering::SeqCst), 1);
+}
+
 /// The body of the last `id` packet sent to `client`, as the network boundary writes it for a
 /// session of `version`.
 fn session_body(client: &Recorder, id: i32, version: plank_data::GameVersion) -> Vec<u8> {

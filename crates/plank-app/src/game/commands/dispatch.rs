@@ -147,12 +147,53 @@ struct RconReply {
     reply: flume::Sender<String>,
 }
 
+/// The remaining command quota of one execution, vanilla's `ExecutionContext.commandQuota`:
+/// `max(1, max_command_sequence_length)` entries. It is shared by the command, the commands it
+/// dispatches itself and its pending continuation, so work resumed after a suspension still
+/// counts against the same execution.
+#[derive(Debug, Clone)]
+pub struct CommandQuota(std::sync::Arc<std::sync::atomic::AtomicI32>);
+
+impl CommandQuota {
+    /// A quota of `limit` entries.
+    fn new(limit: i32) -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
+            limit,
+        )))
+    }
+
+    /// Takes one entry: whether one was left. An execution past its quota takes nothing more.
+    fn take(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let mut left = self.0.load(Ordering::Relaxed);
+        loop {
+            if left <= 0 {
+                return false;
+            }
+            match self
+                .0
+                .compare_exchange_weak(left, left - 1, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(current) => left = current,
+            }
+        }
+    }
+
+    /// Whether the quota is used up.
+    fn used_up(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) <= 0
+    }
+}
+
 /// A command waiting for an asynchronous completion.
 struct PendingCommand {
     source: CommandSource,
     registry: Arc<CommandRegistry>,
     rcon_text: String,
     reply: Option<RconReply>,
+    /// The execution's remaining quota, continued when the completion arrives.
+    quota: CommandQuota,
     continuation: Continuation,
 }
 
@@ -289,7 +330,12 @@ fn run_chain(
         .game_rule_int("max_command_forks")
         .unwrap_or(65536);
     let original_source = exec.source.clone();
-    let mut quota = command_limit;
+    // The execution's quota, shared with nested dispatches and a pending continuation.
+    let quota = exec
+        .state
+        .command_quota
+        .get_or_insert_with(|| CommandQuota::new(command_limit))
+        .clone();
     let mut forked = false;
     let mut sources = vec![exec.source.clone()];
     let mut stage = chain.clone();
@@ -301,7 +347,8 @@ fn run_chain(
             forked |= modifier.is_forked();
             let has_modifier = modifier.redirect_modifier().is_some();
             if has_modifier {
-                quota -= 1;
+                // `BuildContexts` charges the stage; the entry already runs.
+                quota.take();
             }
             let mut next = Vec::new();
             let registry = Arc::clone(&exec.registry);
@@ -348,11 +395,11 @@ fn run_chain(
             };
             stage = following;
         }
-        run_executables(&stage, sources, forked, exec, &mut quota)
+        run_executables(&stage, sources, forked, exec, &quota)
     })();
     // The queue loop stops (and says so) when it finds the quota used up, also when the
     // last command used exactly the rest of it.
-    if quota <= 0 {
+    if quota.used_up() {
         info!("command execution stopped: sequence length {command_limit} reached");
     }
     outcome
@@ -365,14 +412,13 @@ fn run_executables(
     sources: Vec<CommandSource>,
     forked: bool,
     exec: &mut Exec<'_>,
-    quota: &mut i32,
+    quota: &CommandQuota,
 ) -> Result<i32, CommandSyntaxError> {
     let mut result = 0i32;
     for source in sources {
-        if *quota <= 0 {
+        if !quota.take() {
             break;
         }
-        *quota -= 1;
         let context = stage.executable().copy_for(source.clone());
         exec.source = source;
         let registry = Arc::clone(&exec.registry);
@@ -416,6 +462,16 @@ impl ServerState {
         input: &str,
         reply: Option<flume::Sender<String>>,
     ) {
+        // `Commands.executeCommandInContext`: a nested dispatch (a command that runs another
+        // one) shares the running execution's quota; a top-level one starts it.
+        let top = self.command_quota.is_none();
+        if top {
+            let limit = self
+                .game_rule_int("max_command_sequence_length")
+                .unwrap_or(65536)
+                .max(1);
+            self.command_quota = Some(CommandQuota::new(limit));
+        }
         let registry = Arc::clone(&self.commands);
         let parse = registry.dispatcher().parse(input, source.clone());
         let mut exec = Exec::new(self, Arc::clone(&registry), source);
@@ -433,7 +489,12 @@ impl ServerState {
                 }
             }
         }
+        // A pending command carries the execution's quota in its parked entry; the running
+        // context ends with the dispatch.
         exec.finish(reply);
+        if top {
+            self.command_quota = None;
+        }
     }
 
     /// Finishes a pending command (D18) with the value its completion produced. Unknown
@@ -448,14 +509,19 @@ impl ServerState {
             registry,
             rcon_text,
             reply,
+            quota,
             continuation,
         } = pending;
+        // The continuation runs in the execution the command suspended in: what it dispatches
+        // is still bounded by that execution's remaining quota.
+        let saved = self.command_quota.replace(quota);
         let mut exec = Exec::new(self, registry, source);
         exec.rcon = rcon_text;
         if let Err(error) = continuation(&mut exec, completion) {
             exec.failure(error_component(&error));
         }
         exec.finish_with(reply);
+        self.command_quota = saved;
     }
 
     /// A command typed by a player (`chat_command`, and `chat_command_signed` after its
@@ -564,7 +630,7 @@ impl ServerState {
 }
 
 impl Exec<'_> {
-    /// Ends a top-level dispatch: a suspended command is parked with its RCON request; a
+    /// Ends a dispatch: a suspended command is parked with its RCON request and its quota; a
     /// finished one sends its RCON response.
     fn finish(self, reply: Option<flume::Sender<String>>) {
         let id = match &self.source.sender {
@@ -584,6 +650,10 @@ impl Exec<'_> {
         } = self;
         match pending {
             Some((token, continuation)) => {
+                let quota = state
+                    .command_quota
+                    .clone()
+                    .unwrap_or_else(|| CommandQuota::new(1));
                 state.pending_commands.entries.insert(
                     token,
                     PendingCommand {
@@ -591,6 +661,7 @@ impl Exec<'_> {
                         registry,
                         rcon_text: rcon,
                         reply,
+                        quota,
                         continuation,
                     },
                 );
