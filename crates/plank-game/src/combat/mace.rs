@@ -267,8 +267,11 @@ fn area_pushes(world: &dyn BlockWorld, smash: &Smash, center: Vec3) -> Vec<Attac
 }
 
 /// `knockbackPredicate(attacker, victim)` of one query entry: the entity and its feet when
-/// the push reaches it (a player known only by facts has no record to test beyond its
-/// facts; a stored entity must be living, unallied and not the victim's tamed animal).
+/// the push reaches it. The predicate has no alive test and the lookup holds every entity
+/// not yet removed, dying ones included (`LivingEntity.isAlive` is health-gated, but the
+/// lookup membership is not): a player known only by facts is tested by those facts alone
+/// (spectator, creative flight, alliance), a stored entity by its record being unremoved
+/// (`EntityBase::is_alive` is `Entity.isAlive`, removal only) and living.
 fn nearby(
     world: &dyn BlockWorld,
     smash: &Smash,
@@ -283,7 +286,6 @@ fn nearby(
             }
             let player = world.players().iter().find(|p| p.entity_id == id)?;
             if player.spectator
-                || !player.alive
                 || player.creative_flying
                 || super::sweep::is_allied_to(world, IndexEntry::Player(smash.attacker), entry)
             {
