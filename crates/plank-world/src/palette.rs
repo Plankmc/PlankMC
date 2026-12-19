@@ -1031,6 +1031,7 @@ mod tests {
     /// and global, on both container sizes.
     #[test]
     fn from_values_matches_setting_every_cell() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let patterns = |size: usize, distinct: u32| -> Vec<u32> {
             // Spread the distinct values over the section, in varying orders.
             (0..size)

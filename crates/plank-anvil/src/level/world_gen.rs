@@ -1143,6 +1143,7 @@ mod tests {
 
     #[test]
     fn generator_settings_json_gives_the_custom_flat_settings() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let parsed = parse_flat_settings_json(
             r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3},{"block":"grass_block","height":1}],"biome":"desert","lakes":true,"features":true,"structure_overrides":["minecraft:strongholds","villages"]}"#,
         )
@@ -1193,6 +1194,7 @@ mod tests {
 
     #[test]
     fn generator_settings_json_lenient_fields_fall_back_inside_the_settings() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let layer = r#"{"block":"minecraft:stone","height":1}"#;
         // An unknown biome, a missing biome and a non-string biome all read as plains
         // (vanilla's lenient biome field), and the layers still apply.
@@ -1322,6 +1324,7 @@ mod tests {
 
     #[test]
     fn generator_settings_json_round_trips_through_the_stored_settings() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let parsed = parse_flat_settings_json(
             r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:sand","height":4}],"biome":"minecraft:desert","features":true,"structure_overrides":["minecraft:villages"]}"#,
         )

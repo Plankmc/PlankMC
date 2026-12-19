@@ -1077,6 +1077,7 @@ mod tests {
     /// sizes, and a single-valued section contributes its one value.
     #[test]
     fn extend_chunk_biomes_lists_only_the_biomes_that_occur() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let set = |values: &[u32]| {
             values
                 .iter()

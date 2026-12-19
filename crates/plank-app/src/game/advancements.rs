@@ -2567,6 +2567,7 @@ mod tests {
 
     /// A joined player on the test generator, ticked until the spawn chunk is loaded.
     fn adv_fixture() -> (AdvFixture, ConnectionId) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let info = WorldInfo::transient(
             "world",
             5,
@@ -4405,6 +4406,7 @@ mod tests {
 
     #[test]
     fn every_trigger_in_the_data_has_a_firing_test_or_an_open_reason() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut in_data = BTreeSet::new();
         for version in [
             plank_data::GameVersion::V26_3,
@@ -4578,6 +4580,7 @@ mod tests {
 
     #[test]
     fn every_advancement_is_completed_by_a_test_or_open_with_a_reason() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let fired: BTreeSet<&str> = TRIGGER_FIRED.iter().map(|(t, _, _)| *t).collect();
         let open: std::collections::BTreeMap<&str, &str> =
             ADVANCEMENT_OPEN.iter().copied().collect();

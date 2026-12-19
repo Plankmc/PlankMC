@@ -2784,6 +2784,7 @@ mod tests {
         /// matches; a plain item (or the same disc outside the meadow) does not.
         #[test]
         fn a_playable_disc_on_a_meadow_jukebox_matches() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
             let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, id("minecraft:meadow"));
             let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
@@ -2815,6 +2816,7 @@ mod tests {
         /// one smoke-blocking block) makes it smokey; none below makes it not.
         #[test]
         fn the_smokey_predicate_reads_the_campfire_below() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
             let lit_campfire = plank_data::blocks::block("minecraft:campfire")
                 .unwrap()

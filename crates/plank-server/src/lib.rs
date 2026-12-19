@@ -2057,6 +2057,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn generator_settings_apply_only_to_a_new_flat_world() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let custom =
             r#"{"layers":[{"block":"minecraft:stone","height":7}],"biome":"minecraft:desert"}"#;
         let parsed = parse_level_type_for("minecraft:flat", custom, true);
