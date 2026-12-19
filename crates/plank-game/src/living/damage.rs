@@ -1508,6 +1508,11 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
         let protection_item = stack.clone();
         stack.shrink(1);
         ctx.set_equipment(slot, stack);
+        // `ItemStack.causeUseVibration`: the item's use effects gate the event.
+        let vibrates = matches!(
+            protection_item.get(ComponentType::USE_EFFECTS),
+            Some(ComponentValue::UseEffects(effects)) if effects.interact_vibrations
+        );
         if ctx.is_player() {
             let player = ctx.entity_id();
             let award = &mut ctx.world().context().award;
@@ -1518,6 +1523,15 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
                 1,
             );
             award.trigger_item(player, crate::award::trigger::USED_TOTEM, &protection_item);
+        }
+        if ctx.is_player() && vibrates {
+            let reference = EntityRef::Player(ctx.entity_id());
+            crate::world::game_event::post_entity_game_event(
+                ctx.world(),
+                crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
+                reference,
+                crate::world::game_event::GameEventContext::of(reference),
+            );
         }
         set_health(state, ctx, 1.0);
         for effect in &protection.death_effects {
@@ -2666,6 +2680,67 @@ mod tests {
             sensor_phase(plank_data::GameVersion::V26_4).as_deref(),
             Some("active")
         );
+    }
+
+    /// `checkTotemDeathProtection`: a player's totem pop posts `item_interact_finish`.
+    /// A calibrated sensor at its back signal of 3 rejects the killing blow's
+    /// `entity_damage` (frequency 7) and hears only the totem's finish vibration
+    /// (frequency 3).
+    #[test]
+    fn totem_pop_posts_item_interact_finish() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        ctx.wear(
+            EquipmentSlot::Offhand,
+            item("minecraft:totem_of_undying"),
+            &mut state,
+        );
+        let pos = plank_types::BlockPos::new(0, 0, 0);
+        let sensor =
+            plank_data::blocks::default_state("minecraft:calibrated_sculk_sensor").unwrap();
+        ctx.world.put(pos, sensor);
+        let kind = plank_items::registry::id_of(
+            "minecraft:block_entity_type",
+            "minecraft:calibrated_sculk_sensor",
+        )
+        .unwrap();
+        ctx.world.put_block_entity(
+            pos,
+            plank_world::BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap(),
+        );
+        assert!(crate::block_entity::ensure(&mut ctx.world, pos).is_some());
+        // The back signal: the block behind the sensor (opposite its facing) is redstone
+        // dust at strength 3.
+        let dust = plank_data::blocks::default_state("minecraft:redstone_wire").unwrap();
+        let dust = crate::blocks::families::state::with(dust, "power", "3");
+        let facing = crate::blocks::families::state::get_dir(sensor, "facing").unwrap();
+        let back = crate::blocks::sculk::relative(pos, facing.opposite());
+        ctx.world.put(back, dust);
+        ctx.world.add_player(crate::world::PlayerFacts::standing(
+            VICTIM,
+            Vec3::new(3.5, 0.5, 0.5),
+        ));
+        assert_eq!(
+            crate::blocks::sculk::sensor::back_signal(&ctx.world, pos, sensor),
+            3,
+            "the dust behind the sensor is at strength 3"
+        );
+        let outcome = hurt(&mut state, &mut ctx, &melee(), 100.0);
+        assert!(outcome.hurt && !outcome.died, "the totem saved the player");
+        for _ in 0..8 {
+            let now = ctx.world.game_time() + 1;
+            ctx.world.set_game_time(now);
+            crate::block_entity::sculk::ticker(&mut ctx.world, pos);
+        }
+        assert_eq!(
+            crate::blocks::families::state::get(ctx.world.state(pos), "sculk_sensor_phase"),
+            Some("active")
+        );
+        let last_frequency = ctx
+            .world
+            .block_entity_quiet_mut(pos)
+            .and_then(|entity| entity.nbt.int("last_vibration_frequency"));
+        assert_eq!(last_frequency, Some(3), "the totem's finish vibration");
     }
 
     /// D23, D31 (S21): a lethal hurt uses the main hand's totem first, then the off hand's;
