@@ -709,7 +709,7 @@ impl GoToHiveGoal {
             if bee::is_too_far_away(cx.mob.base().pos, hive) {
                 bee::drop_hive(cx.mob);
             } else {
-                pathfind_randomly_towards(cx, hive);
+                seek_air_position_toward(cx, hive);
             }
         } else if !pathfind_directly_towards(cx, hive) {
             drop_and_blacklist(cx);
@@ -760,36 +760,62 @@ fn has_reached_target(cx: &AiCx<'_, '_>, target: BlockPos) -> bool {
         .is_some_and(|path| path.target == target && path.reached && path.is_done())
 }
 
-/// `pathfindRandomlyTowards`: a random air position towards the target, with the visited
-/// nodes of the navigation halved.
-fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
-    let target_vec = crate::entity::ai::navigation::bottom_center(target);
-    let y_delta = target.y - cx.mob.base().block_pos().y;
-    let y_adjust = if y_delta > 2 {
+/// The search reach of one random air step: how far sideways and up the search
+/// may wander, and the height shift toward the target.
+struct AirStepReach {
+    /// Horizontal reach of the search.
+    horizontal: i32,
+    /// Vertical reach of the search.
+    vertical: i32,
+    /// Height shift toward the target (past two blocks of vertical gap: four).
+    height_shift: i32,
+}
+
+/// Work out the reach from the axis gaps: the Manhattan gap picks halved reaches
+/// below fifteen and the defaults at or past it; the vertical gap past two picks
+/// the height shift.
+fn air_step_reach(from: BlockPos, target: BlockPos) -> AirStepReach {
+    let gap_x = target.x - from.x;
+    let gap_y = target.y - from.y;
+    let gap_z = target.z - from.z;
+    let manhattan = gap_x.abs() + gap_y.abs() + gap_z.abs();
+    let (horizontal, vertical) = if manhattan < 15 {
+        (manhattan / 2, manhattan / 2)
+    } else {
+        (6, 8)
+    };
+    let height_shift = if gap_y > 2 {
         4
-    } else if y_delta < -2 {
+    } else if gap_y < -2 {
         -4
     } else {
         0
     };
-    let bee_pos = cx.mob.base().block_pos();
-    let distance =
-        (target.x - bee_pos.x).abs() + (target.y - bee_pos.y).abs() + (target.z - bee_pos.z).abs();
-    let (xz_dist, y_dist) = if distance < 15 {
-        (distance / 2, distance / 2)
-    } else {
-        (6, 8)
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float constant")]
-    let max_radians = f64::from((std::f64::consts::PI / 10.0) as f32);
+    AirStepReach {
+        horizontal,
+        vertical,
+        height_shift,
+    }
+}
+
+/// `pathfindRandomlyTowards`: pick a random air position toward the target and
+/// step to it at speed 1, halving the visited-node multiplier first. All reach
+/// figures are settled before the search runs, and the step is only taken (with
+/// the halving) when the search found a position.
+fn seek_air_position_toward(cx: &mut AiCx<'_, '_>, target: BlockPos) {
+    let anchor = crate::entity::ai::navigation::bottom_center(target);
+    let reach = air_step_reach(cx.mob.base().block_pos(), target);
+    // Narrowed to a float first, then widened: the angle limit keeps that form.
+    #[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+    let heading_limit = f64::from((std::f64::consts::PI / 10.0) as f32);
     if let Some(next) = crate::entity::ai::goal::flying::air_pos_towards(
         cx.mob,
         &*cx.nav,
-        xz_dist,
-        y_dist,
-        y_adjust,
-        target_vec,
-        max_radians,
+        reach.horizontal,
+        reach.vertical,
+        reach.height_shift,
+        anchor,
+        heading_limit,
     ) {
         cx.nav.set_visited_nodes_multiplier(0.5);
         cx.nav.move_to_pos(cx.mob, next.x, next.y, next.z, 1.0);
@@ -873,7 +899,7 @@ impl GoToKnownFlowerGoal {
             if bee::is_too_far_away(cx.mob.base().pos, flower) {
                 bee::drop_flower(cx.mob);
             } else {
-                pathfind_randomly_towards(cx, flower);
+                seek_air_position_toward(cx, flower);
             }
         }
     }
