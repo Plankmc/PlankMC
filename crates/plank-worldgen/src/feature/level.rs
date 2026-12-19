@@ -43,6 +43,14 @@ pub struct ProtoChunk {
     /// Entities spawned into this chunk during generation, as saved entity NBT
     /// (`ProtoChunk.getEntities`), in spawn order.
     pub entities: Vec<plank_nbt::Compound>,
+    /// The distinct biome values stored in `chunk`, computed on first use. The biomes step
+    /// fills a chunk before its proto chunk exists, and nothing afterwards writes biomes
+    /// through a proto chunk (features write blocks only, and the stored-chunk biomes step
+    /// runs on chunks that already passed features, outside any proto chunk), so the set is
+    /// fixed for this proto chunk's lifetime: as long as it sits in a decoration window or
+    /// the finished cache it is scanned once, however many neighbouring decorations ask.
+    /// Sorted, so the same set extends any caller's set in the same order.
+    biome_values: std::sync::OnceLock<Box<[u32]>>,
 }
 
 impl ProtoChunk {
@@ -54,6 +62,7 @@ impl ProtoChunk {
             fluid_ticks: Vec::new(),
             decorated: false,
             entities: Vec::new(),
+            biome_values: std::sync::OnceLock::new(),
         }
     }
 }
@@ -416,11 +425,10 @@ impl<'a> FeatureLevel<'a> {
     }
 
     /// Adds every biome stored in the chunk at `pos` to `biomes`; whether the chunk is in
-    /// the level. A section whose palette is a single value holds it in every cell, so it is
-    /// added once instead of read 64 times. Otherwise one pass over the packed storage marks
-    /// the palette indices that occur (as the official container's `getAll` goes through the
-    /// storage, not the palette list), and each marked index contributes its value once: a
-    /// palette entry no cell uses, as a disk-loaded palette can carry, never appears.
+    /// the level. The chunk's set is computed once, on its proto chunk (see
+    /// [`ProtoChunk`]), and extended from on every later ask: a decoration scans the nine
+    /// chunks around its centre, so without the cache each chunk was rescanned for every
+    /// neighbouring centre (and again inside every rebuild of a neighbourhood).
     pub fn extend_chunk_biomes(
         &self,
         pos: ChunkPos,
@@ -429,63 +437,9 @@ impl<'a> FeatureLevel<'a> {
         let Some(proto) = self.proto(pos) else {
             return false;
         };
-        for section in proto.chunk.sections() {
-            let container = section.biomes();
-            match container.palette() {
-                plank_world::Palette::Single(value) => {
-                    biomes.insert(*value);
-                }
-                plank_world::Palette::Indirect(ids) => {
-                    // The marked palette indices: a 256-bit set on the stack covers every
-                    // indirect palette the configurations above produce; a longer palette
-                    // (none is built today) falls back to a heap bit set of its own size.
-                    let words = ids.len().div_ceil(64);
-                    let mut stack = [0u64; 4];
-                    let mut heap: Vec<u64> = Vec::new();
-                    let marks: &mut [u64] = if words <= 4 {
-                        &mut stack[..words]
-                    } else {
-                        heap.resize(words, 0);
-                        &mut heap
-                    };
-                    // A storage value past the palette reads as 0, as `get` answers for it.
-                    let mut stray = false;
-                    for raw in container.storage().iter() {
-                        let index = raw as usize;
-                        if index >= ids.len() {
-                            stray = true;
-                            continue;
-                        }
-                        marks[index >> 6] |= 1u64 << (index & 63);
-                    }
-                    for (index, &id) in ids.iter().enumerate() {
-                        if marks[index >> 6] >> (index & 63) & 1 == 1 {
-                            biomes.insert(id);
-                        }
-                    }
-                    if stray {
-                        biomes.insert(0);
-                    }
-                }
-                plank_world::Palette::Global => {
-                    // Storage values are the biome ids themselves. They are few per section,
-                    // so a short remembered list replaces an insert per cell; past its
-                    // length the set itself answers whether the value is already in.
-                    let mut seen = [0u32; 64];
-                    let mut count = 0usize;
-                    for raw in container.storage().iter() {
-                        if seen[..count].contains(&raw) {
-                            continue;
-                        }
-                        if count < seen.len() {
-                            seen[count] = raw;
-                            count += 1;
-                        }
-                        biomes.insert(raw);
-                    }
-                }
-            }
-        }
+        let chunk = &proto.chunk;
+        let values = proto.biome_values.get_or_init(|| occurring_biomes(chunk));
+        biomes.extend(values.iter().copied());
         true
     }
 
@@ -859,6 +813,76 @@ fn region_random(seed: i64, center: ChunkPos) -> crate::random::Random {
         .at(center.x * 16, 0, center.z * 16)
 }
 
+/// The distinct biome values stored in `chunk`, sorted. A section whose palette is a
+/// single value holds it in every cell, so it is added once instead of read per cell.
+/// Otherwise one pass over the packed storage marks the palette indices that occur (as
+/// the official container's `getAll` goes through the storage, not the palette list), and
+/// each marked index contributes its value once: a palette entry no cell uses, as a
+/// disk-loaded palette can carry, never appears.
+fn occurring_biomes(chunk: &Chunk) -> Box<[u32]> {
+    let mut biomes = std::collections::BTreeSet::new();
+    for section in chunk.sections() {
+        let container = section.biomes();
+        match container.palette() {
+            plank_world::Palette::Single(value) => {
+                biomes.insert(*value);
+            }
+            plank_world::Palette::Indirect(ids) => {
+                // The marked palette indices: a 256-bit set on the stack covers every
+                // indirect palette the configurations above produce; a longer palette
+                // (none is built today) falls back to a heap bit set of its own size.
+                let words = ids.len().div_ceil(64);
+                let mut stack = [0u64; 4];
+                let mut heap: Vec<u64> = Vec::new();
+                let marks: &mut [u64] = if words <= 4 {
+                    &mut stack[..words]
+                } else {
+                    heap.resize(words, 0);
+                    &mut heap
+                };
+                // A storage value past the palette reads as 0, as `get` answers for it.
+                let mut stray = false;
+                for raw in container.storage().iter() {
+                    // `raw` is a storage value of at most 32 bits.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let index = raw as usize;
+                    if index >= ids.len() {
+                        stray = true;
+                        continue;
+                    }
+                    marks[index >> 6] |= 1u64 << (index & 63);
+                }
+                for (index, &id) in ids.iter().enumerate() {
+                    if marks[index >> 6] >> (index & 63) & 1 == 1 {
+                        biomes.insert(id);
+                    }
+                }
+                if stray {
+                    biomes.insert(0);
+                }
+            }
+            plank_world::Palette::Global => {
+                // Storage values are the biome ids themselves. They are few per section,
+                // so a short remembered list replaces an insert per cell; past its
+                // length the set itself answers whether the value is already in.
+                let mut seen = [0u32; 64];
+                let mut count = 0usize;
+                for raw in container.storage().iter() {
+                    if seen[..count].contains(&raw) {
+                        continue;
+                    }
+                    if count < seen.len() {
+                        seen[count] = raw;
+                        count += 1;
+                    }
+                    biomes.insert(raw);
+                }
+            }
+        }
+    }
+    biomes.into_iter().collect()
+}
+
 fn push_tick(ticks: &mut Vec<SavedTick>, pos: BlockPos, kind: u32, delay: i32) {
     if ticks
         .iter()
@@ -1146,6 +1170,52 @@ mod tests {
         let mut expected = set(&[10]);
         expected.extend((0..4096).map(|i| global_4096.get(i)));
         assert_eq!(collected_biomes(vec![global_4096]), expected);
+    }
+
+    /// A chunk's set is scanned once: a later ask returns the first scan even after the
+    /// level wrote blocks into the chunk, and even if the stored biomes were changed
+    /// behind the proto chunk's back afterwards (nothing may do that in generation: the
+    /// biomes step fills the chunk before its proto chunk exists, and features never
+    /// write biomes).
+    #[test]
+    fn extend_chunk_biomes_reuses_the_first_scan_for_a_chunk() {
+        let indices: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 2).unwrap()).collect();
+        let container = PalettedContainer::from_disk(
+            ContainerKind::BlockBiomes,
+            vec![11, 22, 33],
+            Some(pack_indices(2, &indices)),
+        )
+        .unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(
+            pos,
+            ProtoChunk::new(chunk_with_biome_sections(vec![container])),
+        );
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+        let mut first = std::collections::BTreeSet::new();
+        assert!(level.extend_chunk_biomes(pos, &mut first));
+        // Block writes through the level do not change the chunk's biomes.
+        assert!(level.set_block(BlockPos::new(0, -64, 0), 1, UPDATE_ALL));
+        let mut second = std::collections::BTreeSet::new();
+        assert!(level.extend_chunk_biomes(pos, &mut second));
+        assert_eq!(second, first);
+        drop(level);
+        // A biome written after the first scan is outside the proto chunk's contract:
+        // the remembered set still answers, which is what stops the rescans.
+        chunks
+            .get_mut(&pos)
+            .unwrap()
+            .chunk
+            .section_mut(0)
+            .unwrap()
+            .set_biome(0, 0, 0, 55);
+        let level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+        let mut third = std::collections::BTreeSet::new();
+        assert!(level.extend_chunk_biomes(pos, &mut third));
+        assert_eq!(third, first);
+        assert!(!third.contains(&55));
     }
 
     /// Above the world 26.4 reads the biome of the top block; 26.3 zooms at the height itself.
