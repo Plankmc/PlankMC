@@ -1310,6 +1310,107 @@ impl Sampler {
         }
     }
 
+    /// Whether this sampler tree computes the end outer islands anywhere in it.
+    fn contains_end_islands(&self) -> bool {
+        match self {
+            Self::Constant(_)
+            | Self::Gradient { .. }
+            | Self::Noise { .. }
+            | Self::ShiftB(_)
+            | Self::Distance { .. }
+            | Self::Beardifier => false,
+            Self::EndIslands(_) => true,
+            Self::Abs(input)
+            | Self::Square(input)
+            | Self::Cube(input)
+            | Self::LeakyRelu(input, _)
+            | Self::Negate(input)
+            | Self::Squeeze(input)
+            | Self::ConstAdd(input, _)
+            | Self::ConstMul(input, _)
+            | Self::Clamp(input, _, _)
+            | Self::ConstMin(input, _)
+            | Self::ConstMax(input, _)
+            | Self::ConstSub(_, input)
+            | Self::ConstDiv(_, input)
+            | Self::SliceX(input, _)
+            | Self::SliceY(input, _)
+            | Self::SliceZ(input, _)
+            | Self::SliceXz(input, _, _)
+            | Self::RangeChoiceConst { input, .. }
+            | Self::Cache { input, .. }
+            | Self::Interpolated { input, .. } => input.contains_end_islands(),
+            Self::Add(left, right)
+            | Self::Sub(left, right)
+            | Self::Mul(left, right)
+            | Self::Div(left, right)
+            | Self::Min(left, right, _)
+            | Self::Max(left, right, _) => {
+                left.contains_end_islands() || right.contains_end_islands()
+            }
+            Self::ShiftedXz {
+                shift_x, shift_z, ..
+            } => shift_x.contains_end_islands() || shift_z.contains_end_islands(),
+            Self::RangeChoice {
+                input,
+                inside,
+                outside,
+                ..
+            } => {
+                input.contains_end_islands()
+                    || inside.contains_end_islands()
+                    || outside.contains_end_islands()
+            }
+            Self::LerpConstFirst { alpha, second, .. } => {
+                alpha.contains_end_islands() || second.contains_end_islands()
+            }
+            Self::LerpConstSecond { alpha, first, .. } => {
+                alpha.contains_end_islands() || first.contains_end_islands()
+            }
+            Self::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                alpha.contains_end_islands()
+                    || first.contains_end_islands()
+                    || second.contains_end_islands()
+            }
+            Self::IntervalSelect {
+                input, functions, ..
+            } => {
+                input.contains_end_islands()
+                    || functions
+                        .iter()
+                        .any(|function| function.contains_end_islands())
+            }
+            Self::SingleThreshold {
+                input,
+                below,
+                above,
+                ..
+            } => {
+                input.contains_end_islands()
+                    || below.contains_end_islands()
+                    || above.contains_end_islands()
+            }
+            Self::FindTopSurface { density, upper, .. } => {
+                density.contains_end_islands() || upper.contains_end_islands()
+            }
+            Self::Spline(spline) => spline
+                .coordinates
+                .iter()
+                .any(|coordinate| coordinate.contains_end_islands()),
+        }
+    }
+
+    /// Whether this sampler is the end islands erosion a chunk fill may sample once at
+    /// a chunk-derived column: it contains the islands function and its value does not
+    /// depend on Y ([`Sampler::independent_of_y`], so every Y of the column agrees).
+    pub(crate) fn is_end_islands_erosion(&self) -> bool {
+        self.independent_of_y() && self.contains_end_islands()
+    }
+
     /// Samples every position of `volume` into `out` (`sampleVolume`).
     #[allow(
         clippy::too_many_lines,
