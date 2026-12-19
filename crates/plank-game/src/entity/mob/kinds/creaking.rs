@@ -600,18 +600,27 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
     if !is_tearing_down(world.as_dyn(), id) {
         return false;
     }
-    let time = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+    let Some(elapsed) = advance_death_counter(world, id) else {
+        return false;
+    };
+    if elapsed > TWITCH_DEATH_DURATION {
+        tear_down(world, id);
+        true
+    } else {
+        false
+    }
+}
+
+/// Advances the stored mob's death counter by one tick and returns the new count,
+/// or `None` when no mob is stored under `id`.
+fn advance_death_counter(world: &mut dyn BlockWorld, id: i32) -> Option<i32> {
+    match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
         Some(EntityKind::Mob(mob)) => {
             mob.living.death_time += 1;
-            mob.living.death_time
+            Some(mob.living.death_time)
         }
-        _ => return false,
-    };
-    if time > TWITCH_DEATH_DURATION {
-        tear_down(world, id);
-        return true;
+        _ => None,
     }
-    false
 }
 
 /// `Creaking.creakingDeathEffects(source)`: blame the source, die, play the twitch sound.
