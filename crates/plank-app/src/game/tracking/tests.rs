@@ -2201,6 +2201,9 @@ fn a_needs_sync_mark_opens_the_update_in_both_versions() {
             {
                 game.tick();
             }
+            // A fresh move for the marked pass to step (the settle above sent the
+            // previous one).
+            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
             game.state
                 .players
                 .get_mut(&2)
@@ -2226,7 +2229,7 @@ fn a_needs_sync_mark_opens_the_update_in_both_versions() {
             assert_eq!(steps[0].ticks, 1, "one tick since the last step");
             assert_eq!(start_immediately, modern, "{version}");
             // The mark is consumed: the next pass starts its step normally.
-            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+            game.walk(2, Vec3::new(8.5, -60.0, -5.5), true);
             let mark = packets(&alpha).len();
             game.tick();
             let sent = about(&alpha, mark, entity);
