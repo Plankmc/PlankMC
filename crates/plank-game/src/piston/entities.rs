@@ -360,32 +360,36 @@ pub fn move_collided_entities(
 /// moved back out against the movement.
 fn fix_entity_within_piston_base(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    entry: IndexEntry,
-    direction: Direction,
-    delta_progress: f64,
+    base_pos: BlockPos,
+    caught: IndexEntry,
+    push_direction: Direction,
+    progress_step: f64,
 ) {
-    let Some(entity_box) = box_of(world.as_dyn(), entry) else {
+    let Some(caught_box) = box_of(world.as_dyn(), caught) else {
         return;
     };
-    let base_box: Aabb = [
-        f64::from(pos.x),
-        f64::from(pos.y),
-        f64::from(pos.z),
-        f64::from(pos.x) + 1.0,
-        f64::from(pos.y) + 1.0,
-        f64::from(pos.z) + 1.0,
+    let base_cell: Aabb = [
+        f64::from(base_pos.x),
+        f64::from(base_pos.y),
+        f64::from(base_pos.z),
+        f64::from(base_pos.x) + 1.0,
+        f64::from(base_pos.y) + 1.0,
+        f64::from(base_pos.z) + 1.0,
     ];
-    if !strict_intersects(&entity_box, &base_box) {
+    if !strict_intersects(&caught_box, &base_cell) {
         return;
     }
-    let opposite = direction.opposite();
-    let mut distance = get_movement(&base_box, opposite, &entity_box) + 0.01;
-    let inside = intersection(&entity_box, &base_box);
-    let inside_distance = get_movement(&base_box, opposite, &inside) + 0.01;
-    if (distance - inside_distance).abs() < 0.01 {
-        distance = distance.min(delta_progress) + 0.01;
-        move_entity_by_piston(world, direction, entry, distance, opposite);
+    let backwards = push_direction.opposite();
+    // The nudge: every distance below is measured a hair past the contact it came from.
+    let nudge = 0.01;
+    let escape_distance_of =
+        |box_from: &Aabb| get_movement(&base_cell, backwards, box_from) + nudge;
+    let mut escape_distance = escape_distance_of(&caught_box);
+    let overlap = intersection(&caught_box, &base_cell);
+    let overlap_escape = escape_distance_of(&overlap);
+    if (escape_distance - overlap_escape).abs() < nudge {
+        escape_distance = escape_distance.min(progress_step) + nudge;
+        move_entity_by_piston(world, push_direction, caught, escape_distance, backwards);
     }
 }
 
