@@ -396,7 +396,7 @@ mod tests {
     use plank_types::Vec3;
 
     use super::*;
-    use crate::redstone::interact::testing::{clear_events, p, s, sound_names, sw};
+    use crate::redstone::interact::testing::{clear_events, p, s, sound_names, sounds, sw};
     use crate::redstone::plate::tests::item_at;
     use crate::world::memory::MemoryWorld;
 
@@ -560,5 +560,50 @@ mod tests {
         let state = world.state(west);
         hook_set_placed_by(&mut world, state, west);
         assert!(!get_bool(world.state(west), "attached"));
+    }
+
+    /// The emission branches keep their precedence where transitions coincide, and only
+    /// the detach branch draws its pitch random.
+    #[test]
+    fn emit_state_precedence_and_detach_draw() {
+        let at = p(0, 64, 0);
+        fn seeded() -> MemoryWorld {
+            let mut world = MemoryWorld::new();
+            world.context().seed_lockstep(7);
+            world
+        }
+        // Powering up while detaching: the power branch wins and no draw is consumed.
+        let mut world = seeded();
+        emit_state(&mut world, at, (false, true), (true, false));
+        assert_eq!(sound_names(&world), ["minecraft:block.tripwire.click_on"]);
+        assert_eq!(
+            world.context().random.next_float(),
+            seeded().context().random.next_float()
+        );
+        // Powering down while attaching: the power branch wins over the attach branch.
+        let mut world = seeded();
+        emit_state(&mut world, at, (true, false), (false, true));
+        assert_eq!(sound_names(&world), ["minecraft:block.tripwire.click_off"]);
+        // Detach alone: exactly one draw, spent on the pitch.
+        let mut world = seeded();
+        emit_state(&mut world, at, (false, false), (true, false));
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].name, "minecraft:block.tripwire.detach");
+        let mut fresh = seeded();
+        let draw = fresh.context().random.next_float();
+        assert_eq!(heard[0].pitch, 1.2 / (draw * 0.2 + 0.9));
+        assert_eq!(
+            world.context().random.next_float(),
+            fresh.context().random.next_float()
+        );
+        // No transition: silent, and the random is untouched.
+        let mut world = seeded();
+        emit_state(&mut world, at, (true, true), (true, true));
+        assert!(sounds(&world).is_empty());
+        assert_eq!(
+            world.context().random.next_float(),
+            seeded().context().random.next_float()
+        );
     }
 }

@@ -565,6 +565,40 @@ mod tests {
         assert!(ignores_push(&world, IndexEntry::Player(50)));
     }
 
+    /// A retracting base pulls an entity caught in its cell back out against the piston
+    /// direction, by the capped distance plus the nudge, only when the entity pokes less
+    /// than the nudge past the far face.
+    #[test]
+    fn fix_entity_within_piston_base_pulls_caught_entity_out() {
+        // The item box (0.25 wide) at x 0.88 spans 0.755..1.005: past the base cell's
+        // east face (1.0) by 0.005. The step cap 0.5 plus the nudge moves it west 0.51.
+        let mut world = MemoryWorld::new();
+        let item = item_at(&mut world, Vec3::new(0.88, 64.0, 0.5));
+        fix_entity_within_piston_base(
+            &mut world,
+            p(0, 64, 0),
+            IndexEntry::Entity(item),
+            Direction::East,
+            0.5,
+        );
+        let moved = pos_of(&world, item);
+        assert!((moved.x - (0.88 - 0.51)).abs() < 1e-9, "{moved:?}");
+        assert!((moved.y - 64.0).abs() < 1e-9, "{moved:?}");
+        assert!((moved.z - 0.5).abs() < 1e-9, "{moved:?}");
+
+        // Poking 0.05 past the far face fails the near-equal test: nothing moves.
+        let mut world = MemoryWorld::new();
+        let item = item_at(&mut world, Vec3::new(0.925, 64.0, 0.5));
+        fix_entity_within_piston_base(
+            &mut world,
+            p(0, 64, 0),
+            IndexEntry::Entity(item),
+            Direction::East,
+            0.5,
+        );
+        assert!((pos_of(&world, item).x - 0.925).abs() < 1e-9);
+    }
+
     /// D40: a moving slime block sets the motion on its axis (not for players); a moving honey
     /// block drags the entities standing on it sideways; a stone block drags nothing.
     #[test]
