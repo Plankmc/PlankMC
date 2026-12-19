@@ -302,6 +302,56 @@ impl SingleBlockPillar {
     }
 }
 
+impl SingleBlockPillar {
+    /// Whether the pillar may grow into one cell. Draw order matters: the
+    /// continue float is drawn only when the cell is replaceable, before the
+    /// build-height test.
+    fn pillar_may_grow_into(
+        &self,
+        level: &FeatureLevel<'_>,
+        random: &mut Random,
+        cell: BlockPos,
+    ) -> bool {
+        let replaceable = self
+            .can_replace
+            .as_ref()
+            .is_none_or(|predicate| predicate.test(level, cell));
+        replaceable
+            && random.next_float() < self.chance_to_continue
+            && !level.is_outside_build_height(cell.y)
+    }
+
+    /// Grows the column from the origin while each next cell accepts it and
+    /// returns the first cell it refused (or the cell past the last grown one).
+    fn grow_the_pillar(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> BlockPos {
+        let mut cursor = origin;
+        while self.pillar_may_grow_into(level, random, cursor) {
+            let state = self.block.state(level, random, cursor);
+            level.set_block(cursor, state, UPDATE_CLIENTS);
+            cursor = step(cursor, self.direction);
+        }
+        cursor
+    }
+
+    /// Places the optional cap feature one cell back from where growth stopped.
+    fn place_cap_at_the_head(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        stopped_at: BlockPos,
+    ) {
+        if let Some(cap) = &self.cap_feature {
+            let head = step(stopped_at, self.direction.opposite());
+            cap.place(context, random, head);
+        }
+    }
+}
+
 impl Placer for SingleBlockPillar {
     fn place(
         &self,
@@ -309,27 +359,8 @@ impl Placer for SingleBlockPillar {
         random: &mut Random,
         origin: BlockPos,
     ) -> bool {
-        let mut pos = origin;
-        loop {
-            let level = &mut *context.level;
-            let replaceable = self
-                .can_replace
-                .as_ref()
-                .is_none_or(|predicate| predicate.test(level, pos));
-            if !replaceable
-                || random.next_float() >= self.chance_to_continue
-                || level.is_outside_build_height(pos.y)
-            {
-                break;
-            }
-            let state = self.block.state(level, random, pos);
-            level.set_block(pos, state, UPDATE_CLIENTS);
-            pos = step(pos, self.direction);
-        }
-        pos = step(pos, self.direction.opposite());
-        if let Some(cap) = &self.cap_feature {
-            cap.place(context, random, pos);
-        }
+        let stopped_at = self.grow_the_pillar(context.level, random, origin);
+        self.place_cap_at_the_head(context, random, stopped_at);
         true
     }
 }
@@ -363,6 +394,65 @@ impl ProjectedRandomPatchySquare {
     }
 }
 
+impl ProjectedRandomPatchySquare {
+    /// The thinning roll for one square cell. Draw order matters: one bounded
+    /// draw per cell, taken before the cell is kept or skipped.
+    fn cell_survives_the_thinning(
+        random: &mut Random,
+        roll_bound: i32,
+        corner_weight: i32,
+    ) -> bool {
+        random.next_int_bounded(roll_bound) < roll_bound - corner_weight
+    }
+
+    /// Drops a start cell through the open cells below it, at most the
+    /// projection limit of cells (and at least one when the cell below is open).
+    fn landing_cell_below(&self, level: &FeatureLevel<'_>, start: BlockPos) -> BlockPos {
+        let mut landing = start;
+        for _ in 0..self.max_projection_height.max(1) {
+            if !self.project_through.test(level, offset(landing, 0, -1, 0)) {
+                break;
+            }
+            landing = offset(landing, 0, -1, 0);
+        }
+        landing
+    }
+
+    /// Projects one kept cell and sets the provider state at its landing cell.
+    fn stamp_one_projected_cell(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+        east: i32,
+        south: i32,
+    ) {
+        let landing = self.landing_cell_below(level, offset(origin, east, 0, south));
+        if let Some(state) = self.block.optional_state(level, random, landing) {
+            level.set_block(landing, state, UPDATE_CLIENTS);
+        }
+    }
+
+    /// Scans the square in row order, thinning corner cells out by weight.
+    fn scan_the_patchy_square(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) {
+        let span = self.size.sample(random);
+        let roll_bound = span.wrapping_mul(span).wrapping_add(1);
+        let cells = (-span..=span).flat_map(|east| (-span..=span).map(move |south| (east, south)));
+        for (east, south) in cells {
+            let corner_weight = east.abs() * south.abs();
+            if !Self::cell_survives_the_thinning(random, roll_bound, corner_weight) {
+                continue;
+            }
+            self.stamp_one_projected_cell(level, random, origin, east, south);
+        }
+    }
+}
+
 impl Placer for ProjectedRandomPatchySquare {
     fn place(
         &self,
@@ -371,28 +461,7 @@ impl Placer for ProjectedRandomPatchySquare {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let size = self.size.sample(random);
-        let bound = size.wrapping_mul(size).wrapping_add(1);
-        for dx in -size..=size {
-            for dz in -size..=size {
-                let probability = dx.abs() * dz.abs();
-                if random.next_int_bounded(bound) >= bound - probability {
-                    continue;
-                }
-                let mut base = offset(origin, dx, 0, dz);
-                let mut drop = self.max_projection_height;
-                while self.project_through.test(level, offset(base, 0, -1, 0)) {
-                    base = offset(base, 0, -1, 0);
-                    drop -= 1;
-                    if drop <= 0 {
-                        break;
-                    }
-                }
-                if let Some(state) = self.block.optional_state(level, random, base) {
-                    level.set_block(base, state, UPDATE_CLIENTS);
-                }
-            }
-        }
+        self.scan_the_patchy_square(level, random, origin);
         true
     }
 }
@@ -584,82 +653,109 @@ impl SteppedColumnCluster {
         !blocks::is_air(below) && !self.cannot_place_on.contains(below)
     }
 
-    /// `findSurface`: walks down at most `limit` blocks to a placeable spot.
-    fn find_surface(
+    /// The first placeable cell at or below `start`, testing at most
+    /// `max_steps_down` cells in descending order and never reaching the
+    /// bottom bound cell.
+    fn descend_to_a_placeable_cell(
         &self,
         level: &FeatureLevel<'_>,
-        mut pos: BlockPos,
-        mut limit: i32,
+        start: BlockPos,
+        max_steps_down: i32,
     ) -> Option<BlockPos> {
-        while pos.y > level.min_y() + 1 && limit > 0 {
-            limit -= 1;
-            if self.can_place_at(level, pos) {
-                return Some(pos);
-            }
-            pos = offset(pos, 0, -1, 0);
-        }
-        None
+        (0..max_steps_down)
+            .map(|steps_down| offset(start, 0, -steps_down, 0))
+            .take_while(|cell| cell.y > level.min_y() + 1)
+            .find(|cell| self.can_place_at(level, *cell))
     }
 
-    /// `findAir`: walks up at most `limit` blocks to air, stopping at an excluded block.
-    fn find_air(
+    /// The first open air cell at or above `start`, testing at most `limit`
+    /// cells in ascending order and stopping at an excluded block.
+    fn ascend_to_open_air(
         &self,
         level: &FeatureLevel<'_>,
-        mut pos: BlockPos,
-        mut limit: i32,
+        start: BlockPos,
+        limit: i32,
     ) -> Option<BlockPos> {
-        while pos.y < level.max_y() && limit > 0 {
-            limit -= 1;
-            let state = level.block(pos);
+        for steps_up in 0..limit {
+            let cell = offset(start, 0, steps_up, 0);
+            if cell.y >= level.max_y() {
+                return None;
+            }
+            let state = level.block(cell);
             if self.cannot_place_on.contains(state) {
                 return None;
             }
             if blocks::is_air(state) {
-                return Some(pos);
+                return Some(cell);
             }
-            pos = offset(pos, 0, 1, 0);
         }
         None
     }
 
-    fn place_column(
+    /// Where one square cell's stack starts: from its surface when the cell
+    /// itself is replaceable, otherwise from the open air above it.
+    fn stack_start_for_cell(
+        &self,
+        level: &FeatureLevel<'_>,
+        cell: BlockPos,
+        step_limit: i32,
+    ) -> Option<BlockPos> {
+        if self.can_replace.test(level, cell) {
+            self.descend_to_a_placeable_cell(level, cell, step_limit)
+        } else {
+            self.ascend_to_open_air(level, cell, step_limit)
+        }
+    }
+
+    /// Grows one stack upward from its start. The block state is drawn only
+    /// for replaceable cells, the stack steps up through both replaceable and
+    /// continuable cells, and stops at the first cell that is neither.
+    fn grow_one_stack(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        start: BlockPos,
+        allowance: i32,
+    ) -> bool {
+        let mut cursor = start;
+        let mut placed_any = false;
+        for _ in 0..=allowance {
+            if self.can_replace.test(level, cursor) {
+                let state = self.block.state(level, random, cursor);
+                level.set_block(cursor, state, UPDATE_ALL);
+                cursor = offset(cursor, 0, 1, 0);
+                placed_any = true;
+            } else if !self.continue_through.test(level, cursor) {
+                break;
+            } else {
+                cursor = offset(cursor, 0, 1, 0);
+            }
+        }
+        placed_any
+    }
+
+    /// Raises every stack of one square in scan order, each shorter by half
+    /// its Manhattan step from the square origin.
+    fn raise_a_stack_square(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         origin: BlockPos,
-        column_height: i32,
+        stack_height: i32,
         reach: i32,
     ) -> bool {
-        let mut placed = false;
-        let min = offset(origin, -reach, 0, -reach);
-        let max = offset(origin, reach, 0, reach);
-        for pos in between_closed(min, max) {
-            let step_limit = manhattan(pos, origin);
-            let start = if self.can_replace.test(level, pos) {
-                self.find_surface(level, pos, step_limit)
-            } else {
-                self.find_air(level, pos, step_limit)
-            };
-            let Some(mut cursor) = start else {
+        let mut placed_any = false;
+        let low_corner = offset(origin, -reach, 0, -reach);
+        let high_corner = offset(origin, reach, 0, reach);
+        for cell in between_closed(low_corner, high_corner) {
+            let step_limit = manhattan(cell, origin);
+            let Some(start) = self.stack_start_for_cell(level, cell, step_limit) else {
                 continue;
             };
-            let mut remaining = column_height - step_limit / 2;
-            while remaining >= 0 {
-                if self.can_replace.test(level, cursor) {
-                    let state = self.block.state(level, random, cursor);
-                    level.set_block(cursor, state, UPDATE_ALL);
-                    cursor = offset(cursor, 0, 1, 0);
-                    placed = true;
-                } else {
-                    if !self.continue_through.test(level, cursor) {
-                        break;
-                    }
-                    cursor = offset(cursor, 0, 1, 0);
-                }
-                remaining -= 1;
-            }
+            let allowance = stack_height - step_limit / 2;
+            placed_any |= self.grow_one_stack(level, random, start, allowance);
         }
-        placed
+        placed_any
     }
 }
 
@@ -688,7 +784,7 @@ impl Placer for SteppedColumnCluster {
             let blocks_y = column_height - manhattan(pos, origin);
             if blocks_y >= 0 {
                 let reach = self.column_reach.sample(random);
-                placed |= self.place_column(level, random, pos, blocks_y, reach);
+                placed |= self.raise_a_stack_square(level, random, pos, blocks_y, reach);
             }
         }
         placed
@@ -757,6 +853,193 @@ impl Placer for ReplaceBlobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feature::level::ProtoChunk;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    /// A downward pillar grows through replaceable cells, drawing the continue
+    /// float on each grown cell but not on the non-replaceable cell that stops
+    /// it, and still reports placement.
+    #[test]
+    fn pillar_draws_no_float_on_the_cell_that_stops_it() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+            let chunk_pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(
+                chunk_pos,
+                ProtoChunk::new(Chunk::empty(chunk_pos, dimension, 0)),
+            );
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, chunk_pos, 1, 63, &fallback);
+            let rack = plank_data::blocks::default_state("minecraft:netherrack").unwrap();
+            for y in 0..=5 {
+                level.set_block(BlockPos::new(8, y, 8), rack, 2);
+            }
+            let pillar = SingleBlockPillar {
+                block: BlockStateProvider::decode(
+                    &serde_json::json!({"id": "minecraft:basalt"}),
+                )
+                .unwrap(),
+                can_replace: Some(
+                    BlockPredicate::decode(
+                        &serde_json::json!({"type": "minecraft:matching_blocks", "blocks": "minecraft:air"}),
+                    )
+                    .unwrap(),
+                ),
+                direction: Direction::Down,
+                chance_to_continue: 1.0,
+                cap_feature: None,
+            };
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: crate::feature::provider::HeightContext {
+                    min_y: 0,
+                    height: 128,
+                    sea_level: 63,
+                },
+            };
+            let mut random = Random::legacy(9);
+            let placed = pillar.place(&mut context, &mut random, BlockPos::new(8, 10, 8));
+            assert!(placed);
+            let basalt = plank_data::blocks::default_state("minecraft:basalt").unwrap();
+            for y in 6..=10 {
+                assert_eq!(context.level.block(BlockPos::new(8, y, 8)), basalt, "y {y}");
+            }
+            assert_eq!(context.level.block(BlockPos::new(8, 5, 8)), rack);
+            let mut expected = Random::legacy(9);
+            for _ in 0..5 {
+                let _ = expected.next_float();
+            }
+            assert_eq!(
+                random, expected,
+                "five grown cells draw five floats, the stop draws none"
+            );
+        });
+    }
+
+    /// A patchy square draws its keep roll for every cell in row order, drops
+    /// kept cells through the open cells below up to the projection limit,
+    /// and sets the provider state at the landing cell.
+    #[test]
+    fn patchy_square_draws_per_cell_and_drops_to_the_limit() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+            let chunk_pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(
+                chunk_pos,
+                ProtoChunk::new(Chunk::empty(chunk_pos, dimension, 0)),
+            );
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, chunk_pos, 1, 63, &fallback);
+            let rack = plank_data::blocks::default_state("minecraft:netherrack").unwrap();
+            for x in 7..=9 {
+                for z in 7..=9 {
+                    for y in 0..=5 {
+                        level.set_block(BlockPos::new(x, y, z), rack, 2);
+                    }
+                }
+            }
+            let square = ProjectedRandomPatchySquare {
+                block: BlockStateProvider::decode(
+                    &serde_json::json!({"id": "minecraft:basalt"}),
+                )
+                .unwrap(),
+                project_through: BlockPredicate::decode(
+                    &serde_json::json!({"type": "minecraft:matching_blocks", "blocks": "minecraft:air"}),
+                )
+                .unwrap(),
+                size: IntProvider::decode(&serde_json::json!(1)).unwrap(),
+                max_projection_height: 2,
+            };
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: crate::feature::provider::HeightContext {
+                    min_y: 0,
+                    height: 128,
+                    sea_level: 63,
+                },
+            };
+            let mut random = Random::legacy(3);
+            let placed = square.place(&mut context, &mut random, BlockPos::new(8, 10, 8));
+            assert!(placed);
+            let basalt = plank_data::blocks::default_state("minecraft:basalt").unwrap();
+            for (x, z) in [(8, 8), (7, 8), (9, 8), (8, 7), (8, 9)] {
+                assert_eq!(
+                    context.level.block(BlockPos::new(x, 8, z)),
+                    basalt,
+                    "cross cell {x},{z} lands on the limit cell"
+                );
+                assert!(
+                    blocks::is_air(context.level.block(BlockPos::new(x, 9, z))),
+                    "cross cell {x},{z} drops through y9 unset"
+                );
+            }
+            let mut expected = Random::legacy(3);
+            for _dx in -1..=1 {
+                for _dz in -1..=1 {
+                    let _ = expected.next_int_bounded(2);
+                }
+            }
+            assert_eq!(
+                random, expected,
+                "nine cells draw nine keep rolls in row order"
+            );
+        });
+    }
+
+    /// The surface and air searches test at most their limit of cells, counting
+    /// the first cell, and return the first match from the starting side.
+    #[test]
+    fn stepped_searches_test_exactly_their_limit_of_cells() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let source = plank_data::worldgen::feature("minecraft:small_basalt_columns").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let cluster_object = value["features"][0]["data"]["feature"]
+                .as_object()
+                .expect("stepped column cluster config");
+            let cluster = SteppedColumnCluster::decode(cluster_object).unwrap();
+
+            let dimension = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+            let chunk_pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(
+                chunk_pos,
+                ProtoChunk::new(Chunk::empty(chunk_pos, dimension, 0)),
+            );
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, chunk_pos, 1, 63, &fallback);
+            let rack = plank_data::blocks::default_state("minecraft:netherrack").unwrap();
+            for y in 0..=20 {
+                level.set_block(BlockPos::new(8, y, 8), rack, 2);
+            }
+            let above_floor = BlockPos::new(8, 21, 8);
+            assert_eq!(
+                cluster.descend_to_a_placeable_cell(&level, BlockPos::new(8, 25, 8), 4),
+                None,
+                "four cells down from y25 do not reach the placeable cell"
+            );
+            assert_eq!(
+                cluster.descend_to_a_placeable_cell(&level, BlockPos::new(8, 25, 8), 5),
+                Some(above_floor)
+            );
+            assert_eq!(
+                cluster.ascend_to_open_air(&level, BlockPos::new(8, 20, 8), 1),
+                None,
+                "one tested cell is not yet the air above the floor"
+            );
+            assert_eq!(
+                cluster.ascend_to_open_air(&level, BlockPos::new(8, 20, 8), 2),
+                Some(above_floor)
+            );
+        });
+    }
 
     #[test]
     fn manhattan_box_visits_rings_in_vanilla_order() {
