@@ -3972,6 +3972,17 @@ mod tests {
             (
                 "play",
                 "clientbound",
+                "minecraft:chunks_biomes",
+                corpus_body(&ChunksBiomes {
+                    chunks: vec![crate::packets::play::ChunkBiomeData {
+                        pos: plank_types::ChunkPos::new(0, 0),
+                        buffer: ByteArray(single(0)),
+                    }],
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
                 "minecraft:container_set_content",
                 corpus_body(&ContainerSetContent {
                     container_id: VarInt(0),
@@ -4266,6 +4277,7 @@ mod tests {
 
     #[test]
     fn rewrite_matches_the_reference_for_the_corpus() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         install_items();
         let corpus = corpus_packets();
         let covered: Vec<(&str, &str, &str)> = corpus
