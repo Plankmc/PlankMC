@@ -443,6 +443,8 @@ pub(crate) struct ServerState {
     /// Players seeing each other and the locator bar (M4 W1-A).
     tracking: tracking::Tracking,
     tick_count: u64,
+    /// Consecutive ticks with no player, for `pause-when-empty-seconds`.
+    empty_ticks: u64,
     started: Instant,
     tick_times: TickTimes,
     /// The command registry and its encoded trees (M6 W1-A), shared with running commands.
@@ -576,6 +578,7 @@ impl ServerState {
             latency_timer: chat::LatencyTimer::default(),
             tracking: tracking::Tracking::default(),
             tick_count: 0,
+            empty_ticks: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
             commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
@@ -611,6 +614,9 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
+        state.tracking.set_broadcast_range_percentage(
+            i32::try_from(state.settings.entity_broadcast_range_percentage).unwrap_or(100),
+        );
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
             if level == LevelId::OVERWORLD || info.generator_of(level).is_none() {
@@ -1396,6 +1402,10 @@ impl ServerState {
         let enforces_secure_chat = self.enforces_secure_chat();
 
         let mut player = Player::new(request, entity_id, spawn, now, self.tick_count);
+        // `chat-spam-threshold-seconds`: vanilla builds the throttler at login.
+        player
+            .chat_spam_mut()
+            .set_threshold(self.settings.chat_spam_threshold_seconds.saturating_mul(20));
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
@@ -1593,7 +1603,42 @@ impl ServerState {
     /// M12: steps 4b to 6d run once per loaded level, in vanilla's level order, each with the
     /// players of the other levels set aside (`levels`); a level other than the overworld with
     /// no loaded chunk and no player is skipped, since nothing can happen in it.
+    /// `pause-when-empty-seconds`: with the threshold reached and no player online (and
+    /// no sprint running), the world pauses: the counter freezes, connections still tick
+    /// (vanilla's `tickConnection`), and entering the pause autosaves once.
+    fn paused_for_empty(&mut self) -> bool {
+        let threshold = self.settings.pause_when_empty_seconds;
+        if threshold <= 0 {
+            self.empty_ticks = 0;
+            return false;
+        }
+        if !self.players.is_empty() || self.tick_rate.is_sprinting() {
+            self.empty_ticks = 0;
+            return false;
+        }
+        self.empty_ticks += 1;
+        let limit = u64::try_from(threshold).unwrap_or(0) * 20;
+        if self.empty_ticks >= limit {
+            if self.empty_ticks == limit {
+                info!("Server empty for {threshold} seconds, pausing");
+                self.save_level();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The connection-side tick work that also runs while paused (`tickConnection`).
+    fn tick_connections(&mut self, now: Instant) {
+        self.expire_pending_joins();
+        self.tick_spawn_preparations(now);
+    }
+
     fn tick(&mut self, now: Instant) {
+        if self.paused_for_empty() {
+            self.tick_connections(now);
+            return;
+        }
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
         // game runs normally (M6 D16).
         self.tick_count += 1;
@@ -1634,8 +1679,7 @@ impl ServerState {
 
         // 4. Joins whose data did not arrive in time, then the joins waiting for their spawn
         // area (M12 SP; the configuration tick of `PrepareSpawnTask`).
-        self.expire_pending_joins();
-        self.tick_spawn_preparations(now);
+        self.tick_connections(now);
         // Respawns waiting for their chunks (M12 SP).
         self.tick_held_respawns();
 

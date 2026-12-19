@@ -213,6 +213,19 @@ pub struct ServerProperties {
     pub max_tick_time: i64,
     /// `enable-status`: answer server list pings (false ignores status requests).
     pub enable_status: bool,
+    /// `pause-when-empty-seconds`: pause ticking after this many empty seconds
+    /// (Paper's default -1 disables; zero or less disables).
+    pub pause_when_empty_seconds: i32,
+    /// `entity-broadcast-range-percentage`: tracking ranges scaled by this percent,
+    /// clamped to 10..=1000 like vanilla's validator.
+    pub entity_broadcast_range_percentage: i32,
+    /// `command-spam-threshold-seconds`: burst allowance of the command spam throttler.
+    pub command_spam_threshold_seconds: i32,
+    /// `chat-spam-threshold-seconds`: burst allowance of the chat spam throttler.
+    pub chat_spam_threshold_seconds: i32,
+    /// `bug-report-link`: the bug report server link as written (validated where the
+    /// settings are mapped, matching vanilla's startup parse).
+    pub bug_report_link: String,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -271,22 +284,43 @@ pub const WHITE_LIST_KEY: &str = "white-list";
 const DEFAULTS: &[(&str, &str)] = &[
     ("accepts-transfers", "false"),
     ("allow-flight", "false"),
+    ("allowed-connection-ids", ""),
     ("broadcast-console-to-ops", "true"),
     ("broadcast-rcon-to-ops", "true"),
+    ("bug-report-link", ""),
+    ("chat-spam-threshold-seconds", "10"),
+    ("command-spam-threshold-seconds", "10"),
     ("difficulty", "easy"),
+    ("enable-code-of-conduct", "false"),
+    ("enable-jmx-monitoring", "false"),
+    ("enable-legacy-status", "true"),
+    ("enable-query", "false"),
     ("enable-rcon", "false"),
     ("enable-status", "true"),
     ("enforce-secure-profile", "true"),
     ("enforce-whitelist", "false"),
+    ("entity-broadcast-range-percentage", "100"),
     ("function-permission-level", "2"),
     ("force-gamemode", "false"),
     ("gamemode", "survival"),
     ("generate-structures", "true"),
+    ("generator-settings", "{}"),
     ("hardcore", "false"),
+    ("hide-online-players", "false"),
+    ("initial-disabled-packs", ""),
+    ("initial-enabled-packs", "vanilla"),
+    ("key-rotation-period-seconds", "60"),
     ("level-name", "world"),
     ("level-seed", ""),
     ("level-type", "minecraft\\:normal"),
     ("log-ips", "true"),
+    ("management-server-allowed-origins", ""),
+    ("management-server-enabled", "false"),
+    ("management-server-host", "localhost"),
+    ("management-server-port", "0"),
+    ("management-server-tls-enabled", "true"),
+    ("management-server-tls-keystore", ""),
+    ("management-server-tls-keystore-password", ""),
     ("max-chained-neighbor-updates", "1000000"),
     ("max-players", "20"),
     ("max-tick-time", "60000"),
@@ -295,8 +329,11 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
     ("op-permission-level", "4"),
+    ("pause-when-empty-seconds", "-1"),
     ("player-idle-timeout", "0"),
     ("prevent-proxy-connections", "false"),
+    ("query.port", "25565"),
+    ("rate-limit", "0"),
     ("require-resource-pack", "false"),
     ("resource-pack", ""),
     ("resource-pack-id", ""),
@@ -309,10 +346,33 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("server-port", "25565"),
     ("simulation-distance", "10"),
     ("spawn-protection", "16"),
+    ("status-contact-details", ""),
+    ("status-heartbeat-interval", "0"),
     ("sync-chunk-writes", "true"),
+    ("text-filtering-config", ""),
+    ("text-filtering-version", "0"),
+    ("use-native-transport", "true"),
     ("view-distance", "10"),
     ("white-list", "true"),
 ];
+
+/// The management server secret: 40 alphanumeric characters from the OS random source,
+/// generated when the key is absent, as vanilla generates it.
+fn management_secret() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut secret = String::with_capacity(40);
+    while secret.len() < 40 {
+        let mut bytes = [0u8; 40];
+        let _ = getrandom::fill(&mut bytes);
+        for b in bytes {
+            if b < 248 {
+                secret.push(ALPHABET[usize::from(b % 62)] as char);
+            }
+        }
+    }
+    secret.truncate(40);
+    secret
+}
 
 /// The `generator-settings` value: empty when absent, else the JSON text, which must be a
 /// JSON object (vanilla parses it as one when the properties are read).
@@ -427,6 +487,10 @@ impl ServerProperties {
                  server open (new files default to true, like vanilla)",
                 path.display()
             );
+        }
+        if props.get("management-server-secret").is_none() {
+            props.set("management-server-secret", &management_secret());
+            changed = true;
         }
         for (key, raw_default) in DEFAULTS {
             if props.get(key).is_none() {
@@ -577,6 +641,22 @@ impl ServerProperties {
             log_ips: java_bool("log-ips"),
             max_tick_time: num("max-tick-time"),
             enable_status: java_bool("enable-status"),
+            pause_when_empty_seconds: i32::try_from(
+                num("pause-when-empty-seconds").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(-1),
+            entity_broadcast_range_percentage: num("entity-broadcast-range-percentage")
+                .clamp(10, 1000) as i32,
+            command_spam_threshold_seconds: i32::try_from(
+                num("command-spam-threshold-seconds")
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(10),
+            chat_spam_threshold_seconds: i32::try_from(
+                num("chat-spam-threshold-seconds").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(10),
+            bug_report_link: get("bug-report-link"),
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
@@ -660,12 +740,12 @@ mod tests {
         assert!(parse("generator-settings=not json\n").is_err());
         assert!(parse("generator-settings=[]\n").is_err());
         assert!(parse("generator-settings=5\n").is_err());
-        // A fresh file gets no `generator-settings` key: the value is read, never written.
+        // A fresh file carries the normalized empty object, as vanilla writes it.
         let dir = TempDir::new("gensettings");
         let path = dir.0.join("server.properties");
         ServerProperties::load_or_create(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("generator-settings"), "{text}");
+        assert!(text.lines().any(|l| l == "generator-settings={}"), "{text}");
     }
 
     #[test]
@@ -1190,6 +1270,146 @@ region-file-compression=lz4
         assert_eq!(parse("max-tick-time=5000\n").max_tick_time, 5000);
         assert_eq!(parse("max-tick-time=\n").max_tick_time, 60_000);
         assert_eq!(parse("max-tick-time=soon\n").max_tick_time, 60_000);
+    }
+
+    #[test]
+    fn full_default_file_has_every_vanilla_key() {
+        let dir = TempDir::new("fulldefaults");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for line in [
+            "accepts-transfers=false",
+            "allow-flight=false",
+            "allowed-connection-ids=",
+            "broadcast-console-to-ops=true",
+            "broadcast-rcon-to-ops=true",
+            "bug-report-link=",
+            "chat-spam-threshold-seconds=10",
+            "command-spam-threshold-seconds=10",
+            "difficulty=easy",
+            "enable-code-of-conduct=false",
+            "enable-jmx-monitoring=false",
+            "enable-legacy-status=true",
+            "enable-query=false",
+            "enable-rcon=false",
+            "enable-status=true",
+            "enforce-secure-profile=true",
+            "enforce-whitelist=false",
+            "entity-broadcast-range-percentage=100",
+            "force-gamemode=false",
+            "function-permission-level=2",
+            "gamemode=survival",
+            "generate-structures=true",
+            "generator-settings={}",
+            "hardcore=false",
+            "hide-online-players=false",
+            "initial-disabled-packs=",
+            "initial-enabled-packs=vanilla",
+            "key-rotation-period-seconds=60",
+            "level-name=world",
+            "level-seed=",
+            "level-type=minecraft\\:normal",
+            "log-ips=true",
+            "management-server-allowed-origins=",
+            "management-server-enabled=false",
+            "management-server-host=localhost",
+            "management-server-port=0",
+            "management-server-tls-enabled=true",
+            "management-server-tls-keystore=",
+            "management-server-tls-keystore-password=",
+            "max-chained-neighbor-updates=1000000",
+            "max-players=20",
+            "max-tick-time=60000",
+            "max-world-size=29999984",
+            "motd=A Minecraft Server",
+            "network-compression-threshold=256",
+            "online-mode=true",
+            "op-permission-level=4",
+            "pause-when-empty-seconds=-1",
+            "player-idle-timeout=0",
+            "prevent-proxy-connections=false",
+            "query.port=25565",
+            "rate-limit=0",
+            "rcon.password=",
+            "rcon.port=25575",
+            "region-file-compression=deflate",
+            "require-resource-pack=false",
+            "resource-pack=",
+            "resource-pack-id=",
+            "resource-pack-prompt=",
+            "resource-pack-sha1=",
+            "server-ip=",
+            "server-port=25565",
+            "simulation-distance=10",
+            "spawn-protection=16",
+            "status-contact-details=",
+            "status-heartbeat-interval=0",
+            "sync-chunk-writes=true",
+            "text-filtering-config=",
+            "text-filtering-version=0",
+            "use-native-transport=true",
+            "view-distance=10",
+            "white-list=true",
+        ] {
+            assert!(lines.contains(&line), "fresh file has `{line}`:\n{text}");
+        }
+        // The management secret is generated (40 alphanumeric chars), like vanilla's.
+        let secret = lines
+            .iter()
+            .find_map(|l| l.strip_prefix("management-server-secret="))
+            .expect("secret line");
+        assert_eq!(secret.len(), 40, "{secret}");
+        assert!(
+            secret.chars().all(|c| c.is_ascii_alphanumeric()),
+            "{secret}"
+        );
+    }
+
+    #[test]
+    fn lower_keys_parse_with_vanilla_defaults() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // Paper's pause default is -1 (off); a vanilla file's 60 reads as 60.
+        assert_eq!(parse("").pause_when_empty_seconds, -1);
+        assert_eq!(
+            parse("pause-when-empty-seconds=60\n").pause_when_empty_seconds,
+            60
+        );
+        assert_eq!(
+            parse("pause-when-empty-seconds=\n").pause_when_empty_seconds,
+            -1
+        );
+        // Broadcast percentage clamps to 10..=1000 with the default on garbage.
+        assert_eq!(parse("").entity_broadcast_range_percentage, 100);
+        assert_eq!(
+            parse("entity-broadcast-range-percentage=5\n").entity_broadcast_range_percentage,
+            10
+        );
+        assert_eq!(
+            parse("entity-broadcast-range-percentage=2000\n").entity_broadcast_range_percentage,
+            1000
+        );
+        assert_eq!(
+            parse("entity-broadcast-range-percentage=\n").entity_broadcast_range_percentage,
+            100
+        );
+        assert_eq!(parse("").command_spam_threshold_seconds, 10);
+        assert_eq!(
+            parse("command-spam-threshold-seconds=3\n").command_spam_threshold_seconds,
+            3
+        );
+        assert_eq!(parse("").chat_spam_threshold_seconds, 10);
+        assert_eq!(
+            parse("chat-spam-threshold-seconds=0\n").chat_spam_threshold_seconds,
+            0
+        );
+        assert_eq!(parse("").bug_report_link, "");
+        assert_eq!(
+            parse("bug-report-link=https://example.com/bugs\n").bug_report_link,
+            "https://example.com/bugs"
+        );
     }
 
     #[test]

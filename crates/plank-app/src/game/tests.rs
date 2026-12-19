@@ -574,6 +574,36 @@ fn max_world_size_sets_the_overworld_border_maximum() {
     assert_eq!(other.world.border().absolute_max_size(), 29_999_984);
 }
 
+#[test]
+fn pause_when_empty_freezes_the_world_after_the_threshold() {
+    let (mut state, _storage, _rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.pause_when_empty_seconds = 1;
+        },
+        test_ports(),
+    );
+    // 19 ticks run (the threshold is 20 empty ticks), then the server pauses.
+    for _ in 0..30 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(
+        state.tick_count, 19,
+        "paused: the tick count stops advancing"
+    );
+}
+
+#[test]
+fn pause_when_empty_is_off_by_default() {
+    let (mut state, _storage, _rx) = state(2);
+    for _ in 0..30 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.tick_count, 30);
+}
+
 /// Whether the recorder's last two messages are a `Disconnect` with `reason` and `Close`.
 fn kicked_with(recorder: &Recorder, reason: TextComponent) -> bool {
     let expected = Bytes::from(encode_packet(&play::Disconnect { reason }).unwrap());

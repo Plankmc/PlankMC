@@ -326,6 +326,25 @@ fn command_spam_kicks_non_ops() {
 }
 
 #[test]
+fn command_spam_threshold_from_settings_kicks_at_once() {
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.command_spam_threshold_seconds = 1;
+        },
+        test_ports(),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    command(&mut state, 1, "list");
+    assert!(
+        state.players[&1].is_disconnected(),
+        "one command over a 1 s threshold kicks"
+    );
+}
+
+#[test]
 fn illegal_characters_disconnect() {
     let (mut state, storage, rx) = state(2);
     join(&mut state, &storage, &rx, 1, "Alex");

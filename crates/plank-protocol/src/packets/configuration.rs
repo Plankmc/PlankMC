@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::ids::configuration::{clientbound as cb, serverbound as sb};
 use crate::packets::serverbound_enum;
 use crate::types::{BoundedString, Nbt, RawBytes, VarInt};
-use crate::{Decode, Encode, Packet};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 // --- shared payloads ------------------------------------------------------------------------
 
@@ -148,6 +148,59 @@ pub struct UpdateEnabledFeatures {
 pub struct UpdateTags {
     /// Tags per registry.
     pub registries: Vec<RegistryTags>,
+}
+
+/// One server link entry's type: a known link type by id, or a custom display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerLinkType {
+    /// A known link type (`ServerLinks.KnownLinkType` id; bug report is 0).
+    Known(VarInt),
+    /// A custom link shown under this component.
+    Custom(TextComponent),
+}
+
+impl Encode for ServerLinkType {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match self {
+            // The either codec: true is the left (known type), false the right (custom).
+            ServerLinkType::Known(id) => {
+                out.push(1);
+                id.encode(out)
+            }
+            ServerLinkType::Custom(name) => {
+                out.push(0);
+                name.encode(out)
+            }
+        }
+    }
+}
+
+impl Decode for ServerLinkType {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let known: bool = Decode::decode(input)?;
+        if known {
+            Ok(Self::Known(Decode::decode(input)?))
+        } else {
+            Ok(Self::Custom(Decode::decode(input)?))
+        }
+    }
+}
+
+/// One server link: its type and the (untrusted) target string.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ServerLinkEntry {
+    /// Known type or custom display name.
+    pub link_type: ServerLinkType,
+    /// The link target.
+    pub link: String,
+}
+
+/// `minecraft:server_links` (clientbound): the server links shown in the pause menu.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SERVER_LINKS)]
+pub struct ServerLinks {
+    /// The links (untrusted form: known type or custom name, plus the target string).
+    pub entries: Vec<ServerLinkEntry>,
 }
 
 /// `minecraft:select_known_packs` (clientbound): the packs the server can omit data for.
@@ -303,6 +356,26 @@ mod tests {
         assert!(resource_pack_action::is_terminal(
             resource_pack_action::DISCARDED
         ));
+    }
+
+    #[test]
+    fn server_links_roundtrip() {
+        let packet = ServerLinks {
+            entries: vec![
+                ServerLinkEntry {
+                    link_type: ServerLinkType::Known(VarInt(0)),
+                    link: "https://example.com/bugs".to_owned(),
+                },
+                ServerLinkEntry {
+                    link_type: ServerLinkType::Custom(TextComponent::text("site")),
+                    link: "https://example.com".to_owned(),
+                },
+            ],
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], 17); // server_links id in 26.4
+        let decoded: ServerLinks = decode_exact(&bytes[1..]).unwrap();
+        assert_eq!(decoded, packet);
     }
 
     #[test]

@@ -7,7 +7,8 @@ use plank_data::tags::network_tags;
 use plank_ports::ConfigurationPlan;
 use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
-    ResourcePackPush, SelectKnownPacksRequest, TagEntries, UpdateEnabledFeatures, UpdateTags,
+    ResourcePackPush, SelectKnownPacksRequest, ServerLinkEntry, ServerLinkType, ServerLinks,
+    TagEntries, UpdateEnabledFeatures, UpdateTags,
 };
 use plank_protocol::types::{BoundedString, Nbt, RawBytes, VarInt};
 use plank_protocol::{Encode, EncodeError, Packet, encode_packet};
@@ -42,23 +43,32 @@ pub fn build_plan(
     brand: &str,
     game_version: GameVersion,
     pack: Option<&ServerResourcePack>,
+    bug_report_link: Option<&str>,
 ) -> Result<ConfigurationPlan, EncodeError> {
     let mut brand_data = Vec::new();
     brand.encode(&mut brand_data)?;
 
     let known_packs = vec![core_pack(game_version)];
-    let initial = vec![
-        encode(&CustomPayload {
-            channel: id("minecraft:brand"),
-            data: RawBytes(brand_data),
-        })?,
-        encode(&UpdateEnabledFeatures {
-            features: vec![id("minecraft:vanilla")],
-        })?,
-        encode(&SelectKnownPacksRequest {
-            packs: known_packs.clone(),
-        })?,
-    ];
+    let mut initial = vec![encode(&CustomPayload {
+        channel: id("minecraft:brand"),
+        data: RawBytes(brand_data),
+    })?];
+    // The server links go out after the brand, before the feature flags (only the bug
+    // report link exists in vanilla's properties).
+    if let Some(link) = bug_report_link {
+        initial.push(encode(&ServerLinks {
+            entries: vec![ServerLinkEntry {
+                link_type: ServerLinkType::Known(VarInt(0)),
+                link: link.to_owned(),
+            }],
+        })?);
+    }
+    initial.push(encode(&UpdateEnabledFeatures {
+        features: vec![id("minecraft:vanilla")],
+    })?);
+    initial.push(encode(&SelectKnownPacksRequest {
+        packs: known_packs.clone(),
+    })?);
 
     let synced = synced_registries(game_version);
     let tags = encode(&update_tags(game_version))?;
@@ -202,7 +212,7 @@ mod tests {
 
     #[test]
     fn plan_sends_every_synced_registry_then_tags() {
-        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
         assert_eq!(plan.initial.len(), 3);
         let synced = synced_registries(GameVersion::V26_3).len();
         assert_eq!(plan.registries.len(), synced + 1);
@@ -221,7 +231,7 @@ mod tests {
 
     #[test]
     fn full_registry_data_carries_nbt_for_every_entry() {
-        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
         assert_eq!(plan.registries_with_data.len(), plan.registries.len());
         let synced = synced_registries(GameVersion::V26_3).len();
         for packet in &plan.registries_with_data[..synced] {
@@ -251,7 +261,7 @@ mod tests {
     #[test]
     fn registry_entries_follow_the_session_version() {
         let entries = |version: GameVersion, name: &str| -> Vec<String> {
-            let plan = build_plan("Plank", version, None).unwrap();
+            let plan = build_plan("Plank", version, None, None).unwrap();
             let data = plan
                 .registries
                 .iter()
@@ -288,7 +298,7 @@ mod tests {
         );
         // A version's data-fill entries are that version's, not the canonical tables'.
         let data_entries = |version: GameVersion| -> Vec<String> {
-            let plan = build_plan("Plank", version, None).unwrap();
+            let plan = build_plan("Plank", version, None, None).unwrap();
             let packet = plan
                 .registries_with_data
                 .iter()
@@ -320,7 +330,7 @@ mod tests {
             required: true,
             prompt: "{\"text\":\"hi\"}".to_owned(),
         };
-        let plan = build_plan("Plank", GameVersion::V26_3, Some(&pack)).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, Some(&pack), None).unwrap();
         let push = plan.resource_pack_push.expect("push");
         assert!(plan.resource_pack_required);
         let (id, body) = split_packet_id(&push).unwrap();
@@ -336,13 +346,13 @@ mod tests {
             "the JSON prompt parses to a component"
         );
         // Without a pack the plan pushes nothing and requires nothing.
-        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
         assert!(plan.resource_pack_push.is_none());
         assert!(!plan.resource_pack_required);
         // An unparsable prompt is dropped, the pack still offered.
         let mut bad = pack.clone();
         bad.prompt = "not json".to_owned();
-        let plan = build_plan("Plank", GameVersion::V26_3, Some(&bad)).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, Some(&bad), None).unwrap();
         let push = plan.resource_pack_push.unwrap();
         let (_, body) = split_packet_id(&push).unwrap();
         let decoded: ResourcePackPush = decode_exact(body).unwrap();
@@ -350,8 +360,27 @@ mod tests {
     }
 
     #[test]
+    fn plan_sends_the_bug_report_link_after_the_brand() {
+        use plank_protocol::packets::configuration::{ServerLinkType, ServerLinks};
+        let plan = build_plan(
+            "Plank",
+            GameVersion::V26_3,
+            None,
+            Some("https://example.com/bugs"),
+        )
+        .unwrap();
+        assert_eq!(plan.initial.len(), 4);
+        let (id, body) = split_packet_id(&plan.initial[1]).unwrap();
+        assert_eq!(id, cb::SERVER_LINKS);
+        let links: ServerLinks = decode_exact(body).unwrap();
+        assert_eq!(links.entries.len(), 1);
+        assert_eq!(links.entries[0].link, "https://example.com/bugs");
+        assert_eq!(links.entries[0].link_type, ServerLinkType::Known(VarInt(0)));
+    }
+
+    #[test]
     fn brand_payload_is_a_string() {
-        let plan = build_plan("Plank", GameVersion::V26_3, None).unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
         let (id, body) = split_packet_id(&plan.initial[0]).unwrap();
         assert_eq!(id, cb::CUSTOM_PAYLOAD);
         // "minecraft:brand" then String "Plank".

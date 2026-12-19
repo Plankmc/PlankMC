@@ -111,6 +111,7 @@ fn entry(ordinal: usize, stack: &ItemStack) -> EquipmentEntry {
 pub(crate) fn detect_changes(
     players: &mut FxHashMap<ConnectionId, Player>,
     connection: ConnectionId,
+    broadcast_range_percentage: i32,
 ) {
     let Some(player) = players.get_mut(&connection) else {
         return;
@@ -154,7 +155,7 @@ pub(crate) fn detect_changes(
         };
         players
             .values()
-            .filter(|viewer| can_see(viewer, player))
+            .filter(|viewer| can_see(viewer, player, broadcast_range_percentage))
             .map(Player::connection_id)
             .collect()
     };

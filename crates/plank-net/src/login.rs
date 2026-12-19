@@ -85,9 +85,11 @@ pub(crate) const VELOCITY_BAD_SIGNATURE: &str = "Unable to verify player details
 /// Paper's text when `BungeeCord` is enabled but the client did not forward an address.
 pub(crate) const BUNGEE_REQUIRED: &str =
     "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!";
-/// Paper's text when a client sends `BungeeCord` data to a server without `bungeecord: true`.
+/// The text when a client sends `BungeeCord` data to a server without forwarding enabled.
+/// Paper's text names `spigot.yml`, which Plank never reads; the switch here is the
+/// `proxies.bungee-cord` table of `plank.toml`, so the text names that instead.
 pub(crate) const BUNGEE_UNKNOWN_DATA: &str =
-    "Unknown data in login hostname, did you forget to enable BungeeCord in spigot.yml?";
+    "Unknown data in login hostname, did you forget to enable BungeeCord forwarding in plank.toml?";
 
 /// Maps a Velocity forwarding failure to Paper's kick.
 ///

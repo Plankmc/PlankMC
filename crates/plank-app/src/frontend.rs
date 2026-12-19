@@ -41,6 +41,7 @@ impl Frontend {
             &settings.brand,
             settings.game_version,
             settings.resource_pack.as_ref(),
+            settings.bug_report_link.as_deref(),
         )
         .unwrap_or_else(|e| panic!("cannot encode the configuration plan: {e}"));
         Self {

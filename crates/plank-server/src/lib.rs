@@ -261,6 +261,14 @@ impl LaunchConfig {
             max_world_size: props.max_world_size,
             log_ips: props.log_ips,
             max_tick_time_ms: props.max_tick_time,
+            pause_when_empty_seconds: props.pause_when_empty_seconds,
+            entity_broadcast_range_percentage: u32::try_from(
+                props.entity_broadcast_range_percentage,
+            )
+            .unwrap_or(100),
+            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
+            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
+            bug_report_link: validated_bug_link(&props.bug_report_link),
             resource_pack: props
                 .resource_pack
                 .as_ref()
@@ -348,10 +356,57 @@ impl LaunchConfig {
     /// (or mutate) the process environment.
     fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
-        let icon = std::fs::read(dir.join("server-icon.png")).ok();
+        let icon = load_status_icon(dir, &props.level_name);
         let plank = PlankConfig::load_with_env(dir, env)?;
         Self::from_parts(&props, icon.as_deref(), dir, plank)
     }
+}
+
+/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` when present,
+/// else the world's `icon.png`. Only a 64×64 PNG is used; anything else logs an error and
+/// leaves the status without an icon (a bad `server-icon.png` does not fall back).
+fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
+    let server_icon = dir.join("server-icon.png");
+    let world_icon = dir.join(level_name).join("icon.png");
+    let path = if server_icon.is_file() {
+        server_icon
+    } else if world_icon.is_file() {
+        world_icon
+    } else {
+        return None;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!("Couldn't load server icon: {error}");
+            return None;
+        }
+    };
+    match png_dimensions(&bytes) {
+        Some((64, 64)) => Some(bytes),
+        Some((width, height)) => {
+            error!(
+                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
+                 but expected [64, 64]"
+            );
+            None
+        }
+        None => {
+            error!("Couldn't load server icon: file is not a PNG");
+            None
+        }
+    }
+}
+
+/// The width and height from a PNG's IHDR chunk, when the bytes carry one.
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((width, height))
 }
 
 /// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
@@ -381,6 +436,33 @@ fn resolve_bind_ip_with(
             .map(|addr| addr.ip())
             .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses")),
         Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
+    }
+}
+
+/// Validates `bug-report-link` as vanilla's link factory does: the value must parse as a
+/// URI whose scheme is `http` or `https`. Anything else warns and offers no link.
+fn validated_bug_link(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let scheme_ok = raw.split_once(':').is_some_and(|(scheme, rest)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.is_empty()
+            && rest.chars().all(|c| !c.is_control() && c != ' ')
+    });
+    if scheme_ok {
+        Some(raw.to_owned())
+    } else {
+        warn!("Failed to parse bug link {raw}");
+        None
     }
 }
 
@@ -1925,6 +2007,46 @@ max-fluid-ticks = 2
         )
         .unwrap();
         assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
+    }
+
+    /// A minimal PNG: signature plus an IHDR chunk with the given dimensions.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bytes.extend_from_slice(&[0, 0, 0, 13]);
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_a_64x64_icon_is_used_and_the_world_icon_is_the_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        // Neither file: no icon.
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+        // The world's icon.png is the fallback; a wrong size is refused.
+        std::fs::create_dir_all(dir.path().join("world")).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png(32, 32)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(
+            config.settings.favicon.is_none(),
+            "32x32 is not a server icon"
+        );
+        std::fs::write(dir.path().join("world/icon.png"), png(64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some(), "the world icon is used");
+        // server-icon.png wins over the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), png(64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some());
+        // A malformed server icon is refused, with no fallback to the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+        // The dimension reader itself.
+        assert_eq!(png_dimensions(&png(64, 64)), Some((64, 64)));
+        assert_eq!(png_dimensions(b"short"), None);
     }
 
     #[test]

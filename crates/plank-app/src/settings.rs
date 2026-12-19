@@ -117,6 +117,17 @@ pub struct ServerSettings {
     /// `max-tick-time` in millis (default 60 000): past this overdue, the watchdog halts
     /// the server; zero or negative disables it.
     pub max_tick_time_ms: i64,
+    /// `pause-when-empty-seconds` (Paper's default -1, off): after this many seconds
+    /// without a player the world stops ticking (connections still run).
+    pub pause_when_empty_seconds: i32,
+    /// `command-spam-threshold-seconds` (default 10): the command throttler's threshold
+    /// is 20 times this many ticks.
+    pub command_spam_threshold_seconds: i32,
+    /// `chat-spam-threshold-seconds` (default 10): the chat throttler's threshold is
+    /// 20 times this many ticks.
+    pub chat_spam_threshold_seconds: i32,
+    /// `bug-report-link`, validated: the bug report server link offered in configuration.
+    pub bug_report_link: Option<String>,
 }
 
 /// The server resource pack to offer in the configuration phase. The prompt is the raw
@@ -179,6 +190,10 @@ impl Default for ServerSettings {
             max_world_size: 29_999_984,
             log_ips: true,
             max_tick_time_ms: 60_000,
+            pause_when_empty_seconds: -1,
+            command_spam_threshold_seconds: 10,
+            chat_spam_threshold_seconds: 10,
+            bug_report_link: None,
         }
     }
 }
