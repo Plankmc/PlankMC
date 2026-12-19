@@ -1005,3 +1005,36 @@ fn fancy_tree_shape(height: i32, y: i32) -> f32 {
 fn java_int(value: f32) -> i32 {
     value as i32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::fancy_tree_shape;
+
+    /// The canopy width curve: the low-level cut-off wins over the far-level
+    /// cut-off (both apply to a level below the trunk), the centre level takes
+    /// the full half height, far levels take nothing, and the rest is the
+    /// halved chord. Bit patterns pin the float arithmetic exactly.
+    #[test]
+    fn fancy_shape_bands_and_their_precedence() {
+        let cases = [
+            // (height, level, expected bits)
+            (10, 2, (-1.0_f32).to_bits()),
+            (10, -10, (-1.0_f32).to_bits()),
+            (7, 2, (-1.0_f32).to_bits()),
+            (10, 3, 1_074_963_574),
+            (10, 5, 2.5_f32.to_bits()),
+            (10, 9, 1.5_f32.to_bits()),
+            (10, 10, 0.0_f32.to_bits()),
+            (10, 11, 0.0_f32.to_bits()),
+            (20, 6, 1_083_352_182),
+            (7, 3, 1_071_494_103),
+        ];
+        for (height, level, expected) in cases {
+            assert_eq!(
+                fancy_tree_shape(height, level).to_bits(),
+                expected,
+                "height {height}, level {level}"
+            );
+        }
+    }
+}
