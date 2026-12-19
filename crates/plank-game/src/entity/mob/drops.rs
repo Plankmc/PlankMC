@@ -567,6 +567,103 @@ mod tests {
         }
     }
 
+    /// The `vehicle` sub-predicate reads the mount: a baby zombie on a chicken (a chicken
+    /// jockey) killed by a player drops the lava chicken disc, a zombie on a zombie horse
+    /// rolls its red mushrooms and a husk on a camel husk its rabbit feet, each drawing
+    /// from the table's sequence in pool order; unmounted riders draw nothing for them.
+    #[test]
+    fn vehicle_loot_follows_the_mount() {
+        fn mount(world: &mut MemoryWorld, rider: i32, vehicle: i32) {
+            assert!(crate::entity::mount::mount(world, rider, vehicle));
+        }
+
+        // The disc: always, for a baby jockey killed by a player; never for an adult.
+        for baby in [true, false] {
+            let mut world = world(3);
+            let chicken = world.add_mob("minecraft:chicken", AT);
+            let zombie = world.add_mob("minecraft:zombie", AT);
+            if baby
+                && let super::super::species::Species::Zombie(data) =
+                    &mut mob(&mut world, zombie).species
+            {
+                data.baby = true;
+            }
+            mount(&mut world, zombie, chicken);
+            hurt_by_player(&mut world, zombie);
+            let drops = capture(&mut world, zombie, &by_player(), None);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:music_disc_lava_chicken"),
+                i32::from(baby),
+                "baby {baby}"
+            );
+        }
+
+        // The zombie horse's mushrooms: flesh `uniform(0, 2)`, then mushrooms
+        // `uniform(0, 1)`, then the rare pool's chance and pick.
+        for seed in 0..30 {
+            let mut world = world(seed);
+            let horse = world.add_mob("minecraft:zombie_horse", AT);
+            let zombie = world.add_mob("minecraft:zombie", AT);
+            mount(&mut world, zombie, horse);
+            hurt_by_player(&mut world, zombie);
+            let drops = capture(&mut world, zombie, &by_player(), None);
+            let mut random = sequence(seed, "minecraft:entities/zombie");
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rotten_flesh"),
+                random.next_int_between(0, 2),
+                "seed {seed}"
+            );
+            assert_eq!(
+                count_of(&drops.items, "minecraft:red_mushroom"),
+                random.next_int_between(0, 1),
+                "seed {seed}"
+            );
+            let rare = random.next_float() < 0.025;
+            if rare {
+                random.next_int_bounded(3);
+            }
+        }
+
+        // The camel husk's rabbit feet, in the husk table's pool order.
+        for seed in 0..30 {
+            let mut world = world(seed);
+            let camel = world.add_mob("minecraft:camel_husk", AT);
+            let husk = world.add_mob("minecraft:husk", AT);
+            mount(&mut world, husk, camel);
+            hurt_by_player(&mut world, husk);
+            let drops = capture(&mut world, husk, &by_player(), None);
+            let mut random = sequence(seed, "minecraft:entities/husk");
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rotten_flesh"),
+                random.next_int_between(0, 2),
+                "seed {seed}"
+            );
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rabbit_foot"),
+                random.next_int_between(0, 1),
+                "seed {seed}"
+            );
+        }
+
+        // Unmounted: no mushrooms and no feet on any seed.
+        for seed in 0..10 {
+            {
+                let mut world = world(seed);
+                let zombie = world.add_mob("minecraft:zombie", AT);
+                hurt_by_player(&mut world, zombie);
+                let drops = capture(&mut world, zombie, &by_player(), None);
+                assert_eq!(count_of(&drops.items, "minecraft:red_mushroom"), 0);
+            }
+            {
+                let mut world = world(seed);
+                let husk = world.add_mob("minecraft:husk", AT);
+                hurt_by_player(&mut world, husk);
+                let drops = capture(&mut world, husk, &by_player(), None);
+                assert_eq!(count_of(&drops.items, "minecraft:rabbit_foot"), 0);
+            }
+        }
+    }
+
     /// An adult cow drops leather and beef; a burning one drops cooked beef (`furnace_smelt`);
     /// a baby drops nothing and gives no experience.
     #[test]

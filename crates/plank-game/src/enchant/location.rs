@@ -598,6 +598,9 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 saturation: 5.0,
                 experience_level: 0,
             });
+            if let Some(vehicle) = player.vehicle {
+                facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);
+            }
             Some(facts)
         }
         EntityRef::Stored(id) => {
@@ -643,6 +646,10 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                     .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
                     .filter(|(_, stack)| !stack.is_empty())
                     .collect();
+            }
+            // `Entity.getVehicle`: the stored record it rides, facts and all.
+            if let Some(vehicle) = base.vehicle {
+                facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);
             }
             Some(facts)
         }
