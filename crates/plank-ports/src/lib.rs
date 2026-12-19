@@ -37,6 +37,7 @@
 mod admin;
 mod auth;
 mod entities;
+mod packet_limiter;
 mod player_data;
 mod plugins;
 mod proxy;
@@ -55,6 +56,7 @@ pub use auth::{
     ProfileLookup, ResolvedProfile, SessionQuery, UserCache,
 };
 pub use entities::{EntityLoadResult, EntitySave, StoredEntities};
+pub use packet_limiter::{ALL_PACKETS_INTERVAL, ALL_PACKETS_MAX_RATE, PacketLimiter};
 pub use player_data::{
     PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, SideFiles,
     StoredAbilities, StoredPlayer,
@@ -235,8 +237,20 @@ pub trait GameGateway: Send + Sync {
 
     /// A player enters the game.
     fn join(&self, request: JoinRequest);
-    /// A play-state packet from a joined player.
-    fn packet(&self, connection: ConnectionId, packet: play::Serverbound);
+    /// A play-state packet from a joined player. Queueing never blocks the caller: when
+    /// the game's bounded network inbox is full the packet comes back in `Err` and an
+    /// async caller waits and retries with it (the network forwarder does exactly
+    /// that), so a full inbox pauses that connection's reader, not a runtime thread.
+    fn packet(
+        &self,
+        connection: ConnectionId,
+        packet: play::Serverbound,
+    ) -> Result<(), play::Serverbound>;
+    /// Disconnects a player with `reason`: the network reader calls this when a connection
+    /// must stop at once (its packet rate is over the limit, or it sent a packet the protocol
+    /// has no id for), before it stops reading. The connection's own `leave` still follows.
+    /// The default does nothing; a game that prepares nothing needs no kick handling.
+    fn kick(&self, _connection: ConnectionId, _reason: TextComponent) {}
     /// The connection closed (for any reason).
     fn leave(&self, connection: ConnectionId);
 }

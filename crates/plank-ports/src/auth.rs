@@ -29,7 +29,10 @@ pub struct SessionQuery {
 pub struct AuthenticatedProfile {
     /// The account's UUID.
     pub id: Uuid,
-    /// Signed profile properties such as skin textures. The name comes from the request.
+    /// The name the session server returned for the account, when it sent one. Vanilla
+    /// and Paper log in with this name; the caller's `hello` name is the fallback.
+    pub name: Option<String>,
+    /// Signed profile properties such as skin textures.
     pub properties: Vec<ProfileProperty>,
 }
 
@@ -121,6 +124,7 @@ mod tests {
     fn profile() -> AuthenticatedProfile {
         AuthenticatedProfile {
             id: Uuid::from_u128(7),
+            name: Some("Notch".to_owned()),
             properties: vec![ProfileProperty {
                 name: "textures".to_owned(),
                 value: "dGV4dHVyZXM=".to_owned(),
