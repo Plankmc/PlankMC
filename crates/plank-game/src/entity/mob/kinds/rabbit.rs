@@ -654,20 +654,22 @@ fn move_control_pre_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
 }
 
 /// `Rabbit.setSpeedModifier`: the navigation's speed and the move control's wanted position.
-pub(super) fn set_speed_modifier(cx: &mut crate::entity::ai::AiCx<'_, '_>, speed: f64) {
-    cx.nav.set_speed_modifier(speed);
-    let wanted = cx.moves.wanted;
-    // `RabbitMoveControl.setWantedPosition`: 1.5 in water, and the next jump speed from a
-    // positive one.
-    let speed = if cx.mob.base().physics.in_water {
-        1.5
-    } else {
-        speed
+pub(super) fn set_speed_modifier(cx: &mut crate::entity::ai::AiCx<'_, '_>, requested_speed: f64) {
+    cx.nav.set_speed_modifier(requested_speed);
+    let destination = cx.moves.wanted;
+    // `RabbitMoveControl.setWantedPosition`: in water the hop speed is fixed at
+    // 1.5 whatever was requested, and a positive speed becomes the next jump speed.
+    let effective_speed = match (cx.mob.base().physics.in_water, requested_speed) {
+        (true, _) => 1.5,
+        (false, speed) => speed,
     };
     cx.moves
-        .set_wanted_position(wanted.x, wanted.y, wanted.z, speed);
-    if speed > 0.0 {
-        set_rabbit_fields(cx.mob, |data| data.next_jump_speed = speed);
+        .set_wanted_position(destination.x, destination.y, destination.z, effective_speed);
+    match effective_speed {
+        speed if speed > 0.0 => {
+            set_rabbit_fields(cx.mob, |data| data.next_jump_speed = speed);
+        }
+        _ => {}
     }
 }
 
