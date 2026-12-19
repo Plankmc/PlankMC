@@ -888,7 +888,21 @@ impl ServerState {
     }
 
     /// Moves the journey's traveller to `arrival` (see the module documentation).
+    ///
+    /// `Entity.teleportToPortalDestination` first asks the source level
+    /// (`ServerLevel.isAllowedToEnterPortal`): a portal to the nether is refused while the
+    /// `allow_entering_nether_using_portals` rule is off, and the traveller stays where it is.
     fn arrive(&mut self, journey: &Journey, arrival: Arrival) {
+        if arrival.level == LevelId::NETHER
+            && self.level_world(journey.from).is_some_and(|world| {
+                !world
+                    .level_state
+                    .rules()
+                    .get_bool("allow_entering_nether_using_portals")
+            })
+        {
+            return;
+        }
         match journey.traveller {
             Traveller::Player(connection) => {
                 let mut transition =

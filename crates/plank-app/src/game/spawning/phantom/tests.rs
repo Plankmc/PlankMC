@@ -150,6 +150,7 @@ fn cases() -> Vec<Case> {
 
 /// A flat level like the oracle's: terrain at fixture y -125, sea level -63, the case's time.
 fn level(case: &Case, dark: i32, moon: f32) -> (MemoryWorld, Vec<PlayerFacts>) {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut world = MemoryWorld::new();
     let plains = plank_game::environment::climate::biome_id("minecraft:plains").unwrap_or(0);
     world.fill_biome(plains);

@@ -220,6 +220,7 @@ mod tests {
     /// reported once per change.
     #[test]
     fn use_start_flags_equipment() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let bread = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 4);
         let mut state = UseState::default();
         state.start(Hand::Main, bread.clone(), 32);

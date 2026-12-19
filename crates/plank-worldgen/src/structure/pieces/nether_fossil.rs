@@ -28,7 +28,8 @@ use crate::structure::types::{
     GenerationContext, GenerationStub, PiecesBuilder, Rotation, structure_error,
 };
 use crate::structure::{
-    Piece, PieceHeader, PostProcessContext, StructureError, StructureGenerator, StructureType,
+    NoiseColumn, Piece, PieceHeader, PostProcessContext, StructureError, StructureGenerator,
+    StructureType,
 };
 
 /// The piece id (`NeFos`).
@@ -82,44 +83,61 @@ fn soul_sand() -> u32 {
     })
 }
 
+/// Steps down the column from `start_level`, testing every level on the way, and returns
+/// the first level that can carry a fossil: the entry above it is open and the entry at
+/// it is solid under the current rule, or soul sand / sturdy-topped under the older one.
+/// A start that sinks to sea level without landing finds nothing.
+fn descend_to_landing(
+    column: &NoiseColumn,
+    start_level: i32,
+    sea_level: i32,
+    current_rule: bool,
+) -> Option<i32> {
+    let is_landing = |level: i32| {
+        if current_rule {
+            column.is_solid(level) && column.is_empty(level + 1)
+        } else {
+            let above = column.block(level + 1);
+            let at_level = column.block(level);
+            plank_data::blocks::is_air(above)
+                && (crate::feature::blockset::block_index(at_level) == soul_sand()
+                    || plank_game::blocks::families::state::sturdy(at_level, Face::Up))
+        }
+    };
+    let mut probe = start_level;
+    while probe > sea_level {
+        probe -= 1;
+        if probe > sea_level && is_landing(probe) {
+            return Some(probe);
+        }
+    }
+    None
+}
+
 impl StructureGenerator for NetherFossilGenerator {
     fn find_generation_point<'s>(
         &'s self,
         context: &mut GenerationContext<'_>,
     ) -> Option<GenerationStub<'s>> {
         let env = context.env;
-        let random = &mut context.random;
-        let x = context.chunk.x * 16 + random.next_int_bounded(16);
-        let z = context.chunk.z * 16 + random.next_int_bounded(16);
-        let sea_level = env.heights.sea_level;
-        let mut y = self.height.sample(random, env.heights);
-        let column = env.base_column(x, z);
-        // 26.4 lands on a solid entry under an air entry; 26.3 on soul sand or a sturdy top
-        // face under air. Soul sand never occurs in a base column, whose solid entry is the
-        // default block with a sturdy top, so the two land on the same Y in noise worlds.
-        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-        while y > sea_level {
-            if version_26_4 {
-                y -= 1;
-                if column.is_empty(y + 1) && column.is_solid(y) {
-                    break;
-                }
-                continue;
-            }
-            let current = column.block(y);
-            y -= 1;
-            let below = column.block(y);
-            if plank_data::blocks::is_air(current)
-                && (crate::feature::blockset::block_index(below) == soul_sand()
-                    || plank_game::blocks::families::state::sturdy(below, Face::Up))
-            {
-                break;
-            }
-        }
-        if y <= sea_level {
-            return None;
-        }
-        let position = BlockPos::new(x, y, z);
+        let draws = &mut context.random;
+        // Draw order matters: the column within the chunk first, then the height sample.
+        let column_x = context.chunk.x * 16 + draws.next_int_bounded(16);
+        let column_z = context.chunk.z * 16 + draws.next_int_bounded(16);
+        let sampled_level = self.height.sample(draws, env.heights);
+        let noise_column = env.base_column(column_x, column_z);
+        // The current rule lands on a solid entry under an empty one; the older rule lands
+        // on soul sand or a sturdy top face under air. Soul sand never occurs in a base
+        // column, whose solid entry is the default block with a sturdy top, so the two
+        // land on the same level in noise worlds.
+        let current_rule = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        let landing_level = descend_to_landing(
+            &noise_column,
+            sampled_level,
+            env.heights.sea_level,
+            current_rule,
+        )?;
+        let position = BlockPos::new(column_x, landing_level, column_z);
         Some(GenerationStub {
             position,
             generator: Box::new(

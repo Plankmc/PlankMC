@@ -6,10 +6,13 @@ Two things the server needs are Mojang's:
 - the English translations (`assets/minecraft/lang/en_us.json`), which render command
   feedback, errors and item names for the console and RCON;
 - the structure templates (`data/minecraft/structure/**/*.nbt`), which structures and a few
-  configured features place.
+  configured features place;
+- the synchronized registry data (`data/minecraft/<registry>/**/*.json` for the registries
+  vanilla synchronizes, plus the dimension types), which the server sends to clients that do
+  not confirm the core data pack.
 
-Everything else Plank reads from the game is a fact (registries, block states, packets, tags,
-loot tables, recipes, world generation JSON) and stays committed under `data/<version>/`.
+Everything else Plank reads from the game is a fact (block states, packets, tags, loot tables,
+recipes, world generation JSON) and stays committed under `data/<version>/`.
 
 ## Runtime
 
@@ -36,9 +39,11 @@ Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula)
 vanilla and Paper, Plank does not add an `eula.txt` gate of its own (it never asked for one
 before this change); the note is documentation only.
 
-`plank_data::lang::install` and `plank_data::worldgen::install_structure_templates` receive the
-data; both are idempotent. The dense template JSON is the same format as before, so world
-generation behaviour is unchanged.
+`plank_data::lang::install`, `plank_data::worldgen::install_structure_templates` and the
+registry installers receive the data; all are idempotent. The dense template JSON is the same
+format as before, so world generation behaviour is unchanged. A server running the older
+release also reads the canonical release's jar at startup, because the engine runs on the
+canonical tables while serving the older one.
 
 ## Tests and tools
 
@@ -59,6 +64,18 @@ data/26.3/worldgen/structure_template/
 data/26.4/lang_en_us.json
 data/26.4/worldgen/structure_template/
 crates/plank-data/src/generated/lang.rs
+data/26.3/registry_data.json
+data/26.3/dimension_types.json
+data/26.3/dynamic_registries.json
+data/26.4/registry_data.json
+data/26.4/dimension_types.json
+data/26.4/dynamic_registries.json
+crates/plank-data/src/generated/registry_data_26_3.rs
+crates/plank-data/src/generated/registry_data_26_4.rs
+crates/plank-data/src/generated/dimension_types.rs
+crates/plank-data/src/generated/synced.rs
+crates/plank-data/src/generated/synced_26_3.rs
+crates/plank-data/src/generated/synced_26_4.rs
 ```
 
 `crates/plank-data/src/generated/worldgen.rs` and its per-version successors

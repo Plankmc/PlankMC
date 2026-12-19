@@ -35,16 +35,16 @@ use crate::packets::play::recipe::{
     SlotDisplay, StonecutterEntry, TrimPatternRef, UpdateRecipes,
 };
 use crate::packets::play::{
-    AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
-    Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight, LevelEvent,
-    LevelParticles, Login, MoveEntityPos, MoveEntityPosRot, OpenScreen, ParticleOptions,
-    PlayerAction, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
+    AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, ChunksBiomes,
+    CommandNodeKind, Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight,
+    LevelEvent, LevelParticles, Login, MoveEntityPos, MoveEntityPosRot, OpenScreen,
+    ParticleOptions, PlayerAction, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
     SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
     Transfer, UpdateMobEffect,
 };
 use crate::types::{
-    DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
-    StackForm, VarInt,
+    ByteArray, DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack,
+    HolderSet, StackForm, VarInt,
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
 
@@ -1011,6 +1011,23 @@ impl VersionTranslate for LevelChunkWithLight {
     }
 }
 
+impl VersionTranslate for ChunksBiomes {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        // Each chunk's buffer is the biome containers of its sections, bottom first, with
+        // no count on the wire: walk container by container to the end like the sections
+        // of a chunk packet.
+        for chunk in &mut self.chunks {
+            let mut input = chunk.buffer.0.as_slice();
+            let mut out = Vec::with_capacity(chunk.buffer.0.len());
+            while !input.is_empty() {
+                translate_container(&mut input, &mut out, ContainerKind::Biomes, ids)?;
+            }
+            chunk.buffer = ByteArray(out);
+        }
+        Ok(())
+    }
+}
+
 /// Rewrites every id of a serialized section list (`ChunkData::sections`).
 fn translate_sections(bytes: &[u8], ids: &IdTranslator) -> Result<Vec<u8>, TranslateError> {
     let mut input = bytes;
@@ -1618,6 +1635,7 @@ families! {
     "play", "clientbound", "minecraft:level_event" => LevelEvent,
     "play", "clientbound", "minecraft:explode" => Explode,
     "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
+    "play", "clientbound", "minecraft:chunks_biomes" => ChunksBiomes,
     "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
     "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
     "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
@@ -1669,6 +1687,7 @@ mod tests {
 
     /// The first 26.3 id whose 26.4 id differs, `(26.3, 26.4)`.
     fn first_shifted_registry(registry: &str) -> (i32, i32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = translation::registry(registry).unwrap();
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new
@@ -1709,6 +1728,7 @@ mod tests {
     }
 
     fn adapter() -> VersionAdapter {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // A non-identity adapter: the 26.3 tables as the source and the 26.4 tables as the
         // target, independent of which version is compiled in as canonical.
         VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4)
@@ -2385,6 +2405,7 @@ mod tests {
 
     /// The first shifted `(26.3, 26.4)` id of `registry`, or `(0, 0)` when none shifted.
     fn shifted_or_first(registry: &str) -> (i32, i32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = translation::registry(registry).unwrap();
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new

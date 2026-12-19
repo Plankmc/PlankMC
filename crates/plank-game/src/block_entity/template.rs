@@ -677,6 +677,7 @@ mod tests {
         reason = "one witness case per block entity kind"
     )]
     fn every_registry_kind_keeps_its_own_data() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let registry = plank_data::registry::static_registry("minecraft:block_entity_type")
             .expect("block entity type registry");
         assert_eq!(

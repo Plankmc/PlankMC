@@ -156,13 +156,13 @@ fn is_disabled(raw: &Compound, slot: EquipmentSlot) -> bool {
 }
 
 /// `canUseSlot`: neither the body nor the saddle slot, nor a disabled one.
-fn can_use_slot(raw: &Compound, slot: EquipmentSlot) -> bool {
+pub fn can_use_slot(raw: &Compound, slot: EquipmentSlot) -> bool {
     !matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) && !is_disabled(raw, slot)
 }
 
 /// `getEquipmentSlotForItem`: the slot the item's `equippable` names when the stand can use it,
 /// else the main hand.
-fn slot_for_item(raw: &Compound, stack: &ItemStack) -> EquipmentSlot {
+pub fn slot_for_item(raw: &Compound, stack: &ItemStack) -> EquipmentSlot {
     match crate::menu::slot::equippable(stack) {
         Some(equippable) if can_use_slot(raw, equippable.slot) => equippable.slot,
         _ => EquipmentSlot::Mainhand,

@@ -1063,6 +1063,9 @@ impl TestClient {
         login: &LoginOptions,
         observer: &mut (dyn FnMut(&LoginObservation) + Send),
     ) -> Result<Self> {
+        // Reading the server's packets translates them into this client's version
+        // space through the registries read from the official server jars.
+        plank_mojang::testing::install_registries()?;
         let mut client = Self::connect(addr).await?;
         if let Some(header) = &login.proxy_header {
             client.send_proxy_header(header).await?;

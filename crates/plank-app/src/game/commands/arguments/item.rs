@@ -1419,6 +1419,7 @@ mod tests {
 
     #[test]
     fn predicate_suggestions() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let suggest = |text: &str| {
             texts(
                 &ItemPredicateArgument::suggest(&SuggestionsBuilder::new(text, 0)),

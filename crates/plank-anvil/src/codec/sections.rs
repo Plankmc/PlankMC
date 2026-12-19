@@ -661,6 +661,7 @@ mod tests {
 
     #[test]
     fn biome_entries_use_registry_names() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let plains_id = plains();
         let registry = biomes().unwrap();
         assert_eq!(

@@ -9,7 +9,6 @@
 
 use plank_types::Vec3;
 
-use crate::entity::events::EntityEvent;
 use crate::entity::{RemovalReason, mob};
 use crate::world::BlockWorld;
 
@@ -118,11 +117,12 @@ fn settle_mid_climb(world: &mut dyn BlockWorld, id: i32, facts: &ClimbFacts, mom
             world
                 .context()
                 .events
-                .entities
-                .push(EntityEvent::LevelEvent {
+                .push(crate::world::events::WorldEvent::LevelEvent {
                     event: 1028,
                     pos: block,
                     data: 0,
+                    global: true,
+                    except: None,
                 });
         }
     }

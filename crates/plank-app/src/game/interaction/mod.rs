@@ -168,7 +168,11 @@ impl ServerState {
         for connection in ids {
             self.tick_dig(connection, now_tick);
         }
-        let items = super::broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let items = super::broadcast::dispatch_events(
+            &mut self.block_changes,
+            &mut self.players,
+            self.world.level,
+        );
         for item in items {
             self.block_changes.context.events.push(item);
         }

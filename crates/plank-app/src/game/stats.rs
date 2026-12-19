@@ -189,6 +189,7 @@ mod tests {
     #[test]
     fn gates_stats_and_advancements_store_the_running_data_version() {
         use plank_data::{GameVersion, game_data};
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let stored = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
             game_data::with_version(version, || {

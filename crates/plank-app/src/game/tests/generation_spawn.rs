@@ -44,6 +44,7 @@ fn pasture() -> (ServerState, Arc<MemoryStorage>, Channel) {
 
 /// A server on the pasture with `view_distance`.
 fn pasture_with(view_distance: u8) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let settings = Arc::new(ServerSettings {
@@ -159,6 +160,7 @@ fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
 /// on; a FULL chunk loaded from storage never gets one.
 #[test]
 fn m11b_a_stored_chunk_owing_its_creature_pass_gets_it_once_loaded() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     for pending in [true, false] {
         let (mut state, storage, channel) = pasture();
@@ -226,6 +228,7 @@ fn disk_mob(nbt: &plank_nbt::Compound) -> (String, plank_types::Vec3) {
 /// runtime mobs stood when first seen, one tick of AI at most after their spawn).
 #[test]
 fn m11b_pregenerated_chunks_hold_the_runtime_creature_pass() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     // The runtime pass.
     let (mut state, storage, channel) = pasture();
@@ -335,6 +338,7 @@ fn disk_uuid(nbt: &plank_nbt::Compound) -> [i32; 4] {
 /// mob's UUID in every chunk that spawns.
 #[test]
 fn m11d_pregenerated_entity_uuids_are_unique_across_chunks() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     let inbox = GameInbox::new();
     let storage = MemoryStorage::new(inbox.io_sink());
@@ -410,6 +414,7 @@ fn first_seen_creatures(
 /// (pregeneration's, the runtime pass's twin).
 #[test]
 fn m11b_an_edge_chunk_saved_before_its_pass_completes_on_reload() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     // View distance 2: chunks load out to 4, so the ring at 4 never has all its neighbours.
     let (mut state, storage, channel) = pasture_with(2);

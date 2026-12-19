@@ -70,6 +70,7 @@ mod tests {
     use plank_types::Vec3;
 
     fn tag(item: &str, name: Option<&str>) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
         if let Some(name) = name {
             stack.set(

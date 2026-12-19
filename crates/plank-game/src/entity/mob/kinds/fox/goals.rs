@@ -85,28 +85,47 @@ fn can_be_replaced(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         .is_none_or(|physics| physics.collision_shape().is_empty())
 }
 
-/// `Fox.isPathClear(fox, target)`: six samples along the line from the fox to the target,
-/// three blocks above each, every one replaceable.
+/// One sample point along the line to the target, at fox height; north offset first.
+fn sample_point_along_line(
+    step: i32,
+    origin: Vec3,
+    east_span: f64,
+    north_span: f64,
+    gradient: f64,
+) -> Vec3 {
+    let fraction = f64::from(step) / 6.0;
+    let (east, north) = if gradient == 0.0 {
+        (east_span * fraction, 0.0)
+    } else {
+        let north = north_span * fraction;
+        (north / gradient, north)
+    };
+    Vec3::new(origin.x + east, origin.y, origin.z + north)
+}
+
+/// Whether the three cells above a sample point are all replaceable, lowest first.
+fn sample_column_open(cx: &MobCtx<'_>, base_point: Vec3) -> bool {
+    (1..4).all(|height| {
+        let cell = block_of(Vec3::new(
+            base_point.x,
+            base_point.y + f64::from(height),
+            base_point.z,
+        ));
+        can_be_replaced(cx.world.as_dyn(), cell)
+    })
+}
+
+/// Six samples along the line from the fox to the target, three blocks above each,
+/// every one replaceable. Sample order matters: the first blocked column ends it.
 fn is_path_clear(cx: &MobCtx<'_>, target: Vec3) -> bool {
-    let fox = cx.base().pos;
-    let (xdiff, zdiff) = (target.x - fox.x, target.z - fox.z);
-    let slope = zdiff / xdiff;
-    for i in 0..6 {
-        let frac = f64::from(i) / 6.0;
-        let z = if slope == 0.0 { 0.0 } else { zdiff * frac };
-        let x = if slope == 0.0 {
-            xdiff * frac
-        } else {
-            z / slope
-        };
-        for j in 1..4 {
-            let pos = block_of(Vec3::new(fox.x + x, fox.y + f64::from(j), fox.z + z));
-            if !can_be_replaced(cx.world.as_dyn(), pos) {
-                return false;
-            }
-        }
-    }
-    true
+    let origin = cx.base().pos;
+    let east_span = target.x - origin.x;
+    let north_span = target.z - origin.z;
+    let gradient = north_span / east_span;
+    (0..6).all(|step| {
+        let point = sample_point_along_line(step, origin, east_span, north_span, gradient);
+        sample_column_open(cx, point)
+    })
 }
 
 /// `Mth.floor` of a position.
@@ -197,33 +216,32 @@ impl PounceGoal {
         "FoxPounceGoal"
     }
 
-    /// `canUse`: fully crouched, an alive target, a clear path to it (else the fox turns to
-    /// the path and stops crouching).
-    ///
-    /// Gap: vanilla first refuses when the target's motion direction differs from its facing;
-    /// the living facts carry neither motion nor rotation.
+    /// Fully crouched, with a target resolving to living prey still alive.
+    fn crouched_over_living_prey(mob: &mut MobCtx<'_>) -> Option<(EntityRef, Vec3)> {
+        if !fox(mob).is_some_and(|data| data.crouch_amount == MAX_CROUCH_AMOUNT) {
+            return None;
+        }
+        let target = mob.target()?;
+        let facts = mob.living(target)?;
+        facts.alive.then_some((target, facts.pos))
+    }
+
+    /// A clear way to the prey leaps; a blocked way reroutes the fox towards its
+    /// path and drops the crouch and interest built for the leap, refusing it.
+    /// Gap: the prey's motion direction against the facing is not checked.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if !fox(cx.mob).is_some_and(|data| data.crouch_amount == MAX_CROUCH_AMOUNT) {
-            return false;
+        match Self::crouched_over_living_prey(cx.mob) {
+            Some((_, prey_pos)) if is_path_clear(cx.mob, prey_pos) => true,
+            Some((target, _)) => {
+                cx.nav.create_path_to_entity(cx.mob, target, 0);
+                set(cx.mob, |data| {
+                    data.set_crouching(false);
+                    data.set_interested(false);
+                });
+                false
+            }
+            None => false,
         }
-        let Some(target) = cx.mob.target() else {
-            return false;
-        };
-        let Some(facts) = cx.mob.living(target) else {
-            return false;
-        };
-        if !facts.alive {
-            return false;
-        }
-        let clear = is_path_clear(cx.mob, facts.pos);
-        if !clear {
-            cx.nav.create_path_to_entity(cx.mob, target, 0);
-            set(cx.mob, |data| {
-                data.set_crouching(false);
-                data.set_interested(false);
-            });
-        }
-        clear
     }
 
     /// `canContinueToUse`: a target while rising, pitched or airborne.
@@ -245,16 +263,22 @@ impl PounceGoal {
         false
     }
 
-    /// `start`: jump, pounce, look at the target and add the target direction scaled by 0.8
-    /// plus 0.9 up to the motion.
+    /// The velocity a leap adds between two points, scaled with its fixed rise.
+    fn launch_velocity(from: Vec3, to: Vec3) -> Option<Vec3> {
+        let (east, rise, north) = (to.x - from.x, to.y - from.y, to.z - from.z);
+        let span = (east * east + rise * rise + north * north).sqrt();
+        (span > 0.0).then_some(Vec3::new(east / span * 0.8, 0.9, north / span * 0.8))
+    }
+
+    /// Jump and mark the pounce, face the prey, then add the launch velocity to the
+    /// motion component by component. The navigator stops last, target or not.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         cx.mob.mob_mut().mob.body.jumping = true;
         set(cx.mob, |data| {
             data.set_pouncing(true);
             data.set_interested(false);
         });
-        let target = cx.mob.target();
-        if let Some(facts) = target.and_then(|target| cx.mob.living(target)) {
+        if let Some(facts) = cx.mob.target().and_then(|target| cx.mob.living(target)) {
             cx.look.set_look_at(
                 facts.eye_pos.x,
                 facts.eye_pos.y,
@@ -263,19 +287,10 @@ impl PounceGoal {
                 30.0,
             );
             let base = cx.mob.base();
-            let (dx, dy, dz) = (
-                facts.pos.x - base.pos.x,
-                facts.pos.y - base.pos.y,
-                facts.pos.z - base.pos.z,
-            );
-            let len = (dx * dx + dy * dy + dz * dz).sqrt();
-            if len > 0.0 {
+            if let Some(push) = Self::launch_velocity(base.pos, facts.pos) {
                 let motion = base.motion;
-                cx.mob.base_mut().motion = Vec3::new(
-                    motion.x + dx / len * 0.8,
-                    motion.y + 0.9,
-                    motion.z + dz / len * 0.8,
-                );
+                cx.mob.base_mut().motion =
+                    Vec3::new(motion.x + push.x, motion.y + push.y, motion.z + push.z);
             }
         }
         cx.nav.stop();
@@ -292,10 +307,42 @@ impl PounceGoal {
         });
     }
 
-    /// `tick`: the pitch follows the motion, then the bite or the snow faceplant.
+    /// The nose angle for the current motion, eased to level or aimed along travel.
+    fn pitch_along_leap(mob: &MobCtx<'_>) -> f32 {
+        let velocity = mob.base().motion;
+        let mut nose_angle = mob.base().pitch;
+        if velocity.y * velocity.y < 0.03 && nose_angle != 0.0 {
+            nose_angle = rot_lerp(0.2, nose_angle, 0.0);
+        } else {
+            let ground_speed = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
+            let jumping = mob.mob().mob.body.jumping;
+            let climb_multiplier = if jumping && velocity.y > 0.0 {
+                6.5
+            } else {
+                1.0
+            };
+            let weighted_rise = velocity.y * climb_multiplier;
+            let travel_len = (ground_speed * ground_speed + weighted_rise * weighted_rise).sqrt();
+            if travel_len > 1.0e-5 {
+                let sweep = (ground_speed / travel_len).clamp(-1.0, 1.0).acos();
+                #[allow(clippy::cast_possible_truncation, reason = "an angle in degrees")]
+                let aimed = ((-weighted_rise).signum() * sweep * 180.0
+                    / f64::from(std::f32::consts::PI)) as f32;
+                nose_angle = aimed;
+            }
+        }
+        nose_angle
+    }
+
+    /// Watch the prey, follow the motion with the nose, then settle the contact.
+    /// A faceplanted fox ends the tick before its pitch is rewritten; otherwise the
+    /// pitch lands on the body before the bite or the faceplant can overwrite it.
+    /// Contact is a match: a bite within reach, else a nose-down landing in snow
+    /// faceplants, else nothing.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let target = cx.mob.target();
-        if let Some(facts) = target.and_then(|target| cx.mob.living(target)) {
+        let prey = target.and_then(|target| cx.mob.living(target));
+        if let Some(facts) = &prey {
             cx.look.set_look_at(
                 facts.eye_pos.x,
                 facts.eye_pos.y,
@@ -307,42 +354,24 @@ impl PounceGoal {
         if fox(cx.mob).is_some_and(|data| data.faceplanted()) {
             return;
         }
-        let motion = cx.mob.base().motion;
-        let mut pitch = cx.mob.base().pitch;
-        if motion.y * motion.y < 0.03 && pitch != 0.0 {
-            pitch = rot_lerp(0.2, pitch, 0.0);
-        } else {
-            let direction = (motion.x * motion.x + motion.z * motion.z).sqrt();
-            let jumping = cx.mob.mob().mob.body.jumping;
-            let upwards_bias = if jumping && motion.y > 0.0 { 6.5 } else { 1.0 };
-            let biased_y = motion.y * upwards_bias;
-            let len = (direction * direction + biased_y * biased_y).sqrt();
-            if len > 1.0e-5 {
-                let acos = (direction / len).clamp(-1.0, 1.0).acos();
-                #[allow(clippy::cast_possible_truncation, reason = "an angle in degrees")]
-                let rotation =
-                    ((-biased_y).signum() * acos * 180.0 / f64::from(std::f32::consts::PI)) as f32;
-                pitch = rotation;
-            }
-        }
-        cx.mob.base_mut().pitch = pitch;
-        let base = cx.mob.base();
-        let close = target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| dist_sqr(base.pos, facts.pos).sqrt() <= 2.0);
-        if close {
-            if let Some(target) = target {
+        let nose_angle = Self::pitch_along_leap(cx.mob);
+        cx.mob.base_mut().pitch = nose_angle;
+        match (target, prey) {
+            (Some(target), Some(facts)) if dist_sqr(cx.mob.base().pos, facts.pos).sqrt() <= 2.0 => {
                 crate::entity::mob::attack::do_hurt_target(cx.mob, target);
             }
-        } else if pitch > 0.0 {
-            let base = cx.mob.base();
-            let snow = plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
-                .is_some_and(|block| block.name == "minecraft:snow");
-            if base.on_ground && base.motion.y != 0.0 && snow {
-                cx.mob.base_mut().pitch = 60.0;
-                cx.mob.set_target(None, TargetReason::Unknown);
-                set(cx.mob, |data| data.set_faceplanted(true));
+            _ if nose_angle > 0.0 => {
+                let base = cx.mob.base();
+                let snow_under =
+                    plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
+                        .is_some_and(|block| block.name == "minecraft:snow");
+                if base.on_ground && base.motion.y != 0.0 && snow_under {
+                    cx.mob.base_mut().pitch = 60.0;
+                    cx.mob.set_target(None, TargetReason::Unknown);
+                    set(cx.mob, |data| data.set_faceplanted(true));
+                }
             }
+            _ => {}
         }
     }
 
@@ -350,6 +379,21 @@ impl PounceGoal {
     pub fn requires_update_every_tick(&self) -> bool {
         false
     }
+}
+
+/// The stalk posture: interest and crouch together, the interest written first.
+fn stalk_posture(mob: &mut MobCtx<'_>, engaged: bool) {
+    set(mob, |data| {
+        data.set_interested(engaged);
+        data.set_crouching(engaged);
+    });
+}
+
+/// The stalk's prey when the target resolves and the line to it stands open.
+fn reachable_prey(mob: &mut MobCtx<'_>) -> Option<EntityRef> {
+    let target = mob.target()?;
+    let facts = mob.living(target)?;
+    is_path_clear(mob, facts.pos).then_some(target)
 }
 
 /// `StalkPreyGoal`: crouches and stalks a chicken or rabbit target further than six blocks.
@@ -411,44 +455,36 @@ impl StalkGoal {
         });
     }
 
-    /// `stop`: a visible target leaves the fox interested and crouched.
+    /// Ending the stalk, by what the prey amounts to: with an open way, crouch
+    /// interested at a halt, gaze on the prey; without one, clear both poses.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let target = cx.mob.target();
-        let clear = target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| is_path_clear(cx.mob, facts.pos));
-        if clear && let Some(target) = target {
-            set(cx.mob, |data| {
-                data.set_interested(true);
-                data.set_crouching(true);
-            });
-            cx.nav.stop();
-            look_at_target(cx, target);
-        } else {
-            set(cx.mob, |data| {
-                data.set_interested(false);
-                data.set_crouching(false);
-            });
+        match reachable_prey(cx.mob) {
+            Some(target) => {
+                stalk_posture(cx.mob, true);
+                cx.nav.stop();
+                look_at_target(cx, target);
+            }
+            None => stalk_posture(cx.mob, false),
         }
     }
 
-    /// `tick`: looks at the target and switches to the crouch within six blocks.
+    /// Gaze on the prey first, then close in by reach: inside six blocks the fox
+    /// drops into the stalk posture at a halt, outside them it keeps walking, and
+    /// a prey that no longer resolves ends the tick after the gaze.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = cx.mob.target() else {
+        let Some(prey) = cx.mob.target() else {
             return;
         };
-        look_at_target(cx, target);
-        let Some(facts) = cx.mob.living(target) else {
-            return;
-        };
-        if dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0 {
-            set(cx.mob, |data| {
-                data.set_interested(true);
-                data.set_crouching(true);
-            });
+        look_at_target(cx, prey);
+        let seen_prey = cx.mob.living(prey);
+        let within_reach = seen_prey
+            .as_ref()
+            .is_some_and(|facts| dist_sqr(cx.mob.base().pos, facts.pos) <= 36.0);
+        if within_reach {
+            stalk_posture(cx.mob, true);
             cx.nav.stop();
-        } else {
-            cx.nav.move_to_entity(cx.mob, target, 1.5);
+        } else if seen_prey.is_some() {
+            cx.nav.move_to_entity(cx.mob, prey, 1.5);
         }
     }
 
@@ -512,21 +548,20 @@ impl SleepGoal {
         self.can_sleep(cx)
     }
 
-    /// `canSleep`: the countdown runs first; then day, shelter, nothing alertable and no
-    /// powder snow.
+    /// One condition, once the countdown is spent: bright outside, sheltered,
+    /// nothing alertable around, and not in powder snow, in that order. A positive
+    /// countdown alone spends itself and refuses.
     fn can_sleep(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if self.countdown > 0 {
             self.countdown -= 1;
             return false;
         }
-        if !is_bright_outside(cx.mob) {
-            return false;
-        }
-        if !has_shelter(cx.mob) || alertable(cx.mob) {
-            return false;
-        }
-        // `isInPowderSnow`: the inside pass's flag on the entity, not the feet block.
-        !cx.mob.base().in_powder_snow
+        // The powder-snow term is the inside pass's flag on the entity, not the
+        // block at the feet.
+        is_bright_outside(cx.mob)
+            && has_shelter(cx.mob)
+            && !alertable(cx.mob)
+            && !cx.mob.base().in_powder_snow
     }
 
     /// `isInterruptable`.
@@ -630,20 +665,25 @@ impl PerchAndSearchGoal {
         set(cx.mob, |data| data.set_sitting(false));
     }
 
-    /// `tick`: counts the look down and turns the head to the relative direction.
+    /// Run the gaze timer by its value: time still in hand just counts down, a
+    /// spent timer spends one of the remaining looks and draws the next direction
+    /// and duration. The gaze then follows the direction, fresh-drawn or kept, at
+    /// eye height within the head limits, yaw limit read before the pitch limit.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.look_time -= 1;
-        if self.look_time <= 0 {
-            self.looks_remaining -= 1;
-            self.reset_look(cx);
+        match self.look_time {
+            left if left > 1 => self.look_time = left - 1,
+            _ => {
+                self.looks_remaining -= 1;
+                self.reset_look(cx);
+            }
         }
         let base = cx.mob.base().pos;
-        let eye = cx.mob.eye_pos();
+        let eyes = cx.mob.eye_pos();
         let y_max = crate::entity::mob::kinds::max_head_yaw(cx.mob.mob());
         let x_max = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
         cx.look.set_look_at(
             base.x + self.rel_x,
-            eye.y,
+            eyes.y,
             base.z + self.rel_z,
             y_max,
             x_max,
@@ -704,24 +744,30 @@ impl SeekShelterGoal {
         "SeekShelterGoal"
     }
 
-    /// `canUse`: awake, no target; a thunderstorm under the sky hides at once; otherwise
-    /// every 100 calls, by day under the sky (not in a village) with a hiding place.
+    /// Awake and targetless to begin with, then matched on thunder and interval:
+    /// a thunderstorm under the sky searches at once, a running interval only
+    /// counts down, and a lapsed one resets before the bright-and-sky chain, with
+    /// the hiding-place search last.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if fox(cx.mob).is_some_and(|data| data.sleeping()) || cx.mob.target().is_some() {
             return false;
         }
-        let pos = cx.mob.base().block_pos();
-        if cx.mob.environment().thundering && can_see_sky(cx.mob.world.as_dyn(), pos) {
-            return self.set_wanted_pos(cx);
+        let fox_block = cx.mob.base().block_pos();
+        let storm_ahead =
+            cx.mob.environment().thundering && can_see_sky(cx.mob.world.as_dyn(), fox_block);
+        match (storm_ahead, self.interval > 0) {
+            (true, _) => self.set_wanted_pos(cx),
+            (_, true) => {
+                self.interval -= 1;
+                false
+            }
+            (false, false) => {
+                self.interval = 100;
+                is_bright_outside(cx.mob)
+                    && can_see_sky(cx.mob.world.as_dyn(), fox_block)
+                    && self.set_wanted_pos(cx)
+            }
         }
-        if self.interval > 0 {
-            self.interval -= 1;
-            return false;
-        }
-        self.interval = 100;
-        is_bright_outside(cx.mob)
-            && can_see_sky(cx.mob.world.as_dyn(), pos)
-            && self.set_wanted_pos(cx)
     }
 
     /// `FleeSunGoal.setWantedPos`: ten tries of `E` offsets (x and z -10..9, y -3..2) for a

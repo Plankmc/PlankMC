@@ -1329,6 +1329,13 @@ fn run_chunkgen(command: ChunkgenCommand) -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // The in-process paths below read the registry data and dimension types that are not
+    // in the repository: load them from the official server jars first, like the
+    // server does at start-up. Idempotent, so the library paths install again cheaply.
+    if let Err(e) = plank_mojang::testing::install_registries() {
+        eprintln!("error: {e:#}");
+        return ExitCode::from(2);
+    }
     // Ctrl+C and closing the console skip `Drop`: remove the containers first.
     if let Err(e) = interrupt::install() {
         eprintln!("warning: no cleanup on Ctrl+C: {e:#}");
