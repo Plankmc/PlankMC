@@ -242,6 +242,9 @@ pub struct EntityBase {
     pub custom_data: Option<Compound>,
     /// `PortalCooldown`.
     pub portal_cooldown: i32,
+    /// `boardingCooldown`: ticks left before the entity may ride again
+    /// without force (60 after leaving a vehicle, `Entity.BOARDING_COOLDOWN`).
+    pub boarding_cooldown: i32,
     /// `portalProcess` (not saved; M12 Q2).
     pub portal: Option<crate::fire::portal::process::PortalProcess>,
     /// `tickCount` (not saved).
@@ -325,6 +328,7 @@ impl EntityBase {
             tags: Vec::new(),
             custom_data: None,
             portal_cooldown: 0,
+            boarding_cooldown: 0,
             portal: None,
             tick_count: 0,
             removal: None,
@@ -699,6 +703,9 @@ fn common_tick(base: &mut EntityBase) {
     base.tick_count = base.tick_count.wrapping_add(1);
     if base.invulnerable_time > 0 {
         base.invulnerable_time -= 1;
+    }
+    if base.boarding_cooldown > 0 {
+        base.boarding_cooldown -= 1;
     }
 }
 

@@ -155,6 +155,19 @@ fn a_cow_dismounting_a_boat_sends_one_empty_set_passengers() {
     let for_boat: Vec<_> = sent.iter().filter(|p| p.vehicle.0 == boat).collect();
     assert_eq!(for_boat.len(), 1, "{sent:?}");
     assert!(for_boat[0].passengers.is_empty(), "{sent:?}");
+    // The cow does not climb straight back onto the boat: after leaving it
+    // its boarding cooldown (60 ticks) blocks the boat's automatic mount,
+    // even when it falls back onto the deck on flat ground (where the
+    // beside-the-boat dismount spot has no valid floor and vanilla falls
+    // back to on top too).
+    let cow_record = state
+        .block_changes
+        .context
+        .entities
+        .get(cow)
+        .expect("the cow");
+    assert_eq!(cow_record.base.vehicle, None);
+    assert!(cow_record.base.boarding_cooldown > 0);
 }
 
 #[test]

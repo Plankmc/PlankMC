@@ -19,7 +19,8 @@
 //!   sides and never moves the player (the safe-position search is later).
 //! * [`dismount`] is `stopRiding` of a living passenger (`LivingEntity.dismountVehicle`): a
 //!   removed passenger stays put; next to a vehicle still in the level it moves to the
-//!   vehicle's position at the top of its box; otherwise (the vehicle was removed) it stays at
+//!   vehicle's dismount location (beside a boat, on top of its box otherwise); otherwise
+//!   (the vehicle was removed) it stays at
 //!   its x and z at the higher of the two feet. Vanilla's free-position search in that last case
 //!   is not modelled, nor the `entity_dismount` game event or Paper's `EntityDismountEvent`.
 //! * [`tick_passengers`] is `tickPassenger` (with Paper's activation range): a passenger that
@@ -47,6 +48,10 @@ use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
 use crate::world::game_event::{GameEvent, GameEventContext};
 
+/// `Entity.BOARDING_COOLDOWN`: the ticks a rider waits after leaving a
+/// vehicle before it may board another without force.
+pub const BOARDING_COOLDOWN: i32 = 60;
+
 /// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
 /// Whether it now rides.
 pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
@@ -68,6 +73,11 @@ fn mount_impl(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32, force: b
         return false;
     };
     if !rider.base.is_alive() || !ridden.base.is_alive() || rider.base.vehicle == Some(vehicle) {
+        return false;
+    }
+    // `canRide`: a rider that just left a vehicle waits out its boarding
+    // cooldown (a forced mount, `/ride`'s, skips the gate).
+    if !force && rider.base.boarding_cooldown > 0 {
         return false;
     }
     if !could_accept_passenger(ridden) || !type_serializable(ridden) {
@@ -390,7 +400,88 @@ fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiv
     if animal && let Some(found) = animal_dismount(world, entity, pos) {
         return found;
     }
+    if is_boat(entity)
+        && let Some(found) = boat_dismount(
+            world,
+            pos,
+            top,
+            f64::from(entity.base.width),
+            0.6,
+            passenger.yaw,
+            &[(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)],
+        )
+    {
+        return found;
+    }
     Vec3::new(pos.x, top, pos.z)
+}
+
+/// Whether `entity` is a boat (the `AbstractBoat` dismount override).
+fn is_boat(entity: &Entity) -> bool {
+    matches!(
+        &entity.kind,
+        EntityKind::Vehicle(vehicle)
+            if matches!(vehicle.kind, crate::entity::vehicle::VehicleKind::Boat { .. })
+    )
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger`: beside the boat, along
+/// the passenger's escape vector, on the first valid floor (the target
+/// block's, then the one below) in any of the passenger's poses; `None`
+/// (the base rule: on top of the boat) when in water or no spot fits.
+#[allow(clippy::too_many_arguments)]
+fn boat_dismount(
+    world: &dyn BlockWorld,
+    boat_pos: Vec3,
+    boat_top: f64,
+    boat_width: f64,
+    passenger_width: f64,
+    passenger_yaw: f32,
+    poses: &[(f64, f64)],
+) -> Option<Vec3> {
+    let distance = (boat_width * core::f64::consts::SQRT_2 + passenger_width + 1e-5) / 2.0;
+    let rad = f64::from(passenger_yaw) * (core::f64::consts::PI / 180.0);
+    let (dir_x, dir_z) = (-rad.sin(), rad.cos());
+    let scale = dir_x.abs().max(dir_z.abs());
+    let target_x = boat_pos.x + dir_x * distance / scale;
+    let target_z = boat_pos.z + dir_z * distance / scale;
+    #[allow(clippy::cast_possible_truncation)] // Java's floor to int
+    let target_block = BlockPos::new(
+        target_x.floor() as i32,
+        boat_top.floor() as i32,
+        target_z.floor() as i32,
+    );
+    let below_block = BlockPos::new(target_block.x, target_block.y - 1, target_block.z);
+    if !crate::fluids::state::fluid_state(world.state(below_block)).is_empty() {
+        return None;
+    }
+    let mut targets = Vec::new();
+    if let Some(floor) = crate::living::respawn::shape_top(world.state(target_block))
+        && floor < 1.0
+    {
+        targets.push(Vec3::new(
+            target_x,
+            f64::from(target_block.y) + floor,
+            target_z,
+        ));
+    }
+    if let Some(floor) = crate::living::respawn::shape_top(world.state(below_block))
+        && floor < 1.0
+    {
+        targets.push(Vec3::new(
+            target_x,
+            f64::from(below_block.y) + floor,
+            target_z,
+        ));
+    }
+    for &(width, height) in poses {
+        for target in &targets {
+            if crate::living::respawn::can_dismount_to(world, *target, width, height) {
+                return Some(*target);
+            }
+        }
+    }
+    None
 }
 
 /// The dismount of a removed vehicle (or one in a portal): the rider's position at the
@@ -526,7 +617,7 @@ fn unlink_player(
 /// [`dismount`]; `vehicle_removed` when the vehicle is leaving the level (its removal reason
 /// is already set in vanilla).
 fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bool) -> bool {
-    let (vehicle, rider_removed, rider_pos, living, ridden) = {
+    let (vehicle, rider_removed, rider_pos, living, ridden, boat_target) = {
         let store = &world.context_ref().entities;
         let Some(rider) = store.get(passenger) else {
             return false;
@@ -538,12 +629,29 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
             let aabb = v.base.bounding_box();
             (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
         });
+        // `AbstractBoat.getDismountLocationForPassenger` (beside the boat)
+        // when the vehicle is a live boat.
+        let boat_target = store.get(vehicle).and_then(|v| {
+            if !is_boat(v) || !v.base.is_alive() || vehicle_removed {
+                return None;
+            }
+            boat_dismount(
+                world.as_dyn(),
+                v.base.pos,
+                v.base.bounding_box()[4],
+                f64::from(v.base.width),
+                f64::from(rider.base.width),
+                rider.base.yaw,
+                &[(f64::from(rider.base.width), f64::from(rider.base.height))],
+            )
+        });
         (
             vehicle,
             !rider.base.is_alive(),
             rider.base.pos,
             matches!(rider.kind, EntityKind::Mob(_)),
             ridden,
+            boat_target,
         )
     };
     // Paper's exit events: a cancel keeps the passenger riding.
@@ -558,11 +666,15 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
         return true;
     };
     rider.base.vehicle = None;
+    // `removePassenger`'s boarding cooldown: the rider cannot board again
+    // (without force) for 60 ticks, so a dismounted mob standing on the
+    // boat does not climb straight back in.
+    rider.base.boarding_cooldown = BOARDING_COOLDOWN;
     if !living || rider_removed {
         return true;
     }
     let target = match ridden {
-        Some((true, pos, max_y)) => Vec3::new(pos.x, max_y, pos.z),
+        Some((true, pos, max_y)) => boat_target.unwrap_or_else(|| Vec3::new(pos.x, max_y, pos.z)),
         Some((false, pos, _)) => Vec3::new(rider_pos.x, rider_pos.y.max(pos.y), rider_pos.z),
         None => rider_pos,
     };

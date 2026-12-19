@@ -2636,37 +2636,17 @@ const KNOWN_1: &[Known] = &[
     // rows (and Alpha's boat seat differs by one block); the command
     // feedback itself agrees.
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Alpha",
-        paper: Expect::Has("commands.ride.dismount.success"),
-        plank: Expect::Has("commands.ride.dismount.success"),
-        why: "Plank's tracker sends an extra set_passengers pairing packet in this row",
-    },
-    Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Alpha #2",
-        paper: Expect::Has("commands.ride."),
-        plank: Expect::Has("commands.ride."),
-        why: "whether the wandering cow is still riding when the second dismount runs \
-              differs per run; the ride feedback agrees either way",
-    },
-    Known {
         label: "Alpha: /team join red Alpha @Bravo",
         paper: Expect::Has("waypoint Track"),
         plank: Expect::Has("waypoint Track"),
-        why: "both remake the waypoint link on the team change; Alpha's boat seat \
-              differs by one block between the servers",
-    },
-    Known {
-        label: "Alpha: /team join red Bravo @Alpha",
-        paper: Expect::Has("commands.team.join.success.single"),
-        plank: Expect::Has("commands.team.join.success.single"),
-        why: "Paper remakes the waypoint link during the command, Plank at the next \
-              tick's team sync; the track lands after the feedback here",
+        why: "both remake the waypoint link on the team change; the track position \
+              is Alpha's spectate-stop spot (the seat offset is 0.0 on both:               AbstractBoat.getSinglePassengerXOffset), which is wherever the               wandering cow stood on each server",
     },
     Known {
         label: "Alpha: /team leave Alpha @Bravo",
         paper: Expect::Has("waypoint Track"),
         plank: Expect::Has("waypoint Track"),
-        why: "as the team join row: both remake the link, the seat block differs",
+        why: "as the team join row: both remake the link; the spot is the cow's               wander position at spectate-stop",
     },
     Known {
         label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Bravo",
@@ -2740,7 +2720,7 @@ async fn commands_2_script(server: &Server) -> Report {
     s.rcon("op Alpha").await;
     s.quietly("tp Alpha 0 -60 0");
     s.quietly("tp Bravo 2 -60 0");
-    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44]}");
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\"]}");
     s.quietly("summon minecraft:arrow 1 -60 1 {UUID:[I;55,66,77,88]}");
     s.settle().await;
 
@@ -2753,7 +2733,7 @@ async fn commands_2_script(server: &Server) -> Report {
         "waypoint modify Bravo color reset",
         "waypoint modify Bravo style set test:bowtie",
         "waypoint modify Bravo style reset",
-        "waypoint modify @e[type=minecraft:cow,limit=1] color blue",
+        "waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color blue",
         "waypoint modify @e[type=minecraft:arrow,limit=1] color red",
         "waypoint modify @a color red",
         "waypoint modify Nobody color red",
@@ -2763,14 +2743,12 @@ async fn commands_2_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
-    // A mob transmitter once its range is raised by `/attribute` (Plank's
-    // `/attribute` resolves players only today, the mob form is in flight
-    // in the foundation; see the pins).
+    // A mob transmitter once its range is raised by `/attribute`.
     for command in [
-        "attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 100",
+        "attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100",
         "waypoint list",
-        "waypoint modify @e[type=minecraft:cow,limit=1] color hex ff0000",
-        "attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 0",
+        "waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000",
+        "attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 0",
         "waypoint list",
     ] {
         s.run("Alpha", command).await;
@@ -2824,7 +2802,7 @@ async fn commands_2_script(server: &Server) -> Report {
     // the network lookups come last (their outcome depends on the network).
     for command in [
         "fetchprofile entity @s",
-        "fetchprofile entity @e[type=minecraft:cow,limit=1]",
+        "fetchprofile entity @e[type=minecraft:cow,tag=scene_cow,limit=1]",
         "fetchprofile entity @e[type=minecraft:mannequin,limit=1]",
         "fetchprofile name seventeen_chars_x",
         "fetchprofile entity Nobody",
@@ -2852,56 +2830,41 @@ const KNOWN_2: &[Known] = &[
               Plank sends the event and the tree together, before the broadcast (the same \
               pre-existing ordering as in the commands-1 group)",
     },
-    // The mob transmitter rows: Paper raises the cow's transmit range with
-    // /attribute and tracks it; Plank's /attribute resolves players only
-    // today (the mob form is foundation work in flight), so the range stays
-    // zero here. Mob tracking itself is covered by a unit test that sets
-    // the attribute on the record directly.
+    // The transmitting cow wanders between the commands, so the waypoint
+    // packets carry its per-run position (and Paper sends follow-up updates
+    // as it walks); the operations themselves agree.
     Known {
-        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Alpha",
+        label: "Alpha: /attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Alpha",
         paper: Expect::Has("commands.attribute.base_value.set.success"),
-        plank: Expect::Has("argument.entity.notfound.entity"),
-        why: "Plank's /attribute target resolution is players-only today (mob \
-              attributes are foundation work in flight); Paper sets the cow's range",
+        plank: Expect::Has("commands.attribute.base_value.set.success"),
+        why: "both set the range and track the cow; the track position is wherever \
+              the wandering cow stands on each server",
     },
     Known {
-        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Bravo",
+        label: "Alpha: /attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Bravo",
         paper: Expect::Has("waypoint Track"),
-        plank: Expect::IsOrLate("-"),
-        why: "Paper starts tracking the cow in the same command (its attribute \
-              change re-tracks); Plank's range never rose, so no track",
+        plank: Expect::Has("waypoint Track"),
+        why: "both track the cow with its blue icon; the position is the wander spot",
     },
     Known {
         label: "Alpha: /waypoint list @Alpha #2",
         paper: Expect::Has("commands.waypoint.list.success"),
         plank: Expect::Has("commands.waypoint.list.success"),
-        why: "Paper lists the cow as a third transmitter once its range is up; \
-              Plank still lists the two players (see the attribute row)",
+        why: "both list three transmitters; entry order (Paper's set) and the \
+              cow's wander spot differ per run",
     },
     Known {
-        label: "Alpha: /waypoint modify @e[type=minecraft:cow,limit=1] color hex ff0000 @Alpha",
+        label: "Alpha: /waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000 @Alpha",
         paper: Expect::Has("waypoint Track"),
-        plank: Expect::Has("commands.waypoint.modify.color"),
-        why: "Paper untracks and retracks the transmitting cow with the new color; \
-              Plank stores the icon but the cow does not transmit yet",
+        plank: Expect::Has("waypoint Track"),
+        why: "both untrack and retrack the cow in the new color; the retrack \
+              position is the wander spot, and Paper keeps sending updates as it walks",
     },
     Known {
-        label: "Alpha: /waypoint modify @e[type=minecraft:cow,limit=1] color hex ff0000 @Bravo",
+        label: "Alpha: /waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000 @Bravo",
         paper: Expect::Has("waypoint Track"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::Has("waypoint Track"),
         why: "as above, on Bravo",
-    },
-    Known {
-        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 0 @Alpha",
-        paper: Expect::Has("commands.attribute.base_value.set.success"),
-        plank: Expect::Has("argument.entity.notfound.entity"),
-        why: "as the set-100 row: Plank's /attribute cannot target the cow",
-    },
-    Known {
-        label: "Alpha: /attribute @e[type=minecraft:cow,limit=1] minecraft:waypoint_transmit_range base set 0 @Bravo",
-        paper: Expect::Has("waypoint Untrack"),
-        plank: Expect::IsOrLate("-"),
-        why: "Paper untracks the cow when its range falls to zero; Plank never tracked it",
     },
 ];
 
