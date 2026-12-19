@@ -828,59 +828,142 @@ fn occurring_biomes(chunk: &Chunk) -> Box<[u32]> {
                 biomes.insert(*value);
             }
             plank_world::Palette::Indirect(ids) => {
-                // The marked palette indices: a 256-bit set on the stack covers every
-                // indirect palette the configurations above produce; a longer palette
-                // (none is built today) falls back to a heap bit set of its own size.
-                let words = ids.len().div_ceil(64);
-                let mut stack = [0u64; 4];
-                let mut heap: Vec<u64> = Vec::new();
-                let marks: &mut [u64] = if words <= 4 {
-                    &mut stack[..words]
-                } else {
-                    heap.resize(words, 0);
-                    &mut heap
-                };
-                // A storage value past the palette reads as 0, as `get` answers for it.
-                let mut stray = false;
-                for raw in container.storage().iter() {
-                    // `raw` is a storage value of at most 32 bits.
-                    #[allow(clippy::cast_possible_truncation)]
-                    let index = raw as usize;
-                    if index >= ids.len() {
-                        stray = true;
-                        continue;
-                    }
-                    marks[index >> 6] |= 1u64 << (index & 63);
-                }
-                for (index, &id) in ids.iter().enumerate() {
-                    if marks[index >> 6] >> (index & 63) & 1 == 1 {
-                        biomes.insert(id);
-                    }
-                }
-                if stray {
-                    biomes.insert(0);
-                }
+                occurring_indirect(ids, container.storage(), &mut biomes);
             }
             plank_world::Palette::Global => {
-                // Storage values are the biome ids themselves. They are few per section,
-                // so a short remembered list replaces an insert per cell; past its
-                // length the set itself answers whether the value is already in.
-                let mut seen = [0u32; 64];
-                let mut count = 0usize;
-                for raw in container.storage().iter() {
-                    if seen[..count].contains(&raw) {
-                        continue;
-                    }
-                    if count < seen.len() {
-                        seen[count] = raw;
-                        count += 1;
-                    }
-                    biomes.insert(raw);
-                }
+                occurring_global(container.storage(), &mut biomes);
             }
         }
     }
     biomes.into_iter().collect()
+}
+
+/// The occurring values of one indirect-palette container: mark the palette indices the
+/// packed storage holds, then insert each marked index's value (and 0 for a stray, which
+/// no constructor can leave behind; see the scan comment).
+fn occurring_indirect(
+    ids: &[u32],
+    storage: &plank_world::BitStorage,
+    biomes: &mut std::collections::BTreeSet<u32>,
+) {
+    // The marked palette indices: a 256-bit set on the stack covers every
+    // indirect palette the configurations above produce; a longer palette
+    // (none is built today) falls back to a heap bit set of its own size.
+    let words = ids.len().div_ceil(64);
+    let mut stack = [0u64; 4];
+    let mut heap: Vec<u64> = Vec::new();
+    let marks: &mut [u64] = if words <= 4 {
+        &mut stack[..words]
+    } else {
+        heap.resize(words, 0);
+        &mut heap
+    };
+    // Word by word over the packed storage (no iterator chain): once every
+    // palette index is marked the set is complete. That early exit is exact
+    // because no container constructor leaves a storage value past the
+    // palette (pinned by the container tests), so a stray can never be
+    // missed past the exit; one met before it still reads as 0, as `get`
+    // answers for it.
+    let mut stray = false;
+    let bits = storage.bits();
+    if bits == 0 || bits > 32 {
+        for raw in storage.iter() {
+            #[allow(clippy::cast_possible_truncation)]
+            let index = raw as usize;
+            if index >= ids.len() {
+                stray = true;
+                continue;
+            }
+            marks[index >> 6] |= 1u64 << (index & 63);
+        }
+    } else {
+        let per_word = (64 / bits).max(1) as usize;
+        let mask = (1u64 << bits) - 1;
+        let mut marked = 0usize;
+        'scan: for (word_at, &word) in storage.words().iter().enumerate() {
+            let base = word_at * per_word;
+            if base >= storage.size() {
+                break;
+            }
+            let slots = per_word.min(storage.size() - base);
+            for slot in 0..slots {
+                // `slot < 64 / bits`, so the shift is below 64.
+                #[allow(clippy::cast_possible_truncation)]
+                let shift = (slot as u32) * bits;
+                // Masked to at most `bits` (at most 32) bits.
+                #[allow(clippy::cast_possible_truncation)]
+                let index = ((word >> shift) & mask) as usize;
+                if index >= ids.len() {
+                    stray = true;
+                    continue;
+                }
+                let bit = 1u64 << (index & 63);
+                if marks[index >> 6] & bit == 0 {
+                    marks[index >> 6] |= bit;
+                    marked += 1;
+                    if marked == ids.len() {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    for (index, &id) in ids.iter().enumerate() {
+        if marks[index >> 6] >> (index & 63) & 1 == 1 {
+            biomes.insert(id);
+        }
+    }
+    if stray {
+        biomes.insert(0);
+    }
+}
+
+/// The occurring values of one global-palette container: the storage values themselves.
+fn occurring_global(
+    storage: &plank_world::BitStorage,
+    biomes: &mut std::collections::BTreeSet<u32>,
+) {
+    // Storage values are the biome ids themselves. They are few per section,
+    // so a short remembered list replaces an insert per cell; past its
+    // length the set itself answers whether the value is already in. The
+    // values are read word by word over the packed storage, as above.
+    let mut seen = [0u32; 64];
+    let mut count = 0usize;
+    let mut visit = |raw: u32| {
+        if seen[..count].contains(&raw) {
+            return;
+        }
+        if count < seen.len() {
+            seen[count] = raw;
+            count += 1;
+        }
+        biomes.insert(raw);
+    };
+    let bits = storage.bits();
+    if bits == 0 || bits > 32 {
+        for raw in storage.iter() {
+            visit(raw);
+        }
+    } else {
+        let per_word = (64 / bits).max(1) as usize;
+        let mask = (1u64 << bits) - 1;
+        for (word_at, &word) in storage.words().iter().enumerate() {
+            let base = word_at * per_word;
+            if base >= storage.size() {
+                break;
+            }
+            let slots = per_word.min(storage.size() - base);
+            for slot in 0..slots {
+                // `slot < 64 / bits`, so the shift is below 64.
+                #[allow(clippy::cast_possible_truncation)]
+                let shift = (slot as u32) * bits;
+                // Masked to at most `bits` (at most 32) bits.
+                #[allow(clippy::cast_possible_truncation)]
+                let raw = ((word >> shift) & mask) as u32;
+                visit(raw);
+            }
+        }
+    }
 }
 
 fn push_tick(ticks: &mut Vec<SavedTick>, pos: BlockPos, kind: u32, delay: i32) {
