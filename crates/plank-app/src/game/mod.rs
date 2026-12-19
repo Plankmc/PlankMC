@@ -1567,8 +1567,9 @@ impl ServerState {
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
         // 2. Keep-alive and teleports.
+        let runs_normally = self.tick_rate.runs_normally();
         for player in self.players.values_mut() {
-            player.tick(now, millis);
+            player.tick(now, millis, runs_normally);
         }
         // 2b. Command throttles and queued suggestion requests (M6 D9).
         self.tick_commands();

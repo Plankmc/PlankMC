@@ -1418,7 +1418,7 @@ impl Player {
     /// `ServerGamePacketListenerImpl.tick`; chunks are sent separately by
     /// [`Player::send_chunks`] once the chunk lifecycle has run. Unconfirmed teleports are
     /// re-sent by the next move packet, not here (`updateAwaitingTeleport`).
-    pub fn tick(&mut self, now: Instant, millis: u64) {
+    pub fn tick(&mut self, now: Instant, millis: u64, runs_normally: bool) {
         if self.disconnected {
             return;
         }
@@ -1426,7 +1426,10 @@ impl Player {
         self.warden_tracker.tick();
         // Vanilla ticks the chat spam counter in the packet listener's tick.
         self.chat_spam.tick();
-        if self.tick_movement() {
+        // While the game is paused (`/tick freeze`) `tick()` skips `tickPlayer`
+        // entirely: the listener tick count and the rest of the movement
+        // bookkeeping do not advance (keep-alive below still runs).
+        if runs_normally && self.tick_movement() {
             return;
         }
         self.keep_alive(now, millis);
