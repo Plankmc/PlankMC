@@ -2811,6 +2811,7 @@ impl<'a> TickScript<'a> {
         let extras = self.extras;
         let entities = self.entities;
         let movement = self.movement_signals;
+        let version = self.version;
         let reads = self.players.iter_mut().map(|player| async move {
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
@@ -2819,7 +2820,7 @@ impl<'a> TickScript<'a> {
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
                             is_rendered_full(p, options, extras, entities)
-                                && (movement || !is_movement(p.id))
+                                && (movement || !is_movement(p.id, version))
                         })
                         .await
                 }
@@ -3137,16 +3138,31 @@ impl TickScript<'_> {
 // =============================================================================================
 
 /// Whether a clientbound play packet with this id is entity movement a tracker sends on its own
-/// update-interval slot (motion, relative moves, rotations, position syncs).
-fn is_movement(id: i32) -> bool {
-    matches!(
-        id,
-        cb::SET_ENTITY_MOTION
-            | cb::MOVE_ENTITY_POS
-            | cb::MOVE_ENTITY_POS_ROT
-            | cb::MOVE_ENTITY_ROT
-            | cb::ENTITY_POSITION_SYNC
-    )
+/// update-interval slot (motion, relative moves, rotations, position syncs). The ids follow
+/// the trace's protocol version (the tables differ from 26.4 on).
+fn is_movement(id: i32, version: plank_data::GameVersion) -> bool {
+    use plank_data::GameVersion;
+    match version {
+        GameVersion::V26_4 => {
+            use plank_protocol::ids::play::clientbound as cb4;
+            matches!(
+                id,
+                cb4::SET_ENTITY_MOTION
+                    | cb4::MOVE_ENTITY_POS
+                    | cb4::MOVE_ENTITY_POS_ROT
+                    | cb4::MOVE_ENTITY_ROT
+                    | cb4::ENTITY_POSITION_SYNC
+            )
+        }
+        GameVersion::V26_3 => matches!(
+            id,
+            cb::SET_ENTITY_MOTION
+                | cb::MOVE_ENTITY_POS
+                | cb::MOVE_ENTITY_POS_ROT
+                | cb::MOVE_ENTITY_ROT
+                | cb::ENTITY_POSITION_SYNC
+        ),
+    }
 }
 
 impl TickScript<'_> {
