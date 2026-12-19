@@ -959,3 +959,20 @@ fn mv_b2_cart_off_a_rail_falls_like_26_3() {
     assert!(old > 0.0, "the cart fell: {old}");
     assert!((old - new).abs() < 0.5, "26.3 {old}, 26.4 {new}");
 }
+
+/// A spawned minecart's saved compound carries its type id (the vehicle codec keeps
+/// the baseline compound's `id`; a fresh cart's baseline must stamp it, as boats do).
+#[test]
+fn spawned_minecart_saves_its_type_id() {
+    let mut world = MemoryWorld::new();
+    let id = spawn(
+        &mut world,
+        MinecartKind::Chest,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::ZERO,
+    )
+    .expect("a cart");
+    let entity = world.context_ref().entities.get(id).unwrap().clone();
+    let saved = crate::entity::nbt::encode(&entity).expect("a saved compound");
+    assert_eq!(saved.string("id"), Some("minecraft:chest_minecart"));
+}
