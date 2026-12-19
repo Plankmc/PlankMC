@@ -44,22 +44,25 @@ use plank_config::PlankConfig;
 use plank_nbt::Tag;
 use plank_net::RconSettings;
 use plank_protocol::State;
-use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
-    CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelParticles, PlayerChat,
-    PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera, SetPassengers, ShowDialog,
-    SwingAnimation, TickingState, TickingStep, Waypoint,
+    ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelChunkWithLight,
+    LevelParticles, PlayerChat, PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera,
+    SetPassengers, ShowDialog, SwingAnimation, TickingState, TickingStep, Waypoint,
 };
-use plank_testkit::client::{Captured, JoinTrace, Kicked, Session, SystemMessage};
+use plank_protocol::types::VarInt;
+use plank_protocol::{Decode, decode_exact};
+use plank_testkit::client::{
+    Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage,
+};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
 };
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
-use plank_types::offline_uuid;
+use plank_types::{BlockPos, offline_uuid};
 
 const VIEW_DISTANCE: u8 = 2;
 /// Quiet period after an action before its packets count as complete: no packet a row shows
@@ -3184,4 +3187,229 @@ fn commands_3_differential() {
         );
     }
     compare("commands_3_differential", &all, KNOWN_3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: `/fillbiome` fills, is read back over the wire and through `/execute`, and is
+// still there after a clean restart on the same world (Plank only, both versions)
+// ---------------------------------------------------------------------------------------------
+
+fn start_fillbiome_plank(world: TempWorld, version: plank_data::GameVersion) -> PlankUnderTest {
+    let mut settings = reference_settings();
+    settings.view_distance = VIEW_DISTANCE;
+    settings.simulation_distance = VIEW_DISTANCE;
+    let config = reference_world(world.path());
+    let mut plank_config = PlankConfig::default();
+    plank_config.world.game_version = version;
+    let mut launch = launch_config_with(&world, settings, config, None, plank_config).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    start_plank_launch(world, launch).unwrap()
+}
+
+/// The entries and indirect-palette width of one section biome container of `version`.
+fn biome_shape(version: plank_data::GameVersion) -> (usize, u8) {
+    match version {
+        plank_data::GameVersion::V26_3 => (64, 3),
+        plank_data::GameVersion::V26_4 => (4096, 8),
+    }
+}
+
+/// One paletted container's values, read off the wire (`chunk_packet`'s test reader).
+fn read_container_values(data: &mut &[u8], entries: usize, indirect_max: u8) -> Vec<u32> {
+    let bits = u8::decode(data).unwrap();
+    if bits == 0 {
+        let value = u32::try_from(VarInt::decode(data).unwrap().0).unwrap();
+        return vec![value; entries];
+    }
+    let palette: Vec<u32> = if bits <= indirect_max {
+        let len = usize::try_from(VarInt::decode(data).unwrap().0).unwrap();
+        (0..len)
+            .map(|_| u32::try_from(VarInt::decode(data).unwrap().0).unwrap())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let per_word = 64 / usize::from(bits);
+    let words = entries.div_ceil(per_word);
+    let packed: Vec<u64> = (0..words).map(|_| u64::decode(data).unwrap()).collect();
+    let mask = (1u64 << bits) - 1;
+    (0..entries)
+        .map(|i| {
+            let raw = u32::try_from(
+                (packed[i / per_word] >> ((i % per_word) * usize::from(bits))) & mask,
+            )
+            .unwrap();
+            palette
+                .get(usize::try_from(raw).unwrap())
+                .copied()
+                .unwrap_or(raw)
+        })
+        .collect()
+}
+
+/// The entry of `pos` in its section's biome container of `version`.
+fn biome_entry(version: plank_data::GameVersion, pos: BlockPos) -> usize {
+    match version {
+        plank_data::GameVersion::V26_3 => {
+            let (cx, cy, cz) = (
+                usize::try_from((pos.x >> 2) & 3).unwrap_or(0),
+                usize::try_from((pos.y >> 2) & 3).unwrap_or(0),
+                usize::try_from((pos.z >> 2) & 3).unwrap_or(0),
+            );
+            (cy << 4) | (cz << 2) | cx
+        }
+        plank_data::GameVersion::V26_4 => {
+            let (x, y, z) = (
+                usize::try_from(pos.x & 15).unwrap_or(0),
+                usize::try_from(pos.y & 15).unwrap_or(0),
+                usize::try_from(pos.z & 15).unwrap_or(0),
+            );
+            (y << 8) | (z << 4) | x
+        }
+    }
+}
+
+/// The sections of a `level_chunk_with_light` body: block values skipped, biome values kept.
+fn chunk_section_biomes(sections: &[u8], version: plank_data::GameVersion) -> Vec<Vec<u32>> {
+    let (entries, indirect_max) = biome_shape(version);
+    let mut data = sections;
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        data = &data[4.min(data.len())..];
+        let _ = read_container_values(&mut data, 4096, 8);
+        out.push(read_container_values(&mut data, entries, indirect_max));
+    }
+    out
+}
+
+fn desert_id(version: plank_data::GameVersion) -> u32 {
+    plank_data::registry::synced_registry_for(version, "minecraft:worldgen/biome")
+        .and_then(|registry| registry.id_of("minecraft:desert"))
+        .expect("desert in both versions")
+}
+
+async fn join_fillbiome_client(addr: SocketAddr, version: plank_data::GameVersion) -> Session {
+    let options = LoginOptions::for_version(addr, version);
+    let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options)
+        .await
+        .expect("join the fillbiome server");
+    session.wait_ready().await.expect("ready");
+    let arrived = session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .any(|p| p.name_for(version) == "minecraft:level_chunk_with_light")
+        })
+        .await
+        .expect("pump until the first chunk");
+    assert!(arrived, "a level chunk arrived ({version})");
+    session
+}
+
+/// `/execute if biome` readback through the client's own say, deep inside the filled region
+/// (the 26.3 zoom reads a neighbouring cell at the region's corner).
+async fn assert_biome_readback(session: &mut Session, version: plank_data::GameVersion) {
+    session
+        .send_command("execute if biome 6 -58 6 minecraft:desert run say biome-found")
+        .await
+        .expect("send the readback");
+    let found = session
+        .pump_until(Duration::from_secs(10), &mut |trace| {
+            trace
+                .packets
+                .iter()
+                .any(|p| p.body.windows(11).any(|w| w == b"biome-found"))
+        })
+        .await
+        .expect("pump for the readback");
+    assert!(found, "execute if biome reads desert back ({version})");
+}
+
+async fn fillbiome_phase(plank: &PlankUnderTest, version: plank_data::GameVersion, fill: bool) {
+    let target = BlockPos::new(6, -58, 6);
+    let entry = biome_entry(version, target);
+    let section_index = usize::try_from(target.y.div_euclid(16) + 4).unwrap_or(0);
+    let addr = plank.local_addr();
+    let mut rcon = RconTarget::new(
+        plank.rcon_addr().expect("rcon bound"),
+        THROWAWAY_RCON_PASSWORD,
+    )
+    .wait_ready(Duration::from_secs(60))
+    .unwrap();
+    let mut session = join_fillbiome_client(addr, version).await;
+    rcon.command("op Alpha").unwrap();
+    session.pump_for(Duration::from_millis(500)).await.unwrap();
+    if fill {
+        let answer = rcon
+            .command("fillbiome 0 -60 0 11 -49 11 minecraft:desert")
+            .unwrap();
+        println!("[{version}] fillbiome answer: {answer}");
+        assert_biome_readback(&mut session, version).await;
+        // The resend on the wire carries the desert cells.
+        session.pump_for(Duration::from_millis(1000)).await.unwrap();
+        let resend = session
+            .trace()
+            .packets
+            .iter()
+            .filter(|p| p.name_for(version) == "minecraft:chunks_biomes")
+            .last()
+            .expect("a chunks_biomes resend");
+        let packet: ChunksBiomes = decode_exact(&resend.body).expect("decode the resend");
+        assert_eq!(packet.chunks.len(), 1, "{version}");
+        assert_eq!(packet.chunks[0].pos, plank_types::ChunkPos::new(0, 0));
+        let (entries, indirect_max) = biome_shape(version);
+        let mut data = packet.chunks[0].buffer.0.as_slice();
+        let mut sections = Vec::new();
+        while !data.is_empty() {
+            sections.push(read_container_values(&mut data, entries, indirect_max));
+        }
+        assert_eq!(
+            sections[section_index][entry],
+            desert_id(version),
+            "the resent biome at {target} ({version})"
+        );
+    } else {
+        // After the restart the saved chunk data itself carries the fill.
+        let chunk_packet = session
+            .trace()
+            .packets
+            .iter()
+            .filter(|p| p.name_for(version) == "minecraft:level_chunk_with_light")
+            .find_map(|p| {
+                let packet: LevelChunkWithLight = decode_exact(&p.body).ok()?;
+                (packet.x == 0 && packet.z == 0).then_some(packet)
+            })
+            .expect("the level chunk of (0, 0) after the restart");
+        let sections = chunk_section_biomes(&chunk_packet.chunk.sections.0, version);
+        assert_eq!(
+            sections[section_index][entry],
+            desert_id(version),
+            "the saved chunk data at {target} ({version})"
+        );
+        assert_biome_readback(&mut session, version).await;
+    }
+    session.disconnect().await.unwrap();
+}
+
+fn fillbiome_restart(version: plank_data::GameVersion) {
+    let world = TempWorld::empty().unwrap();
+    let plank = start_fillbiome_plank(world, version);
+    runtime().block_on(fillbiome_phase(&plank, version, true));
+    let world = plank.shutdown();
+    let plank = start_fillbiome_plank(world, version);
+    runtime().block_on(fillbiome_phase(&plank, version, false));
+    plank.shutdown();
+}
+
+#[test]
+#[ignore = "differential: needs Docker (an in-process Plank)"]
+fn fillbiome_restart_26_3() {
+    // One version per test binary: a process installs one server version, so the 26.4
+    // half of this pair lives in differential_26_4.
+    log_to_stdout();
+    fillbiome_restart(plank_data::GameVersion::V26_3);
 }
