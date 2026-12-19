@@ -885,26 +885,40 @@ impl ServerState {
             let Some(pos) = self.players.get(&connection).map(Player::pos) else {
                 continue;
             };
-            let block = BlockPos::new(
+            // `Entity.checkInsideBlocks` for this tick's movement: every block the
+            // bounding box (deflated by 1e-5) intersects is visited in
+            // `BlockPos.betweenClosed` order (x fastest, then y, then z), air skipped,
+            // and each non-air one fires `ENTER_BLOCK` from `onInsideBlock`.
+            if let Some(bbox) = self.players.get(&connection).map(|p| p.pose_box(pos)) {
+                const DEFLATE: f64 = 1.0e-5;
                 #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.x.floor() as i32
-                },
+                let (min_x, min_y, min_z) = (
+                    (bbox[0] + DEFLATE).floor() as i32,
+                    (bbox[1] + DEFLATE).floor() as i32,
+                    (bbox[2] + DEFLATE).floor() as i32,
+                );
                 #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.y.floor() as i32
-                },
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.z.floor() as i32
-                },
-            );
-            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
-                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
-                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
-                chunk.block(x, block.y, z)
-            });
-            self.trigger(connection, TriggerEvent::EnterBlock(state));
+                let (max_x, max_y, max_z) = (
+                    (bbox[3] - DEFLATE).floor() as i32,
+                    (bbox[4] - DEFLATE).floor() as i32,
+                    (bbox[5] - DEFLATE).floor() as i32,
+                );
+                for z in min_z..=max_z {
+                    for y in min_y..=max_y {
+                        for x in min_x..=max_x {
+                            let block = BlockPos::new(x, y, z);
+                            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
+                                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
+                                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
+                                chunk.block(x, block.y, z)
+                            });
+                            if !plank_data::blocks::is_air(state) {
+                                self.trigger(connection, TriggerEvent::EnterBlock(state));
+                            }
+                        }
+                    }
+                }
+            }
             if location {
                 self.trigger(connection, TriggerEvent::Location);
             }
@@ -2748,6 +2762,42 @@ mod tests {
             .get_mut(ChunkPos::new(0, 0))
             .unwrap()
             .set_block(0, -60, 0, water);
+        fx.state.tick_advancements();
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:recipes/transportation/oak_boat",
+            "in_water"
+        ));
+    }
+
+    /// `ServerPlayer.onInsideBlock` comes from `Entity.checkInsideBlocks`, which visits every
+    /// block the player's bounding box intersects: water at head height counts with the feet
+    /// in air.
+    #[test]
+    fn enter_block_fires_for_the_whole_box() {
+        let (mut fx, conn) = adv_fixture();
+        let water = block_state("minecraft:water");
+        fx.state
+            .world
+            .chunks
+            .get_mut(ChunkPos::new(0, 0))
+            .unwrap()
+            .set_block(0, -59, 0, water);
+        let feet = fx.state.players[&conn].pos().y;
+        assert_eq!(
+            plank_data::blocks::block_of_state(
+                fx.state
+                    .world
+                    .chunks
+                    .get(ChunkPos::new(0, 0))
+                    .unwrap()
+                    .block(0, -60, 0)
+            )
+            .map(|b| b.name),
+            Some("minecraft:air"),
+            "the feet are in air (feet y {feet})"
+        );
         fx.state.tick_advancements();
         assert!(criterion_done(
             &fx.state,
