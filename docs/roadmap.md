@@ -106,6 +106,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not); data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
+- Ignored serverbound play packets: the gamemaster block editors (command, jigsaw,
+  structure, test and test-instance blocks), the tag queries, the packet game-rule
+  editor and a few protocol replies are dropped; each one is named with what is
+  lost in the known differences ("Ignored serverbound play packets").
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
   that uses them and can start on a cleaned numbered copy instead, leaving the original
   untouched.

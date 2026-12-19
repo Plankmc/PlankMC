@@ -35,6 +35,32 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | `plank-pregen-radius` | No such key (Paper pregenerates nothing; plugins such as Chunky do) | Plank-only `server.properties` key, read but never written: the pregeneration radius for a newly created world (default 0: off, like vanilla, which prepares no spawn chunks; a positive radius opts in). A value that is not a number from 0 to 1 875 000 (`MAX_PREGEN_RADIUS`, the world's edge in chunks) is a configuration error and the server refuses to start | Intentional (D18) |
 | Datapacks | Datapack recipes, loot tables, tags and registries, and worldgen: noise settings, biomes, dimensions, structures and features are loaded from the world's packs | Plank v1.0 loads vanilla's built-in data only. A world that uses data packs (any entry in `datapacks/`, or a non-built-in pack enabled in `level.dat`) is refused before it is opened, and Plank offers to start on a numbered copy (`<name>_v2`, ...) with the packs removed instead; the original world is never modified. The worldgen registries are compiled in from the 26.3 data; a world that names a datapack dimension or biome gets the closest built-in behaviour (an unknown biome keeps its name on disk) | v1.1 (`feat/datapacks`) |
 
+## Ignored serverbound play packets
+
+Every serverbound play packet Plank does not model decodes as unknown and is dropped
+(a trace log line). One row per packet: what the official server (Paper where it
+differs, here only in logs) does with it and what is lost. The packets modelled by the
+play-gaps package (`paddle_boat`, `seen_advancements`, `teleport_to_entity`,
+`change_game_mode`, `change_difficulty`, `lock_difficulty`, `ping_request`) are
+handled and not listed here.
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| `block_entity_tag_query` | A gamemaster's query is answered with that block entity's saved data (`tag_query`) | Ignored; no answer is ever sent | Later |
+| `configuration_acknowledged` | Valid only after the server asked for the switch to the configuration state (which then continues there); an unrequested acknowledgement throws and disconnects the client | Plank never asks for the switch from play and ignores the acknowledgement; a bogus one does not disconnect | Later |
+| `cookie_response` | Disconnects the client with the unexpected-query message (no cookie was asked for in play) | Ignored; the client stays connected | Later |
+| `entity_tag_query` | A gamemaster's query is answered with that entity's data without its id (`tag_query`) | Ignored; no answer is ever sent | Later |
+| `jigsaw_generate` | A gamemaster asks a jigsaw block to generate its structure (levels and keep-jigsaws) | Ignored; nothing generates | Later |
+| `pong` | Discarded (the handler is empty) | Discarded too; nothing is lost | Equivalent |
+| `resource_pack` | Declining a required pack disconnects the client | Ignored in play (the configuration-phase pack answer is handled there); a play-state refusal has no effect | Later |
+| `set_command_block` | A gamemaster edits a command block's command, mode and output tracking from its screen; others get the not-allowed message | Ignored; client edits (and the refusal message) do nothing | Later |
+| `set_command_minecart` | The same editor for a command minecart's block | Ignored; client edits do nothing | Later |
+| `set_game_rule` | A gamemaster sets game rules in bulk from the packet, with the changes announced to operators | Ignored; packet edits do nothing (`/gamerule` still works) | Later |
+| `set_jigsaw_block` | A gamemaster edits a jigsaw block's name, target, pool, final state, joint and priorities | Ignored; client edits do nothing | Later |
+| `set_structure_block` | A gamemaster edits a structure block's mode, name, offset, size, mirror, rotation, data and integrity, and can save or load an area at once | Ignored; client edits and save/load actions do nothing | Later |
+| `set_test_block` | A gamemaster sets a test block's mode and message | Ignored; client edits do nothing | Later |
+| `test_instance_block_action` | A gamemaster initialises, resets, saves, exports, runs or queries a test instance block | Ignored; no test instance action runs | Later |
+
 ## Commands
 
 | Area | Paper | Plank | Status |
