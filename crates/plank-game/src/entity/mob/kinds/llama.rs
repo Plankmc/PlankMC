@@ -482,7 +482,8 @@ pub fn interact_with(
     hand: Hand,
     can_ride: bool,
 ) -> InteractionResult {
-    if cx.base().vehicle.is_some() {
+    // `AbstractChestedHorse.mobInteract` tests `isVehicle` (carrying a rider).
+    if !cx.base().passenger_ids.is_empty() {
         return InteractionResult::Pass;
     }
     let baby = cx.mob().is_baby();

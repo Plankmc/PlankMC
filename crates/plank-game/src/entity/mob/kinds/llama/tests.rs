@@ -374,6 +374,41 @@ fn m11d_ll_offspring_mixes_the_parents() {
     assert!(data.variant == 0 || data.variant == 3);
 }
 
+/// A llama carrying a rider passes to the `Animal` super (`AbstractChestedHorse`
+/// tests `isVehicle`, having passengers): wheat does not run `fedFood`.
+#[test]
+fn m11d_ll_a_ridden_llama_passes_food_to_the_animal_super() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:llama", AT);
+    edit_data(&mut world, id, |data| data.horse.temper = 0);
+    {
+        let mut players = world.memory_players().clone();
+        assert!(crate::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            PLAYER,
+            id
+        ));
+        *world.memory_players_mut() = players;
+    }
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let result = crate::entity::mob::kinds::interact(&mut cx, PLAYER, Hand::Main);
+    assert!(result.consumes_action(), "the super answers: {result:?}");
+    assert_eq!(
+        data_of(&*cx.world, id).horse.temper,
+        0,
+        "fedFood did not run"
+    );
+}
+
 /// Two trader llamas breed a trader llama (`TraderLlama.makeNewLlama`), marked
 /// persistent; a plain llama initiating with a trader partner breeds a plain llama.
 #[test]

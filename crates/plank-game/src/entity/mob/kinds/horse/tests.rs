@@ -365,6 +365,39 @@ fn seed_for(bound: i32, wanted: i32) -> i64 {
         .unwrap()
 }
 
+/// A horse carrying a rider passes to the `Animal` super (`isVehicle` is having
+/// passengers, not riding something): wheat does not run `fedFood` (no temper),
+/// it falls in love through the breeding core instead.
+#[test]
+fn m11d_ha_a_ridden_horse_passes_food_to_the_animal_super() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| data.temper = 0);
+    mount(&mut world, id);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let result = kinds_interact(&mut cx, Hand::Main);
+    assert!(result.consumes_action(), "the super answers: {result:?}");
+    assert_eq!(horse_of(&*cx.world, id).temper, 0, "fedFood did not run");
+    let crate::entity::EntityKind::Mob(mob) =
+        &cx.world.context_ref().entities.get(id).unwrap().kind
+    else {
+        panic!("not a mob")
+    };
+    assert_eq!(
+        mob.mob.ageable.map_or(-1, |ageable| ageable.in_love),
+        600,
+        "the breeding core put the horse in love"
+    );
+}
+
 #[test]
 fn m11d_ha_failed_taming_roll_raises_the_temper_and_throws_the_rider() {
     let mut world = MemoryWorld::new();

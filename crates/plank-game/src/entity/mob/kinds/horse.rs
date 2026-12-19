@@ -386,7 +386,8 @@ pub fn check_spawn_rules(
 /// `fedFood`, anything else on an untamed horse makes it mad, and the rest is
 /// `AbstractHorse.mobInteract` ([`abstract_interact`]).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    if cx.base().vehicle.is_some() {
+    // `Horse.mobInteract` tests `isVehicle` (carrying a rider), not `vehicle`.
+    if !cx.base().passenger_ids.is_empty() {
         return InteractionResult::Pass;
     }
     let tamed = horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
@@ -432,11 +433,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     abstract_interact(cx, player, hand)
 }
 
-/// `AbstractHorse.mobInteract`: a vehicle or a baby passes to the `Animal` super the
-/// dispatcher runs; a tamed horse opened on a sneak-use answers success; a saddle or a
-/// body-slot item equips; anything else mounts the player.
+/// `AbstractHorse.mobInteract`: a vehicle (carrying a rider) or a baby passes to the
+/// `Animal` super the dispatcher runs; a tamed horse opened on a sneak-use answers
+/// success; a saddle or a body-slot item equips; anything else mounts the player.
 pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    if cx.base().vehicle.is_some() || cx.mob().is_baby() {
+    if !cx.base().passenger_ids.is_empty() || cx.mob().is_baby() {
         return InteractionResult::Pass;
     }
     let sneaking = cx
