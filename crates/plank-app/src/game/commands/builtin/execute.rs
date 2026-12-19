@@ -18,7 +18,7 @@
 //!   <targets>` takes it from each entity;
 //! * `rotated <rot>` sets the rotation, `rotated as <targets>` takes it from each entity;
 //! * `in <dimension>` sets the level (`argument.dimension.invalid` for one that is not
-//!   loaded); the position stays as it is.
+//!   loaded) and scales x/z by the dimension coordinate-scale ratio.
 //!
 //! A command at the end of the chain runs in its source's level.
 
@@ -1670,6 +1670,18 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             let world = StateWorld::new(exec.state());
             let level = dimension.resolve(&world as &dyn CommandWorld)?;
             let mut source = context.source().clone();
+            // `CommandSourceStack.withLevel`: x and z scale by the ratio of the two
+            // dimensions' coordinate scales (8 into the nether, 1/8 back out).
+            if source.level != level {
+                let scale_of = |state: &crate::game::ServerState, id: LevelId| {
+                    state
+                        .level_world(id)
+                        .map_or(1.0, |world| world.chunks.dimension().coordinate_scale)
+                };
+                let state = exec.state();
+                let scale = scale_of(state, source.level) / scale_of(state, level);
+                source.pos = Vec3::new(source.pos.x * scale, source.pos.y, source.pos.z * scale);
+            }
             source.level = level;
             Ok(source)
         },

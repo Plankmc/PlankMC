@@ -1269,6 +1269,33 @@ fn builtin_criteria_update_and_read_only_objectives_refuse_writes() {
 }
 
 #[test]
+fn execute_in_scales_the_position_by_the_dimension_scale() {
+    let mut levels = levels();
+    // Into the nether the source position divides by 8 (overworld scale 1.0, nether 8.0):
+    // a relative setblock lands at 72/8, not at 72.
+    levels.rcon(
+        "execute positioned 72 64 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::NETHER, BlockPos::new(9, 64, 9)),
+        stone()
+    );
+    assert_ne!(
+        levels.block_in(LevelId::NETHER, BlockPos::new(72, 64, 72)),
+        stone()
+    );
+    // Back out it multiplies by 8 again (`positioned` centres integral x/z on the block,
+    // so 9.5 * 8 lands in block 76).
+    levels.rcon(
+        "execute in minecraft:the_nether positioned 9 64 9 in minecraft:overworld run setblock ~ ~ ~ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(76, 64, 76)),
+        stone()
+    );
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");
