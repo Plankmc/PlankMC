@@ -496,15 +496,24 @@ impl LeapAtTargetGoal {
         if is_vehicle(cx.mob) {
             return false;
         }
+        // The quarry is stored before any test on it, so a failed check still
+        // remembers who was being eyed.
         self.target = cx.mob.target();
-        let Some(facts) = self.target.and_then(|target| cx.mob.living(target)) else {
+        let Some(quarry_facts) = self.target.and_then(|quarry| cx.mob.living(quarry)) else {
             return false;
         };
-        let d = dist_sqr(cx.mob.base().pos, facts.pos);
-        if !(4.0..=16.0).contains(&d) || !cx.mob.base().on_ground {
+        // The ground test comes before the only draw, which stays the last word.
+        if !Self::leap_window_fits(cx, quarry_facts.pos) {
             return false;
         }
         cx.mob.e().next_int(reduced_tick_delay(5)) == 0
+    }
+
+    /// Whether the quarry stands in the leap window: a squared gap of two to
+    /// four blocks, both ends inside it, with this mob on the ground.
+    fn leap_window_fits(cx: &AiCx<'_, '_>, quarry_ground: Vec3) -> bool {
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_ground);
+        (4.0..=16.0).contains(&gap_sqr) && cx.mob.base().on_ground
     }
 
     /// `canContinueToUse`: while airborne.
