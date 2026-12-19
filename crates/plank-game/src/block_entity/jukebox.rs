@@ -38,8 +38,10 @@ use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
 use super::{Live, LiveState, commit, ensure, with_live_ticking};
-use crate::blocks::families::state::{get_bool, with_bool};
+use crate::blocks::families::state::{get_bool, in_tag, with_bool};
 use crate::blocks::reactor::{Reactor, reactor};
+use crate::blocks::shape_update::ShapeUpdate;
+use crate::container::ContainerKind;
 use crate::entity::item::DEFAULT_PICKUP_DELAY;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
@@ -54,6 +56,91 @@ use crate::world::{BlockWorld, Direction, block_id, set_block, updater};
 const RECORD_ITEM: &str = "RecordItem";
 /// The saved progress of the playing song.
 const TICKS_SINCE_SONG_STARTED: &str = "ticks_since_song_started";
+/// The saved playlist position (26.4 only).
+pub const PLAYLIST_POSITION: &str = "playlist_position";
+/// `DATA_PLAYLIST_POS`: the menu data slot of the playlist position.
+pub const DATA_PLAYLIST_POS: i32 = 0;
+
+/// Whether the running version is 26.4 (the playlist mode exists only there).
+fn is_26_4() -> bool {
+    plank_data::game_data::current() == plank_data::GameVersion::V26_4
+}
+
+/// The position above `pos`.
+fn above_pos(pos: BlockPos) -> BlockPos {
+    BlockPos::new(pos.x, pos.y + 1, pos.z)
+}
+
+/// `JukeboxBlockEntity.isInPlaylistMode` (26.4 only): the block above is in
+/// `#jukebox_containers`, holds a container block entity, and is not a double chest half.
+pub fn is_in_playlist_mode(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    if !is_26_4() {
+        return false;
+    }
+    let above = above_pos(pos);
+    let above_state = world.state(above);
+    if !in_tag(above_state, "minecraft:jukebox_containers") {
+        return false;
+    }
+    let Some(entity) = world.block_entity(above) else {
+        return false;
+    };
+    if !block_entity_is_container(entity.kind) {
+        return false;
+    }
+    if ContainerKind::of_state(above_state).is_some_and(ContainerKind::is_chest) {
+        return plank_data::blocks::property_of(above_state, "type") == Some("single");
+    }
+    true
+}
+
+/// Whether a block entity type holds container slots (vanilla's `Container` block entities).
+fn block_entity_is_container(kind: u32) -> bool {
+    matches!(
+        plank_items::registry::entry_of("minecraft:block_entity_type", kind),
+        Some(
+            "minecraft:chest"
+                | "minecraft:trapped_chest"
+                | "minecraft:barrel"
+                | "minecraft:ender_chest"
+                | "minecraft:shulker_box"
+                | "minecraft:dispenser"
+                | "minecraft:dropper"
+                | "minecraft:hopper"
+                | "minecraft:furnace"
+                | "minecraft:smoker"
+                | "minecraft:blast_furnace"
+                | "minecraft:brewing_stand"
+                | "minecraft:crafter"
+        )
+    )
+}
+
+/// `state` with `playlist_mode` as the block above requires it (26.4 only; unchanged in 26.3).
+fn with_updated_playlist_mode(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    if !is_26_4() {
+        return state;
+    }
+    with_bool(state, "playlist_mode", is_in_playlist_mode(world, pos))
+}
+
+/// `JukeboxBlock.getStateForPlacement`: the placed state already carries the mode.
+pub fn placement_state(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    with_updated_playlist_mode(world, state, pos)
+}
+
+/// `JukeboxBlock.updateShape`: the mode follows the block above.
+pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
+    with_updated_playlist_mode(world.as_dyn(), update.state, update.pos)
+}
+
+/// `JukeboxBlock.neighborChanged`: a changed mode is written with flags 2.
+pub fn neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let updated = with_updated_playlist_mode(world.as_dyn(), state, pos);
+    if updated != state {
+        set_block(world, pos, updated, UpdateFlags::CLIENTS, UPDATE_LIMIT);
+    }
+}
 /// Ticks a song keeps "playing" after its length (`SONG_END_PADDING_TICKS`).
 pub const SONG_END_PADDING_TICKS: i64 = 20;
 /// Level event of a song that starts (data: the song's registry id).
@@ -168,6 +255,9 @@ pub struct JukeboxLive {
     pub song: Option<u32>,
     /// Ticks since the playing song started.
     pub ticks_since_song_started: i64,
+    /// The playlist position (`playlist_position`, 26.4): the container slot above whose disc
+    /// plays or played last; `None` when there is none.
+    pub playlist_position: Option<i32>,
 }
 
 impl JukeboxLive {
@@ -181,6 +271,11 @@ impl JukeboxLive {
             item,
             song: None,
             ticks_since_song_started: 0,
+            playlist_position: if is_26_4() {
+                numeric_long(nbt, PLAYLIST_POSITION).and_then(|value| i32::try_from(value).ok())
+            } else {
+                None
+            },
         };
         if let Some(ticks) = numeric_long(nbt, TICKS_SINCE_SONG_STARTED)
             && let Some(id) = live.item.stack().and_then(song_of)
@@ -208,6 +303,14 @@ impl JukeboxLive {
             nbt.insert(TICKS_SINCE_SONG_STARTED, self.ticks_since_song_started);
         } else {
             nbt.remove(TICKS_SINCE_SONG_STARTED);
+        }
+        match (is_26_4(), self.playlist_position) {
+            (true, Some(position)) => {
+                nbt.insert(PLAYLIST_POSITION, position);
+            }
+            _ => {
+                nbt.remove(PLAYLIST_POSITION);
+            }
         }
     }
 
@@ -1124,5 +1227,158 @@ mod tests {
                 assert_eq!(got.comparator_output, comparator_output, "{version} {name}");
             }
         }
+    }
+
+    fn block_with(name: &str, properties: &[(&str, &str)]) -> u16 {
+        plank_data::blocks::block(name)
+            .unwrap()
+            .state_with(properties)
+            .unwrap()
+    }
+
+    /// 26.4: `playlist_mode` is set at placement and follows the block above (a single chest
+    /// in `#jukebox_containers` with a container block entity: not a double chest half, not a
+    /// barrel, not a chest block without its block entity).
+    #[test]
+    fn playlist_mode_follows_a_single_chest_above_in_26_4() {
+        use crate::blocks::shape_update::ShapeUpdate;
+        use crate::interaction::place_context::PlaceContext;
+
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+            let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+            let above = BlockPos::new(POS.x, POS.y + 1, POS.z);
+            let mut world = MemoryWorld::new();
+            let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+            world.set_block_default(above, chest, UpdateFlags::ALL);
+            // Placement under the chest: playlist mode on.
+            let who = placer(GameMode::Survival);
+            let item = ItemStack::EMPTY;
+            let below = BlockPos::new(POS.x, POS.y - 1, POS.z);
+            world.put(
+                below,
+                plank_data::blocks::default_state("minecraft:stone").unwrap(),
+            );
+            let hit = Hit {
+                pos: below,
+                face: Direction::Up,
+                location: Vec3::new(2.5, -60.0, 2.5),
+                inside: false,
+            };
+            let context = PlaceContext::new(&world, &who, Hand::Main, &item, hit);
+            let placed =
+                crate::blocks::families::state_for_placement(&world, jukebox, &context).unwrap();
+            assert!(get_bool(placed, "playlist_mode"), "placed under a chest");
+            world.set_block_default(POS, placed, UpdateFlags::ALL);
+            assert!(get_bool(world.state(POS), "playlist_mode"));
+            // The chest goes: mode off (shape update and neighbour change).
+            world.set_block_default(above, air, UpdateFlags::ALL);
+            assert!(
+                !get_bool(world.state(POS), "playlist_mode"),
+                "chest removed"
+            );
+            // A double chest half above is not playlist mode.
+            world.set_block_default(
+                above,
+                block_with("minecraft:chest", &[("type", "left")]),
+                UpdateFlags::ALL,
+            );
+            assert!(
+                !get_bool(world.state(POS), "playlist_mode"),
+                "a left half above"
+            );
+            // A single chest again: on. A barrel above: off (not in the tag).
+            world.set_block_default(above, chest, UpdateFlags::ALL);
+            assert!(
+                get_bool(world.state(POS), "playlist_mode"),
+                "single chest back"
+            );
+            world.set_block_default(
+                above,
+                plank_data::blocks::default_state("minecraft:barrel").unwrap(),
+                UpdateFlags::ALL,
+            );
+            assert!(!get_bool(world.state(POS), "playlist_mode"), "barrel above");
+            // A chest block without its block entity is no container: a shape update from
+            // it turns the mode off.
+            world.put(above, chest);
+            world.take_block_entity(above);
+            let on = with_bool(world.state(POS), "playlist_mode", true);
+            let updated = crate::blocks::families::update_shape(
+                &mut world,
+                &ShapeUpdate {
+                    pos: POS,
+                    state: on,
+                    direction: Direction::Down,
+                    neighbor_pos: above,
+                    neighbor_state: chest,
+                },
+            );
+            assert!(
+                !get_bool(updated, "playlist_mode"),
+                "chest without an entity"
+            );
+        });
+    }
+
+    /// 26.3: a chest above a jukebox changes nothing, at placement or later.
+    #[test]
+    fn playlist_mode_stays_off_in_26_3() {
+        use crate::interaction::place_context::PlaceContext;
+
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+            let above = BlockPos::new(POS.x, POS.y + 1, POS.z);
+            let mut world = MemoryWorld::new();
+            let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+            world.set_block_default(above, chest, UpdateFlags::ALL);
+            let who = placer(GameMode::Survival);
+            let item = ItemStack::EMPTY;
+            let below = BlockPos::new(POS.x, POS.y - 1, POS.z);
+            world.put(
+                below,
+                plank_data::blocks::default_state("minecraft:stone").unwrap(),
+            );
+            let hit = Hit {
+                pos: below,
+                face: Direction::Up,
+                location: Vec3::new(2.5, -60.0, 2.5),
+                inside: false,
+            };
+            let context = PlaceContext::new(&world, &who, Hand::Main, &item, hit);
+            let placed =
+                crate::blocks::families::state_for_placement(&world, jukebox, &context).unwrap();
+            assert!(!get_bool(placed, "playlist_mode"), "26.3 placement");
+            world.set_block_default(POS, placed, UpdateFlags::ALL);
+            assert!(
+                !get_bool(world.state(POS), "playlist_mode"),
+                "26.3 neighbour"
+            );
+        });
+    }
+
+    /// The saved playlist position round-trips in 26.4 and is dropped in 26.3.
+    #[test]
+    fn playlist_position_saves_only_in_26_4() {
+        let disc = stack("minecraft:music_disc_11", 1).to_nbt().unwrap();
+        let mut nbt = Compound::new();
+        nbt.insert(RECORD_ITEM, disc);
+        nbt.insert("playlist_position", 5_i32);
+        let in_26_4 = plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let live = JukeboxLive::decode(&nbt);
+            let mut out = Compound::new();
+            live.encode(&mut out);
+            out
+        });
+        assert_eq!(in_26_4.int("playlist_position"), Some(5));
+        assert!(in_26_4.compound(RECORD_ITEM).is_some());
+        let in_26_3 = plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let live = JukeboxLive::decode(&nbt);
+            let mut out = Compound::new();
+            live.encode(&mut out);
+            out
+        });
+        assert!(!in_26_3.contains_key("playlist_position"));
+        assert!(in_26_3.compound(RECORD_ITEM).is_some());
     }
 }
