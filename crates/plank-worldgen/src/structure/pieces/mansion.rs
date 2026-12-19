@@ -436,64 +436,89 @@ impl MansionGrid {
             .find(|&d| self.is_room_id(x + step_x(d), y + step_z(d), floor, room_id))
     }
 
-    /// `setupThirdFloor`.
-    fn setup_third_floor(&mut self, random: &mut Random) {
-        let (width, height) = (self.third.width, self.third.height);
-        let mut potential = Vec::new();
-        for y in 0..height {
-            for x in 0..width {
-                let data = self.rooms[1].get(x, y);
+    /// The second-floor 1x2 rooms that have a door, in row-major scan order:
+    /// these are the cells the stairwell pick below chooses between.
+    fn stairwell_candidates(&self) -> Vec<(i32, i32)> {
+        let mut found = Vec::new();
+        for row in 0..self.third.height {
+            for col in 0..self.third.width {
+                let data = self.rooms[1].get(col, row);
                 if data & ROOM_TYPE_MASK == ROOM_1X2 && data & ROOM_DOOR_FLAG == ROOM_DOOR_FLAG {
-                    potential.push((x, y));
+                    found.push((col, row));
                 }
             }
         }
-        if potential.is_empty() {
+        found
+    }
+
+    /// Paints the third floor from the base plan: every house cell outside the
+    /// stairwell room stays clear, the two stairwell cells become start rooms,
+    /// and the far stairwell cell is flagged as a corridor cell on the third
+    /// floor's room grid.
+    fn paint_third_floor_seed(&mut self, stair: (i32, i32), partner: (i32, i32)) {
+        for row in 0..self.third.height {
+            for col in 0..self.third.width {
+                if !is_house(&self.base, col, row) {
+                    self.third.set(col, row, BLOCKED);
+                } else if (col, row) == stair {
+                    self.third.set(col, row, START_ROOM);
+                } else if (col, row) == partner {
+                    self.third.set(col, row, START_ROOM);
+                    self.rooms[2].set(col, row, ROOM_CORRIDOR_FLAG);
+                }
+            }
+        }
+    }
+
+    /// The directions from the far stairwell cell into still-clear third-floor
+    /// cells, in the fixed horizontal order.
+    fn third_floor_openings(&self, partner: (i32, i32)) -> Vec<Direction> {
+        HORIZONTAL
+            .into_iter()
+            .filter(|&d| self.third.get(partner.0 + step_x(d), partner.1 + step_z(d)) == CLEAR)
+            .collect()
+    }
+
+    fn setup_third_floor(&mut self, random: &mut Random) {
+        let (width, height) = (self.third.width, self.third.height);
+        let candidates = self.stairwell_candidates();
+        if candidates.is_empty() {
             self.third.fill(0, 0, width, height, BLOCKED);
             return;
         }
-        let pick = random.next_int_bounded(i32::try_from(potential.len()).unwrap_or(i32::MAX));
-        let (rx, ry) = potential[usize::try_from(pick).unwrap_or(0)];
-        let data = self.rooms[1].get(rx, ry);
-        self.rooms[1].set(rx, ry, data | ROOM_STAIRS_FLAG);
-        // A 1 × 2 room always has a neighbour of its own; north stands in for the impossible
-        // case.
-        let direction = self
-            .room_1x2_direction(rx, ry, 1, data & ROOM_ID_MASK)
+        let pick = random.next_int_bounded(i32::try_from(candidates.len()).unwrap_or(i32::MAX));
+        let stair = candidates[usize::try_from(pick).unwrap_or(0)];
+        let saved_data = self.rooms[1].get(stair.0, stair.1);
+        self.rooms[1].set(stair.0, stair.1, saved_data | ROOM_STAIRS_FLAG);
+        // A 1x2 room always has a neighbouring cell of its own; north stands in
+        // for the impossible case.
+        let towards_partner = self
+            .room_1x2_direction(stair.0, stair.1, 1, saved_data & ROOM_ID_MASK)
             .unwrap_or(Direction::North);
-        let (end_x, end_y) = (rx + step_x(direction), ry + step_z(direction));
-        for y in 0..height {
-            for x in 0..width {
-                if !is_house(&self.base, x, y) {
-                    self.third.set(x, y, BLOCKED);
-                } else if x == rx && y == ry {
-                    self.third.set(x, y, START_ROOM);
-                } else if x == end_x && y == end_y {
-                    self.third.set(x, y, START_ROOM);
-                    self.rooms[2].set(x, y, ROOM_CORRIDOR_FLAG);
-                }
-            }
-        }
-        let corridors: Vec<Direction> = HORIZONTAL
-            .into_iter()
-            .filter(|&d| self.third.get(end_x + step_x(d), end_y + step_z(d)) == CLEAR)
-            .collect();
-        if corridors.is_empty() {
+        let partner = (
+            stair.0 + step_x(towards_partner),
+            stair.1 + step_z(towards_partner),
+        );
+        self.paint_third_floor_seed(stair, partner);
+        let openings = self.third_floor_openings(partner);
+        if openings.is_empty() {
+            // No way on from the stairwell: abandon the third floor and undo
+            // the stairs flag on the second floor.
             self.third.fill(0, 0, width, height, BLOCKED);
-            self.rooms[1].set(rx, ry, data);
-        } else {
-            let pick = random.next_int_bounded(i32::try_from(corridors.len()).unwrap_or(i32::MAX));
-            let heading = corridors[usize::try_from(pick).unwrap_or(0)];
-            recursive_corridor(
-                random,
-                &mut self.third,
-                end_x + step_x(heading),
-                end_y + step_z(heading),
-                heading,
-                4,
-            );
-            while clean_edges(&mut self.third) {}
+            self.rooms[1].set(stair.0, stair.1, saved_data);
+            return;
         }
+        let pick = random.next_int_bounded(i32::try_from(openings.len()).unwrap_or(i32::MAX));
+        let heading = openings[usize::try_from(pick).unwrap_or(0)];
+        recursive_corridor(
+            random,
+            &mut self.third,
+            partner.0 + step_x(heading),
+            partner.1 + step_z(heading),
+            heading,
+            4,
+        );
+        while clean_edges(&mut self.third) {}
     }
 }
 
