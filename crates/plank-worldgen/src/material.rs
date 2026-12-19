@@ -711,87 +711,36 @@ struct MaterialContext<'c> {
     biome: u32,
 }
 
-/// One condition prepared for a column: every value that does not depend on the block
-/// (its y, stone depths, water height or biome) is folded in when the condition is first
-/// read in the column, and the per-block remainder is the small comparison each variant
-/// names. Conditions whose result itself does not depend on the block become
-/// [`PreparedCondition::Decided`].
-///
-/// Per kind, from the builder and the plain evaluator:
-///
-/// - stone depth: the limit `1 + offset + surface depth + secondary` is column-fixed
-///   (surface depth and secondary noise are per column); the stone depth it is compared
-///   against varies per block.
-/// - water: `surface depth * multiplier` is column-fixed; water height, y and the stone
-///   depth term vary per block.
-/// - y-above: the anchor resolves from the column-fixed min y and height, plus the
-///   column-fixed surface-depth term; y and the stone depth term vary per block.
-/// - vertical gradient: both anchors resolve column-fixed; y varies, and the random
-///   draw happens only between the anchors, as in the plain evaluator.
-/// - biome: the block biome varies per block; a one-biome membership is held directly,
-///   a many-biome one is read back through its condition index.
-/// - noise threshold: a 2D sample is taken at `(x, 0, z)`, so its comparison is decided
-///   for the column; a 3D sample varies with y and is read back through its index.
-/// - hole and steep read only the surface depth and the column gradients, both
-///   column-fixed, so they are decided for the column.
-/// - above preliminary surface: the level is the column's minimum surface level; y
-///   varies per block.
-///
-/// A `not` folds into the parity flag, so a negated dynamic condition still draws its
-/// random exactly when the plain evaluator would.
-#[derive(Clone, Copy)]
-enum PreparedCondition {
-    /// The condition's result in this column, already negated if it was under a `not`.
-    Decided(bool),
-    /// Stone depth at most `limit`; `ceiling` selects the depth below instead of above.
-    StoneDepth {
-        limit: i32,
-        ceiling: bool,
-        negated: bool,
-    },
-    /// Water comparison with its column-fixed surface-depth term.
-    Water {
-        offset: i32,
-        surface_term: i32,
-        add_stone_depth: bool,
-        negated: bool,
-    },
-    /// Y at least `threshold`, with the optional stone depth term.
-    YAbove {
-        threshold: i32,
-        add_stone_depth: bool,
-        negated: bool,
-    },
-    /// Between the resolved anchors the draw is made through condition `index`.
-    Gradient {
-        lower: i32,
-        upper: i32,
-        index: usize,
-        negated: bool,
-    },
-    /// The block biome is exactly this biome.
-    BiomeOne { id: u32, negated: bool },
-    /// The block biome is a member of condition `index`'s biome set.
-    BiomeIndex { index: usize, negated: bool },
-    /// A 3D noise sample compared for condition `index` at the block position.
-    Noise3D { index: usize, negated: bool },
-    /// The block y is at least the column's minimum surface level.
-    AbovePreliminary { level: i32, negated: bool },
+/// A condition's column-invariant value, memoized for one column of the surface pass.
+#[derive(Clone, Copy, Debug)]
+enum ColumnValue {
+    /// No value was computed for this entry yet.
+    Empty,
+    /// The stone-depth limit of a stone depth condition.
+    StoneDepth(i32),
+    /// `offset + surface depth * multiplier` of a water condition.
+    Water(i32),
+    /// The right-hand side of a `y_above` condition.
+    YAbove(i32),
+    /// The resolved anchors of a vertical gradient.
+    Gradient { lower: i32, upper: i32 },
+    /// A 2D noise threshold sample.
+    Noise(f64),
 }
 
-/// One prepared condition, tagged with the column it was prepared for.
+/// One memoized condition value, tagged with the column it belongs to.
 #[derive(Clone, Copy)]
-struct PreparedEntry {
+struct ColumnEntry {
     stamp: u32,
-    value: PreparedCondition,
+    value: ColumnValue,
 }
 
-/// The per-column prepared conditions of the surface pass. It is reused from column to
-/// column: a stamp, not a clear, marks the entries of the current column, so a condition
-/// is prepared only the first time the column reads it.
+/// The per-column memo of the condition values that do not depend on the block y. It is
+/// reused from column to column: a stamp, not a clear, marks the entries of the current
+/// column, so a condition pays for its value only the first time the column reads it.
 struct ColumnConditions {
     stamp: u32,
-    entries: Vec<PreparedEntry>,
+    entries: Vec<ColumnEntry>,
     /// `getMinSurfaceLevel` of the column, sampled once.
     min_surface_level: Option<i32>,
 }
@@ -802,9 +751,9 @@ impl ColumnConditions {
         Self {
             stamp: 0,
             entries: vec![
-                PreparedEntry {
+                ColumnEntry {
                     stamp: 0,
-                    value: PreparedCondition::Decided(false),
+                    value: ColumnValue::Empty,
                 };
                 conditions
             ],
@@ -816,25 +765,23 @@ impl ColumnConditions {
     fn reset(&mut self) {
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
-            self.entries.fill(PreparedEntry {
+            self.entries.fill(ColumnEntry {
                 stamp: 0,
-                value: PreparedCondition::Decided(false),
+                value: ColumnValue::Empty,
             });
             self.stamp = 1;
         }
         self.min_surface_level = None;
     }
 
-    /// The minimum surface level of the column, sampled once per column.
-    fn min_surface_level(&mut self, context: &MaterialContext<'_>) -> i32 {
-        if let Some(level) = self.min_surface_level {
-            return level;
+    /// The value of condition `index` in this column, computed by `compute` on first use.
+    fn value(&mut self, index: usize, compute: impl FnOnce() -> ColumnValue) -> ColumnValue {
+        let entry = &mut self.entries[index];
+        if entry.stamp != self.stamp {
+            entry.stamp = self.stamp;
+            entry.value = compute();
         }
-        let level = context
-            .samples
-            .min_surface_level(context.x, context.z, context.surface_depth);
-        self.min_surface_level = Some(level);
-        level
+        entry.value
     }
 }
 
@@ -1731,7 +1678,7 @@ impl<'a> SurfaceGenerator<'a> {
         })
     }
 
-    /// Runs the flattened rule program over the conditions prepared for this column.
+    /// Runs the flattened rule program, memoizing the column-invariant condition values.
     ///
     /// `V26_4` changes nothing in the result. It gives each version's pass its own copy of the
     /// helpers only that pass used to call, so that the optimizer treats the 26.3 pass as it did
@@ -1748,35 +1695,52 @@ impl<'a> SurfaceGenerator<'a> {
     }
 
     /// The program loop: the first returning step wins, with `condition` answering one
-    /// condition step.
+    /// condition step. The walk moves only forward over the ops: a true condition or a
+    /// missed ore vein falls through one step, a false condition jumps to its `else_pc`,
+    /// which the builder sets just past the condition's subtree, so every reachable
+    /// position is the start of the remaining slice (or its end, which ends the walk).
+    /// Matching the slice head lets the compiler drop the per-step bounds check on the
+    /// op fetch without any unchecked access.
     fn run_program(
         &self,
         context: &MaterialContext<'_>,
         mut condition: impl FnMut(usize) -> bool,
     ) -> Option<u16> {
         let program = &*self.program;
+        let mut rest = &program.ops[..];
         let mut pc = 0;
         loop {
-            match *program.ops.get(pc)? {
-                Operation::Condition {
-                    condition: index,
-                    else_pc,
-                } => {
+            match rest {
+                [
+                    Operation::Condition {
+                        condition: index,
+                        else_pc,
+                    },
+                    ..,
+                ] => {
+                    let (index, else_pc) = (*index, *else_pc);
                     if condition(index) {
+                        rest = &rest[1..];
                         pc += 1;
                     } else {
+                        rest = &rest[else_pc - pc..];
                         pc = else_pc;
                     }
                 }
-                Operation::Block(state) => return Some(state),
-                Operation::Bandlands => return Some(self.band(context.x, context.y, context.z)),
-                Operation::OreVein(vein) => {
+                [Operation::Block(state), ..] => return Some(*state),
+                [Operation::Bandlands, ..] => {
+                    return Some(self.band(context.x, context.y, context.z));
+                }
+                [Operation::OreVein(vein), ..] => {
+                    let vein = *vein;
                     if let Some(state) = self.evaluate_ore_vein(vein, &program.veins[vein], context)
                     {
                         return Some(state);
                     }
+                    rest = &rest[1..];
                     pc += 1;
                 }
+                [] => return None,
             }
         }
     }
@@ -1901,266 +1865,145 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    /// The prepared form of condition `index` evaluated for this block, preparing it on
-    /// its first read in the column. Only column-fixed context fields are read while
-    /// preparing, so the entry stays valid for every block of the column.
+    /// [`Self::evaluate_condition`] for the program path: the column-invariant parts of a
+    /// condition are computed once per column, the per-block parts stay per block. Every
+    /// branch computes the same arithmetic as the plain evaluator.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::manual_midpoint,
+        reason = "surface conditions retain Java numeric narrowing and operation order"
+    )]
     fn evaluate_condition_prepared<const V26_4: bool>(
         &self,
         index: usize,
         context: &MaterialContext<'_>,
         column: &mut ColumnConditions,
     ) -> bool {
-        let entry = column.entries[index];
-        let prepared = if entry.stamp == column.stamp {
-            entry.value
-        } else {
-            let value = self.prepare_condition(index, context, column);
-            column.entries[index] = PreparedEntry {
-                stamp: column.stamp,
-                value,
-            };
-            value
-        };
-        match prepared {
-            PreparedCondition::Decided(value) => value,
-            PreparedCondition::StoneDepth {
-                limit,
-                ceiling,
-                negated,
-            } => {
-                let stone_depth = if ceiling {
-                    context.stone_depth_below
-                } else {
-                    context.stone_depth_above
-                };
-                (stone_depth <= limit) ^ negated
-            }
-            PreparedCondition::Water {
-                offset,
-                surface_term,
-                add_stone_depth,
-                negated,
-            } => {
-                (context.water_height == i32::MIN
-                    || context.y + i32::from(add_stone_depth) * context.stone_depth_above
-                        >= context.water_height + offset + surface_term)
-                    ^ negated
-            }
-            PreparedCondition::YAbove {
-                threshold,
-                add_stone_depth,
-                negated,
-            } => {
-                (context.y + i32::from(add_stone_depth) * context.stone_depth_above >= threshold)
-                    ^ negated
-            }
-            PreparedCondition::Gradient {
-                lower,
-                upper,
-                index,
-                negated,
-            } => {
-                let value = if context.y <= lower {
-                    true
-                } else if context.y >= upper {
-                    false
-                } else {
-                    self.gradient_between(index, context, lower, upper)
-                };
-                value ^ negated
-            }
-            PreparedCondition::BiomeOne { id, negated } => (context.biome == id) ^ negated,
-            PreparedCondition::BiomeIndex { index, negated } => {
-                self.biome_member(index, context.biome) ^ negated
-            }
-            PreparedCondition::Noise3D { index, negated } => {
-                self.noise3d_value(index, context) ^ negated
-            }
-            PreparedCondition::AbovePreliminary { level, negated } => {
-                (context.y >= level) ^ negated
-            }
-        }
-    }
-
-    /// Folds the column-fixed parts of condition `index` (under any `not`s) into its
-    /// prepared form. Every branch computes the same arithmetic as the plain evaluator.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::manual_midpoint,
-        reason = "surface conditions retain Java numeric narrowing and operation order"
-    )]
-    fn prepare_condition(
-        &self,
-        index: usize,
-        context: &MaterialContext<'_>,
-        column: &mut ColumnConditions,
-    ) -> PreparedCondition {
-        self.prepare_into(
-            index,
-            &self.program.conditions[index],
-            false,
-            context,
-            column,
-        )
-    }
-
-    /// [`Self::prepare_condition`] working through the `not` chain of one condition.
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::cast_possible_truncation,
-        clippy::manual_midpoint,
-        reason = "surface conditions retain Java numeric narrowing and operation order"
-    )]
-    fn prepare_into(
-        &self,
-        index: usize,
-        condition: &MaterialCondition,
-        negated: bool,
-        context: &MaterialContext<'_>,
-        column: &mut ColumnConditions,
-    ) -> PreparedCondition {
-        match condition {
+        match &*self.program.conditions[index] {
             MaterialCondition::StoneDepth {
                 offset,
                 add_surface_depth,
                 secondary_depth_range,
                 surface_type,
             } => {
-                let surface_depth = i32::from(*add_surface_depth) * context.surface_depth;
-                let secondary = if *secondary_depth_range == 0 {
-                    0
-                } else {
-                    (((context.surface_secondary + 1.0) / 2.0) * f64::from(*secondary_depth_range))
-                        as i32
+                let ColumnValue::StoneDepth(limit) = column.value(index, || {
+                    let surface_depth = i32::from(*add_surface_depth) * context.surface_depth;
+                    let secondary = if *secondary_depth_range == 0 {
+                        0
+                    } else {
+                        (((context.surface_secondary + 1.0) / 2.0)
+                            * f64::from(*secondary_depth_range)) as i32
+                    };
+                    ColumnValue::StoneDepth(1 + *offset + surface_depth + secondary)
+                }) else {
+                    unreachable!("stone depth condition value")
                 };
-                PreparedCondition::StoneDepth {
-                    limit: 1 + *offset + surface_depth + secondary,
-                    ceiling: *surface_type == SurfaceType::Ceiling,
-                    negated,
-                }
+                let stone_depth = match surface_type {
+                    SurfaceType::Floor => context.stone_depth_above,
+                    SurfaceType::Ceiling => context.stone_depth_below,
+                };
+                stone_depth <= limit
             }
             MaterialCondition::Water {
                 offset,
                 surface_depth_multiplier,
                 add_stone_depth,
-            } => PreparedCondition::Water {
-                offset: *offset,
-                surface_term: context.surface_depth * *surface_depth_multiplier,
-                add_stone_depth: *add_stone_depth,
-                negated,
-            },
+            } => {
+                let ColumnValue::Water(depth_multiplier) = column.value(index, || {
+                    ColumnValue::Water(context.surface_depth * *surface_depth_multiplier)
+                }) else {
+                    unreachable!("water condition value")
+                };
+                context.water_height == i32::MIN
+                    || context.y + i32::from(*add_stone_depth) * context.stone_depth_above
+                        >= context.water_height + *offset + depth_multiplier
+            }
             MaterialCondition::YAbove {
                 anchor,
                 surface_depth_multiplier,
                 add_stone_depth,
-            } => PreparedCondition::YAbove {
-                threshold: resolve_anchor(*anchor, context)
-                    + context.surface_depth * *surface_depth_multiplier,
-                add_stone_depth: *add_stone_depth,
-                negated,
-            },
+            } => {
+                let ColumnValue::YAbove(threshold) = column.value(index, || {
+                    ColumnValue::YAbove(
+                        resolve_anchor(*anchor, context)
+                            + context.surface_depth * *surface_depth_multiplier,
+                    )
+                }) else {
+                    unreachable!("y_above condition value")
+                };
+                context.y + i32::from(*add_stone_depth) * context.stone_depth_above >= threshold
+            }
             MaterialCondition::VerticalGradient {
+                random_name,
                 true_at_and_below,
                 false_at_and_above,
-                ..
-            } => PreparedCondition::Gradient {
-                lower: resolve_anchor(*true_at_and_below, context),
-                upper: resolve_anchor(*false_at_and_above, context),
-                index,
-                negated,
-            },
-            MaterialCondition::Biome(BiomeMembership::One(id)) => {
-                PreparedCondition::BiomeOne { id: *id, negated }
+            } => {
+                let ColumnValue::Gradient { lower, upper } =
+                    column.value(index, || ColumnValue::Gradient {
+                        lower: resolve_anchor(*true_at_and_below, context),
+                        upper: resolve_anchor(*false_at_and_above, context),
+                    })
+                else {
+                    unreachable!("vertical gradient condition value")
+                };
+                if context.y <= lower {
+                    true
+                } else if context.y >= upper {
+                    false
+                } else {
+                    let probability =
+                        (f64::from(upper - context.y) / f64::from(upper - lower)) as f32;
+                    self.random_factory(random_name)
+                        .at(context.x, context.y, context.z)
+                        .next_float()
+                        < probability
+                }
             }
-            MaterialCondition::Biome(BiomeMembership::Many(_)) => {
-                PreparedCondition::BiomeIndex { index, negated }
-            }
+            MaterialCondition::Biome(biomes) => biomes.contains(context.biome),
             MaterialCondition::NoiseThreshold {
                 noise,
                 min_threshold,
                 max_threshold,
                 is_3d,
             } => {
-                if *is_3d {
-                    PreparedCondition::Noise3D { index, negated }
-                } else {
-                    let value = f64::from(self.noise(noise).get(
+                let value = if *is_3d {
+                    f64::from(self.noise(noise).get(
                         f64::from(context.x),
-                        0.0,
+                        f64::from(context.y),
                         f64::from(context.z),
-                    ));
-                    PreparedCondition::Decided(
-                        (value >= *min_threshold && value <= *max_threshold) ^ negated,
-                    )
-                }
+                    ))
+                } else {
+                    match column.value(index, || {
+                        ColumnValue::Noise(f64::from(self.noise(noise).get(
+                            f64::from(context.x),
+                            0.0,
+                            f64::from(context.z),
+                        )))
+                    }) {
+                        ColumnValue::Noise(value) => value,
+                        _ => unreachable!("2D noise condition value"),
+                    }
+                };
+                value >= *min_threshold && value <= *max_threshold
             }
-            MaterialCondition::Not(condition) => {
-                self.prepare_into(index, condition, !negated, context, column)
+            MaterialCondition::Not(condition) => !self.evaluate_condition(condition, context),
+            MaterialCondition::Hole => context.surface_depth <= 0,
+            MaterialCondition::Steep => context.gradient_x <= -4 || context.gradient_z >= 4,
+            MaterialCondition::AbovePreliminarySurface => {
+                let level = if let Some(level) = column.min_surface_level {
+                    level
+                } else {
+                    let level = context.samples.min_surface_level(
+                        context.x,
+                        context.z,
+                        context.surface_depth,
+                    );
+                    column.min_surface_level = Some(level);
+                    level
+                };
+                context.y >= level
             }
-            MaterialCondition::Hole => {
-                PreparedCondition::Decided((context.surface_depth <= 0) ^ negated)
-            }
-            MaterialCondition::Steep => PreparedCondition::Decided(
-                (context.gradient_x <= -4 || context.gradient_z >= 4) ^ negated,
-            ),
-            MaterialCondition::AbovePreliminarySurface => PreparedCondition::AbovePreliminary {
-                level: column.min_surface_level(context),
-                negated,
-            },
         }
-    }
-
-    /// The vertical-gradient draw between its anchors, reached only there.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::manual_midpoint,
-        reason = "surface conditions retain Java numeric narrowing and operation order"
-    )]
-    fn gradient_between(
-        &self,
-        index: usize,
-        context: &MaterialContext<'_>,
-        lower: i32,
-        upper: i32,
-    ) -> bool {
-        let probability = (f64::from(upper - context.y) / f64::from(upper - lower)) as f32;
-        let MaterialCondition::VerticalGradient { random_name, .. } =
-            base_condition(&self.program.conditions[index])
-        else {
-            unreachable!("vertical gradient condition");
-        };
-        self.random_factory(random_name)
-            .at(context.x, context.y, context.z)
-            .next_float()
-            < probability
-    }
-
-    /// Whether biome `biome` is a member of condition `index`'s set.
-    fn biome_member(&self, index: usize, biome: u32) -> bool {
-        let MaterialCondition::Biome(biomes) = base_condition(&self.program.conditions[index])
-        else {
-            unreachable!("biome condition");
-        };
-        biomes.contains(biome)
-    }
-
-    /// The 3D noise comparison of condition `index` at the block position.
-    fn noise3d_value(&self, index: usize, context: &MaterialContext<'_>) -> bool {
-        let MaterialCondition::NoiseThreshold {
-            noise,
-            min_threshold,
-            max_threshold,
-            ..
-        } = base_condition(&self.program.conditions[index])
-        else {
-            unreachable!("3D noise condition");
-        };
-        let value = f64::from(self.noise(noise).get(
-            f64::from(context.x),
-            f64::from(context.y),
-            f64::from(context.z),
-        ));
-        value >= *min_threshold && value <= *max_threshold
     }
 
     fn evaluate_ore_vein(
@@ -2241,15 +2084,6 @@ impl<'a> SurfaceGenerator<'a> {
             .get(id)
             .unwrap_or_else(|| panic!("compiled positional random factory '{id}'"))
     }
-}
-
-/// The condition under any `not`s of `condition`.
-fn base_condition(condition: &MaterialCondition) -> &MaterialCondition {
-    let mut condition = condition;
-    while let MaterialCondition::Not(inner) = condition {
-        condition = inner;
-    }
-    condition
 }
 
 fn resolve_anchor(anchor: VerticalAnchor, context: &MaterialContext<'_>) -> i32 {
@@ -2889,7 +2723,6 @@ mod column_walk_tests {
         }
     }
 }
-
 #[cfg(test)]
 mod prepared_walk_tests {
     use std::collections::BTreeSet;
