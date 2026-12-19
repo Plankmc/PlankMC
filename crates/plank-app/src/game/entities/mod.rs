@@ -1337,6 +1337,19 @@ impl ServerState {
         };
         let pos = entity.base.pos;
         let rot = (entity.base.pitch, entity.base.yaw);
+        // The source name is the cart's display name (`FOR_ENTITY`): its custom name,
+        // else the translatable type description.
+        let type_name = type_info(entity.base.type_id).map_or("", |info| info.name);
+        let display_name = entity
+            .base
+            .custom_name
+            .as_ref()
+            .and_then(|tag| {
+                plank_items::components::text::decode_component(&plank_items::ops::NbtOps, tag, 0)
+                    .ok()
+            })
+            .unwrap_or_else(|| TextComponent::translatable(description(entity, type_name), vec![]));
+        let text_name = render_english(&display_name);
         let track_output = {
             let world = self.level_blocks();
             plank_game::entity::vehicle::command_minecart::track_output(&world, id)
@@ -1356,8 +1369,8 @@ impl ServerState {
             rot,
             level: self.spawn_level(),
             permissions: PermissionSet::level_based(2),
-            display_name: TextComponent::text("@"),
-            text_name: "@".to_owned(),
+            display_name,
+            text_name,
             entity: None,
             store_entity: Some(id),
             silent: false,

@@ -2813,14 +2813,18 @@ impl<'a> TickScript<'a> {
         let entities = self.entities;
         let movement = self.movement_signals;
         let reads = self.players.iter_mut().map(|player| async move {
+            let version = player.session.trace().version;
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
                 None => {
                     player
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
+                            // The id tables are the 26.3 wire ids; a 26.4 session's
+                            // movement packets carry other ids, so names count too.
                             is_rendered_full(p, options, extras, entities)
-                                && (movement || !is_movement(p.id))
+                                && (movement
+                                    || !is_movement(p.id) && !is_movement_name(p.name_for(version)))
                         })
                         .await
                 }
@@ -3147,6 +3151,20 @@ fn is_movement(id: i32) -> bool {
             | cb::MOVE_ENTITY_POS_ROT
             | cb::MOVE_ENTITY_ROT
             | cb::ENTITY_POSITION_SYNC
+    )
+}
+
+/// The movement packets by name, for sessions whose wire ids are not the 26.3 ones above.
+fn is_movement_name(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:set_entity_motion"
+            | "minecraft:move_entity_pos"
+            | "minecraft:move_entity_pos_rot"
+            | "minecraft:move_entity_rot"
+            | "minecraft:entity_position_sync"
+            | "minecraft:add_entity_motion"
+            | "minecraft:move_minecart_along_track"
     )
 }
 

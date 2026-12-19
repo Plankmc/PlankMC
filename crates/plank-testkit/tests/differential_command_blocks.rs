@@ -1,8 +1,9 @@
 //! Command blocks against a throwaway Paper 26.3 (and the 26.4 reference where the
 //! harness joins): a repeating clock, an impulse by button driving a chain of five with
 //! a conditional that fails and one that succeeds, comparator output from the success
-//! count, and the saved fields after a restart (each server on its own save and on the
-//! other's).
+//! count, the saved fields after a restart (each server on its own save and on the
+//! other's), editing a block and its minecart through the editor packets (a non-operator
+//! is refused), and a command minecart running on an activator rail.
 //!
 //! Each scenario is a script run beside Paper on an in-process Plank; both produce the
 //! same kind of text (block updates Alpha received, normalised, plus the answers of
@@ -565,4 +566,449 @@ fn saved_fields_after_restart() {
             problems.join("\n")
         );
     }
+}
+
+// =============================================================================================
+// The editor packets: opening a block, editing it and its minecart, and the refusal
+// =============================================================================================
+
+const BETA: &str = "Beta";
+
+/// The rendered system chats `who` received since `mark`, recorded in the output.
+async fn record_chats(lab: &mut Lab<'_>, who: &str, mark: usize) -> Result<Vec<String>> {
+    static LANG: std::sync::Once = std::sync::Once::new();
+    LANG.call_once(|| {
+        let _ = plank_mojang::testing::install_lang();
+    });
+    lab.s
+        .run_ticks("chat settles", 1)
+        .await
+        .with_context(|| "chat settle tick")?;
+    let chats = lab.s.session(who)?.trace().system_chats_since(mark)?;
+    let mut rendered = Vec::new();
+    for chat in &chats {
+        let Ok(component) = plank_items::components::text::decode_component(
+            &plank_items::ops::NbtOps,
+            &chat.component,
+            0,
+        ) else {
+            continue;
+        };
+        let text = mask_time(&render_english(&component));
+        lab.out.push(format!("chat {who} = {text}"));
+        rendered.push(text);
+    }
+    Ok(rendered)
+}
+
+/// One `set_command_block` edit packet.
+fn edit_packet(
+    pos: BlockPos,
+    command: &str,
+    mode: plank_protocol::packets::play::CommandBlockMode,
+    track_output: bool,
+    conditional: bool,
+    automatic: bool,
+) -> plank_protocol::packets::play::SetCommandBlock {
+    plank_protocol::packets::play::SetCommandBlock {
+        pos,
+        command: plank_protocol::types::BoundedString(command.to_owned()),
+        mode,
+        track_output,
+        conditional,
+        automatic,
+    }
+}
+
+/// Sends one `set_command_block` packet as `who`.
+async fn send_set_block(
+    lab: &mut Lab<'_>,
+    who: &str,
+    packet: &plank_protocol::packets::play::SetCommandBlock,
+) -> Result<()> {
+    lab.s.session(who)?.send(packet).await?;
+    Ok(())
+}
+
+/// Whether `who`'s trace holds a `block_entity_data` packet for `pos` since `mark`.
+fn got_block_data(lab: &mut Lab<'_>, who: &str, mark: usize, pos: BlockPos) -> Result<bool> {
+    let session = lab.s.session(who)?;
+    let version = session.trace().version;
+    for packet in &session.trace().packets[mark..] {
+        if packet.name_for(version) != "minecraft:block_entity_data" {
+            continue;
+        }
+        let Ok(data) = plank_protocol::decode_exact::<plank_protocol::packets::play::BlockEntityData>(
+            &packet.body,
+        ) else {
+            continue;
+        };
+        if data.pos == pos {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Waits (briefly) for `who`'s `block_entity_data` packet for `pos` since `mark`: the
+/// packet is not one of the settle signals, so a step can end before it arrives.
+async fn wait_block_data(lab: &mut Lab<'_>, who: &str, mark: usize, pos: BlockPos) -> Result<bool> {
+    if got_block_data(lab, who, mark, pos)? {
+        return Ok(true);
+    }
+    let session = lab.s.session(who)?;
+    let version = session.trace().version;
+    let mut found = false;
+    session
+        .pump_until(std::time::Duration::from_secs(5), &mut |trace| {
+            found = trace.packets[mark..].iter().any(|packet| {
+                packet.name_for(version) == "minecraft:block_entity_data"
+                    && plank_protocol::decode_exact::<
+                        plank_protocol::packets::play::BlockEntityData,
+                    >(&packet.body)
+                    .is_ok_and(|data| data.pos == pos)
+            });
+            found
+        })
+        .await?;
+    Ok(found)
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn edit_through_the_packet() {
+    differential("command_blocks_editor_edit", |lab| Box::pin(edit_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn edit_through_the_packet_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(&setup, "command_blocks_editor_edit_26_4", |lab| {
+        Box::pin(edit_body(lab))
+    });
+}
+
+/// Alpha (creative operator) opens the block (its saved fields come back), edits it to a
+/// repeating conditional block, then to an untracked impulse whose new command runs on
+/// power, and an empty edit stores without an answer.
+async fn edit_body(lab: &mut Lab<'_>) -> Result<()> {
+    use plank_protocol::packets::play::CommandBlockMode;
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add cbp dummy").await?;
+    let pos = BlockPos::new(0, -60, 10);
+    command_block(
+        lab,
+        pos,
+        "minecraft:command_block[facing=east]",
+        "Command:\"scoreboard players set #a cbp 111\"",
+    )
+    .await?;
+    lab.cmd("tp Alpha 0.5 -60 8.5 0 0").await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    let open_mark = lab.s.session(ALPHA)?.mark();
+    lab.s.use_on_step("open the block", ALPHA, pos, 1).await?;
+    ensure!(
+        wait_block_data(lab, ALPHA, open_mark, pos).await?,
+        "no block data on opening"
+    );
+
+    let mark = lab.s.session(ALPHA)?.mark();
+    send_set_block(
+        lab,
+        ALPHA,
+        &edit_packet(
+            pos,
+            "scoreboard players set #a cbp 222",
+            CommandBlockMode::Auto,
+            true,
+            true,
+            false,
+        ),
+    )
+    .await?;
+    lab.s.run_ticks("the repeating edit", 2).await?;
+    let chats = record_chats(lab, ALPHA, mark).await?;
+    ensure!(
+        chats.iter().any(|c| c.contains("222")),
+        "no success answer for the edit: {chats:?}"
+    );
+    get_field(lab, pos, "Command").await?;
+    get_field(lab, pos, "auto").await?;
+    lab.cmd("scoreboard players set #st cbp 0").await?;
+    lab.cmd("execute if block 0 -60 10 minecraft:repeating_command_block[conditional=true] run scoreboard players set #st cbp 1").await?;
+    get_score(lab, "cbp", "#st").await?;
+
+    send_set_block(
+        lab,
+        ALPHA,
+        &edit_packet(
+            pos,
+            "scoreboard players set #a cbp 333",
+            CommandBlockMode::Redstone,
+            false,
+            false,
+            true,
+        ),
+    )
+    .await?;
+    lab.s.run_ticks("the impulse edit", 2).await?;
+    get_field(lab, pos, "Command").await?;
+    get_field(lab, pos, "TrackOutput").await?;
+    get_field(lab, pos, "auto").await?;
+    get_field(lab, pos, "LastOutput").await?;
+
+    lab.cmd("setblock 0 -59 10 minecraft:redstone_block")
+        .await?;
+    lab.s.run_ticks("powered", 4).await?;
+    lab.window("the edits and the run", from, Style::QUIET, &cb_line);
+    let answer = get_score(lab, "cbp", "#a").await?;
+    let value =
+        score_of(&answer).with_context(|| format!("the edited command never ran: {answer}"))?;
+    ensure!(value == 333, "the edited command set #a to {value}");
+    get_field(lab, pos, "SuccessCount").await?;
+
+    // An empty command is stored and answered with nothing.
+    let mark = lab.s.session(ALPHA)?.mark();
+    send_set_block(
+        lab,
+        ALPHA,
+        &edit_packet(pos, "", CommandBlockMode::Sequence, true, false, false),
+    )
+    .await?;
+    lab.s.run_ticks("the empty edit", 2).await?;
+    let chats = record_chats(lab, ALPHA, mark).await?;
+    ensure!(
+        chats.iter().all(|c| !c.contains("Command set")),
+        "an empty edit answered: {chats:?}"
+    );
+    get_field(lab, pos, "SuccessCount").await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn minecart_on_activator_rail() {
+    differential("command_blocks_minecart_activator", |lab| {
+        Box::pin(minecart_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn minecart_on_activator_rail_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(&setup, "command_blocks_minecart_activator_26_4", |lab| {
+        Box::pin(minecart_body(lab))
+    });
+}
+
+/// The entity id of the (single) command block minecart Alpha has seen spawn.
+fn cart_id(lab: &mut Lab<'_>) -> Result<i32> {
+    let session = lab.s.session(ALPHA)?;
+    let version = session.trace().version;
+    let mut found = None;
+    for packet in &session.trace().packets {
+        if packet.state != plank_protocol::State::Play
+            || packet.name_for(version) != "minecraft:add_entity"
+        {
+            continue;
+        }
+        let Ok(add) =
+            plank_protocol::decode_exact::<plank_protocol::packets::play::AddEntity>(&packet.body)
+        else {
+            continue;
+        };
+        let name = plank_data::registry::static_registry("minecraft:entity_type")
+            .and_then(|registry| registry.entry(add.entity_type.0.try_into().ok()?));
+        if name == Some("minecraft:command_block_minecart") {
+            found = Some(add.entity_id.0);
+        }
+    }
+    found.with_context(|| "no command block minecart spawned for Alpha")
+}
+
+/// A command minecart standing on a powered activator rail: Alpha edits it through the
+/// packet and the rail runs the new command (score, count and saved command read back).
+async fn minecart_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add cbm dummy").await?;
+    lab.cmds(&[
+        "setblock 1 -61 10 minecraft:stone",
+        "setblock 0 -60 10 minecraft:activator_rail[shape=east_west]",
+        "setblock 1 -60 10 minecraft:activator_rail[shape=east_west]",
+        "setblock 2 -60 10 minecraft:activator_rail[shape=east_west]",
+    ])
+    .await?;
+    lab.cmd("summon minecraft:command_block_minecart 1.5 -60 10.5 {PersistenceRequired:1b}")
+        .await
+        .with_context(|| "summon the cart")?;
+    lab.steps("settle", 3)
+        .await
+        .with_context(|| "settle after summon")?;
+    let id = cart_id(lab)?;
+    let mark = lab.s.session(ALPHA)?.mark();
+    lab.s
+        .session(ALPHA)?
+        .send(&plank_protocol::packets::play::SetCommandMinecart {
+            entity: plank_protocol::types::VarInt(id),
+            command: plank_protocol::types::BoundedString(
+                "scoreboard players set #m cbm 7".to_owned(),
+            ),
+            track_output: true,
+        })
+        .await?;
+    lab.s
+        .run_ticks("the minecart edit", 2)
+        .await
+        .with_context(|| "ticks after the cart edit")?;
+    let chats = record_chats(lab, ALPHA, mark).await?;
+    ensure!(
+        chats.iter().any(|c| c.contains("cbm 7")),
+        "no success answer for the cart edit: {chats:?}"
+    );
+    // Power the rail: the cart activates, runs the edited command and captures its
+    // output, until the power goes away again.
+    lab.cmd("setblock 1 -59 10 minecraft:redstone_block")
+        .await
+        .with_context(|| "power the rail")?;
+    lab.s
+        .run_ticks("on the activator", 12)
+        .await
+        .with_context(|| "ticks on the activator")?;
+    lab.cmd("setblock 1 -59 10 minecraft:air")
+        .await
+        .with_context(|| "unpower the rail")?;
+    lab.steps("unpowered", 2)
+        .await
+        .with_context(|| "unpowered")?;
+    let answer = get_score(lab, "cbm", "#m").await?;
+    let value = score_of(&answer).with_context(|| format!("the cart never ran: {answer}"))?;
+    ensure!(value == 7, "the cart set #m to {value}");
+    for path in ["Command", "SuccessCount", "TrackOutput"] {
+        let answer = lab
+            .cmd(&format!(
+                "data get entity @e[type=minecraft:command_block_minecart,limit=1] {path}"
+            ))
+            .await?;
+        lab.out
+            .push(format!("get_entity {path} = {}", mask_time(answer.trim())));
+    }
+    Ok(())
+}
+
+/// Starts a server of `kind` with both players connected and returns the body's lines.
+fn run_two_players(
+    kind: Kind,
+    setup: &TickSetup,
+    body: crate::differential_mobs::Body,
+    started: Option<&dyn Fn()>,
+) -> Vec<String> {
+    let server =
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let out = crate::differential_mobs::runtime().block_on(async {
+        let script = TickScript::start(&server, &[ALPHA, BETA]).await?;
+        let mut lab = Lab::new(script);
+        let result = body(&mut lab).await;
+        let Lab { s, out } = lab;
+        let _ = s.finish().await;
+        result.map(|()| out)
+    });
+    let stopped = server.stop();
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    out.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn editor_refuses_a_non_operator() {
+    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    let (paper, plank) = side_by_side(
+        |started| run_two_players(Kind::Paper, &setup, refusal_body, Some(&|| started.now())),
+        || run_two_players(Kind::Plank, &setup, refusal_body, None),
+    );
+    let problems = crate::differential_mobs::diff(&paper, &plank);
+    assert!(
+        problems.is_empty(),
+        "the refusal differs (first 40):\n{}",
+        problems
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+fn refusal_body<'l, 'a>(
+    lab: &'l mut Lab<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'l>> {
+    Box::pin(refusal_body_inner(lab))
+}
+
+/// Beta (creative, no operator level) is refused by both editor packets and gets no
+/// block data on opening; Alpha (creative operator) opens and edits as usual.
+async fn refusal_body_inner(lab: &mut Lab<'_>) -> Result<()> {
+    use plank_protocol::packets::play::CommandBlockMode;
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "gamemode creative Beta",
+        "tp Alpha 0.5 -60 8.5 0 0",
+        "tp Beta 0.5 -60 12.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let pos = BlockPos::new(0, -60, 10);
+    command_block(
+        lab,
+        pos,
+        "minecraft:command_block[facing=east]",
+        "Command:\"scoreboard players set #a cbp 111\"",
+    )
+    .await?;
+    lab.steps("settle", 2).await?;
+
+    let mark = lab.s.session(BETA)?.mark();
+    send_set_block(
+        lab,
+        BETA,
+        &edit_packet(pos, "say hacked", CommandBlockMode::Auto, true, true, false),
+    )
+    .await?;
+    lab.s.run_ticks("the refused edit", 2).await?;
+    record_chats(lab, BETA, mark).await?;
+    get_field(lab, pos, "Command").await?;
+
+    let from = lab.s.records().len();
+    let beta_mark = lab.s.session(BETA)?.mark();
+    lab.s.use_on_step("beta opens", BETA, pos, 1).await?;
+    ensure!(
+        !got_block_data(lab, BETA, beta_mark, pos)?,
+        "Beta received the block's data"
+    );
+    lab.window("beta opens", from, Style::QUIET, &cb_line);
+
+    let from = lab.s.records().len();
+    let alpha_mark = lab.s.session(ALPHA)?.mark();
+    lab.s.use_on_step("alpha opens", ALPHA, pos, 1).await?;
+    ensure!(
+        wait_block_data(lab, ALPHA, alpha_mark, pos).await?,
+        "Alpha received no block data"
+    );
+    lab.window("alpha opens", from, Style::QUIET, &cb_line);
+    Ok(())
 }
