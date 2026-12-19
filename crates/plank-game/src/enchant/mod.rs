@@ -193,9 +193,9 @@ pub fn modify_damage_with(
 }
 
 /// `EnchantmentHelper.processEquipmentDropChance`: `chance` through the `equipment_drops`
-/// effects of the attacker's equipment (effects enchanted by the attacker, Looting) and the
-/// victim's (effects enchanted by the victim). The requirements see the victim as `this` and
-/// the source's entities.
+/// effects of the victim's equipment first (effects enchanted by the victim), then the
+/// attacker's (effects enchanted by the attacker, Looting); only effects whose `affected`
+/// is the victim apply. The requirements see the victim as `this` and the source's entities.
 pub fn process_equipment_drop_chance(
     victim: &EntityFacts,
     attacker: Option<&EntityFacts>,
@@ -204,31 +204,64 @@ pub fn process_equipment_drop_chance(
     chance: f32,
     random: &mut dyn EffectRandom,
 ) -> f32 {
-    let mut chance = chance;
-    let mut run = |owner: &EntityFacts, enchanted: PostAttackTarget| {
+    let items_of = |owner: &EntityFacts| -> Vec<(EquipmentSlot, &Enchantment, i32)> {
+        let mut out = Vec::new();
         for slot in EQUIPMENT_ORDER {
             let Some((_, stack)) = owner.equipment.iter().find(|(s, _)| *s == slot) else {
                 continue;
             };
             for (enchantment, level) in item_enchantments(stack) {
-                if !enchantment.matching_slot(slot) {
-                    continue;
+                if enchantment.matching_slot(slot) {
+                    out.push((slot, enchantment, level));
                 }
-                let ctx = EffectContext::damage(level, Some(victim), source, attacker, direct);
-                for effect in &enchantment.equipment_drops {
-                    if effect.enchanted == enchanted
-                        && requirements_met(effect.requirements.as_ref(), &ctx, random)
-                    {
-                        chance = effect.effect.process(level, random, chance);
-                    }
+            }
+        }
+        out
+    };
+    equipment_drop_chance_from(
+        chance,
+        &items_of(victim),
+        attacker.map(|owner| items_of(owner)),
+        victim,
+        attacker,
+        direct,
+        source,
+        random,
+    )
+}
+
+/// `processEquipmentDropChance` over already-collected equipment enchantments: one
+/// side's `equipment_drops` effects whose `enchanted` names that side run in slot
+/// order, the requirements seeing the victim as `this`.
+#[allow(clippy::too_many_arguments, reason = "vanilla's damage context")]
+fn equipment_drop_chance_from(
+    chance: f32,
+    victim_items: &[(EquipmentSlot, &Enchantment, i32)],
+    attacker_items: Option<Vec<(EquipmentSlot, &Enchantment, i32)>>,
+    victim: &EntityFacts,
+    attacker: Option<&EntityFacts>,
+    direct: Option<&EntityFacts>,
+    source: &DamageSource,
+    random: &mut dyn EffectRandom,
+) -> f32 {
+    let mut chance = chance;
+    let mut run = |items: &[(EquipmentSlot, &Enchantment, i32)], enchanted: PostAttackTarget| {
+        for (_, enchantment, level) in items {
+            let ctx = EffectContext::damage(*level, Some(victim), source, attacker, direct);
+            for effect in &enchantment.equipment_drops {
+                if effect.enchanted == enchanted
+                    && effect.affected == PostAttackTarget::Victim
+                    && requirements_met(effect.requirements.as_ref(), &ctx, random)
+                {
+                    chance = effect.effect.process(*level, random, chance);
                 }
             }
         }
     };
-    if let Some(attacker) = attacker {
-        run(attacker, PostAttackTarget::Attacker);
+    run(victim_items, PostAttackTarget::Victim);
+    if let Some(items) = &attacker_items {
+        run(items, PostAttackTarget::Attacker);
     }
-    run(victim, PostAttackTarget::Victim);
     chance
 }
 
