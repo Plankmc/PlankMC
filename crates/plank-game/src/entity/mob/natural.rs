@@ -208,7 +208,9 @@ pub fn spawn_category_for_chunk(
 /// (alive, not a spectator): without one, within 24 blocks of it, in an unloaded block or
 /// within 24 blocks of the level spawn it is skipped (it still used its budget). The first
 /// attempt that passes picks the pack's entry and replaces the budget by the entry's sampled
-/// count, the attempts already made included. Paper's pre-spawn event comes next: a cancel
+/// count, the attempts already made included. A candidate in an unloaded or out-of-border
+/// block, or in a chunk that is neither the start chunk nor entity-ticking inside the
+/// border, is skipped before any of that. Paper's pre-spawn event comes next: a cancel
 /// skips the attempt and an abort ends the position, both charging the owners' backoff. Then
 /// the type checks (the category, the far-from-player rule, `canSummon`, the spawn list at the
 /// candidate, the placement position, the type's rule and a free spawn box), the spawn-cost
@@ -263,7 +265,7 @@ pub(crate) fn spawn_category_for_position(
             let Some(distance) = nearest_player_distance_sqr(world, at) else {
                 continue;
             };
-            if !world.is_loaded(candidate)
+            if !candidate_in_spawnable_chunk(world, start, candidate)
                 || distance <= 24.0 * 24.0
                 || !far_from_level_spawn(candidate, level_spawn)
             {
@@ -378,6 +380,24 @@ pub(crate) fn spawn_category_for_position(
         }
     }
     outcome
+}
+
+/// Paper's candidate gate before `isRightDistanceToPlayerAndSpawnPoint`: the candidate must
+/// be loaded and inside the world border (`isLoadedAndInBounds`), and its chunk must be the
+/// pack's start chunk or an entity-ticking chunk inside the border
+/// (`canSpawnEntitiesInChunk`).
+fn candidate_in_spawnable_chunk(
+    world: &dyn BlockWorld,
+    start: BlockPos,
+    candidate: BlockPos,
+) -> bool {
+    if !world.is_loaded(candidate) || !world.world_border().is_within_bounds_block(candidate) {
+        return false;
+    }
+    let candidate_chunk = candidate.chunk();
+    candidate_chunk == start.chunk()
+        || (world.is_entity_ticking(candidate_chunk)
+            && world.world_border().is_within_bounds_chunk(candidate_chunk))
 }
 
 /// `isValidSpawnPostitionForType` after Paper's pre-spawn event: the category, the

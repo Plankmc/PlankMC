@@ -222,6 +222,54 @@ fn m11b_spawn_state_build_does_not_seed_caps_for_unowned_chunks() {
     assert!(nearby.existing.borrow().is_empty());
 }
 
+/// A pack candidate outside the start chunk must be in an entity-ticking chunk
+/// (`canSpawnEntitiesInChunk`); loaded but non-ticking neighbour chunks refuse the attempt
+/// before any selection draw, while the start chunk itself always qualifies.
+#[test]
+fn pack_candidates_stay_in_the_start_or_an_entity_ticking_chunk() {
+    let mut total_tested = 0_usize;
+    for seed in 0..20 {
+        let mut world = pack_world(PreSpawnDecision::Allow);
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                if (cx, cz) != (0, 0) {
+                    world.set_ticking(ChunkPos::new(cx, cz), false);
+                }
+            }
+        }
+        trace::TESTED.with(|tested| tested.borrow_mut().clear());
+        trace::SPAWNED.with(|spawned| spawned.borrow_mut().clear());
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby::default();
+        let mut random = LegacyRandom::new(seed);
+        spawn_packs_for_entries(
+            &mut world,
+            BlockPos::new(15, 0, 8),
+            MobCategory::Monster,
+            Some(&[one("zombie")]),
+            &mut state,
+            &mut nearby,
+            BlockPos::new(1000, 0, 0),
+            &mut random,
+        );
+        let tested: Vec<BlockPos> = trace::TESTED.with(|tested| {
+            tested
+                .borrow()
+                .iter()
+                .map(|(_, candidate)| *candidate)
+                .collect()
+        });
+        total_tested += tested.len();
+        assert!(
+            tested
+                .iter()
+                .all(|candidate| candidate.chunk() == ChunkPos::new(0, 0)),
+            "seed {seed}: candidates outside the start chunk passed: {tested:?}"
+        );
+    }
+    assert!(total_tested > 0, "some candidate passed the type checks");
+}
+
 fn pack_world(decision: PreSpawnDecision) -> MemoryWorld {
     let mut world = MemoryWorld::new();
     let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();

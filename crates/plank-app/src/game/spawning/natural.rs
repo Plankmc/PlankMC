@@ -316,6 +316,14 @@ impl BlockWorld for SpawnWorld<'_> {
         self.chunks.is_block_ticking(pos)
     }
 
+    fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.chunks.is_entity_ticking(pos)
+    }
+
+    fn world_border(&self) -> plank_game::world::WorldBorder {
+        self.chunks.world_border
+    }
+
     fn container_viewers(&self) -> &[ContainerViewer] {
         &[]
     }
