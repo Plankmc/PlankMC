@@ -712,66 +712,80 @@ struct RoomPlan {
     order: Vec<usize>,
 }
 
-/// `MonumentBuilding.generateRoomGraph`.
+/// The planned room graph: the linked rooms, the entry and core rooms, and
+/// the order the fitting step visits them in.
 fn generate_room_graph(random: &mut Random) -> RoomPlan {
+    plan_room_graph(random)
+}
+
+/// Plans the room graph from `random`. The phases run in a fixed order and
+/// the random draws inside them are load-bearing (see the notes at the core
+/// pick, the shuffle and the closing attempts).
+fn plan_room_graph(random: &mut Random) -> RoomPlan {
     let mut graph = RoomGraph::default();
     let mut grid: [Option<usize>; 75] = [None; 75];
-    let mut add = |graph: &mut RoomGraph, x: i32, y: i32, z: i32| {
-        let index = room_index(x, y, z);
-        grid[slot(index)] = Some(graph.add(index));
-    };
-    for x in 0..5 {
-        for z in 0..4 {
-            add(&mut graph, x, 0, z);
-        }
-    }
-    for x in 0..5 {
-        for z in 0..4 {
-            add(&mut graph, x, 1, z);
-        }
-    }
-    for x in 1..4 {
-        for z in 0..2 {
-            add(&mut graph, x, 2, z);
+    // Room creation, floor by floor: two full floors, then the narrower top
+    // floor. Creation order matters: it fixes each room's place in the graph.
+    for (level, cols, rows) in [(0, 0..5, 0..4), (1, 0..5, 0..4), (2, 1..4, 0..2)] {
+        for col in cols {
+            for row in rows.clone() {
+                let index = room_index(col, level, row);
+                grid[slot(index)] = Some(graph.add(index));
+            }
         }
     }
     let at = |index: i32| grid[slot(index)].unwrap_or(0);
     let source = at(SOURCE_INDEX);
 
-    for x in 0..5 {
-        for z in 0..5 {
-            for y in 0..3 {
-                let Some(room) = grid[slot(room_index(x, y, z))] else {
+    // Neighbour connections in column, row, level order, faces in grid order.
+    for col in 0..5 {
+        for row in 0..5 {
+            for level in 0..3 {
+                let Some(room) = grid[slot(room_index(col, level, row))] else {
                     continue;
                 };
-                for (face, (sx, sy, sz)) in FACE_STEPS.into_iter().enumerate() {
-                    let (nx, ny, nz) = (x + sx, y + sy, z + sz);
-                    if !(0..5).contains(&nx) || !(0..5).contains(&nz) || !(0..3).contains(&ny) {
+                for (face, (step_col, step_level, step_row)) in FACE_STEPS.into_iter().enumerate() {
+                    let (next_col, next_level, next_row) =
+                        (col + step_col, level + step_level, row + step_row);
+                    if !(0..5).contains(&next_col)
+                        || !(0..5).contains(&next_row)
+                        || !(0..3).contains(&next_level)
+                    {
                         continue;
                     }
-                    let Some(neighbour) = grid[slot(room_index(nx, ny, nz))] else {
+                    let Some(partner) = grid[slot(room_index(next_col, next_level, next_row))]
+                    else {
                         continue;
                     };
-                    // Grid z grows towards the local north: z steps link the opposite face.
-                    let face = if nz == z { face } else { opposite(face) };
-                    graph.connect(room, face, neighbour);
+                    // Grid rows run opposite to local north, so a step in the
+                    // row direction links through the swapped face.
+                    let via = if next_row == row {
+                        face
+                    } else {
+                        opposite(face)
+                    };
+                    graph.connect(room, via, partner);
                 }
             }
         }
     }
 
-    let roof = graph.add(1003);
-    let left_wing = graph.add(1001);
-    let right_wing = graph.add(1002);
-    graph.connect(at(TOP_CONNECT_INDEX), UP, roof);
-    graph.connect(at(LEFT_WING_CONNECT_INDEX), SOUTH, left_wing);
-    graph.connect(at(RIGHT_WING_CONNECT_INDEX), SOUTH, right_wing);
-    for special in [roof, left_wing, right_wing] {
-        graph.rooms[special].claimed = true;
-    }
+    // The three special rooms, appended after the grid rooms and claimed.
+    let crown = graph.add(1003);
+    let west_flank = graph.add(1001);
+    let east_flank = graph.add(1002);
+    graph.connect(at(TOP_CONNECT_INDEX), UP, crown);
+    graph.connect(at(LEFT_WING_CONNECT_INDEX), SOUTH, west_flank);
+    graph.connect(at(RIGHT_WING_CONNECT_INDEX), SOUTH, east_flank);
+    graph.rooms[crown].claimed = true;
+    graph.rooms[west_flank].claimed = true;
+    graph.rooms[east_flank].claimed = true;
     graph.rooms[source].is_source = true;
 
+    // Draw order matters: the core column is the first draw of the plan,
+    // taken before the fitting order is shuffled below.
     let core = at(room_index(random.next_int_bounded(4), 0, 2));
+    // The core's claimed neighbourhood: every room reachable by these paths.
     for path in [
         &[][..],
         &[EAST],
@@ -785,46 +799,53 @@ fn generate_room_graph(random: &mut Random) -> RoomPlan {
         graph.claim(core, path);
     }
 
+    // Openings follow the connections, grid rooms first, then the crown room.
     let mut order: Vec<usize> = grid.iter().flatten().copied().collect();
     for &room in &order {
         graph.update_openings(room);
     }
-    graph.update_openings(roof);
+    graph.update_openings(crown);
+    // Draw order matters: the shuffle comes before any closing attempt draws.
     crate::structure::shuffle(&mut order, random);
 
-    let mut scan = 1;
+    // Closing attempts, in shuffled order. Each attempt draws its face first;
+    // a closure is kept only when both sides still reach the entry room, and
+    // the scan stamps advance in the same short-circuit order either way.
+    let mut stamp = 1;
     for &room in &order {
-        let mut closed = 0;
-        let mut attempts = 0;
-        while closed < 2 && attempts < 5 {
-            attempts += 1;
-            let face = usize::try_from(random.next_int_bounded(6)).unwrap_or(0);
-            if !graph.rooms[room].has_opening[face] {
-                continue;
+        let mut shut = 0;
+        (0..5).for_each(|_| {
+            if shut >= 2 {
+                return;
             }
-            let Some(other) = graph.link(room, face) else {
-                continue;
+            let side = usize::try_from(random.next_int_bounded(6)).unwrap_or(0);
+            if !graph.rooms[room].has_opening[side] {
+                return;
+            }
+            let Some(partner) = graph.link(room, side) else {
+                return;
             };
-            let back = opposite(face);
-            graph.rooms[room].has_opening[face] = false;
-            graph.rooms[other].has_opening[back] = false;
-            let first = scan;
-            scan += 1;
-            let kept = graph.find_source(room, first) && {
-                let second = scan;
-                scan += 1;
-                graph.find_source(other, second)
+            let reverse_side = opposite(side);
+            graph.rooms[room].has_opening[side] = false;
+            graph.rooms[partner].has_opening[reverse_side] = false;
+            let first_stamp = stamp;
+            stamp += 1;
+            let holds = graph.find_source(room, first_stamp) && {
+                let second_stamp = stamp;
+                stamp += 1;
+                graph.find_source(partner, second_stamp)
             };
-            if kept {
-                closed += 1;
+            if holds {
+                shut += 1;
             } else {
-                graph.rooms[room].has_opening[face] = true;
-                graph.rooms[other].has_opening[back] = true;
+                graph.rooms[room].has_opening[side] = true;
+                graph.rooms[partner].has_opening[reverse_side] = true;
             }
-        }
+        });
     }
 
-    order.extend([roof, left_wing, right_wing]);
+    // The special rooms are visited last, after every shuffled grid room.
+    order.extend([crown, west_flank, east_flank]);
     RoomPlan {
         graph,
         source,
