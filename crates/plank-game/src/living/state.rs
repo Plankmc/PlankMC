@@ -91,6 +91,10 @@ pub struct LivingState {
     /// hurt, with the game time it was set (transient; cleared when that entity is not
     /// alive in the base tick).
     pub last_hurt_mob: Option<(crate::entity::EntityRef, i64)>,
+    /// `lastHurtByMob` and its stamp (`setLastHurtByMob`, `resolveMobResponsibleForDamage`):
+    /// the last living attacker, with the game time it was set (transient; forgotten
+    /// after 100 ticks or when that entity is not alive).
+    pub last_hurt_by_mob: Option<(crate::entity::EntityRef, i64)>,
     /// Kill credit: the player (entity id) who hurt this entity and the time (100 ticks).
     pub kill_credit: Option<(i32, i64)>,
     /// `combatTracker`.
@@ -174,6 +178,7 @@ impl LivingState {
             dead: false,
             last_damage: None,
             last_hurt_mob: None,
+            last_hurt_by_mob: None,
             kill_credit: None,
             combat: CombatTracker::default(),
             attributes: AttributeMap::for_player(),

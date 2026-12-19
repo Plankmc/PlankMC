@@ -673,6 +673,12 @@ fn full_block_no_damage_event_no_knockback() {
     );
     assert_eq!(state.health, 20.0);
     assert!(state.last_damage.is_none());
+    // `resolveMobResponsibleForDamage` runs before the success check: the blocked
+    // attacker is still remembered (the owner's wolves defend a blocking owner).
+    assert_eq!(
+        state.last_hurt_by_mob.map(|(target, _)| target),
+        Some(EntityRef::Player(ATTACKER))
+    );
     assert_eq!(ctx.motion, STANDING);
     no_hurt_signs(&events);
     assert!(!has(&events, |e| matches!(e, LivingEvent::HealthChanged)));

@@ -412,6 +412,18 @@ pub fn hurt(
         health_damage,
     );
     let game_time = ctx.world().game_time();
+    // `resolveMobResponsibleForDamage`: a living causing entity (not `#no_anger`, nor a
+    // wind charge against a wind-charge-immune type) is remembered even when the hit was
+    // blocked, before the success check below.
+    let wind_immune = source.kind == "minecraft:wind_charge"
+        && entity_type_tagged(ctx.entity_type(), "minecraft:no_anger_from_wind_charge");
+    if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
+        && causing.living
+        && !source.is_tagged("minecraft:no_anger")
+        && !wind_immune
+    {
+        state.last_hurt_by_mob = Some((cause, game_time));
+    }
     // Kill credit: a player cause is remembered for 100 ticks.
     if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
         && causing.player

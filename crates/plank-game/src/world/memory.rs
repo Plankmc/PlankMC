@@ -788,12 +788,7 @@ impl MemoryPlayers {
         let Some(player) = self.players.get_mut(&target) else {
             return HurtOutcome::default();
         };
-        // `LivingEntity.setLastHurtByMob`: the attacker and the game time, for the owner-hurt
-        // goals (M11d WF).
-        if let Some(attacker) = source.causing.or(source.direct) {
-            let stamp = i32::try_from(world.game_time()).unwrap_or(i32::MAX);
-            player.last_hurt_by = Some((attacker, stamp));
-        }
+        // The pipeline's `resolveMobResponsibleForDamage` sets the state memory itself.
         let mut ctx = MemoryLivingCtx {
             world,
             id: target,
@@ -862,7 +857,11 @@ impl PlayerPort for MemoryPlayers {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
-            last_hurt_by: player.last_hurt_by,
+            last_hurt_by: player
+                .state
+                .last_hurt_by_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)))
+                .or(player.last_hurt_by),
             last_hurt: player
                 .state
                 .last_hurt_mob
