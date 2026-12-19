@@ -296,6 +296,28 @@ impl PlayerAdvancements {
         text
     }
 
+    /// Starts (empty) progress for `a` if it has none, like `getOrStartProgress`; returns
+    /// whether `a` is a real advancement.
+    fn start_progress(&mut self, a: AdvancementIdx) -> bool {
+        let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+            return false;
+        };
+        if self.progress.get(a).is_some_and(Option::is_none)
+            && let Some(slot) = self.progress.get_mut(a)
+        {
+            *slot = Some(Progress {
+                criteria: vec![None; advancement.criteria.len()],
+            });
+        }
+        true
+    }
+
+    /// `getOrStartProgress(a).isDone()`: the visibility evaluator's predicate.
+    fn is_done_or_start(&mut self, a: AdvancementIdx) -> bool {
+        self.start_progress(a);
+        self.is_done(a)
+    }
+
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {
@@ -516,7 +538,9 @@ fn evaluate(
     let Some(advancement) = manager.get(node) else {
         return false;
     };
-    let self_done = state.is_done(node);
+    // `updateTreeVisibility` asks `getOrStartProgress(node).isDone()`, which starts empty
+    // progress for every node it visits.
+    let self_done = state.is_done_or_start(node);
     let rule = visibility_rule(advancement, self_done);
     let mut self_or_descendant_done = self_done;
     stack.push(rule);
@@ -528,9 +552,10 @@ fn evaluate(
     if visibility {
         if state.visible.insert(node) {
             added.insert(node);
-            if state.progress.get(node).is_some_and(Option::is_some) {
-                state.progress_changed.insert(node);
-            }
+            // The evaluation above started progress for every visited node, so vanilla's
+            // `progress.containsKey` is always true here: a newly visible advancement also
+            // gets its (possibly empty) progress entry in the same packet.
+            state.progress_changed.insert(node);
         }
     } else if state.visible.remove(&node) {
         removed.insert(node);
@@ -2373,6 +2398,59 @@ mod tests {
         assert!(packet.added.iter().any(|a| a.id.as_str()
             == "minecraft:recipes/decorations/crafting_table"
             && a.advancement.display.is_none()));
+    }
+
+    /// `updateTreeVisibility` starts progress for every node it visits, so every newly
+    /// visible advancement is also in `progressChanged` and gets its (empty) progress entry
+    /// in the same packet.
+    #[test]
+    fn newly_visible_advancements_get_an_empty_progress_entry() {
+        let manager = AdvancementManager::vanilla();
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let criterion = manager
+            .get(root)
+            .unwrap()
+            .criterion("crafting_table")
+            .unwrap();
+        let mut state = PlayerAdvancements::load(None);
+        state.grant(root, criterion, 0);
+        let packet = state.flush(true).unwrap();
+        assert!(packet.added.len() > 1, "children became visible");
+        for added in &packet.added {
+            let entry = packet
+                .progress
+                .iter()
+                .find(|p| p.id == added.id)
+                .unwrap_or_else(|| panic!("no progress entry for {}", added.id));
+            let advancement = manager.by_id(added.id.as_str()).unwrap();
+            let advancement = manager.get(advancement).unwrap();
+            assert_eq!(entry.progress.criteria.len(), advancement.criteria.len());
+            assert_eq!(
+                entry
+                    .progress
+                    .criteria
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>(),
+                advancement
+                    .criteria
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>()
+            );
+            if added.id.as_str() != "minecraft:story/root" {
+                // Untouched: every criterion is un-obtained.
+                assert!(
+                    entry
+                        .progress
+                        .criteria
+                        .iter()
+                        .all(|c| c.progress.0.is_none()),
+                    "{} has no obtained criterion",
+                    added.id
+                );
+            }
+        }
     }
 
     // ----- The order of simultaneous completions (the listener maps) -----
