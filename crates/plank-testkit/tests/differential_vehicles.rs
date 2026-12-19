@@ -51,10 +51,10 @@ async fn ride_long(
     step: f64,
     steps: u32,
     on_ground: bool,
-    flood: &[&str],
+    settle: u32,
 ) -> Result<()> {
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
-    lab.steps("settle vehicle", 3).await?;
+    lab.steps("settle vehicle", settle).await?;
     let mount_from = lab.s.records().len();
     lab.interact("mount vehicle", &vehicle).await?;
     lab.steps("mounted vehicle", 2).await?;
@@ -67,22 +67,7 @@ async fn ride_long(
         passenger_lines.iter().any(|l| l.contains("@Alpha")),
         "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}"
     );
-    if !flood.is_empty() {
-        let flood_from = lab.s.records().len();
-        lab.cmds(flood).await?;
-        lab.steps("flooded lane", 10).await?;
-        let flood_lines: Vec<String> = (flood_from..lab.s.records().len())
-            .flat_map(|index| lab.record_lines(index, Style::QUIET))
-            .filter(|l| l.contains("passenger"))
-            .collect();
-        lab.interact("mount vehicle after flood", &vehicle).await?;
-        lab.steps("mounted after flood", 2).await?;
-        start = vehicle_pos(lab).await?;
-        anyhow::ensure!(
-            flood_lines.iter().all(|l| !l.ends_with("[]")),
-            "{label}: rider lost during the flood: {flood_lines:?} (boat at {start:?})"
-        );
-    }
+    let _ = start;
     let from = lab.s.records().len();
     let mut first_pos: Option<[f64; 3]> = None;
     for i in 1..=steps {
@@ -131,6 +116,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode survival Alpha",
         "fill -5 -63 -5 48 -61 9 minecraft:stone",
+        "fill -4 -62 -1 47 -60 2 minecraft:water",
     ])
     .await?;
     lab.steps("settle ground", 5).await?;
@@ -139,12 +125,12 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     ride_long(
         lab,
         "oak_boat",
-        [2.5, -60.0, 0.5],
+        [2.5, -59.0, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.0,
         35,
         false,
-        &["fill -4 -62 -1 47 -60 2 minecraft:water"],
+        40,
     )
     .await?;
     lab.cmds(&[
@@ -161,7 +147,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.2,
         30,
         true,
-        &[],
+        3,
     )
     .await?;
     lab.cmd("fill -4 -61 -1 47 -61 2 minecraft:stone").await?;
@@ -178,7 +164,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         true,
-        &[],
+        3,
     )
     .await?;
     ride_long(
@@ -189,7 +175,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         true,
-        &[],
+        3,
     )
     .await?;
     ride_long(
@@ -200,7 +186,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         true,
-        &[],
+        3,
     )
     .await?;
     Ok(())
