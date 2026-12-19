@@ -2253,59 +2253,86 @@ impl MonumentBuilding {
         }
     }
 
-    /// `generateMiddleWall`.
+    /// The middle wall band: two side bands one step in from the outer edge
+    /// and the front band joining them.
     fn middle_wall(p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        if p.intersects(7, 21, 13, 50) {
-            p.fill([7, 0, 21, 13, 0, 50], k.gray);
-            p.water([7, 1, 21, 13, 10, 50]);
-            p.fill([11, 8, 21, 13, 8, 53], k.gray);
-            for i in 0..4 {
-                p.fill([i + 7, i + 5, 21, i + 7, i + 5, 54], k.light);
-            }
-            for z in (21..=45).step_by(3) {
-                p.set(k.light, 12, 9, z);
-            }
-        }
-        if p.intersects(44, 21, 50, 54) {
-            p.fill([44, 0, 21, 50, 0, 50], k.gray);
-            p.water([44, 1, 21, 50, 10, 50]);
-            p.fill([44, 8, 21, 46, 8, 53], k.gray);
-            for i in 0..4 {
-                p.fill([50 - i, i + 5, 21, 50 - i, i + 5, 54], k.light);
-            }
-            for z in (21..=45).step_by(3) {
-                p.set(k.light, 45, 9, z);
-            }
-        }
+        Self::paint_mid_band(p);
+    }
+
+    /// The middle tier's bands. Placement order matters: the side bands
+    /// (west, then east), then the front band's floor and water, the dotted
+    /// rows with their clusters, and only then the stepped grey rows, the
+    /// light row and the grey trim.
+    fn paint_mid_band(p: &mut Painter<'_, '_, '_, Self>) {
+        let tier = BandTier {
+            start_z: 21,
+            water_top: 10,
+            water_start_z: 21,
+            trim_y: 8,
+            trim_start_z: 21,
+            trim_depth: 33,
+            bright_strip: false,
+            ridge_top: 5,
+            ridge_far_z: 54,
+            ridge_shrink: 0,
+            dot_y: 9,
+            dot_start_z: 21,
+            dot_count: 9,
+            extra_dot_z: None,
+            pair_z: None,
+        };
+        let west = BandSide {
+            guard: [7, 21, 13, 50],
+            floor_x: 7,
+            floor_depth: 30,
+            trim_x: 11,
+            edge_x: 7,
+            inward: 1,
+            repeat_ridge: false,
+        };
+        let east = BandSide {
+            guard: [44, 21, 50, 54],
+            floor_x: 44,
+            floor_depth: 30,
+            trim_x: 44,
+            edge_x: 50,
+            inward: -1,
+            repeat_ridge: false,
+        };
+        p.paint_side_band(&tier, &west);
+        p.paint_side_band(&tier, &east);
         if p.intersects(8, 44, 49, 54) {
-            p.fill([14, 0, 44, 43, 0, 50], k.gray);
-            p.water([14, 1, 44, 43, 10, 50]);
-            for x in (12..=45).step_by(3) {
-                p.set(k.light, x, 9, 45);
-                p.set(k.light, x, 9, 52);
-                if matches!(x, 12 | 18 | 24 | 33 | 39 | 45) {
-                    for (y, z) in [
-                        (9, 47),
-                        (9, 50),
-                        (10, 45),
-                        (10, 46),
-                        (10, 51),
-                        (10, 52),
-                        (11, 47),
-                        (11, 50),
-                        (12, 48),
-                        (12, 49),
-                    ] {
-                        p.set(k.light, x, y, z);
-                    }
+            let pal = palette();
+            p.span([14, 0, 44], [30, 1, 7], pal.gray);
+            p.water_span([14, 1, 44], [30, 10, 7]);
+            // Dot order matters: each column's two row dots first, then its
+            // cluster (where the column has one) in height order. The cluster
+            // cells are the ones above the row within a small diamond above
+            // the front row, generated level by level.
+            (0..12).for_each(|step| {
+                let col = 12 + step * 3;
+                p.set(pal.light, col, 9, 45);
+                p.set(pal.light, col, 9, 52);
+                if [12, 18, 24, 33, 39, 45].contains(&col) {
+                    (0..4).for_each(|rise| {
+                        (0..8).for_each(|along| {
+                            let in_cluster = match rise {
+                                0 | 2 => along == 2 || along == 5,
+                                1 => !(2..=5).contains(&along),
+                                _ => along == 3 || along == 4,
+                            };
+                            if in_cluster {
+                                p.set(pal.light, col, 9 + rise, 45 + along);
+                            }
+                        });
+                    });
                 }
-            }
-            for i in 0..3 {
-                p.fill([8 + i, 5 + i, 54, 49 - i, 5 + i, 54], k.gray);
-            }
-            p.fill([11, 8, 54, 46, 8, 54], k.light);
-            p.fill([14, 8, 44, 43, 8, 53], k.gray);
+            });
+            (0..3).for_each(|step| {
+                p.span([8 + step, 5 + step, 54], [42 - step * 2, 1, 1], pal.gray);
+            });
+            p.span([11, 8, 54], [36, 1, 1], pal.light);
+            p.span([14, 8, 44], [30, 1, 10], pal.gray);
         }
     }
 
