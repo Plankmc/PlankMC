@@ -302,6 +302,56 @@ impl SingleBlockPillar {
     }
 }
 
+impl SingleBlockPillar {
+    /// Whether the pillar may grow into one cell. Draw order matters: the
+    /// continue float is drawn only when the cell is replaceable, before the
+    /// build-height test.
+    fn pillar_may_grow_into(
+        &self,
+        level: &FeatureLevel<'_>,
+        random: &mut Random,
+        cell: BlockPos,
+    ) -> bool {
+        let replaceable = self
+            .can_replace
+            .as_ref()
+            .is_none_or(|predicate| predicate.test(level, cell));
+        replaceable
+            && random.next_float() < self.chance_to_continue
+            && !level.is_outside_build_height(cell.y)
+    }
+
+    /// Grows the column from the origin while each next cell accepts it and
+    /// returns the first cell it refused (or the cell past the last grown one).
+    fn grow_the_pillar(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> BlockPos {
+        let mut cursor = origin;
+        while self.pillar_may_grow_into(level, random, cursor) {
+            let state = self.block.state(level, random, cursor);
+            level.set_block(cursor, state, UPDATE_CLIENTS);
+            cursor = step(cursor, self.direction);
+        }
+        cursor
+    }
+
+    /// Places the optional cap feature one cell back from where growth stopped.
+    fn place_cap_at_the_head(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        stopped_at: BlockPos,
+    ) {
+        if let Some(cap) = &self.cap_feature {
+            let head = step(stopped_at, self.direction.opposite());
+            cap.place(context, random, head);
+        }
+    }
+}
+
 impl Placer for SingleBlockPillar {
     fn place(
         &self,
@@ -309,27 +359,8 @@ impl Placer for SingleBlockPillar {
         random: &mut Random,
         origin: BlockPos,
     ) -> bool {
-        let mut pos = origin;
-        loop {
-            let level = &mut *context.level;
-            let replaceable = self
-                .can_replace
-                .as_ref()
-                .is_none_or(|predicate| predicate.test(level, pos));
-            if !replaceable
-                || random.next_float() >= self.chance_to_continue
-                || level.is_outside_build_height(pos.y)
-            {
-                break;
-            }
-            let state = self.block.state(level, random, pos);
-            level.set_block(pos, state, UPDATE_CLIENTS);
-            pos = step(pos, self.direction);
-        }
-        pos = step(pos, self.direction.opposite());
-        if let Some(cap) = &self.cap_feature {
-            cap.place(context, random, pos);
-        }
+        let stopped_at = self.grow_the_pillar(context.level, random, origin);
+        self.place_cap_at_the_head(context, random, stopped_at);
         true
     }
 }
