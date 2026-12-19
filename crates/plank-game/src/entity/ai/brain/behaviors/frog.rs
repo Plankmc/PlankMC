@@ -633,21 +633,31 @@ impl LongJumpToPreferredBlock {
 
     /// `tick`: the launch 40 ticks after the chosen jump, else one more candidate try.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        if let Some(chosen) = self.chosen_jump {
-            if time - self.prepare_jump_start >= PREPARE_JUMP_DURATION {
-                let body_yaw = cx.mob.mob().mob.body.body_yaw;
-                cx.mob.base_mut().yaw = body_yaw;
-                let org_length = length(chosen);
-                let length_with_jump_boost = org_length + f64::from(jump_boost_power(cx));
-                cx.mob.base_mut().motion = scale(chosen, length_with_jump_boost / org_length);
-                memories.set(MemoryId::LongJumpMidJump, MemoryValue::Bool(true));
-                if let Some(sound) = crate::blocks::sign::sound_id(self.jump_sound) {
-                    cx.mob.sound(sound, 1.0, 1.0);
-                }
+        match self.chosen_jump {
+            Some(chosen) if time - self.prepare_jump_start >= PREPARE_JUMP_DURATION => {
+                self.launch_chosen(cx, memories, chosen);
             }
-        } else {
-            self.find_jump_tries -= 1;
-            self.pick_candidate(cx, memories, time);
+            // A chosen jump still in its prepare time: nothing happens this tick.
+            Some(_) => {}
+            None => {
+                self.find_jump_tries -= 1;
+                self.pick_candidate(cx, memories, time);
+            }
+        }
+    }
+
+    /// Sends the chosen jump: faces the body heading, replaces the motion with
+    /// the shot scaled by the jump boost, then marks the mid jump and sounds.
+    /// That write order stays as it is.
+    fn launch_chosen(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, chosen: Vec3) {
+        let heading = cx.mob.mob().mob.body.body_yaw;
+        cx.mob.base_mut().yaw = heading;
+        let shot_length = length(chosen);
+        let boosted_length = shot_length + f64::from(jump_boost_power(cx));
+        cx.mob.base_mut().motion = scale(chosen, boosted_length / shot_length);
+        memories.set(MemoryId::LongJumpMidJump, MemoryValue::Bool(true));
+        if let Some(sound) = crate::blocks::sign::sound_id(self.jump_sound) {
+            cx.mob.sound(sound, 1.0, 1.0);
         }
     }
 
