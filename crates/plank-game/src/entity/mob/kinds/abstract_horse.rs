@@ -138,31 +138,44 @@ fn clamp(value: f64, min: f64, max: f64) -> f64 {
     value.max(min).min(max)
 }
 
-/// `AbstractHorse.createOffspringAttribute`: the average of the clamped parents plus the
-/// spread times a three-draw quality, mirrored back inside the range when it overshoots.
+/// The clamped parents' midpoint and spread: each parent brought inside the band, the
+/// band margin taken, then the average and the widened gap between them, in that order.
+fn parent_baseline(parent_one: f64, parent_two: f64, band_low: f64, band_high: f64) -> (f64, f64) {
+    let first = clamp(parent_one, band_low, band_high);
+    let second = clamp(parent_two, band_low, band_high);
+    let headroom = 0.15 * (band_high - band_low);
+    let spread = (first - second).abs() + headroom * 2.0;
+    // The plain `(a + b) / 2.0`; `f64::midpoint` can round differently.
+    #[allow(clippy::manual_midpoint, reason = "the exact float average")]
+    let midpoint = (first + second) / 2.0;
+    (midpoint, spread)
+}
+
+/// `AbstractHorse.createOffspringAttribute`: the parents' midpoint plus their spread
+/// times a three-draw quality, mirrored back inside the band when it overshoots.
 pub fn create_offspring_attribute(
-    parent_a: f64,
-    parent_b: f64,
-    range_min: f64,
-    range_max: f64,
+    parent_one: f64,
+    parent_two: f64,
+    band_low: f64,
+    band_high: f64,
     mut next_double: impl FnMut() -> f64,
 ) -> f64 {
-    assert!(range_max > range_min, "Incorrect range for an attribute");
-    let parent_a = clamp(parent_a, range_min, range_max);
-    let parent_b = clamp(parent_b, range_min, range_max);
-    let margin = 0.15 * (range_max - range_min);
-    let range = (parent_a - parent_b).abs() + margin * 2.0;
-    // Java's `(a + b) / 2.0`; `f64::midpoint` can round differently.
-    #[allow(clippy::manual_midpoint, reason = "vanilla's exact float average")]
-    let average = (parent_a + parent_b) / 2.0;
-    let baby_quality = (next_double() + next_double() + next_double()) / 3.0 - 0.5;
-    let new_value = average + range * baby_quality;
-    if new_value > range_max {
-        range_max - (new_value - range_max)
-    } else if new_value < range_min {
-        range_min + (range_min - new_value)
+    assert!(band_high > band_low, "Incorrect range for an attribute");
+    let (midpoint, spread) = parent_baseline(parent_one, parent_two, band_low, band_high);
+    // Draw order matters: three draws accumulate in order, then take their mean
+    // and centre it, exactly as the summed form does.
+    let mut roll_total = 0.0;
+    for _ in 0..3 {
+        roll_total += next_double();
+    }
+    let roll_offset = roll_total / 3.0 - 0.5;
+    let child_value = midpoint + spread * roll_offset;
+    if child_value > band_high {
+        band_high - (child_value - band_high)
+    } else if child_value < band_low {
+        band_low + (band_low - child_value)
     } else {
-        new_value
+        child_value
     }
 }
 
