@@ -388,8 +388,7 @@ fn bundle_has_passengers(
     let has_add = bundle.iter().any(|(id, body)| {
         *id == cb::ADD_ENTITY
             && plank_protocol::decode_exact::<AddEntity>(body)
-                .map(|a| a.entity_id.0 == add_id)
-                .unwrap_or(false)
+                .is_ok_and(|a| a.entity_id.0 == add_id)
     });
     let has_link = bundle.iter().any(|(id, body)| {
         *id == cb::SET_PASSENGERS && {

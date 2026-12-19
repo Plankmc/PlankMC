@@ -970,6 +970,10 @@ impl ServerState {
     /// with an `asPassenger` transition and mounts it on the new vehicle again; a
     /// passenger's own passengers ride along the same way). Returns the entity's id in the
     /// destination level.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one vanilla cross-dimension teleport, kept in its order"
+    )]
     fn move_entity_cross(&mut self, from: LevelId, id: i32, arrival: Arrival) -> Option<i32> {
         let change = Placement {
             pos: arrival.pos,
@@ -1048,7 +1052,7 @@ impl ServerState {
             .flatten()?;
         let (mut copy, placed_pos) = copied;
         let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
-        let Some(new_id) = self.in_level(arrival.level, false, |state| {
+        let new_id = self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
             let new_id = view.context().entity_ids.next();
             copy.base.id = new_id;
@@ -1061,10 +1065,7 @@ impl ServerState {
             }
             state.refresh_store_records();
             Some(new_id)
-        })?
-        else {
-            return None;
-        };
+        })??;
         // `calculatePassengerTransition`: the passenger's offset against the vehicle's old
         // place, masked by the relative axes, and its angles turned by the vehicle's turn
         // unless the rotation itself is relative.

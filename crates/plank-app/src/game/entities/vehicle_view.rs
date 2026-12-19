@@ -81,7 +81,10 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
     }
     // Tracking review 1: a leashed vehicle (a boat in 26.x) pairs with its leash link too;
     // the tracker resolves the holder to its entity id at pairing time.
-    view.pairing.leash_holder = vehicle.leash.as_ref().and_then(|data| data.holder());
+    view.pairing.leash_holder = vehicle
+        .leash
+        .as_ref()
+        .and_then(plank_game::entity::leash::LeashData::holder);
     Some(view)
 }
 

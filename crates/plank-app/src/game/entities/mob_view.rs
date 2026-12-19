@@ -107,7 +107,11 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
     }
     // Tracking review 1: the pairing ends with the leash link when the mob is leashed; the
     // tracker resolves the holder to its entity id at pairing time.
-    pairing.leash_holder = mob.mob.leash.as_ref().and_then(|data| data.holder());
+    pairing.leash_holder = mob
+        .mob
+        .leash
+        .as_ref()
+        .and_then(plank_game::entity::leash::LeashData::holder);
     Some(EntityView {
         id: base.id,
         uuid: Uuid::from_u128(base.uuid),

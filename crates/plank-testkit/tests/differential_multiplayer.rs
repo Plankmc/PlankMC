@@ -985,6 +985,8 @@ async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
         .await?;
     #[allow(
         clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
         reason = "the four big-endian quarters of a UUID as signed ints"
     )]
     let quarter = |shift: u32| ((offline_uuid("Alpha").as_u128() >> shift) as u32) as i32;

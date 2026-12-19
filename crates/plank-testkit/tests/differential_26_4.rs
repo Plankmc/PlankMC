@@ -5948,6 +5948,8 @@ async fn late_joiner_pairing_26_4(addr: SocketAddr) -> anyhow::Result<LatePairin
         .await?;
     #[allow(
         clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
         reason = "the four big-endian quarters of a UUID as signed ints"
     )]
     let quarter =
