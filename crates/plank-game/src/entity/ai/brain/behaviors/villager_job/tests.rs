@@ -23,6 +23,7 @@ use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::HookId;
 use crate::hooks::recording::{Answer, RecordingHooks};
 use crate::loot::random::LegacyRandom;
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
 const E_SEED: i64 = 11;
