@@ -858,7 +858,6 @@ impl Player {
     }
 
     /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
-    #[cfg(test)]
     pub(in crate::game) fn camera(&self) -> Option<i32> {
         self.camera
     }
@@ -1335,7 +1334,12 @@ impl Player {
             | S::Interact(_)
             | S::SpectatorAction(_)
             | S::ClientCommand(_)
-            | S::PaddleBoat(_) => {
+            | S::PaddleBoat(_)
+            | S::ChangeDifficulty(_)
+            | S::ChangeGameMode(_)
+            | S::LockDifficulty(_)
+            | S::SeenAdvancements(_)
+            | S::TeleportToEntity(_) => {
                 trace!(
                     "{}: combat packet handled by the game loop",
                     self.profile.name

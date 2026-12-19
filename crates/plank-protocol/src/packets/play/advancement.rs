@@ -193,6 +193,41 @@ pub struct UpdateAdvancements {
     pub show_advancements: bool,
 }
 
+/// `minecraft:select_advancements_tab`: the tab the client shows (`None` clears it),
+/// sent when the selected tab changes (`ClientboundSelectAdvancementsTabPacket`: a
+/// nullable identifier).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectAdvancementsTab {
+    /// The tab to select, or `None` for no tab.
+    pub tab: Option<Identifier>,
+}
+
+impl Encode for SelectAdvancementsTab {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crate::EncodeError> {
+        self.tab.is_some().encode(out)?;
+        if let Some(tab) = &self.tab {
+            tab.encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for SelectAdvancementsTab {
+    fn decode(input: &mut &[u8]) -> Result<Self, crate::DecodeError> {
+        let tab = if bool::decode(input)? {
+            Some(Identifier::decode(input)?)
+        } else {
+            None
+        };
+        Ok(Self { tab })
+    }
+}
+
+impl Packet for SelectAdvancementsTab {
+    const ID: i32 = cb::SELECT_ADVANCEMENTS_TAB;
+    const NAME: &'static str = "minecraft:select_advancements_tab";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +350,26 @@ mod tests {
             show_advancements: true,
         };
         round_trip(&packet);
+    }
+
+    #[test]
+    fn select_advancements_tab_nullable_round_trip() {
+        let some = SelectAdvancementsTab {
+            tab: Some(id("story/root")),
+        };
+        let mut bytes = Vec::new();
+        some.encode(&mut bytes).unwrap();
+        assert_eq!(bytes[0], 1);
+        assert_eq!(decode_exact::<SelectAdvancementsTab>(&bytes).unwrap(), some);
+        let none = SelectAdvancementsTab { tab: None };
+        let mut bytes = Vec::new();
+        none.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, [0]);
+        assert_eq!(decode_exact::<SelectAdvancementsTab>(&bytes).unwrap(), none);
+        assert_eq!(
+            crate::encode_packet(&some).unwrap()[0],
+            u8::try_from(cb::SELECT_ADVANCEMENTS_TAB).unwrap()
+        );
     }
 
     #[test]

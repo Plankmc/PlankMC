@@ -44,7 +44,8 @@ pub mod waypoint;
 
 pub use advancement::{
     AdvancementProgress, AdvancementUpdate, AwardStats, CriterionEntry, CriterionProgress,
-    DisplayInfo, PositionedAdvancement, ProgressEntry, StatValue, UpdateAdvancements,
+    DisplayInfo, PositionedAdvancement, ProgressEntry, SelectAdvancementsTab, StatValue,
+    UpdateAdvancements,
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
@@ -1025,6 +1026,93 @@ pub struct PaddleBoat {
     pub right: bool,
 }
 
+/// `minecraft:change_game_mode` (serverbound): the F3+F4 gamemode switcher
+/// (`ServerboundChangeGameModePacket`: the game mode id).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHANGE_GAME_MODE)]
+pub struct ChangeGameMode {
+    /// The game mode id (0 survival, 1 creative, 2 adventure, 3 spectator).
+    pub mode: VarInt,
+}
+
+/// `minecraft:change_difficulty` (serverbound): the difficulty the client asks for
+/// (`ServerboundChangeDifficultyPacket`: the difficulty id).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHANGE_DIFFICULTY)]
+pub struct ServerboundChangeDifficulty {
+    /// The difficulty id (0 peaceful, 1 easy, 2 normal, 3 hard).
+    pub difficulty: VarInt,
+}
+
+/// `minecraft:lock_difficulty` (serverbound): whether the difficulty is locked
+/// (`ServerboundLockDifficultyPacket`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::LOCK_DIFFICULTY)]
+pub struct LockDifficulty {
+    /// Whether the difficulty is locked.
+    pub locked: bool,
+}
+
+/// Actions of [`SeenAdvancements`] (the wire ordinals).
+pub mod seen_advancements_action {
+    /// The client opened an advancement tab (the tab id follows).
+    pub const OPENED_TAB: i32 = 0;
+    /// The client closed the advancement screen.
+    pub const CLOSED_SCREEN: i32 = 1;
+}
+
+/// `minecraft:seen_advancements` (serverbound): the advancement screen was used
+/// (`ServerboundSeenAdvancementsPacket`): an action, and the tab id only when a tab
+/// was opened.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = sb::SEEN_ADVANCEMENTS)]
+pub struct SeenAdvancements {
+    /// The action (see [`seen_advancements_action`]).
+    pub action: VarInt,
+    /// The opened tab, when the action is [`seen_advancements_action::OPENED_TAB`].
+    pub tab: Option<Identifier>,
+}
+
+impl Encode for SeenAdvancements {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.action.encode(out)?;
+        if self.action.0 == seen_advancements_action::OPENED_TAB {
+            match &self.tab {
+                Some(tab) => tab.encode(out),
+                None => Err(EncodeError::InvalidValue("seen_advancements tab")),
+            }
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Decode for SeenAdvancements {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let action = VarInt::decode(input)?;
+        let tab = if action.0 == seen_advancements_action::OPENED_TAB {
+            Some(Identifier::decode(input)?)
+        } else if action.0 == seen_advancements_action::CLOSED_SCREEN {
+            None
+        } else {
+            return Err(DecodeError::InvalidValue {
+                what: "seen_advancements action",
+                value: action.0.into(),
+            });
+        };
+        Ok(Self { action, tab })
+    }
+}
+
+/// `minecraft:teleport_to_entity` (serverbound): the spectator menu's teleport to an
+/// entity (`ServerboundTeleportToEntityPacket`: the entity's UUID).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::TELEPORT_TO_ENTITY)]
+pub struct TeleportToEntity {
+    /// The entity UUID.
+    pub entity: Uuid,
+}
+
 /// `minecraft:player_loaded` (empty): the client finished loading the world.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::PLAYER_LOADED)]
@@ -1122,6 +1210,8 @@ serverbound_enum! {
         ChatAck(ChatAck),
         ChatCommand(ChatCommand),
         ChatCommandSigned(ChatCommandSigned),
+        ChangeDifficulty(ServerboundChangeDifficulty),
+        ChangeGameMode(ChangeGameMode),
         ChatSessionUpdate(ChatSessionUpdate),
         ChunkBatchReceived(ChunkBatchReceived),
         ClientCommand(ClientCommand),
@@ -1138,6 +1228,7 @@ serverbound_enum! {
         EditBook(EditBook),
         Interact(Interact),
         KeepAlive(KeepAliveResponse),
+        LockDifficulty(LockDifficulty),
         MovePlayerPos(MovePlayerPos),
         MovePlayerPosRot(MovePlayerPosRot),
         MovePlayerRot(MovePlayerRot),
@@ -1156,12 +1247,14 @@ serverbound_enum! {
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
         RenameItem(RenameItem),
+        SeenAdvancements(SeenAdvancements),
         SelectTrade(SelectTrade),
         SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SignUpdate(SignUpdate),
         SpectatorAction(SpectatorAction),
+        TeleportToEntity(TeleportToEntity),
         UseItem(UseItem),
         UseItemOn(UseItemOn),
     }
@@ -1238,6 +1331,48 @@ mod tests {
             Serverbound::decode_packet(&bytes).unwrap(),
             Serverbound::PaddleBoat(packet)
         );
+    }
+
+    #[test]
+    fn play_gaps_serverbound_packets_round_trip() {
+        let cases = [
+            Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(3) }),
+            Serverbound::ChangeDifficulty(ServerboundChangeDifficulty {
+                difficulty: VarInt(2),
+            }),
+            Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+            Serverbound::SeenAdvancements(SeenAdvancements {
+                action: VarInt(seen_advancements_action::OPENED_TAB),
+                tab: Some(Identifier::minecraft("story/root").unwrap()),
+            }),
+            Serverbound::SeenAdvancements(SeenAdvancements {
+                action: VarInt(seen_advancements_action::CLOSED_SCREEN),
+                tab: None,
+            }),
+            Serverbound::TeleportToEntity(TeleportToEntity {
+                entity: Uuid::from_u128(7),
+            }),
+        ];
+        for case in cases {
+            let bytes = match &case {
+                Serverbound::ChangeGameMode(p) => encode_packet(p),
+                Serverbound::ChangeDifficulty(p) => encode_packet(p),
+                Serverbound::LockDifficulty(p) => encode_packet(p),
+                Serverbound::SeenAdvancements(p) => encode_packet(p),
+                Serverbound::TeleportToEntity(p) => encode_packet(p),
+                _ => unreachable!(),
+            }
+            .unwrap();
+            assert_eq!(Serverbound::decode_packet(&bytes).unwrap(), case);
+        }
+        // The closed screen carries no tab bytes; an unknown action is refused.
+        let closed = encode_packet(&SeenAdvancements {
+            action: VarInt(seen_advancements_action::CLOSED_SCREEN),
+            tab: None,
+        })
+        .unwrap();
+        assert_eq!(closed, [u8::try_from(sb::SEEN_ADVANCEMENTS).unwrap(), 1]);
+        assert!(decode_exact::<SeenAdvancements>(&[2]).is_err());
     }
 
     #[test]

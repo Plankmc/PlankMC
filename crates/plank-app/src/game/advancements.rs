@@ -70,6 +70,9 @@ pub struct PlayerAdvancements {
     /// every key of the load, which are ranked by the manager's order.
     reinserted: HashMap<(AdvancementIdx, usize), u64>,
     next_rank: u64,
+    /// The tab the client currently shows (`lastSelectedTab`): a root advancement with a
+    /// display, or none.
+    selected_tab: Option<AdvancementIdx>,
 }
 
 /// The rank of the first key put back after the load: above every manager-order rank.
@@ -95,6 +98,7 @@ impl PlayerAdvancements {
             listeners: HashMap::new(),
             reinserted: HashMap::new(),
             next_rank: 0,
+            selected_tab: None,
         };
         state.load_progress(json);
         state.rebuild_listeners();
@@ -307,6 +311,27 @@ impl PlayerAdvancements {
             .and_then(Option::as_ref)
             .map_or_else(Vec::new, done_flags);
         advancement.is_done(&flags)
+    }
+
+    /// `setSelectedTab(tab)`: only a root advancement with a display becomes the shown
+    /// tab (anything else clears it). Returns whether the shown tab changed and the
+    /// tab to send the client then (`None` clears it).
+    pub fn select_tab(&mut self, tab: AdvancementIdx) -> (bool, Option<Identifier>) {
+        let manager = AdvancementManager::vanilla();
+        let shown = manager
+            .get(tab)
+            .is_some_and(|advancement| advancement.is_root() && advancement.display.is_some())
+            .then_some(tab);
+        if self.selected_tab == shown {
+            return (false, None);
+        }
+        self.selected_tab = shown;
+        (
+            true,
+            shown
+                .and_then(|index| manager.get(index))
+                .map(|advancement| identifier(&advancement.id)),
+        )
     }
 
     /// Grants criterion `c` of `a`, returning whether it changed and whether the advancement

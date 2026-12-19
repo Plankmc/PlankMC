@@ -12,12 +12,14 @@ use plank_ports::{
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::configuration::ClientInformation;
 use plank_protocol::packets::play::{
-    AcceptTeleportation, ChunkBatchReceived, ClientTickEnd, MovePlayerPos, MovePlayerRot,
-    PlayerCommand, PlayerInput, PlayerLoaded, PlayerPosition, Punch, Serverbound, move_flags,
+    AcceptTeleportation, ChangeDifficulty, ChangeGameMode, ChunkBatchReceived, ClientTickEnd,
+    GameEvent, LockDifficulty, MovePlayerPos, MovePlayerRot, PlayerCommand, PlayerInput,
+    PlayerLoaded, PlayerPosition, Punch, SeenAdvancements, SelectAdvancementsTab, Serverbound,
+    ServerboundChangeDifficulty, SystemChat, TeleportToEntity, move_flags,
 };
 use plank_protocol::types::BoundedString;
 use plank_protocol::{Decode, Encode};
-use plank_types::{Difficulty, GameProfile};
+use plank_types::{Difficulty, GameMode, GameProfile, TextComponent};
 
 use super::super::tests::{Channel, Recorder, pump, state_with};
 use super::super::{Inbound, ServerState};
@@ -1043,6 +1045,9 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
 
 #[test]
 fn paddle_boat_only_applies_for_the_controlling_rider() {
+    fn paddles(game: &mut Game, boat: i32) -> Option<(bool, bool)> {
+        plank_game::entity::vehicle::boat::paddle_state(&game.state.level_blocks(), boat)
+    }
     // `handlePaddleBoat`: only the player controlling the boat (its first passenger)
     // sets the paddles; a bystander's and a second passenger's packets change nothing.
     let (mut game, _alpha, _bravo) = settled_pair();
@@ -1051,9 +1056,6 @@ fn paddle_boat_only_applies_for_the_controlling_rider() {
         .state
         .summon_entity("minecraft:oak_boat", at, None)
         .unwrap();
-    fn paddles(game: &mut Game, boat: i32) -> Option<(bool, bool)> {
-        plank_game::entity::vehicle::boat::paddle_state(&game.state.level_blocks(), boat)
-    }
     assert_eq!(paddles(&mut game, boat), Some((false, false)));
     // Alpha (connection 1) does not ride the boat.
     game.send(
@@ -1115,6 +1117,212 @@ fn paddle_boat_only_applies_for_the_controlling_rider() {
         }),
     );
     assert_eq!(paddles(&mut game, boat), Some((false, false)));
+}
+
+#[test]
+fn seen_advancements_opens_a_root_tab_and_clears_a_non_root_one() {
+    use plank_protocol::packets::play::seen_advancements_action;
+    use plank_types::Identifier;
+
+    let (mut game, alpha, _bravo) = settled_pair();
+    let opened = |tab: &str| {
+        Serverbound::SeenAdvancements(SeenAdvancements {
+            action: VarInt(seen_advancements_action::OPENED_TAB),
+            tab: Some(Identifier::parse(tab).unwrap()),
+        })
+    };
+    let tabs = |recorder: &Recorder| {
+        decoded::<SelectAdvancementsTab>(recorder, cb::SELECT_ADVANCEMENTS_TAB)
+    };
+    assert!(tabs(&alpha).is_empty(), "a tab was selected at join");
+    let root = SelectAdvancementsTab {
+        tab: Some(Identifier::minecraft("story/root").unwrap()),
+    };
+    game.send(1, opened("minecraft:story/root"));
+    assert_eq!(tabs(&alpha), vec![root.clone()]);
+    game.send(1, opened("minecraft:story/root"));
+    assert_eq!(tabs(&alpha).len(), 1, "an unchanged tab is not resent");
+    game.send(1, opened("minecraft:story/mine_stone"));
+    assert_eq!(
+        tabs(&alpha),
+        vec![root, SelectAdvancementsTab { tab: None }],
+        "a non-root tab clears the selection"
+    );
+    game.send(
+        1,
+        Serverbound::SeenAdvancements(SeenAdvancements {
+            action: VarInt(seen_advancements_action::CLOSED_SCREEN),
+            tab: None,
+        }),
+    );
+    assert_eq!(tabs(&alpha).len(), 2, "closing the screen selects nothing");
+    game.send(1, opened("minecraft:no/such_tab"));
+    assert_eq!(tabs(&alpha).len(), 2, "an unknown tab selects nothing");
+}
+
+#[test]
+fn change_game_mode_needs_the_gamemaster_level() {
+    let (mut game, _alpha, bravo) = settled_pair();
+    assert_eq!(game.player(2).game_mode(), GameMode::Creative);
+    let mark = packets(&bravo).len();
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(0) }),
+    );
+    assert_eq!(
+        game.player(2).game_mode(),
+        GameMode::Creative,
+        "a non-operator changed its mode"
+    );
+    assert!(
+        packets(&bravo)[mark..]
+            .iter()
+            .all(|(id, _)| *id != cb::GAME_EVENT)
+    );
+    game.state.console_command("op Bravo");
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(0) }),
+    );
+    assert_eq!(game.player(2).game_mode(), GameMode::Survival);
+    let events: Vec<GameEvent> = packets(&bravo)[mark..]
+        .iter()
+        .filter(|(id, _)| *id == cb::GAME_EVENT)
+        .map(|(_, body)| plank_protocol::decode_exact::<GameEvent>(body).unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        vec![GameEvent {
+            event: plank_protocol::packets::play::game_event::CHANGE_GAME_MODE,
+            param: 0.0,
+        }]
+    );
+    let chats: Vec<SystemChat> = packets(&bravo)[mark..]
+        .iter()
+        .filter(|(id, _)| *id == cb::SYSTEM_CHAT)
+        .map(|(_, body)| plank_protocol::decode_exact::<SystemChat>(body).unwrap())
+        .collect();
+    assert!(
+        chats.iter().any(|chat| chat.content
+            == TextComponent::translatable(
+                "commands.gamemode.success.self",
+                vec![TextComponent::translatable("gameMode.survival", vec![])]
+            )),
+        "no success feedback: {chats:?}"
+    );
+    // An out-of-range id is survival (the by-id table's zero default).
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(1) }),
+    );
+    assert_eq!(game.player(2).game_mode(), GameMode::Creative);
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(99) }),
+    );
+    assert_eq!(game.player(2).game_mode(), GameMode::Survival);
+}
+
+#[test]
+fn change_difficulty_is_ignored_and_lock_difficulty_needs_gamemaster() {
+    // Paper: a client's difficulty change never applies (per-level difficulty), even
+    // for operators; locking does apply, for gamemasters only.
+    let (mut game, alpha, bravo) = settled_pair();
+    let changes = |recorder: &Recorder, mark: usize| {
+        packets(recorder)[mark..]
+            .iter()
+            .filter(|(id, _)| *id == cb::CHANGE_DIFFICULTY)
+            .map(|(_, body)| plank_protocol::decode_exact::<ChangeDifficulty>(body).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let alpha_mark = packets(&alpha).len();
+    let bravo_mark = packets(&bravo).len();
+    game.send(
+        2,
+        Serverbound::ChangeDifficulty(ServerboundChangeDifficulty {
+            difficulty: VarInt(3),
+        }),
+    );
+    game.state.console_command("op Alpha");
+    game.send(
+        1,
+        Serverbound::ChangeDifficulty(ServerboundChangeDifficulty {
+            difficulty: VarInt(3),
+        }),
+    );
+    assert!(changes(&alpha, alpha_mark).is_empty());
+    assert!(changes(&bravo, bravo_mark).is_empty());
+    game.send(
+        2,
+        Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+    );
+    assert!(
+        changes(&bravo, bravo_mark).is_empty(),
+        "a non-operator locked"
+    );
+    game.send(
+        1,
+        Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+    );
+    let locked = ChangeDifficulty {
+        difficulty: VarInt(1),
+        locked: true,
+    };
+    assert_eq!(changes(&alpha, alpha_mark), vec![locked.clone()]);
+    assert_eq!(changes(&bravo, bravo_mark), vec![locked]);
+    game.send(
+        2,
+        Serverbound::LockDifficulty(LockDifficulty { locked: false }),
+    );
+    assert_eq!(
+        changes(&bravo, bravo_mark).len(),
+        1,
+        "a non-operator unlocked"
+    );
+    game.send(
+        1,
+        Serverbound::LockDifficulty(LockDifficulty { locked: false }),
+    );
+    assert_eq!(
+        changes(&alpha, alpha_mark)[1],
+        ChangeDifficulty {
+            difficulty: VarInt(1),
+            locked: false,
+        }
+    );
+}
+
+#[test]
+fn teleport_to_entity_is_for_spectators_only() {
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let bravo_id = GameProfile::offline("Bravo").id;
+    let alpha_id = GameProfile::offline("Alpha").id;
+    let own = game.player(2).pos();
+    game.send(
+        2,
+        Serverbound::TeleportToEntity(TeleportToEntity { entity: alpha_id }),
+    );
+    assert_eq!(game.player(2).pos(), own, "a non-spectator teleported");
+    game.state.console_command("op Alpha");
+    game.send(
+        1,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(3) }),
+    );
+    assert!(game.player(1).is_spectator());
+    let before = game.player(1).pos();
+    game.send(
+        1,
+        Serverbound::TeleportToEntity(TeleportToEntity {
+            entity: uuid::Uuid::nil(),
+        }),
+    );
+    assert_eq!(game.player(1).pos(), before, "an unknown entity teleported");
+    let target = game.player(2).pos();
+    game.send(
+        1,
+        Serverbound::TeleportToEntity(TeleportToEntity { entity: bravo_id }),
+    );
+    assert_eq!(game.player(1).pos(), target);
 }
 
 #[test]
