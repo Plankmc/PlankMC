@@ -287,15 +287,124 @@ impl Carver {
         mask: &mut CarvingMask,
     ) {
         match self {
-            Self::Cave(cave) => cave.carve(random, target, source, settings, mask),
+            Self::Cave(cave) => cave.open_cave_systems(random, target, source, settings, mask),
             Self::Canyon(canyon) => canyon.carve(random, target, source, settings, mask),
         }
     }
 }
 
+/// One cave's rolled starting point and radius factors.
+#[derive(Debug, Clone, Copy)]
+struct CaveSeedRoll {
+    east: f64,
+    up: f64,
+    south: f64,
+    ground_factor: f64,
+    height_factor: f64,
+    start_height_factor: f64,
+    floor: f64,
+}
+
 impl Cave {
-    #[allow(clippy::too_many_lines)]
-    fn carve(
+    /// Rolls one cave's seed. Draw order matters: the east cell, the height and
+    /// the south cell first, then the ground, height, start-height and floor
+    /// factors, in that order.
+    fn roll_cave_seed(
+        &self,
+        random: &mut Random,
+        source: ChunkPos,
+        settings: &CompiledNoiseSettings,
+    ) -> CaveSeedRoll {
+        let east = f64::from(source.x * 16 + random.next_int_bounded(16));
+        let up = f64::from(self.y.sample(random, settings));
+        let south = f64::from(source.z * 16 + random.next_int_bounded(16));
+        let ground_factor = f64::from(self.horizontal_radius_multiplier.sample(random));
+        let height_factor = f64::from(self.vertical_radius_multiplier.sample(random));
+        let start_height_factor = f64::from(self.start_vertical_radius_multiplier.sample(random));
+        let floor = f64::from(self.floor_level.sample(random));
+        CaveSeedRoll {
+            east,
+            up,
+            south,
+            ground_factor,
+            height_factor,
+            start_height_factor,
+            floor,
+        }
+    }
+
+    /// The room gate for one cave: returns how many extra tunnels a room adds.
+    /// Draw order matters: the gate cell first; on a hit, the room's height
+    /// factor and thickness float, the room is stamped, and only then is the
+    /// extra-tunnel count drawn.
+    fn open_room(
+        &self,
+        random: &mut Random,
+        target: ChunkPos,
+        seed: &CaveSeedRoll,
+        mask: &mut CarvingMask,
+    ) -> i32 {
+        if random.next_int_bounded(4) != 0 {
+            return 0;
+        }
+        let room_height_factor = f64::from(self.room_vertical_radius_multiplier.sample(random));
+        let room_thickness = 1.0 + random.next_float() * 6.0;
+        let room_span =
+            1.5 + f64::from(mask.sine.sin(f64::from(std::f32::consts::FRAC_PI_2)) * room_thickness);
+        stamp_cave_pocket(
+            target,
+            seed.east + 1.0,
+            seed.up,
+            seed.south,
+            room_span,
+            room_span * room_height_factor,
+            seed.floor,
+            mask,
+        );
+        random.next_int_bounded(4)
+    }
+
+    /// Launches one tunnel from a cave seed. Draw order matters: the heading
+    /// and tilt floats, the thickness sample (with the bias gate and its two
+    /// floats when the bias fires), the reach draw, and finally the bore's own
+    /// seed draw at the call site.
+    fn launch_tunnel(
+        &self,
+        random: &mut Random,
+        target: ChunkPos,
+        seed: &CaveSeedRoll,
+        mask: &mut CarvingMask,
+    ) {
+        let reach_span = 112;
+        let heading = random.next_float() * std::f32::consts::TAU;
+        let tilt = (random.next_float() - 0.5) / 4.0;
+        let mut thickness = self.thickness.sample(random);
+        if self.weird_thickness_bias && random.next_int_bounded(10) == 0 {
+            thickness *= random.next_float() * random.next_float() * 3.0 + 1.0;
+        }
+        let reach = reach_span - random.next_int_bounded(reach_span / 4);
+        bore_cave_passage(
+            target,
+            random.next_long(),
+            seed.east,
+            seed.up,
+            seed.south,
+            seed.ground_factor,
+            seed.height_factor,
+            thickness,
+            heading,
+            tilt,
+            0,
+            reach,
+            seed.start_height_factor,
+            seed.floor,
+            mask,
+        );
+    }
+
+    /// Opens every cave system this carver starts in the source chunk. The
+    /// system count is drawn once, before any cave is rolled.
+    fn open_cave_systems(
         &self,
         random: &mut Random,
         target: ChunkPos,
@@ -303,59 +412,13 @@ impl Cave {
         settings: &CompiledNoiseSettings,
         mask: &mut CarvingMask,
     ) {
-        let max_distance = 112;
-        let cave_count = self.count.sample(random);
-        for _ in 0..cave_count {
-            let x = f64::from(source.x * 16 + random.next_int_bounded(16));
-            let y = f64::from(self.y.sample(random, settings));
-            let z = f64::from(source.z * 16 + random.next_int_bounded(16));
-            let horizontal_multiplier = f64::from(self.horizontal_radius_multiplier.sample(random));
-            let vertical_multiplier = f64::from(self.vertical_radius_multiplier.sample(random));
-            let start_vertical = f64::from(self.start_vertical_radius_multiplier.sample(random));
-            let floor = f64::from(self.floor_level.sample(random));
-            let mut tunnels = 1;
-            if random.next_int_bounded(4) == 0 {
-                let y_scale = f64::from(self.room_vertical_radius_multiplier.sample(random));
-                let thickness = 1.0 + random.next_float() * 6.0;
-                let horizontal_radius = 1.5
-                    + f64::from(mask.sine.sin(f64::from(std::f32::consts::FRAC_PI_2)) * thickness);
-                stamp_cave_pocket(
-                    target,
-                    x + 1.0,
-                    y,
-                    z,
-                    horizontal_radius,
-                    horizontal_radius * y_scale,
-                    floor,
-                    mask,
-                );
-                tunnels += random.next_int_bounded(4);
-            }
-            for _ in 0..tunnels {
-                let horizontal_rotation = random.next_float() * std::f32::consts::TAU;
-                let vertical_rotation = (random.next_float() - 0.5) / 4.0;
-                let mut thickness = self.thickness.sample(random);
-                if self.weird_thickness_bias && random.next_int_bounded(10) == 0 {
-                    thickness *= random.next_float() * random.next_float() * 3.0 + 1.0;
-                }
-                let distance = max_distance - random.next_int_bounded(max_distance / 4);
-                bore_cave_passage(
-                    target,
-                    random.next_long(),
-                    x,
-                    y,
-                    z,
-                    horizontal_multiplier,
-                    vertical_multiplier,
-                    thickness,
-                    horizontal_rotation,
-                    vertical_rotation,
-                    0,
-                    distance,
-                    start_vertical,
-                    floor,
-                    mask,
-                );
+        let system_count = self.count.sample(random);
+        for _ in 0..system_count {
+            let seed = self.roll_cave_seed(random, source, settings);
+            let mut tunnels_left = 1 + self.open_room(random, target, &seed, mask);
+            while tunnels_left > 0 {
+                tunnels_left -= 1;
+                self.launch_tunnel(random, target, &seed, mask);
             }
         }
     }
@@ -1341,7 +1404,7 @@ mod tests {
         };
         let mut mask = CarvingMask::new(-8, 40);
         let mut random = Random::legacy(777);
-        cave.carve(
+        cave.open_cave_systems(
             &mut random,
             ChunkPos::new(0, 0),
             ChunkPos::new(0, 0),
