@@ -5195,3 +5195,21 @@ high mode (91-93 MiB in every run) while the two base arms of the same binary sp
 spread at 2 of 4 cells and above it at the 26.3 2-CPU cell; the retained memory is the
 prefetch thread's transient settings and biome tables plus allocator arenas held while
 it runs beside the template conversion, all dropped when the searches finish.
+
+Session peak RSS (the hand-off measure): on the newer base, fresh start then the
+footprint cell's 10 idle bots (join, settle, 120 s window), 26.4 at 4 CPUs, three
+blocks rotated, BASE/BASE2/S. Peak VmHWM over the whole run (medians): BASE 259,464 KiB
+[257,940-259,800], BASE2 259,508 (paired band 1.09 %), S 254,988 [254,592-255,392] -
+the candidate's session peak is 1.7 % below the base median, inside the 1 % allowance
+with room; bots-window end RSS is 247-250 MiB in every arm. The startup transient
+remains visible 30 s after Done with no player (S 101,576 KiB vs BASE 92,404, band
+0.6 %) and at the end of the fresh idle window (S 99.3 MiB vs BASE 90.3 MiB), but it
+does not raise the session peak the allowance protects. Wall to Done in the same runs
+(BASE 2.83-2.85 s): S 2.31-2.33 s, the same win as above on the new base. Exactness of
+the prefetch path is now pinned across presets (normal, large_biomes, amplified,
+single_biome_surface), five seeds and both versions, across thread budgets 1/2/full,
+with a fingerprint guard that falls back to the synchronous computation whenever a
+prefetch's seed, biome source or set table does not match the installing generator;
+the 26.4 ring pins moved when the scoped searches started reading the caller's
+version instead of the process default (26.3 pins unchanged, spawn/structure goldens
+unchanged).
