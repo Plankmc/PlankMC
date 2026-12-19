@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use plank_game::recipe::manager;
-use plank_items::{ItemId, ItemStack};
+use plank_game::world::BlockWorld;
+use plank_items::{ItemId, ItemSlot, ItemStack};
 use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::recipe::recipe_book_flags;
@@ -441,4 +442,112 @@ fn crafting_awards_go_out_with_the_click_before_its_slot_updates() {
             .all(|e| e.contents.id.0 != i32::try_from(planks).unwrap())),
         "{later:?}"
     );
+}
+
+fn stack(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(
+        ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
+        count,
+    )
+}
+
+/// Ticks with the storage channel pumped, so the spawn chunks load.
+fn ticks(game: &mut Game, count: usize) {
+    for _ in 0..count {
+        game.tick();
+        pump(&mut game.state, &game._storage, &game._channel);
+    }
+}
+
+/// A survival player at spawn, with a crafting table next to him, in game.
+fn survival_game() -> Game {
+    let mut game = Game::new();
+    ticks(&mut game, 8);
+    game.packet(play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+    game.state.console_command("gamemode survival Alex");
+    let table = BlockPos::new(1, -60, 0);
+    let state_id = plank_data::blocks::default_state("minecraft:crafting_table").unwrap();
+    assert!(game.state.level_blocks().set_block_default(
+        table,
+        state_id,
+        plank_game::world::flags::UpdateFlags::ALL,
+    ));
+    game
+}
+
+/// The stacks of the item entities in the world.
+fn dropped(game: &Game) -> Vec<ItemStack> {
+    game.state
+        .item_snapshot()
+        .into_iter()
+        .map(|(stack, _, _)| stack)
+        .collect()
+}
+
+/// Death with a crafting table open (Paper's `closeContainer` at `die`): the carried stack
+/// and the grid's items are dropped at the death spot, not put back into the inventory the
+/// death has just emptied (which the respawn would then clear, losing them).
+#[test]
+fn dying_with_a_crafting_table_open_drops_the_cursor_and_the_grid() {
+    let mut game = survival_game();
+    let pos = BlockPos::new(1, -60, 0);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack("dirt", 5));
+    super::open_crafting_table(&mut game.state, ALEX, pos);
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    let menu = player.inventory_mut().menus.open_menu_mut().unwrap();
+    menu.local[0] = ItemSlot::from_stack(stack("oak_log", 3));
+    menu.core.carried = stack("diamond", 7);
+    game.state.console_command("kill Alex");
+    ticks(&mut game, 3);
+    assert!(game.state.players[&ALEX].is_dead());
+    let stacks = dropped(&game);
+    for want in [stack("dirt", 5), stack("oak_log", 3), stack("diamond", 7)] {
+        assert!(stacks.contains(&want), "missing {want:?} in {stacks:?}");
+    }
+}
+
+/// With `keep_inventory` the carried stack and the grid still drop (Paper drops a dead
+/// player's menu contents instead of placing them back), while the inventory itself stays.
+#[test]
+fn dying_keep_inventory_still_drops_the_cursor_and_the_grid() {
+    let mut game = survival_game();
+    game.state.console_command("gamerule keep_inventory true");
+    let pos = BlockPos::new(1, -60, 0);
+    super::open_crafting_table(&mut game.state, ALEX, pos);
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    let menu = player.inventory_mut().menus.open_menu_mut().unwrap();
+    menu.local[0] = ItemSlot::from_stack(stack("oak_log", 3));
+    menu.core.carried = stack("diamond", 7);
+    game.state.console_command("kill Alex");
+    ticks(&mut game, 3);
+    assert!(game.state.players[&ALEX].is_dead());
+    let stacks = dropped(&game);
+    for want in [stack("oak_log", 3), stack("diamond", 7)] {
+        assert!(stacks.contains(&want), "missing {want:?} in {stacks:?}");
+    }
+}
+
+/// The same for window 0 alone: the 2x2 grid and the carried stack drop at death, as the
+/// inventory menu's `removed` does for a player who is gone.
+#[test]
+fn dying_with_only_window0_open_drops_the_grid_and_the_carried() {
+    let mut game = survival_game();
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    player.inventory_mut().items.set_stack(0, stack("dirt", 5));
+    let menu = &mut player.inventory_mut().menus.inventory;
+    menu.local[0] = ItemSlot::from_stack(stack("oak_log", 3));
+    menu.core.carried = stack("diamond", 7);
+    game.state.console_command("kill Alex");
+    ticks(&mut game, 3);
+    assert!(game.state.players[&ALEX].is_dead());
+    let stacks = dropped(&game);
+    for want in [stack("dirt", 5), stack("oak_log", 3), stack("diamond", 7)] {
+        assert!(stacks.contains(&want), "missing {want:?} in {stacks:?}");
+    }
 }

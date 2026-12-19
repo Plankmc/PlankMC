@@ -262,10 +262,11 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                 }
             }
             Effect::Drop(drop) => {
-                // `LivingEntity.drop`: the swing, then the item.
+                // `LivingEntity.drop`: the swing, then the item (to self unless predicted).
+                let send_to_self = !drop.predicted;
                 state
                     .tracking
-                    .swing_main_hand(connection, &mut state.players);
+                    .swing_drop(connection, send_to_self, &mut state.players);
                 let Some(player) = state.players.get_mut(&connection) else {
                     return;
                 };

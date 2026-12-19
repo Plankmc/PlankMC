@@ -7,11 +7,14 @@
 //!
 //! 1. the death sound `entity.player.death` to the other players near the body (not to the
 //!    dead player; none for Paper's `silentDeath`);
-//! 2. unless `keep_inventory` (or for a spectator): every inventory stack in slot order (the
+//! 2. the open container's `container_close` (Paper's `closeContainer(DEATH)` before the
+//!    inventory is cleared): the dead player is not alive, so the carried stack and the
+//!    menu's inputs drop at the death spot instead of going back into the inventory — with
+//!    or without `keep_inventory` — as do window 0's carried stack and 2x2 grid;
+//! 3. unless `keep_inventory` (or for a spectator): every inventory stack in slot order (the
 //!    36 slots, the armor from the feet up, the off hand), Curse of Vanishing destroyed
 //!    instead, each preceded by the dead player's main-hand `swing_animation` to the trackers
 //!    and thrown at random from the eyes − 0.3 with a vertical speed of 0.2 and pickup delay 40;
-//! 3. the open container's `container_close`;
 //! 4. `player_combat_kill` to the dead player with the death message from the combat tracker
 //!    (empty without `show_death_messages`), then the message as system chat to everyone
 //!    (teamless, D4) when shown;
@@ -174,12 +177,12 @@ impl ServerState {
                 self.send_sound_near(None, sound, pos, 1.0, 1.0);
             }
         }
-        // 2. The inventory (`dropEquipment`).
+        // 2. The open container (`closeContainer` at 0 health drops its contents).
+        self.close_container_on_death(connection);
+        // 3. The inventory (`dropEquipment`).
         if drops {
             self.drop_inventory_on_death(connection);
         }
-        // 3. The open container.
-        self.close_container_on_death(connection);
         // 4. The death message.
         let Some(player) = self.players.get_mut(&connection) else {
             return;
@@ -357,18 +360,26 @@ impl ServerState {
     }
 
     /// `closeContainer` at a death: `container_close` for an open container menu, its
-    /// `removed`, and the container's `stopOpen`.
+    /// `removed`, and the container's `stopOpen`. Paper's `dropOrPlaceInInventory` drops
+    /// because the player is not alive, never places back — so the carried stack and every
+    /// input the menu returns drop at the death spot, with or without `keep_inventory`
+    /// (returning them to the inventory before the inventory drop would keep them when the
+    /// inventory is kept). With no container open, window 0 closes the same way: its carried
+    /// stack and 2x2 grid drop, as its `removed` did when the dead player was removed.
     fn close_container_on_death(&mut self, connection: ConnectionId) {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
-        if player.inventory().menus.open_menu().is_none() {
-            return;
-        }
-        let menu_state = crate::game::inventory::player_state(player);
+        let mut menu_state = crate::game::inventory::player_state(player);
+        menu_state.present = false;
+        let open = player.inventory().menus.open_menu().is_some();
         let mut out = plank_game::menu::MenuOutput::default();
         crate::game::containers::with_menus(self, connection, |menus, items, external, _| {
-            menus.close_open(items, external, &menu_state, &mut out);
+            if open {
+                menus.close_open(items, external, &menu_state, &mut out);
+            } else {
+                menus.close(items, external, &menu_state, &mut out);
+            }
         });
         crate::game::inventory::deliver_now(self, connection, out);
         crate::game::containers::menu_closed(self, connection);
