@@ -500,9 +500,7 @@ fn m11e_bj_acquire_poi_retry_cache_backs_off() {
     acquire_state_mut(&mut kind).next_scheduled_start = 100;
     assert!(h.run(|cx| kind.trigger(cx, &mut memories, 100)));
     assert_eq!(acquire_state(&kind).cache().len(), 1);
-    let retry_at = acquire_state(&kind).cache.entries[0]
-        .unwrap()
-        .next_attempt();
+    let retry_at = acquire_state(&kind).cache.entries[0].next_attempt();
     let path_requests = |h: &Harness| {
         h.nav
             .requests
@@ -1744,17 +1742,20 @@ fn m11e_bj_stroll_to_poi_list_rejects_far_job_site() {
 // The retry cache
 // =============================================================================================
 
+/// The source's `Long2ObjectMap<JitteredLinearRetry>` has no capacity limit: every failed
+/// batch position keeps its marker until the 400-tick validity drops it. No eviction.
 #[test]
-fn m11e_bj_retry_cache_is_bounded_and_evicts() {
+fn m11e_bj_retry_cache_is_unbounded() {
     let mut l = LegacyRandom::new(L_SEED);
     let mut cache = PoiRetryCache::EMPTY;
-    for i in 0..RETRY_CAPACITY {
-        cache.insert(pos(i32::try_from(i).unwrap(), 64, 0), 100, &mut l);
+    for i in 0..25 {
+        cache.insert(pos(i, 64, 0), 100, &mut l);
     }
-    assert_eq!(cache.len(), RETRY_CAPACITY);
+    assert_eq!(cache.len(), 25, "no marker is evicted or refused");
     assert!(cache.contains(pos(0, 64, 0)));
+    assert!(cache.contains(pos(24, 64, 0)));
     cache.insert(pos(100, 64, 0), 100, &mut l);
-    assert_eq!(cache.len(), RETRY_CAPACITY);
+    assert_eq!(cache.len(), 26);
     assert!(cache.contains(pos(100, 64, 0)));
     // The 400-tick validity drops every marker.
     cache.remove_invalid(100 + RETRY_VALIDITY);
