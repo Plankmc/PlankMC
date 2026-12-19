@@ -877,6 +877,35 @@ struct WallWalk {
     wall: &'static str,
 }
 
+/// One step of the outer-wall walk: an outer corner, an inner corner, or a
+/// straight move along the outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OuterStep {
+    Turn,
+    InnerTurn,
+    Straight,
+}
+
+/// Where the outer-wall walk currently stands on the plan grid and which way
+/// it faces. The walk always starts facing south, so south is also the
+/// heading that counts as home.
+struct WallCursor {
+    x: i32,
+    y: i32,
+    facing: Direction,
+}
+
+impl WallCursor {
+    fn is_home(&self, end_x: i32, end_y: i32) -> bool {
+        self.x == end_x && self.y == end_y && self.facing == Direction::South
+    }
+
+    fn move_forward(&mut self) {
+        self.x += step_x(self.facing);
+        self.y += step_z(self.facing);
+    }
+}
+
 /// `MansionPiecePlacer`.
 struct PiecePlacer<'r> {
     random: &'r mut Random,
@@ -1140,9 +1169,9 @@ impl<'r> PiecePlacer<'r> {
         }
     }
 
-    /// `traverseOuterWalls`: walks the outline of `grid` clockwise from (`start_x`,
-    /// `start_y`) heading south, placing walls and corners, until it is back at
-    /// (`end_x`, `end_y`) heading south.
+    /// Walks the outline of `grid` clockwise from (`start_x`, `start_y`) heading
+    /// south, placing walls and corners, until it is back at (`end_x`, `end_y`)
+    /// heading south again.
     fn traverse_outer_walls(
         &mut self,
         data: &mut WallWalk,
@@ -1152,33 +1181,77 @@ impl<'r> PiecePlacer<'r> {
         end_x: i32,
         end_y: i32,
     ) {
-        let (mut gx, mut gy) = (start_x, start_y);
-        let start_direction = Direction::South;
-        let mut direction = start_direction;
+        let mut cursor = WallCursor {
+            x: start_x,
+            y: start_y,
+            facing: Direction::South,
+        };
         loop {
-            let (dx, dy) = (step_x(direction), step_z(direction));
-            let ccw = counter_clockwise(direction);
-            if !is_house(grid, gx + dx, gy + dy) {
-                self.traverse_turn(data);
-                direction = clockwise(direction);
-                if gx != end_x || gy != end_y || start_direction != direction {
-                    self.traverse_wall_piece(data);
-                }
-            } else if is_house(grid, gx + dx + step_x(ccw), gy + dy + step_z(ccw)) {
-                Self::traverse_inner_turn(data);
-                gx += dx;
-                gy += dy;
-                direction = ccw;
-            } else {
-                gx += dx;
-                gy += dy;
-                if gx != end_x || gy != end_y || start_direction != direction {
-                    self.traverse_wall_piece(data);
+            match Self::outer_step(grid, cursor.x, cursor.y, cursor.facing) {
+                OuterStep::Turn => self.outer_turn_step(data, &mut cursor, end_x, end_y),
+                OuterStep::InnerTurn => Self::inner_turn_step(data, &mut cursor),
+                OuterStep::Straight => {
+                    cursor.move_forward();
+                    self.place_wall_piece_unless_home(data, &cursor, end_x, end_y);
                 }
             }
-            if gx == end_x && gy == end_y && start_direction == direction {
+            if cursor.is_home(end_x, end_y) {
                 break;
             }
+        }
+    }
+
+    /// An outer corner: rounds the corner, turns the cursor clockwise, then
+    /// places a wall piece unless the turn brought the walk home.
+    fn outer_turn_step(
+        &mut self,
+        data: &mut WallWalk,
+        cursor: &mut WallCursor,
+        end_x: i32,
+        end_y: i32,
+    ) {
+        self.traverse_turn(data);
+        cursor.facing = clockwise(cursor.facing);
+        self.place_wall_piece_unless_home(data, cursor, end_x, end_y);
+    }
+
+    /// An inner corner: rounds it, steps the cursor forward, and turns it
+    /// counter-clockwise to follow the outline in.
+    fn inner_turn_step(data: &mut WallWalk, cursor: &mut WallCursor) {
+        Self::traverse_inner_turn(data);
+        cursor.move_forward();
+        cursor.facing = counter_clockwise(cursor.facing);
+    }
+
+    /// Places a wall piece at the walk's current spot, unless the walk has
+    /// just come home. Callers invoke this after their turn or move, at the
+    /// moment the piece belongs.
+    fn place_wall_piece_unless_home(
+        &mut self,
+        data: &mut WallWalk,
+        cursor: &WallCursor,
+        end_x: i32,
+        end_y: i32,
+    ) {
+        if !cursor.is_home(end_x, end_y) {
+            self.traverse_wall_piece(data);
+        }
+    }
+
+    /// Classifies the next outline step from the cell ahead and the cell to its
+    /// counter-clockwise side: no house ahead is an outer turn, a house to that
+    /// side is an inner turn, anything else is a straight step.
+    fn outer_step(grid: &SimpleGrid, x: i32, y: i32, facing: Direction) -> OuterStep {
+        let ahead = (x + step_x(facing), y + step_z(facing));
+        if !is_house(grid, ahead.0, ahead.1) {
+            return OuterStep::Turn;
+        }
+        let ccw = counter_clockwise(facing);
+        let flank = (ahead.0 + step_x(ccw), ahead.1 + step_z(ccw));
+        if is_house(grid, flank.0, flank.1) {
+            OuterStep::InnerTurn
+        } else {
+            OuterStep::Straight
         }
     }
 
