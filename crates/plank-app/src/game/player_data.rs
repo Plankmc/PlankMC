@@ -17,7 +17,7 @@ use std::sync::Arc;
 use plank_game::inventory::persist::{LoadedItems, decode_items};
 use plank_nbt::Compound;
 use plank_ports::{
-    ConnectionId, LevelId, PlayerLoadResult, SpawnPoint, StoredAbilities, StoredPlayer,
+    ConnectionId, LevelId, PlayerLoadResult, SideFiles, SpawnPoint, StoredAbilities, StoredPlayer,
 };
 use plank_types::{GameMode, Vec3};
 use rustc_hash::FxHashMap;
@@ -110,9 +110,9 @@ pub(crate) struct PlayerSpawn {
     pub last_death: Option<(String, [i32; 3])>,
     /// Ticks before the player can use a portal again.
     pub portal_cooldown: i32,
-    /// Whether the player was dead in the file and is placed at the spawn with full health
-    /// (D12); a save then writes `Health 20f` and `DeathTime 0s`.
-    pub health_reset: bool,
+    /// Whether the player was dead in the file: they join dead at their saved position and
+    /// the death screen's respawn runs the usual respawn.
+    pub saved_dead: bool,
     /// Whether the data may be saved back.
     pub persistence: PlayerPersistence,
     /// The stored document, handed back on save so unowned keys survive (R64).
@@ -139,17 +139,20 @@ pub(crate) struct PlayerSpawn {
 /// | `NotFound`, `Corrupt` | world spawn, default mode, `Normal` |
 /// | `Refused` | world spawn, default mode, `ReadOnly` (storage already logged why) |
 /// | `Unavailable` | `Err(DataUnavailable)` |
-/// | `Loaded` | sanitised stored values; dead players go to the spawn with a health reset |
+/// | `Loaded` | sanitised stored values; a player saved dead joins dead at the saved place |
 pub(crate) fn resolve_spawn(
     result: PlayerLoadResult,
     at_ms: i64,
     ctx: &SpawnContext,
 ) -> Result<PlayerSpawn, SpawnRejection> {
     match result {
-        PlayerLoadResult::NotFound | PlayerLoadResult::Corrupt { .. } => {
-            Ok(fresh(ctx, at_ms, PlayerPersistence::Normal))
+        PlayerLoadResult::NotFound { side_files }
+        | PlayerLoadResult::Corrupt { side_files, .. } => {
+            Ok(fresh(ctx, at_ms, PlayerPersistence::Normal, &side_files))
         }
-        PlayerLoadResult::Refused { .. } => Ok(fresh(ctx, at_ms, PlayerPersistence::ReadOnly)),
+        PlayerLoadResult::Refused { side_files, .. } => {
+            Ok(fresh(ctx, at_ms, PlayerPersistence::ReadOnly, &side_files))
+        }
         PlayerLoadResult::Unavailable { error } => Err(SpawnRejection::DataUnavailable(error)),
         PlayerLoadResult::Loaded(data) => {
             let raw = Arc::clone(&data.raw);
@@ -159,7 +162,15 @@ pub(crate) fn resolve_spawn(
 }
 
 /// A player without usable data: the spawn, the default mode and vanilla's default abilities.
-fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> PlayerSpawn {
+/// The statistics and advancements files still load on their own (vanilla's
+/// `PlayerList.getPlayerStats` / `getPlayerAdvancements`), so they travel with the fresh
+/// player instead of being wiped at the next save.
+fn fresh(
+    ctx: &SpawnContext,
+    at_ms: i64,
+    persistence: PlayerPersistence,
+    side_files: &SideFiles,
+) -> PlayerSpawn {
     let (yaw, pitch) = sanitize_rotation(None, &ctx.spawn);
     PlayerSpawn {
         level: ctx.spawn_level(),
@@ -177,15 +188,15 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         selected_slot: 0,
         last_death: None,
         portal_cooldown: 0,
-        health_reset: false,
+        saved_dead: false,
         persistence,
         raw: None,
         login_ms: at_ms,
         items: LoadedItems::default(),
         search_spawn: true,
-        time_since_rest: 0,
-        stats_json: None,
-        advancements_json: None,
+        time_since_rest: side_files.time_since_rest.unwrap_or(0),
+        stats_json: side_files.stats_json.clone(),
+        advancements_json: side_files.advancements_json.clone(),
     }
 }
 
@@ -227,7 +238,7 @@ fn loaded(
         selected_slot,
         last_death: stored.last_death_location.clone(),
         portal_cooldown: stored.portal_cooldown,
-        health_reset: false,
+        saved_dead: false,
         persistence: PlayerPersistence::Normal,
         raw: Some(raw),
         login_ms: at_ms,
@@ -239,20 +250,16 @@ fn loaded(
     };
     (spawn.yaw, spawn.pitch) = sanitize_rotation(stored.rotation, &ctx.spawn);
 
-    // D12: a player saved dead is placed at the spawn with full health. NaN counts as dead:
-    // vanilla's clamp keeps a NaN health, which would leave the player in an undefined state.
+    // A player saved dead joins dead: `PrepareSpawnTask` places the saved position and
+    // level whatever the health, the stored health 0 reaches the client, and the respawn
+    // click runs the usual respawn (respawn point, experience and inventory as on a death
+    // in play). NaN counts as dead: vanilla's clamp keeps a NaN health, which would leave
+    // the player in an undefined state.
     if stored
         .health
         .is_some_and(|health| health <= 0.0 || health.is_nan())
     {
-        spawn.health_reset = true;
-        spawn.level = ctx.spawn_level();
-        spawn.pos = spawn_centre(&ctx.spawn);
-        (spawn.yaw, spawn.pitch) = sanitize_rotation(None, &ctx.spawn);
-        spawn.motion = [0.0; 3];
-        spawn.on_ground = false;
-        // Dying reset the statistic.
-        spawn.time_since_rest = 0;
+        spawn.saved_dead = true;
     }
     Ok(spawn)
 }
@@ -556,7 +563,7 @@ mod tests {
             Some(("minecraft:overworld".to_owned(), [1, 2, 3]))
         );
         assert_eq!(spawn.portal_cooldown, 5);
-        assert!(!spawn.health_reset);
+        assert!(!spawn.saved_dead);
         assert_eq!(spawn.persistence, PlayerPersistence::Normal);
         assert_eq!(spawn.raw, Some(raw()));
         assert_eq!(spawn.login_ms, 1_000);
@@ -655,22 +662,26 @@ mod tests {
     }
 
     #[test]
-    fn dead_player_is_reset_at_the_spawn() {
+    fn a_dead_player_joins_dead_at_the_saved_place() {
         for health in [0.0, -3.0, f32::NAN] {
             let spawn = with(|s| s.health = Some(health)).unwrap();
-            assert!(spawn.health_reset, "health {health}");
-            assert_eq!(spawn.pos, Vec3::new(10.5, -60.0, -19.5));
-            assert_eq!((spawn.yaw, spawn.pitch), (45.0, 10.0));
-            assert_eq!(spawn.motion, [0.0; 3]);
+            assert!(spawn.saved_dead, "health {health}");
+            // The saved position, angles and motion are kept: the death screen's respawn
+            // decides where the player appears.
+            assert_eq!(spawn.pos, Vec3::new(1.5, 64.0, -2.5));
+            assert_eq!((spawn.yaw, spawn.pitch), (30.0, 15.0));
+            assert_eq!(spawn.motion, [0.1, -0.08, 0.0]);
+            assert_eq!(spawn.level, LevelId::OVERWORLD);
             // The rest of the data is kept.
             assert_eq!(spawn.selected_slot, 3);
             assert_eq!(spawn.persistence, PlayerPersistence::Normal);
         }
-        assert!(!with(|s| s.health = None).unwrap().health_reset);
+        assert!(!with(|s| s.health = None).unwrap().saved_dead);
+        assert!(!with(|s| s.health = Some(0.5)).unwrap().saved_dead);
     }
 
     #[test]
-    fn invalid_data_wins_over_a_health_reset() {
+    fn invalid_data_wins_over_a_dead_join() {
         let result = with(|s| {
             s.health = Some(0.0);
             s.pos = Some([f64::NAN, 0.0, 0.0]);
@@ -683,6 +694,7 @@ mod tests {
         let spawn = resolve_spawn(
             PlayerLoadResult::Refused {
                 data_version: Some(4903),
+                side_files: SideFiles::default(),
             },
             5,
             &ctx(),
@@ -715,9 +727,12 @@ mod tests {
     #[test]
     fn missing_and_corrupt_data_join_as_new_players() {
         for result in [
-            PlayerLoadResult::NotFound,
+            PlayerLoadResult::NotFound {
+                side_files: SideFiles::default(),
+            },
             PlayerLoadResult::Corrupt {
                 error: "bad gzip".to_owned(),
+                side_files: SideFiles::default(),
             },
         ] {
             let spawn = resolve_spawn(result, 9, &ctx()).unwrap();
@@ -730,6 +745,33 @@ mod tests {
             // Adventure abilities from vanilla defaults.
             assert!(!spawn.abilities.may_build);
             assert_eq!(spawn.raw, None);
+        }
+    }
+
+    /// The statistics and advancements files load on their own: a player whose `.dat` is
+    /// missing or corrupt keeps both files (and the rest statistic read from the statistics
+    /// file), so the next save cannot wipe them.
+    #[test]
+    fn missing_and_corrupt_data_keep_their_side_files() {
+        let side_files = plank_ports::SideFiles {
+            stats_json: Some("{\"stats\":{}}".to_owned()),
+            advancements_json: Some("{\"minecraft:story/root\":{}}".to_owned()),
+            time_since_rest: Some(73_500),
+        };
+        for result in [
+            PlayerLoadResult::NotFound {
+                side_files: side_files.clone(),
+            },
+            PlayerLoadResult::Corrupt {
+                error: "bad gzip".to_owned(),
+                side_files: side_files.clone(),
+            },
+        ] {
+            let spawn = resolve_spawn(result, 9, &ctx()).unwrap();
+            assert_eq!(spawn.stats_json, side_files.stats_json);
+            assert_eq!(spawn.advancements_json, side_files.advancements_json);
+            assert_eq!(spawn.time_since_rest, 73_500);
+            assert_eq!(spawn.persistence, PlayerPersistence::Normal);
         }
     }
 
@@ -753,7 +795,7 @@ mod tests {
 
     /// M12: with the nether and the end loaded, players join the level they were saved in:
     /// by its world UUID first (Paper), by the stored dimension without one; an unknown UUID
-    /// and a player saved dead land in the overworld.
+    /// lands in the overworld, and a player saved dead joins dead in their saved level.
     #[test]
     fn players_join_the_loaded_level_they_were_saved_in() {
         let mut ctx = ctx();
@@ -787,12 +829,15 @@ mod tests {
         assert_eq!(by_dimension.level, LevelId::END);
         let unknown_uuid = place(&|s| s.world_uuid = Some(Uuid::from_u128(99)));
         assert_eq!(unknown_uuid.level, LevelId::OVERWORLD);
+        // A player saved dead joins dead in the level they were saved in, at the saved
+        // position: the respawn (not the join) decides the respawn point.
         let dead = place(&|s| {
             s.world_uuid = Some(Uuid::from_u128(2));
             s.health = Some(0.0);
         });
-        assert_eq!(dead.level, LevelId::OVERWORLD);
-        assert_eq!(dead.pos, Vec3::new(10.5, -60.0, -19.5));
+        assert!(dead.saved_dead);
+        assert_eq!(dead.level, LevelId::NETHER);
+        assert_eq!(dead.pos, Vec3::new(1.5, 64.0, -2.5));
     }
 
     #[test]

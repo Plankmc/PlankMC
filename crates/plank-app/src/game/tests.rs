@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use plank_ports::testing::{EmptyUserCache, MemoryStorage, NoKeys, Request};
 use plank_ports::{
-    ChunkGenerator, ClientSink, NullStorage, Outbound, SinkClosed, SpawnPoint, WorldInfo,
+    ChunkGenerator, ClientSink, NullStorage, Outbound, SideFiles, SinkClosed, SpawnPoint, WorldInfo,
 };
 use plank_protocol::Decode;
 use plank_protocol::types::VarInt;
@@ -669,6 +669,43 @@ fn quitting_saves_and_a_rejoin_is_processed_after_the_save() {
     );
 }
 
+/// The save carries the player's motion and fall distance (vanilla stores both in
+/// `Entity.saveWithoutId`), and a loaded motion reaches the player's body.
+#[test]
+fn motion_and_fall_distance_round_trip_through_the_save() {
+    let (mut state, storage, rx) = state(2);
+    let mut stored = stored_player();
+    stored.motion = Some([0.1, -0.08, 0.0]);
+    let mut raw_doc = plank_nbt::Compound::new();
+    raw_doc.insert("fall_distance", plank_nbt::Tag::Double(17.5));
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored,
+            raw: Arc::new(raw_doc),
+        })),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let player = &state.players[&1];
+    assert_eq!(
+        player.vitals().body.motion,
+        plank_types::Vec3::new(0.1, -0.08, 0.0),
+        "the loaded motion"
+    );
+    assert_eq!(
+        player.living().fall_distance,
+        17.5,
+        "the loaded fall distance"
+    );
+
+    let falling = state.players.get_mut(&1).unwrap();
+    falling.living_mut().fall_distance = 17.5;
+    falling.vitals_mut().body.motion = plank_types::Vec3::new(0.25, -1.5, -0.5);
+    let save = state.players[&1].save_request(None).unwrap();
+    assert_eq!(save.fields.motion, [0.25, -1.5, -0.5]);
+    assert_eq!(save.fields.fall_distance, 17.5);
+}
+
 #[test]
 fn a_riding_player_saves_root_vehicle_and_reattaches_on_rejoin() {
     let (mut state, storage, rx) = state(2);
@@ -806,6 +843,92 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
     );
 }
 
+/// With two player riders on one vehicle, the leaver just dismounts (vanilla's
+/// `hasExactlyOnePlayerPassenger` gate in `saveParentVehicle` and `PlayerList.remove` is
+/// not met): no `RootVehicle` is saved for them and the vehicle stays with the other rider.
+#[test]
+fn one_of_two_riders_logging_out_keeps_the_vehicle_with_the_other() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    join(&mut state, &storage, &rx, 2, "Steve");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    let (alex_id, steve_id) = (state.players[&1].entity_id(), state.players[&2].entity_id());
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            alex_id,
+            boat
+        ));
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            steve_id,
+            boat
+        ));
+    }
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    let store = &state.block_changes.context.entities;
+    let kept = store.get(boat).expect("the boat stays in the level");
+    assert_eq!(
+        kept.base.passenger_ids,
+        [steve_id],
+        "only the leaver detached"
+    );
+    assert_eq!(state.players[&2].vehicle(), Some(boat));
+    pump(&mut state, &storage, &rx);
+    let saved = storage.player(uuid_of("Alex")).unwrap();
+    let raw = saved.raw.as_ref().expect("the saved document");
+    assert!(
+        !raw.contains_key("RootVehicle"),
+        "no vehicle stack travels with a shared vehicle's leaver"
+    );
+}
+
+/// At shutdown a riding player's vehicle stack is saved with them (vanilla's `saveAll`
+/// writes `RootVehicle` through `saveParentVehicle`, and the shutdown disconnect then takes
+/// the stack out of the level before the chunks save), so the next join remounts instead of
+/// finding them dismounted beside a vehicle kept in the chunk records.
+#[test]
+fn a_rider_at_shutdown_saves_the_vehicle_stack() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let pig = state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    state.shutdown();
+    let saved = storage.player(uuid_of("Alex")).expect("the shutdown save");
+    let raw = saved.raw.as_ref().expect("the saved document");
+    let root = raw
+        .compound("RootVehicle")
+        .expect("the RootVehicle the shutdown save carries");
+    assert_eq!(
+        root.compound("Entity").unwrap().string("id"),
+        Some("minecraft:pig")
+    );
+    assert!(
+        state.block_changes.context.entities.get(pig).is_none(),
+        "the stack leaves the level with the save, so the chunk save cannot duplicate it"
+    );
+}
+
 /// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
 /// pig's UUID: `Attach` is written unless `attach` is false (the oracle's `boat_missing`).
 fn paper_root_vehicle(attach: bool) -> (plank_nbt::Compound, u128) {
@@ -900,14 +1023,114 @@ fn the_save_hands_back_the_stored_document_and_owned_values() {
         saved.raw.as_ref().and_then(|raw| raw.int("Marker")),
         Some(42)
     );
-    assert!(saved.fields.health_reset);
-    // Reset to the spawn block's bottom centre.
-    assert_eq!(saved.fields.pos, [0.5, -60.0, 0.5]);
+    assert!(
+        !saved.fields.health_reset,
+        "a dead join is saved dead, not reset"
+    );
+    // Kept at the saved position, with the death state in the document.
+    assert_eq!(saved.fields.pos, [100.5, 70.0, -30.5]);
+    assert_eq!(
+        saved.raw.as_ref().and_then(|raw| raw.float("Health")),
+        Some(0.0)
+    );
     assert_eq!(saved.fields.game_type, 1);
     assert_eq!(saved.fields.previous_game_type, Some(2));
     assert_eq!(saved.fields.selected_slot, 4);
     assert!(saved.fields.abilities.flying);
     assert_eq!(saved.world_uuid, Some(Uuid::from_u128(77)));
+}
+
+/// A player who quit on the death screen joins dead at their saved position (vanilla's
+/// `PrepareSpawnTask` places the saved position whatever the health, and the client shows
+/// the death screen at health 0): the file keeps the death state and the experience while
+/// dead, and the respawn click lands at the respawn point with the experience cleared, as
+/// `restoreFrom` does.
+#[test]
+fn a_player_saved_dead_joins_dead_and_respawns_at_the_respawn_point() {
+    let (mut state, storage, rx) = state(2);
+    let mut dead = stored_player();
+    dead.health = Some(0.0);
+    let mut raw_doc = plank_nbt::Compound::new();
+    raw_doc.insert("Health", plank_nbt::Tag::Float(0.0));
+    raw_doc.insert("XpLevel", plank_nbt::Tag::Int(10));
+    raw_doc.insert("XpP", plank_nbt::Tag::Float(0.5));
+    raw_doc.insert("XpTotal", plank_nbt::Tag::Int(255));
+    raw_doc.insert(
+        "respawn",
+        plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new()
+                .with("dimension", "minecraft:overworld")
+                .with("pos", plank_nbt::Tag::IntArray(vec![6, -60, 6]))
+                .with("yaw", plank_nbt::Tag::Float(90.0))
+                .with("pitch", plank_nbt::Tag::Float(0.0))
+                .with("forced", true),
+        ),
+    );
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: dead,
+            raw: Arc::new(raw_doc),
+        })),
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    {
+        let player = &state.players[&1];
+        assert!(player.is_dead(), "the saved-dead player joins dead");
+        assert_eq!(player.living().health, 0.0);
+        assert_eq!(
+            player.pos(),
+            plank_types::Vec3::new(100.5, 70.0, -30.5),
+            "at the saved position, not the world spawn"
+        );
+        assert_eq!(
+            player.living().experience.level,
+            10,
+            "experience kept while dead"
+        );
+    }
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    let health = first::<plank_protocol::packets::play::SetHealth>(&client)
+        .expect("the join sends the stored health");
+    assert_eq!(health.health, 0.0, "the death screen's health");
+    // Saving while dead keeps the death state and the experience (the respawn clears them).
+    let save = state.players[&1].save_request(None).unwrap();
+    let doc = save.raw.as_ref().unwrap();
+    assert_eq!(doc.float("Health"), Some(0.0));
+    assert_eq!(doc.int("XpLevel"), Some(10));
+
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::ClientCommand(
+                plank_protocol::packets::play::ClientCommand {
+                    action: plank_protocol::packets::play::ClientCommandAction::PerformRespawn,
+                },
+            ),
+        },
+        Instant::now(),
+    );
+    for _ in 0..30 {
+        if !state.players[&1].is_dead() {
+            break;
+        }
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    let player = &state.players[&1];
+    assert!(!player.is_dead(), "the respawn click revives the player");
+    assert_eq!(player.living().health, 20.0);
+    assert_eq!(
+        player.living().experience.level,
+        0,
+        "the respawn clears experience"
+    );
+    assert_eq!(
+        player.pos(),
+        plank_types::Vec3::new(6.5, -59.9, 6.5),
+        "at the respawn point"
+    );
 }
 
 /// A stored player document whose raw NBT carries `Tags`, as the official server writes it
@@ -1047,12 +1270,14 @@ fn a_refused_file_is_never_saved() {
         uuid_of("Alex"),
         PlayerLoadResult::Refused {
             data_version: Some(4903),
+            side_files: SideFiles::default(),
         },
     );
     storage.script_player(
         uuid_of("Steve"),
         PlayerLoadResult::Refused {
             data_version: Some(9999),
+            side_files: SideFiles::default(),
         },
     );
     join(&mut state, &storage, &rx, 1, "Alex");

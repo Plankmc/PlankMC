@@ -32,7 +32,7 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
     LevelId, LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, StorageBacklog, StorageError,
+    PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, SideFiles, StorageBacklog, StorageError,
     StorageErrorKind, StoredAbilities, WorldStorage,
 };
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
@@ -1113,12 +1113,19 @@ fn a_player_save_is_seen_by_the_next_load() {
         online_mode: false,
     };
     engine.storage.load_player(request.clone());
-    assert_eq!(engine.sink.player_loaded(uuid), PlayerLoadResult::NotFound);
+    assert_eq!(
+        engine.sink.player_loaded(uuid),
+        PlayerLoadResult::NotFound {
+            side_files: SideFiles::default()
+        }
+    );
 
     let fields = PlayerFields {
         dimension: LevelId::OVERWORLD,
         pos: [100.5, -60.0, 100.5],
         rotation: [45.0, -10.0],
+        motion: [0.0; 3],
+        fall_distance: 0.0,
         on_ground: true,
         game_type: 1,
         previous_game_type: None,
@@ -1162,6 +1169,8 @@ fn a_failed_player_save_is_served_and_retried() {
         dimension: LevelId::OVERWORLD,
         pos: [1.0, 2.0, 3.0],
         rotation: [0.0, 0.0],
+        motion: [0.0; 3],
+        fall_distance: 0.0,
         on_ground: false,
         game_type: 0,
         previous_game_type: None,

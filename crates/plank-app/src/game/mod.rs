@@ -1934,7 +1934,8 @@ impl ServerState {
             let Some(level) = self.player_level(*connection) else {
                 continue;
             };
-            self.in_level(level, false, |state| {
+            let world_uuid = self.world_uuid_of(level);
+            let saved = self.in_level(level, false, |state| {
                 state.save_pearls(*connection);
                 // M10b (B22): the pearls leave the level with their owner (vanilla's
                 // `removeAll` goes through the normal remove), so the chunk save below does not
@@ -1943,9 +1944,23 @@ impl ServerState {
                 // Paper disconnects every player after saving them, before the chunk save:
                 // an open menu's contents drop as entities now and are saved with the chunks.
                 inventory::before_shutdown_save(state, *connection);
+                // The ridden stack goes into `RootVehicle` before the save and leaves the
+                // level, as vanilla's `saveAll` (which writes it through
+                // `saveParentVehicle`) followed by the shutdown disconnects (which take the
+                // stack out before the chunk saves) leave it on disk: the player remounts at
+                // the next join instead of finding the vehicle kept in the chunk records.
+                if let Some(mut player) = state.players.remove(connection) {
+                    riding::save_root_vehicle(state, &mut player);
+                    save_player(state.storage.as_ref(), world_uuid, &player);
+                    state.players.insert(*connection, player);
+                    true
+                } else {
+                    false
+                }
             });
-            let world_uuid = self.world_uuid_of(level);
-            if let Some(player) = self.players.get_mut(connection) {
+            if saved != Some(true)
+                && let Some(player) = self.players.get_mut(connection)
+            {
                 save_player(self.storage.as_ref(), world_uuid, player);
             }
         }
