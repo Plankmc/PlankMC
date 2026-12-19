@@ -281,6 +281,77 @@ fn console_kill_and_damage_run_in_the_players_level() {
     }
 }
 
+/// With `gamemode=adventure` as the default game mode, a death respawn at the world spawn
+/// does not walk `respawn_radius` around it: the player lands on the spawn column itself
+/// (`fixupSpawnHeight`), exactly at its centre.
+#[test]
+fn adventure_default_respawns_on_the_spawn_column() {
+    use plank_types::GameMode;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).game_mode = GameMode::Adventure;
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 4);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    assert!(state.players[&1].is_dead());
+    clear(&alex);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert!(!state.respawn_held(1));
+    assert!(!state.players[&1].is_dead());
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    let pos = state.players[&1].pos();
+    // The spawn column itself, fixed up: down through the empty column to the floor.
+    assert_eq!(
+        pos,
+        Vec3::new(0.5, -63.0, 0.5),
+        "adventure default: no radius walk, fixup at the spawn column: {pos:?}"
+    );
+}
+
+/// A spectator default game mode skips the walk too, but only since 26.4: there the
+/// respawn is the spawn block's bottom centre at once (no chunks waited for); on 26.3 the
+/// walk still runs and the respawn waits for its chunks.
+#[test]
+fn spectator_default_skips_the_walk_only_on_26_4() {
+    use plank_types::GameMode;
+
+    for (version, held) in [
+        (plank_data::GameVersion::V26_3, true),
+        (plank_data::GameVersion::V26_4, false),
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+            Arc::make_mut(&mut state.settings).game_mode = GameMode::Spectator;
+            storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+            let alex = join(&mut state, &storage, &rx, 1, "Alex");
+            run(&mut state, &storage, &rx, 4);
+            send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+            kill_in_nether(&mut state);
+            run(&mut state, &storage, &rx, 1);
+            assert!(state.players[&1].is_dead(), "{version}");
+            clear(&alex);
+            respawn(&mut state, 1);
+            assert_eq!(state.respawn_held(1), held, "{version}");
+            run(&mut state, &storage, &rx, 12);
+            assert!(!state.respawn_held(1), "{version}");
+            assert!(!state.players[&1].is_dead(), "{version}");
+            assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD), "{version}");
+            if !held {
+                let pos = state.players[&1].pos();
+                assert_eq!(
+                    pos,
+                    Vec3::new(0.5, -60.0, 0.5),
+                    "{version}: the spawn block's bottom centre, unfixed: {pos:?}"
+                );
+            }
+        });
+    }
+}
+
 /// A charged anchor in the nether is the respawn point there: one charge used, the
 /// deplete sound, and the player stays in the nether; a point in the nether whose block is
 /// gone sends the player to the overworld with `game_event` 0 and forgets the point.

@@ -709,15 +709,108 @@ fn player_box(feet: Vec3) -> [f64; 6] {
     ]
 }
 
-/// `getCoprime`: the stride through the candidate columns.
+/// `getCoprime` with Paper's fix (MC-302446): the first stride from 17 that is coprime to
+/// the whole candidate area, so an area divisible by 17 (a 51×51 square) is sampled whole
+/// instead of revisiting one seventeenth of its columns.
 const fn coprime(count: i32) -> i32 {
-    if count <= 16 { count - 1 } else { 17 }
+    if count <= 16 {
+        return count - 1;
+    }
+    let mut stride = 17;
+    while gcd(stride, count) != 1 {
+        stride += 1;
+    }
+    stride
+}
+
+/// The greatest common divisor (Euclid).
+const fn gcd(mut a: i32, mut b: i32) -> i32 {
+    while b != 0 {
+        let rest = a % b;
+        a = b;
+        b = rest;
+    }
+    a
+}
+
+/// `PlayerSpawnFinder.ABSOLUTE_MAX_ATTEMPTS`: how many candidate columns the walk tries.
+const MAX_SPAWN_ATTEMPTS: i32 = 1024;
+
+/// `findSpawn`'s radius against the world border: the floored distance to the border caps
+/// the radius, and a distance of at most 1 forces the radius to 1.
+pub fn spawn_radius_for_border(radius: i32, distance_to_border: f64) -> i32 {
+    let mut radius = radius.max(0);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Mth.floor saturates like the cast"
+    )]
+    let distance = distance_to_border.floor() as i32;
+    if distance < radius {
+        radius = distance;
+    }
+    if distance <= 1 {
+        radius = 1;
+    }
+    radius
+}
+
+/// `fixupSpawnHeight`: from `pos`, up out of collision and liquid, then down to the floor,
+/// as the bottom centre of the result.
+pub fn fixup_spawn_height(world: &dyn BlockWorld, pos: BlockPos) -> Vec3 {
+    let min_y = world.min_y();
+    let max_y = min_y + world.height();
+    let mut y = pos.y;
+    while !no_collision_no_liquid(world, pos.x, y, pos.z) && y < max_y {
+        y += 1;
+    }
+    y -= 1;
+    while no_collision_no_liquid(world, pos.x, y, pos.z) && y > min_y {
+        y -= 1;
+    }
+    y += 1;
+    Vec3::new(f64::from(pos.x) + 0.5, f64::from(y), f64::from(pos.z) + 0.5)
+}
+
+/// `noCollisionNoLiquid` at the bottom centre of `(x, y, z)`: no block collision (the world
+/// border included) and no liquid in a standing player's box.
+fn no_collision_no_liquid(world: &dyn BlockWorld, x: i32, y: i32, z: i32) -> bool {
+    let feet = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+    let aabb = player_box(feet);
+    if !no_collision(world, &aabb, &CollisionContext::empty()) {
+        return false;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "block coordinates of a box inside the world"
+    )]
+    let (x0, x1) = (aabb[0].floor() as i32, aabb[3].ceil() as i32);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "block coordinates of a box inside the world"
+    )]
+    let (y0, y1) = (aabb[1].floor() as i32, aabb[4].ceil() as i32);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "block coordinates of a box inside the world"
+    )]
+    let (z0, z1) = (aabb[2].floor() as i32, aabb[5].ceil() as i32);
+    for bx in x0..x1 {
+        for by in y0..y1 {
+            for bz in z0..z1 {
+                if !state::fluid_empty(world.state(BlockPos::new(bx, by, bz))) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The world spawn with the `respawn_radius` fuzz (`adjustSpawnLocation` in a level with a
-/// sky): the `(2r + 1)²` columns around `spawn` from the start `start(count)` (a fresh random
-/// below `count`) in a coprime stride, the first whose surface a player can stand on with room
-/// above; the spawn's bottom centre when none.
+/// sky): the `(2r + 1)²` columns around `spawn` sampled from the start `start(count)` (a
+/// fresh random below `count`) in a stride coprime to the whole area (Paper, MC-302446),
+/// for at most [`MAX_SPAWN_ATTEMPTS`] attempts, the first whose surface a player can stand
+/// on with room above; [`fixup_spawn_height`] at `spawn` when none fits.
 pub fn world_spawn_position(
     world: &dyn BlockWorld,
     spawn: BlockPos,
@@ -729,7 +822,8 @@ pub fn world_spawn_position(
     let count = diameter.saturating_mul(diameter);
     let stride = coprime(count);
     let first = start(count);
-    for step in 0..count {
+    let attempts = count.min(MAX_SPAWN_ATTEMPTS);
+    for step in 0..attempts {
         let index =
             (i64::from(first) + i64::from(stride) * i64::from(step)).rem_euclid(i64::from(count));
         let index = i32::try_from(index).unwrap_or(0);
@@ -739,11 +833,7 @@ pub fn world_spawn_position(
             return feet;
         }
     }
-    Vec3::new(
-        f64::from(spawn.x) + 0.5,
-        f64::from(spawn.y),
-        f64::from(spawn.z) + 0.5,
-    )
+    fixup_spawn_height(world, spawn)
 }
 
 /// The chunk [`world_spawn_position`] with the same arguments would read before its answer
@@ -762,7 +852,8 @@ pub fn world_spawn_unloaded_chunk(
     let diameter = radius * 2 + 1;
     let count = diameter.saturating_mul(diameter);
     let stride = coprime(count);
-    for step in 0..count {
+    let attempts = count.min(MAX_SPAWN_ATTEMPTS);
+    for step in 0..attempts {
         let index =
             (i64::from(first) + i64::from(stride) * i64::from(step)).rem_euclid(i64::from(count));
         let index = i32::try_from(index).unwrap_or(0);

@@ -224,12 +224,62 @@ fn respawn_world_spawn_radius() {
     );
     let pos = world_spawn_position(&world, spawn, 10, |_| 5);
     assert_eq!(pos, Vec3::new(-8.5, -60.0, -8.5));
-    // No surface at all: the spawn's bottom centre.
+    // No surface at all: `fixupSpawnHeight` at the spawn (down to the world floor here).
     let empty = MemoryWorld::new();
     assert_eq!(
         world_spawn_position(&empty, spawn, 2, |_| 0),
-        Vec3::new(0.5, -50.0, 0.5)
+        Vec3::new(0.5, -63.0, 0.5)
     );
+}
+
+/// Paper's stride (MC-302446): the first number from 17 coprime to the whole candidate
+/// area, so a 51×51 square (area divisible by 17) is sampled whole instead of one
+/// seventeenth of its columns.
+#[test]
+fn the_spawn_stride_is_coprime_to_the_area() {
+    assert_eq!(coprime(441), 17);
+    assert_eq!(coprime(2601), 19);
+    assert_eq!(coprime(16), 15);
+    assert_eq!(coprime(9), 8);
+}
+
+/// `fixupSpawnHeight`: out of the solid block the spawn sits in, down to the floor, and
+/// liquid counts as collision on the way down.
+#[test]
+fn fixup_moves_out_of_blocks_and_liquid_to_the_floor() {
+    let world = floored();
+    // Inside the floor stone: up out of it.
+    assert_eq!(
+        fixup_spawn_height(&world, BlockPos::new(0, -61, 0)),
+        Vec3::new(0.5, -60.0, 0.5)
+    );
+    // In the air above it: down to the floor's top.
+    assert_eq!(
+        fixup_spawn_height(&world, BlockPos::new(0, -50, 0)),
+        Vec3::new(0.5, -60.0, 0.5)
+    );
+    // Water over the floor: the feet stop above the liquid.
+    let mut world = floored();
+    world.put(
+        BlockPos::new(0, -60, 0),
+        default_state("minecraft:water").unwrap(),
+    );
+    assert_eq!(
+        fixup_spawn_height(&world, BlockPos::new(0, -50, 0)),
+        Vec3::new(0.5, -59.0, 0.5)
+    );
+}
+
+/// `findSpawn`'s border clamp: the floored distance caps the radius, at most 1 forces 1.
+#[test]
+fn the_border_clamps_the_spawn_radius() {
+    assert_eq!(spawn_radius_for_border(10, 100.0), 10);
+    assert_eq!(spawn_radius_for_border(10, 3.9), 3);
+    assert_eq!(spawn_radius_for_border(10, 1.5), 1);
+    assert_eq!(spawn_radius_for_border(10, 0.5), 1);
+    assert_eq!(spawn_radius_for_border(10, -5.0), 1);
+    assert_eq!(spawn_radius_for_border(0, 100.0), 0);
+    assert_eq!(spawn_radius_for_border(0, 0.5), 1);
 }
 
 /// M12: each dimension type's spawn-block attributes, from the registry data.
