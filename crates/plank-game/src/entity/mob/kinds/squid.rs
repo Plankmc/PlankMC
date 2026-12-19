@@ -194,27 +194,52 @@ fn movement_vector<'a>(cx: &'a mut MobCtx<'_>) -> Option<&'a mut Vec3> {
     data_mut(&mut cx.mob_mut().species).map(|squid| &mut squid.movement_vector)
 }
 
+/// What the random movement decided this tick, before the vector is written.
+enum DriftDecision {
+    /// Long idle: the vector clears.
+    Clear,
+    /// Keep the current vector.
+    Keep,
+    /// Swim along this fresh drift.
+    Drift(Vec3),
+}
+
+/// Decide the drift. Draw order matters: the idle branch returns before any draw,
+/// then the pick lot, then (only when a fresh drift is picked) the heading angle
+/// and the height, in that order; both trig components come from the one heading.
+fn drift_decision(cx: &mut MobCtx<'_>) -> DriftDecision {
+    if cx.mob().mob.body.no_action_time > 100 {
+        return DriftDecision::Clear;
+    }
+    let pick_lot = cx.e().next_int(reduced_tick_delay(50));
+    let touching_water = cx.base().physics.in_water;
+    let has_vector = data(&cx.mob().species).is_some_and(has_movement_vector);
+    if pick_lot != 0 && touching_water && has_vector {
+        return DriftDecision::Keep;
+    }
+    let heading = cx.e().next_float() * TAU;
+    let rise = -0.1_f32 + cx.e().next_float() * 0.2;
+    let drift_speed = 0.2_f32;
+    DriftDecision::Drift(Vec3::new(
+        f64::from(cos(heading) * drift_speed),
+        f64::from(rise),
+        f64::from(sin(heading) * drift_speed),
+    ))
+}
+
 /// `SquidRandomMovementGoal.tick`.
 fn random_movement(cx: &mut MobCtx<'_>) {
-    if cx.mob().mob.body.no_action_time > 100 {
-        if let Some(vector) = movement_vector(cx) {
-            *vector = Vec3::ZERO;
+    match drift_decision(cx) {
+        DriftDecision::Clear => {
+            if let Some(vector) = movement_vector(cx) {
+                *vector = Vec3::ZERO;
+            }
         }
-        return;
-    }
-    let roll = cx.e().next_int(reduced_tick_delay(50));
-    let touching = cx.base().physics.in_water;
-    let has_vector = data(&cx.mob().species).is_some_and(has_movement_vector);
-    if roll == 0 || !touching || !has_vector {
-        let angle = cx.e().next_float() * TAU;
-        let y = -0.1_f32 + cx.e().next_float() * 0.2;
-        let vector = Vec3::new(
-            f64::from(cos(angle) * 0.2),
-            f64::from(y),
-            f64::from(sin(angle) * 0.2),
-        );
-        if let Some(slot) = movement_vector(cx) {
-            *slot = vector;
+        DriftDecision::Keep => {}
+        DriftDecision::Drift(drift) => {
+            if let Some(slot) = movement_vector(cx) {
+                *slot = drift;
+            }
         }
     }
 }
