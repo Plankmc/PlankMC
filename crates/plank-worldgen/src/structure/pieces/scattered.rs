@@ -858,42 +858,54 @@ impl Piece for DesertPyramidPiece {
 /// `DesertPyramidStructure.afterPlace`: the collapsed-roof position of each pyramid becomes
 /// suspicious sand, then 5 to 7 of the cellar's potential positions (shuffled by a positional
 /// random at the centre of the start) become suspicious sand and the rest plain sand.
-fn desert_pyramid_after_place(context: &mut PostProcessContext<'_, '_>, pieces: &[Box<dyn Piece>]) {
-    let chunk_box = context.chunk_box;
-    // `SortedArraySet` ordered by `Vec3i.compareTo`: y, then z, then x.
-    let mut unique = BTreeSet::new();
-    for piece in pieces {
-        if let Some(pyramid) = piece.downcast_ref::<DesertPyramidPiece>() {
-            unique.extend(
-                pyramid
-                    .potential_suspicious_sand
-                    .iter()
-                    .map(|pos| (pos.y, pos.z, pos.x)),
-            );
-            place_suspicious_sand(context.level, &chunk_box, pyramid.random_collapsed_roof_pos);
-        }
+fn desert_pyramid_after_place(
+    post: &mut PostProcessContext<'_, '_>,
+    start_pieces: &[Box<dyn Piece>],
+) {
+    let visible_box = post.chunk_box;
+    // Cells are held as (y, z, x) tuples so the set orders them height first, then
+    // south, then west. Each pyramid contributes its cellar cells and has its roof
+    // cell placed, in piece order.
+    let mut collected_cells = BTreeSet::new();
+    for pyramid_piece in start_pieces
+        .iter()
+        .filter_map(|piece| piece.downcast_ref::<DesertPyramidPiece>())
+    {
+        collected_cells.extend(
+            pyramid_piece
+                .potential_suspicious_sand
+                .iter()
+                .map(|cell| (cell.y, cell.z, cell.x)),
+        );
+        place_suspicious_sand(
+            post.level,
+            &visible_box,
+            pyramid_piece.random_collapsed_roof_pos,
+        );
     }
-    let mut shuffled: Vec<BlockPos> = unique
+    let mut permuted_cells: Vec<BlockPos> = collected_cells
         .into_iter()
-        .map(|(y, z, x)| BlockPos::new(x, y, z))
+        .map(|(height, south, west)| BlockPos::new(west, height, south))
         .collect();
-    let Some(bbox) = crate::structure::types::pieces_bbox(pieces) else {
+    let Some(start_box) = crate::structure::types::pieces_bbox(start_pieces) else {
         return;
     };
-    let center = bbox.center();
-    let mut random = Random::legacy(context.level.seed())
-        .fork_positional()
-        .at(center.x, center.y, center.z);
-    crate::structure::shuffle(&mut shuffled, &mut random);
-    let count = i32::try_from(shuffled.len()).unwrap_or(i32::MAX);
-    let mut remaining = count.min(5 + random.next_int_bounded(3));
-    let sand = palette().sand;
-    for pos in shuffled {
-        if remaining > 0 {
-            remaining -= 1;
-            place_suspicious_sand(context.level, &chunk_box, pos);
-        } else if chunk_box.is_inside(pos) {
-            context.level.set_block(pos, sand, UPDATE_CLIENTS);
+    let start_centre = start_box.center();
+    let mut positional_draws = Random::legacy(post.level.seed()).fork_positional().at(
+        start_centre.x,
+        start_centre.y,
+        start_centre.z,
+    );
+    crate::structure::shuffle(&mut permuted_cells, &mut positional_draws);
+    let candidate_total = i32::try_from(permuted_cells.len()).unwrap_or(i32::MAX);
+    let mut suspicious_allowance = candidate_total.min(5 + positional_draws.next_int_bounded(3));
+    let plain_sand = palette().sand;
+    for cell in permuted_cells {
+        if suspicious_allowance > 0 {
+            suspicious_allowance -= 1;
+            place_suspicious_sand(post.level, &visible_box, cell);
+        } else if visible_box.is_inside(cell) {
+            post.level.set_block(cell, plain_sand, UPDATE_CLIENTS);
         }
     }
 }
