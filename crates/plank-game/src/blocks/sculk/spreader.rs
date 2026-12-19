@@ -21,7 +21,7 @@ use plank_types::BlockPos;
 
 use crate::blocks::families::state::{self, in_tag};
 use crate::blocks::sculk::{
-    behaviour, dist_chessboard, dist_manhattan, dist_sqr, relative, shuffled,
+    SculkBehaviour, behaviour, dist_chessboard, dist_manhattan, dist_sqr, relative, shuffled,
 };
 use crate::loot::random::LegacyRandom;
 use crate::world::{BlockWorld, Direction};
@@ -480,66 +480,88 @@ impl ChargeCursor {
         world.is_block_ticking(pos.chunk())
     }
 
+    /// The spread at the cursor's block: reads the block, lets it try to spread a vein,
+    /// refreshes state and behaviour when the spread may have changed the block, then
+    /// plays the spread sound. Returns the state and behaviour for the charge step.
+    fn spread_at_cursor_block(
+        &self,
+        world: &mut dyn BlockWorld,
+        is_world_gen: bool,
+        spread_veins: bool,
+    ) -> (u16, &'static dyn SculkBehaviour) {
+        let mut standing_state = world.state(self.pos);
+        let mut standing_behaviour = behaviour(standing_state);
+        if spread_veins
+            && standing_behaviour.attempt_spread_vein(
+                world,
+                self.pos,
+                standing_state,
+                self.facings,
+                is_world_gen,
+            )
+        {
+            if standing_behaviour.can_change_block_state_on_spread() {
+                standing_state = world.state(self.pos);
+                standing_behaviour = behaviour(standing_state);
+            }
+            play_spread_sound(world, self.pos);
+        }
+        (standing_state, standing_behaviour)
+    }
+
     /// `update`: one cursor step; see the module documentation for the order.
     pub fn update(
         &mut self,
         world: &mut dyn BlockWorld,
-        origin_pos: BlockPos,
+        catalyst_pos: BlockPos,
         random: &mut LegacyRandom,
         spreader: &SculkSpreader,
         spread_veins: bool,
     ) {
-        if !self.should_update(world, origin_pos, spreader.is_world_generation) {
+        // The delay gate comes first: a waiting cursor reads no state and draws nothing.
+        if !self.should_update(world, catalyst_pos, spreader.is_world_generation) {
             return;
         }
         if self.update_delay > 0 {
             self.update_delay -= 1;
             return;
         }
-        let mut current_state = world.state(self.pos);
-        let mut sculk_behaviour = behaviour(current_state);
-        if spread_veins
-            && sculk_behaviour.attempt_spread_vein(
-                world,
-                self.pos,
-                current_state,
-                self.facings,
-                spreader.is_world_generation,
-            )
-        {
-            if sculk_behaviour.can_change_block_state_on_spread() {
-                current_state = world.state(self.pos);
-                sculk_behaviour = behaviour(current_state);
-            }
-            play_spread_sound(world, self.pos);
-        }
-        self.charge = sculk_behaviour.attempt_use_charge(
+        // Spreading happens before the charge is spent, and the refreshed state after a
+        // spread is the one the charge step sees.
+        let (mut standing_state, standing_behaviour) =
+            self.spread_at_cursor_block(world, spreader.is_world_generation, spread_veins);
+        self.charge = standing_behaviour.attempt_use_charge(
             self,
             world,
-            origin_pos,
+            catalyst_pos,
             random,
             spreader,
             spread_veins,
         );
         if self.charge <= 0 {
-            sculk_behaviour.on_discharged(world, current_state, self.pos, random);
-        } else {
-            let transfer_pos = valid_movement_pos(world, self.pos, random, origin_pos, spreader);
-            if let Some(transfer_pos) = transfer_pos {
-                sculk_behaviour.on_discharged(world, current_state, self.pos, random);
-                self.pos = transfer_pos;
-                current_state = world.state(transfer_pos);
-            } else if spreader.is_world_generation {
-                sculk_behaviour.on_discharged(world, current_state, self.pos, random);
+            standing_behaviour.on_discharged(world, standing_state, self.pos, random);
+            return;
+        }
+        // Discharge at the old block comes before the move; a world-generation cursor
+        // that cannot move is spent here, before the delay updates below.
+        match valid_movement_pos(world, self.pos, random, catalyst_pos, spreader) {
+            Some(destination) => {
+                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
+                self.pos = destination;
+                standing_state = world.state(destination);
+            }
+            None if spreader.is_world_generation => {
+                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
                 self.charge = 0;
                 return;
             }
-            if is_sculk_behaviour_block(current_state) {
-                self.facings = Some(available_faces(current_state));
-            }
-            self.decay_delay = sculk_behaviour.update_decay_delay(self.decay_delay);
-            self.update_delay = sculk_behaviour.sculk_spread_delay();
+            None => {}
         }
+        if is_sculk_behaviour_block(standing_state) {
+            self.facings = Some(available_faces(standing_state));
+        }
+        self.decay_delay = standing_behaviour.update_decay_delay(self.decay_delay);
+        self.update_delay = standing_behaviour.sculk_spread_delay();
     }
 }
 
