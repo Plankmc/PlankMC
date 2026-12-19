@@ -115,7 +115,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
         "gamemode survival Alpha",
-        "fill -5 -62 -5 48 -61 9 minecraft:stone",
+        "fill -5 -63 -5 48 -61 9 minecraft:stone",
     ])
     .await?;
     lab.steps("settle ground", 5).await?;
@@ -129,11 +129,11 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         false,
-        &["fill -4 -61 -1 47 -60 2 minecraft:water"],
+        &["fill -4 -62 -1 47 -60 2 minecraft:water"],
     )
     .await?;
     lab.cmds(&[
-        "fill -4 -61 -1 47 -60 2 minecraft:air",
+        "fill -4 -62 -1 47 -60 2 minecraft:air",
         "fill 0 -61 -1 47 -61 2 minecraft:blue_ice",
     ])
     .await?;
