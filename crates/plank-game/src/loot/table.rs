@@ -396,8 +396,8 @@ pub fn decode_inline_table(value: &Value) -> Result<LootTable> {
 }
 
 /// Decodes an entity or gift table of `loot_entities.json` (`type` `minecraft:entity` or
-/// `minecraft:gift`). Entity sub-predicates of species M11a does not simulate (sheep colour,
-/// slime size, raider captain) decode to a predicate that never matches.
+/// `minecraft:gift`). Entity sub-predicates of species the game does not simulate decode
+/// to a predicate that never matches.
 pub fn decode_entity_table(value: &Value, predicates: &Map<String, Value>) -> Result<LootTable> {
     let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
     decode_table_of(value, predicates, ty)
@@ -1485,8 +1485,10 @@ pub struct EntityPredicate {
     pub cube_size: Option<(Option<i32>, Option<i32>)>,
     /// `minecraft:type_specific/fishing_hook`'s `in_open_water`.
     pub fishing_in_open_water: Option<bool>,
-    /// A sub-predicate of a species or component the game does not simulate yet (raider
-    /// captain): the predicate never matches.
+    /// `minecraft:type_specific/raider`: `(has_raid, is_captain)`, each defaulting to false.
+    pub raider: Option<(bool, bool)>,
+    /// A sub-predicate of a species or component the game does not simulate yet: the
+    /// predicate never matches.
     pub unsupported: bool,
 }
 
@@ -1865,6 +1867,11 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                     );
                 }
             }
+            "type_specific/raider" => {
+                let (flags, unsupported) = raider_flags(part)?;
+                predicate.raider = Some(flags);
+                predicate.unsupported |= unsupported;
+            }
             "components" if lenient => {
                 for (component, value) in obj(part, "components")? {
                     let name = value.as_str().unwrap_or("");
@@ -1885,6 +1892,23 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
         }
     }
     Ok(predicate)
+}
+
+/// `minecraft:type_specific/raider`: `(has_raid, is_captain)` with their false defaults,
+/// and whether an unknown key made the predicate unsupported.
+fn raider_flags(part: &Value) -> Result<((bool, bool), bool)> {
+    let object = obj(part, "raider predicate")?;
+    let unsupported = object
+        .keys()
+        .any(|key| key != "has_raid" && key != "is_captain");
+    let flag = |key: &str| -> Result<bool> {
+        match object.get(key) {
+            None => Ok(false),
+            Some(Value::Bool(value)) => Ok(*value),
+            Some(_) => Err(format!("raider predicate: {key}")),
+        }
+    };
+    Ok(((flag("has_raid")?, flag("is_captain")?), unsupported))
 }
 
 fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
