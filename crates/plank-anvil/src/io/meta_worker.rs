@@ -148,12 +148,14 @@ impl MetaWorker {
             // The side files stand as the failed save left them: they load on their own,
             // whatever the `.dat` said.
             let mut stored = player::extract_stored(&raw);
-            stored.stats_json = save.fields.stats_json.clone();
+            stored.stats_json.clone_from(&save.fields.stats_json);
             stored.time_since_rest = stored
                 .stats_json
                 .as_deref()
                 .and_then(crate::stats::parse_time_since_rest);
-            stored.advancements_json = save.fields.advancements_json.clone();
+            stored
+                .advancements_json
+                .clone_from(&save.fields.advancements_json);
             return PlayerLoadResult::Loaded(Box::new(PlayerData {
                 stored,
                 raw: Arc::new(raw),

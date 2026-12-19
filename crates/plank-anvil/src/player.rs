@@ -402,7 +402,7 @@ fn with_side_files(
             data_version,
             side_files,
         },
-        other => other,
+        PlayerLoadResult::Unavailable { error } => PlayerLoadResult::Unavailable { error },
     }
 }
 
@@ -1337,8 +1337,8 @@ mod tests {
             let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
             let result = load_player(&paths, &request, now);
             let side = match &result {
-                PlayerLoadResult::Corrupt { side_files, .. } => side_files.clone(),
-                PlayerLoadResult::NotFound { side_files } => side_files.clone(),
+                PlayerLoadResult::Corrupt { side_files, .. }
+                | PlayerLoadResult::NotFound { side_files } => side_files.clone(),
                 other => panic!("corrupt={corrupt}: {other:?}"),
             };
             assert_eq!(side.stats_json.as_deref(), Some(stats), "corrupt={corrupt}");

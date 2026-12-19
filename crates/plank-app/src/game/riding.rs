@@ -232,12 +232,7 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
         if !player_ids.contains(&player.entity_id()) {
             player_ids.push(player.entity_id());
         }
-        if count_player_passengers(store, root, &player_ids) != 1 {
-            // Not the root's only player: nothing is saved with the leaver and the stack
-            // stays; the detach below gives up only the leaver's seat (vanilla's `unRide`).
-            shared = true;
-            Compound::new()
-        } else {
+        if count_player_passengers(store, root, &player_ids) == 1 {
             let lookup = |id: i32| store.get(id);
             let Some(entity) = nbt::encode_root(root_entity, &lookup) else {
                 return;
@@ -247,6 +242,11 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
             compound.insert("Attach", Tag::IntArray(uuid_ints(attach).to_vec()));
             compound.insert("Entity", Tag::Compound(entity));
             compound
+        } else {
+            // Not the root's only player: nothing is saved with the leaver and the stack
+            // stays; the detach below gives up only the leaver's seat (vanilla's `unRide`).
+            shared = true;
+            Compound::new()
         }
     };
     if shared {
