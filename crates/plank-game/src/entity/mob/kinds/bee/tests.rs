@@ -1307,7 +1307,7 @@ fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
         set_bee_fields(cx, |data| data.under_water_ticks = 20);
     });
     let health_before = h.mob(|cx| cx.mob().living.health);
-    h.run(|cx| custom_server_ai_step(cx));
+    h.run(custom_server_ai_step);
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(
         data.under_water_ticks, 21,
@@ -1322,7 +1322,7 @@ fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
         set_bee_fields(cx, |data| data.under_water_ticks = 20);
     });
     let health_before = h.mob(|cx| cx.mob().living.health);
-    h.run(|cx| custom_server_ai_step(cx));
+    h.run(custom_server_ai_step);
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.under_water_ticks, 0, "dry resets the counter");
     assert_eq!(h.mob(|cx| cx.mob().living.health), health_before);
@@ -1336,7 +1336,7 @@ fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
             data.has_nectar = true;
         });
     });
-    h.run(|cx| custom_server_ai_step(cx));
+    h.run(custom_server_ai_step);
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.time_since_sting, 4);
     assert_eq!(
@@ -1357,7 +1357,7 @@ fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
     h.mob(|cx| {
         set_bee_fields(cx, |data| data.time_since_sting = 4);
     });
-    h.run(|cx| custom_server_ai_step(cx));
+    h.run(custom_server_ai_step);
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.time_since_sting, 5);
     assert_eq!(
@@ -1373,7 +1373,7 @@ fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
             data.ticks_without_nectar_since_exiting_hive = 41;
         });
     });
-    h.run(|cx| custom_server_ai_step(cx));
+    h.run(custom_server_ai_step);
     assert_eq!(
         h.mob(|cx| bee_data(cx)
             .expect("the bee")
@@ -1386,7 +1386,7 @@ fn m11d_be_server_step_underwater_sting_and_nectar_pins() {
             data.ticks_without_nectar_since_exiting_hive = 41;
         });
     });
-    h.run(|cx| custom_server_ai_step(cx));
+    h.run(custom_server_ai_step);
     assert_eq!(
         h.mob(|cx| bee_data(cx)
             .expect("the bee")
