@@ -528,6 +528,66 @@ fn failed_release_backs_off_to_half_the_minimum() {
     );
 }
 
+/// A baby bee that grows up inside the hive leaves as an adult: age 0 with the
+/// adult box and the baby flag cleared (`AgeableMob.setAge` crossing zero).
+#[test]
+fn a_baby_bee_grown_in_the_hive_leaves_as_an_adult() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 1000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        let mut data = Compound::new();
+        data.insert("id", "minecraft:bee");
+        data.insert("Age", -1000);
+        data.insert("NoAI", true);
+        hive.stored.push(Occupant {
+            entity_data: data,
+            ticks_in_hive: 1500,
+            min_ticks_in_hive: 600,
+            exit_tick_counter: 1500,
+        });
+    });
+    ticker(&mut world, pos);
+    assert!(hive(&mut world, pos).stored.is_empty(), "the bee left");
+    let released_id = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Mob(mob)
+                if matches!(mob.species, crate::entity::mob::species::Species::Bee(_)) =>
+            {
+                Some(entity.base.id)
+            }
+            _ => None,
+        })
+        .expect("the released bee");
+    let adult_width = {
+        let fresh = world.add_mob("minecraft:bee", Vec3::new(3.5, 64.0, 0.5));
+        world.context_ref().entities.get(fresh).unwrap().base.width
+    };
+    let bee = world.context_ref().entities.get(released_id).unwrap();
+    let EntityKind::Mob(mob) = &bee.kind else {
+        panic!("not a mob")
+    };
+    assert_eq!(mob.mob.ageable.map_or(-1, |ageable| ageable.age), 0);
+    assert_eq!(
+        bee.base.width, adult_width,
+        "the adult box, not the baby box"
+    );
+    let baby_slot = crate::entity::data::index(bee.base.type_id, "DATA_BABY_ID").unwrap();
+    assert_ne!(
+        bee.base.data.get(baby_slot),
+        Some(&crate::entity::data::DataValue::Boolean(true)),
+        "the synched baby flag is cleared"
+    );
+}
+
 /// Summons a bee carrying nectar at `bee_pos`, stores it in the hive at `pos` and returns
 /// the bee's id.
 fn store_a_nectar_bee(world: &mut MemoryWorld, pos: BlockPos, bee_pos: Vec3) -> i32 {

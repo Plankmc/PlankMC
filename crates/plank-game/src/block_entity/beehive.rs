@@ -407,23 +407,39 @@ fn create_entity(
         && let Species::Bee(bee) = &mut mob.species
     {
         bee.hive_pos = Some(hive_pos);
-        set_release_data(occupant.ticks_in_hive, &mut *mob);
     }
+    set_release_data(occupant.ticks_in_hive, &mut entity);
     Some(entity)
 }
 
 /// `setBeeReleaseData`: the age moves toward zero by `ticks` (unless age locked) and the
-/// love time drops by `ticks`, floored at zero.
-fn set_release_data(ticks: i32, mob: &mut crate::entity::mob::Mob) {
-    if let Some(ageable) = &mut mob.mob.ageable {
-        if !ageable.age_locked {
-            if ageable.age < 0 {
-                ageable.age = ageable.age.saturating_add(ticks).min(0);
-            } else if ageable.age > 0 {
-                ageable.age = (ageable.age - ticks).max(0);
-            }
-        }
-        ageable.in_love = (ageable.in_love - ticks).max(0);
+/// love time drops by `ticks`, floored at zero. The age goes through
+/// [`crate::entity::mob::breeding::set_age_of`], so a bee that comes of age inside
+/// the hive crosses with its adult box and baby flag, as `setAge` does officially.
+fn set_release_data(ticks: i32, entity: &mut crate::entity::Entity) {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let Some(ageable) = mob.mob.ageable else {
+        return;
+    };
+    let new_age = if ageable.age_locked {
+        None
+    } else if ageable.age < 0 {
+        Some(ageable.age.saturating_add(ticks).min(0))
+    } else if ageable.age > 0 {
+        Some((ageable.age - ticks).max(0))
+    } else {
+        None
+    };
+    let in_love = (ageable.in_love - ticks).max(0);
+    if let Some(age) = new_age {
+        crate::entity::mob::breeding::set_age_of(entity, age);
+    }
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(ageable) = &mut mob.mob.ageable
+    {
+        ageable.in_love = in_love;
     }
 }
 
