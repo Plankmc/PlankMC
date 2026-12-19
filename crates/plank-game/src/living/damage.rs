@@ -468,7 +468,10 @@ pub fn hurt(
         }
     } else if full {
         play_hurt_sound(ctx, kind);
-        if let Some(sound) = secondary_hurt_sound(source) {
+        // 26.4 `playSecondaryHurtSound` returns early for a silent entity; 26.3 plays.
+        let silent_skip =
+            plank_data::game_data::current() == plank_data::GameVersion::V26_4 && ctx.is_silent();
+        if !silent_skip && let Some(sound) = secondary_hurt_sound(source) {
             let source = if ctx.is_player() {
                 SoundSource::Players
             } else {
@@ -2741,6 +2744,37 @@ mod tests {
             .block_entity_quiet_mut(pos)
             .and_then(|entity| entity.nbt.int("last_vibration_frequency"));
         assert_eq!(last_frequency, Some(3), "the totem's finish vibration");
+    }
+
+    /// 26.4 `playSecondaryHurtSound` returns early for a silent entity (26.3 does not):
+    /// a silent cow hurt (not killed) by thorns plays the thorns sound on 26.3 only.
+    /// Killed while silent it plays on neither (Paper's death-sound block; 26.4's checks).
+    #[test]
+    fn thorns_secondary_sound_skips_silent_mobs_on_26_4() {
+        use crate::entity::events::EntityEvent;
+        use crate::world::memory::MemoryWorld;
+        fn thorns_sound_heard(version: plank_data::GameVersion, lethal: bool) -> bool {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+                world.context().entities.get_mut(cow).unwrap().base.silent = true;
+                let source = DamageSource::of("minecraft:thorns");
+                crate::entity::mob::living::hurt_stored(
+                    &mut world,
+                    cow,
+                    &source,
+                    if lethal { 100.0 } else { 1.0 },
+                );
+                let thorns = sound_id("minecraft:enchant.thorns.hit").unwrap();
+                world.context().events.entities.take().iter().any(
+                    |event| matches!(event, EntityEvent::Sound { sound, .. } if *sound == thorns),
+                )
+            })
+        }
+        assert!(thorns_sound_heard(plank_data::GameVersion::V26_3, false));
+        assert!(!thorns_sound_heard(plank_data::GameVersion::V26_4, false));
+        assert!(!thorns_sound_heard(plank_data::GameVersion::V26_3, true));
+        assert!(!thorns_sound_heard(plank_data::GameVersion::V26_4, true));
     }
 
     /// D23, D31 (S21): a lethal hurt uses the main hand's totem first, then the off hand's;
