@@ -646,6 +646,98 @@ fn a_spike_edge_crystal_counts_and_resets() {
         .expect("the end");
 }
 
+/// Paper's invulnerable-crystal fix in the end: a generated invulnerable crystal keeps
+/// its invulnerability and beam while a respawn ritual is active, and loses both once
+/// the ritual is gone (here: aborted).
+#[test]
+fn a_generated_crystal_heals_once_the_ritual_is_gone() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    let (ritual_crystal, generated) = state
+        .in_level(LevelId::END, true, |state| {
+            let mut ritual = None;
+            for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+                let id = state
+                    .summon_entity(
+                        "minecraft:end_crystal",
+                        Vec3::new(
+                            f64::from(center.x + dx) + 0.5,
+                            f64::from(center.y),
+                            f64::from(center.z + dz) + 0.5,
+                        ),
+                        None,
+                    )
+                    .expect("the ritual crystal");
+                ritual.get_or_insert(id);
+            }
+            state.try_respawn_end_dragon();
+            let generated = state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(10.5, f64::from(FLOOR_TOP + 1), 10.5),
+                    None,
+                )
+                .expect("the generated crystal");
+            let mut world = state.level_blocks();
+            if let plank_game::entity::EntityKind::Static(stored) =
+                &mut world.context().entities.get_mut(generated).unwrap().kind
+            {
+                stored.raw.insert("Paper.GeneratedByDragonFight", true);
+            }
+            plank_game::entity::static_entity::end_crystal::set_invulnerable(
+                &mut world, generated, true,
+            );
+            plank_game::entity::static_entity::end_crystal::set_beam_target(
+                &mut world,
+                generated,
+                Some(BlockPos::new(0, 128, 0)),
+            );
+            (ritual.unwrap(), generated)
+        })
+        .expect("the end");
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let guarded = |state: &mut ServerState| {
+        state.in_level(LevelId::END, true, |state| {
+            let world = state.level_blocks();
+            let entity = world.context_ref().entities.get(generated).unwrap();
+            (
+                entity.base.invulnerable,
+                plank_game::entity::static_entity::end_crystal::beam_target(entity),
+            )
+        })
+    };
+    run_frozen(&mut state, &storage, &rx, 3);
+    assert_eq!(
+        guarded(&mut state).expect("the end"),
+        (true, Some(BlockPos::new(0, 128, 0))),
+        "during the ritual the crystal keeps its invulnerability and beam"
+    );
+    let destroyed = state
+        .in_level(LevelId::END, true, |state| {
+            state.hurt_end_crystal(ritual_crystal, None)
+        })
+        .unwrap();
+    assert!(destroyed);
+    assert_eq!(fight(&state).respawn_stage, None, "the ritual aborted");
+    run_frozen(&mut state, &storage, &rx, 3);
+    assert_eq!(
+        guarded(&mut state).expect("the end"),
+        (false, None),
+        "with no ritual left the generated crystal heals"
+    );
+}
+
 /// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
 /// event: a ritual crystal still aborts the respawn.
 #[test]

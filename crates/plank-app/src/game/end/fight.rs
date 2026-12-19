@@ -227,6 +227,8 @@ impl ServerState {
             }
         }
 
+        self.fix_generated_crystals(fight);
+
         if fight.state.respawn_stage.is_some() {
             self.tick_respawn(fight);
         }
@@ -538,6 +540,44 @@ impl ServerState {
         }
         fight.state.respawn_crystals = crystals.to_vec();
         fight.mark_dirty();
+    }
+
+    /// Paper's invulnerable-crystal fix: a generated invulnerable crystal outside an
+    /// active ritual stage (at or before `SUMMONING_DRAGON`) becomes vulnerable again
+    /// and loses its beam. The ritual stage is the application's, so the end side runs
+    /// here; the crystal's own tick covers other dimensions.
+    fn fix_generated_crystals(&mut self, fight: &EndFight) {
+        if !plank_game::world::paper_defaults::FIX_INVULNERABLE_END_CRYSTAL_EXPLOIT {
+            return;
+        }
+        let past_ritual = fight
+            .state
+            .respawn_stage
+            .is_none_or(|stage| stage == DragonRespawnStage::End);
+        if !past_ritual {
+            return;
+        }
+        let ids: Vec<i32> = self
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.base.is_alive()
+                    && entity.base.invulnerable
+                    && end_crystal::is_end_crystal(entity)
+                    && end_crystal::generated_by_dragon_fight(entity)
+            })
+            .map(|entity| entity.base.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut world = self.level_blocks();
+        for id in ids {
+            end_crystal::set_invulnerable(&mut world, id, false);
+            end_crystal::set_beam_target(&mut world, id, None);
+        }
     }
 
     /// One tick of the respawn ritual (`DragonRespawnStage.tick`), in `respawn_time` order.
