@@ -159,16 +159,24 @@ pub fn swing_for_attack(cx: &mut MobCtx<'_>) {
             amplifier("minecraft:mining_fatigue"),
         )
     };
-    cx.world
+    // `swing(hand, animation, false)`: the packet goes out only when the
+    // swing state lets the swing start (`SwingState.startIfAble`).
+    let started = cx
+        .world
         .context()
-        .events
         .entities
-        .push(crate::entity::events::EntityEvent::SwingAnimation {
-            id: cx.id,
-            hand: 0,
-            kind: swing.kind,
-            duration: swing.duration,
-        });
+        .get_mut(cx.id)
+        .is_some_and(|entity| crate::entity::start_swing(&mut entity.base, swing.duration));
+    if started {
+        cx.world.context().events.entities.push(
+            crate::entity::events::EntityEvent::SwingAnimation {
+                id: cx.id,
+                hand: 0,
+                kind: swing.kind,
+                duration: swing.duration,
+            },
+        );
+    }
 }
 
 /// `LivingEntity.knockback(strength, x, z)` of `target`.
