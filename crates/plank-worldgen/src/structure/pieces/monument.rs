@@ -1938,57 +1938,78 @@ fn paint_wing_columned<P: Piece + ?Sized>(
     brush.elder(11, 5, 13, entities);
 }
 
-/// `OceanMonumentPenthouse.postProcess`.
+/// The penthouse room.
 fn penthouse<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>, entities: &mut Vec<Compound>) {
-    let k = palette();
-    p.fill([2, -1, 2, 11, -1, 11], k.light);
-    p.fill_all(
+    paint_roof_room(p, entities);
+}
+
+/// The penthouse's blocks. Placement order matters: the light floor, its
+/// grey rim and the light rim above, the lamps over the rim, the floor
+/// dressing, the black insets, the pillar lights over them, and lastly the
+/// black patch below, the water over the floor, and the elder guardian.
+fn paint_roof_room<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    entities: &mut Vec<Compound>,
+) {
+    let pal = palette();
+    brush.span([2, -1, 2], [10, 1, 10], pal.light);
+    brush.spans(
         &[
-            [0, -1, 0, 1, -1, 11],
-            [12, -1, 0, 13, -1, 11],
-            [2, -1, 0, 11, -1, 1],
-            [2, -1, 12, 11, -1, 13],
+            ([0, -1, 0], [2, 1, 12]),
+            ([12, -1, 0], [2, 1, 12]),
+            ([2, -1, 0], [10, 1, 2]),
+            ([2, -1, 12], [10, 1, 2]),
         ],
-        k.gray,
+        pal.gray,
     );
-    p.fill_all(
+    brush.spans(
         &[
-            [0, 0, 0, 0, 0, 13],
-            [13, 0, 0, 13, 0, 13],
-            [1, 0, 0, 12, 0, 0],
-            [1, 0, 13, 12, 0, 13],
+            ([0, 0, 0], [1, 1, 14]),
+            ([13, 0, 0], [1, 1, 14]),
+            ([1, 0, 0], [12, 1, 1]),
+            ([1, 0, 13], [12, 1, 1]),
         ],
-        k.light,
+        pal.light,
     );
-    for i in [2, 5, 8, 11] {
-        p.set(k.lamp, 0, 0, i);
-        p.set(k.lamp, 13, 0, i);
-        p.set(k.lamp, i, 0, 0);
+    // Lamp order matters: at each listed position the west lamp, then the
+    // east lamp, then the front lamp.
+    for lamp_at in [2, 5, 8, 11] {
+        brush.set(pal.lamp, 0, 0, lamp_at);
+        brush.set(pal.lamp, 13, 0, lamp_at);
+        brush.set(pal.lamp, lamp_at, 0, 0);
     }
-    p.fill_all(
-        &[[2, 0, 3, 4, 0, 9], [9, 0, 3, 11, 0, 9], [4, 0, 9, 9, 0, 11]],
-        k.light,
-    );
-    for (x, z) in [(5, 8), (8, 8), (10, 10), (3, 10)] {
-        p.set(k.light, x, 0, z);
-    }
-    p.fill_all(
+    brush.spans(
         &[
-            [3, 0, 3, 3, 0, 7],
-            [10, 0, 3, 10, 0, 7],
-            [6, 0, 10, 7, 0, 10],
+            ([2, 0, 3], [3, 1, 7]),
+            ([9, 0, 3], [3, 1, 7]),
+            ([4, 0, 9], [6, 1, 3]),
         ],
-        k.black,
+        pal.light,
     );
-    for x in [3, 10] {
-        for z in [2, 5, 8] {
-            p.fill([x, 0, z, x, 2, z], k.light);
+    brush.dot_at(pal.light, &[(5, 0, 8), (8, 0, 8), (10, 0, 10), (3, 0, 10)]);
+    brush.spans(
+        &[
+            ([3, 0, 3], [1, 1, 5]),
+            ([10, 0, 3], [1, 1, 5]),
+            ([6, 0, 10], [2, 1, 1]),
+        ],
+        pal.black,
+    );
+    // Pillar columns at the listed x positions, each column's heights in
+    // turn, painted over the black insets.
+    for pillar_x in [3, 10] {
+        for pillar_z in [2, 5, 8] {
+            brush.span([pillar_x, 0, pillar_z], [1, 3, 1], pal.light);
         }
     }
-    p.fill_all(&[[5, 0, 10, 5, 2, 10], [8, 0, 10, 8, 2, 10]], k.light);
-    p.fill([6, -1, 7, 7, -1, 8], k.black);
-    p.water([6, -1, 3, 7, -1, 4]);
-    p.elder(6, 1, 6, entities);
+    brush.spans(
+        &[([5, 0, 10], [1, 3, 1]), ([8, 0, 10], [1, 3, 1])],
+        pal.light,
+    );
+    brush.span([6, -1, 7], [2, 1, 2], pal.black);
+    brush.water_span([6, -1, 3], [2, 1, 2]);
+    // The elder spawn comes last, after every placement of this room.
+    brush.elder(6, 1, 6, entities);
 }
 
 impl Piece for MonumentPart {
