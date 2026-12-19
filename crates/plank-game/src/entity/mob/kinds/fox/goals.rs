@@ -218,12 +218,10 @@ impl PounceGoal {
         "FoxPounceGoal"
     }
 
-    /// Fully crouched, with a living target that is still alive: the target and its
-    /// feet position, or nothing when any link is missing.
-    ///
-    /// Gap: the target's motion direction against the fox's facing is not checked; the
-    /// living facts carry neither motion nor rotation.
-    fn fully_crouched_target(mob: &mut MobCtx<'_>) -> Option<(EntityRef, Vec3)> {
+    /// Crouched over living prey: fully crouched, with a target that resolves to a
+    /// living entity still alive. Gap: the target's motion direction against the
+    /// fox's facing is not checked; the living facts carry neither.
+    fn crouched_over_living_prey(mob: &mut MobCtx<'_>) -> Option<(EntityRef, Vec3)> {
         if !fox(mob).is_some_and(|data| data.crouch_amount == MAX_CROUCH_AMOUNT) {
             return None;
         }
@@ -232,28 +230,21 @@ impl PounceGoal {
         facts.alive.then_some((target, facts.pos))
     }
 
-    /// A blocked leap: route towards the target instead, and drop the crouch and the
-    /// interest that were building towards the leap.
-    fn redirect_when_blocked(cx: &mut AiCx<'_, '_>, target: EntityRef) {
-        cx.nav.create_path_to_entity(cx.mob, target, 0);
-        set(cx.mob, |data| {
-            data.set_crouching(false);
-            data.set_interested(false);
-        });
-    }
-
-    /// Fully crouched over a living target with a clear path to it; a blocked path
-    /// reroutes the fox and clears the crouch instead. The reachability test runs
-    /// before any reroute, so a clear result is returned untouched.
+    /// A clear way to the prey leaps; a blocked way reroutes the fox towards its
+    /// path and drops the crouch and interest built for the leap, refusing it.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let Some((target, prey_pos)) = Self::fully_crouched_target(cx.mob) else {
-            return false;
-        };
-        let way_open = is_path_clear(cx.mob, prey_pos);
-        if !way_open {
-            Self::redirect_when_blocked(cx, target);
+        match Self::crouched_over_living_prey(cx.mob) {
+            Some((_, prey_pos)) if is_path_clear(cx.mob, prey_pos) => true,
+            Some((target, _)) => {
+                cx.nav.create_path_to_entity(cx.mob, target, 0);
+                set(cx.mob, |data| {
+                    data.set_crouching(false);
+                    data.set_interested(false);
+                });
+                false
+            }
+            None => false,
         }
-        way_open
     }
 
     /// `canContinueToUse`: a target while rising, pitched or airborne.
