@@ -1107,6 +1107,84 @@ mod tests {
         }
     }
 
+    /// The randomized counterpart of [`from_values_matches_setting_every_cell`], with fixed
+    /// seeds: every palette shape a section can reach (single, each indirect width, hash-map
+    /// and global) on the noise-biome grid, the 26.4 block-biome grid and block states, at
+    /// full length and on a prefix (the padding cells). The palette list in first-occurrence
+    /// order, the bits, the packed words and the disk form must all equal the cell-by-cell
+    /// container's.
+    #[test]
+    fn from_values_matches_setting_every_cell_on_random_sections() {
+        // The single value, every indirect width 2..=16, then the shapes past 16.
+        let counts = [
+            1usize, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 32, 33, 48, 64, 65, 100, 128, 129,
+            200, 256, 257, 300,
+        ];
+        for (kind_seed, kind) in [
+            (0x5EED_0001u32, ContainerKind::Biomes),
+            (0x5EED_0002, ContainerKind::BlockBiomes),
+            (0x5EED_0003, ContainerKind::BlockStates),
+        ] {
+            let global_size = usize::try_from(kind.global_size()).unwrap();
+            for (case, &distinct) in counts.iter().enumerate() {
+                // Every id occurs at least once, so the palette really has that size.
+                if distinct > kind.size() {
+                    continue;
+                }
+                let (palette_type, _) = kind.configuration(distinct);
+                let global = palette_type == PaletteType::Global;
+                // The global storage holds the ids themselves, so they must fit its width.
+                if global && distinct > global_size {
+                    continue;
+                }
+                let mut rng =
+                    XorShift(kind_seed ^ (u32::try_from(case).unwrap()).wrapping_mul(0x9E37_79B9));
+                let mut ids: Vec<u32> = Vec::new();
+                while ids.len() < distinct {
+                    let id = if global {
+                        rng.next() % u32::try_from(global_size).unwrap()
+                    } else {
+                        // An indirect palette only stores positions, so any id is valid.
+                        rng.next()
+                    };
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                for i in (1..distinct).rev() {
+                    let j = rng.next() as usize % (i + 1);
+                    ids.swap(i, j);
+                }
+                let mut values: Vec<u32> = ids.clone();
+                while values.len() < kind.size() {
+                    values.push(ids[rng.next() as usize % distinct]);
+                }
+                // The full section, and a prefix past the first occurrence of every id (the
+                // container pads the rest with the first value).
+                let prefix = distinct + rng.next() as usize % (kind.size() - distinct + 1);
+                for len in [kind.size(), prefix] {
+                    let values = &values[..len];
+                    let direct = PalettedContainer::from_values(kind, values);
+                    let by_cells = by_setting_cells(kind, values);
+                    let what = format!("{kind:?} x{distinct} len {len}");
+                    assert_eq!(direct.palette(), by_cells.palette(), "palette {what}");
+                    assert_eq!(
+                        direct.storage().bits(),
+                        by_cells.storage().bits(),
+                        "bits {what}"
+                    );
+                    assert_eq!(
+                        direct.storage().words(),
+                        by_cells.storage().words(),
+                        "words {what}"
+                    );
+                    assert_eq!(direct.to_disk(), by_cells.to_disk(), "disk {what}");
+                    assert_eq!(direct, by_cells, "container {what}");
+                }
+            }
+        }
+    }
+
     /// No constructor leaves a storage value at or past the palette length: `filled` is
     /// single-valued, `set` and `set_many` only write palette positions (growing the
     /// palette first), `from_values` writes positions in its own first-occurrence palette,
