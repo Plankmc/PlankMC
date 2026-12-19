@@ -800,8 +800,12 @@ fn calculate_jump_vector_for_angle(
         let mut ri = 0.0;
         let mut previous: Option<Vec3> = None;
         let mob = cx.mob.mob();
-        let (width, height, _) =
-            crate::entity::mob::dimensions(cx.mob.type_id(), &mob.species, mob.is_baby());
+        let (width, height, _) = crate::entity::mob::scaled_dimensions(
+            cx.mob.type_id(),
+            &mob.species,
+            mob.is_baby(),
+            crate::entity::mob::scale_of(mob),
+        );
         for _i in 0..samples - 1 {
             ri += r / f64::from(samples);
             let yi = sin_angle / cos_angle * ri

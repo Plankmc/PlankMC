@@ -31,6 +31,7 @@ use crate::enchant::EQUIPMENT_ORDER;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::location::{
     EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed, run_tick_effects,
+    with_level_random,
 };
 use crate::entity::EntityRef;
 use crate::entity::physics::fluid;
@@ -370,7 +371,9 @@ fn base_tick(
     report.steps.push(TickStep::EnchantTick);
     if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
         let outcomes = with_entity_random(ctx.world(), |world, random| {
-            run_tick_effects(world, &facts, equipment, random)
+            with_level_random(world, |world, level_random| {
+                run_tick_effects(world, &facts, equipment, level_random, random)
+            })
         });
         apply_outcomes(state, ctx, outcomes, report);
     }
@@ -428,7 +431,16 @@ fn base_tick(
         if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
             let mut location = std::mem::take(&mut body.location);
             let outcomes = with_entity_random(ctx.world(), |world, random| {
-                run_location_changed(world, &facts, equipment, &mut location, random)
+                with_level_random(world, |world, level_random| {
+                    run_location_changed(
+                        world,
+                        &facts,
+                        equipment,
+                        &mut location,
+                        level_random,
+                        random,
+                    )
+                })
             });
             body.location = location;
             apply_outcomes(state, ctx, outcomes, report);
@@ -950,7 +962,10 @@ fn turtle_helmet(
         ..MobEffectInstance::new(effect, 200, 0)
     };
     if state.effects.add(instance) {
-        ctx.events().push(LivingEvent::EffectUpdated { effect });
+        ctx.events().push(LivingEvent::EffectUpdated {
+            effect,
+            source: None,
+        });
     }
 }
 
@@ -982,6 +997,31 @@ fn apply_outcomes(
                 hurt(state, ctx, report, &kind, amount);
             }
             EnchantOutcome::ItemDamage { slot, amount } => report.item_damage.push((slot, amount)),
+            EnchantOutcome::MobEffect {
+                effect,
+                duration,
+                amplifier,
+            } => {
+                super::effects::add_effect(
+                    state,
+                    ctx,
+                    super::effects::MobEffectInstance::new(effect, duration, amplifier),
+                );
+            }
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => {
+                crate::enchant::location::push_particles(
+                    ctx.world(),
+                    particle,
+                    pos,
+                    velocity,
+                    speed,
+                );
+            }
             EnchantOutcome::Sound {
                 sound,
                 pos,
@@ -1187,14 +1227,17 @@ pub fn cause_player_fall(
         && let Some(physics) = plank_data::physics::state(block)
     {
         let sound_type = physics.sound_type();
-        ctx.events().push(LivingEvent::OthersSound {
-            sound: sound_type.fall_sound,
-            source: SoundSource::Players,
-            pos,
-            volume: sound_type.volume * 0.5,
-            pitch: sound_type.pitch * 0.75,
-            except_self: true,
-        });
+        // 26.4's block sound sets have optional events: a missing fall event plays nothing.
+        if let Some(sound) = sound_type.fall_event() {
+            ctx.events().push(LivingEvent::OthersSound {
+                sound,
+                source: SoundSource::Players,
+                pos,
+                volume: sound_type.volume * 0.5,
+                pitch: sound_type.pitch * 0.75,
+                except_self: true,
+            });
+        }
     }
     (damage, true)
 }

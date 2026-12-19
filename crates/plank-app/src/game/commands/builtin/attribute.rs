@@ -1,5 +1,5 @@
 //! `/attribute <target> <attribute> ...` (level 2; vanilla `AttributeCommand`, M10 design D21,
-//! D43), a test lever over the player's attribute map:
+//! D43), a test lever over the target's attribute map (a player or a stored mob):
 //!
 //! * `get [<scale>]`: `commands.attribute.value.get.success` (attribute, name, value); result
 //!   `(int) (value × scale)`.
@@ -20,9 +20,10 @@
 //! Feedback goes to the source only. An attribute the entity's supplier lacks fails with
 //! `commands.attribute.failed.no_attribute` (name, attribute). The attribute is the
 //! translatable description; the name is the plain entity name; numbers are numeric
-//! arguments. Targets are players (the only living entities of M10). The modifier-id
-//! suggestions of `remove` and `value get` are announced as server-side and answer nothing
-//! (the providers cannot read the target's map).
+//! arguments. Setting a mob's `minecraft:scale` refreshes its box at once
+//! (`LivingEntity.onAttributeUpdated`). The modifier-id suggestions of `remove` and
+//! `value get` are announced as server-side and answer nothing (the providers cannot
+//! read the target's map).
 
 use plank_brigadier::arguments::{double_arg, get_double};
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
@@ -31,14 +32,15 @@ use plank_game::attribute::{AttributeModifier, Operation};
 use plank_types::text::TranslationArg;
 use plank_types::{Identifier, TextComponent};
 
-use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{
     EntityArgument, EntitySelector, IdentifierArgument, ResourceArgument, ResourceRef,
 };
+use crate::game::commands::level_change::with_level;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
+use crate::game::entities::SelectorTarget;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -119,13 +121,17 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 
 /// The parsed target and attribute.
 struct Target {
-    player: PlayerView,
+    target: SelectorTarget,
     attribute: String,
 }
 
 impl Target {
     fn name(&self) -> TranslationArg {
-        TextComponent::text(self.player.name.clone()).into()
+        let name = match &self.target {
+            SelectorTarget::Player(player) => player.name.clone(),
+            SelectorTarget::Entity(entity) => entity.name.clone(),
+        };
+        TextComponent::text(name).into()
     }
 
     /// `getAttributeDescription`: the attribute's translatable name.
@@ -139,31 +145,71 @@ impl Target {
 fn target(context: &Context, exec: &mut Exec<'_>) -> Result<Target, CommandSyntaxError> {
     let selector = context.argument::<EntitySelector>("target")?.clone();
     let source = exec.source().clone();
-    let player = selector.entity(&source, &StateWorld::new(exec.state()))?;
+    let state = exec.state();
+    let entities = state.command_entities();
+    let target = selector.target(&source, &StateWorld::new(state), &entities)?;
     let attribute = context.argument::<ResourceRef>("attribute")?.id.to_string();
-    Ok(Target { player, attribute })
+    Ok(Target { target, attribute })
 }
 
 /// The target's map, or `commands.attribute.failed.no_attribute` when its supplier lacks the
-/// attribute (`getEntityWithAttribute`, `getAttributeInstance`).
+/// attribute (`getEntityWithAttribute`, `getAttributeInstance`). A stored mob's map is
+/// reached in its level; a scale change refreshes its box at once.
 fn with_map<R>(
     exec: &mut Exec<'_>,
     target: &Target,
     act: impl FnOnce(&mut AttributeMap) -> R,
 ) -> Result<R, CommandSyntaxError> {
-    let map = exec
-        .state()
-        .players
-        .get_mut(&target.player.connection)
-        .map(|player| &mut player.living_mut().attributes)
-        .filter(|map| map.has_attribute(&target.attribute));
-    match map {
-        Some(map) => Ok(act(map)),
-        None => Err(command_error_key_with(
-            "commands.attribute.failed.no_attribute",
-            vec![target.name(), target.description()],
-        )),
+    match &target.target {
+        SelectorTarget::Player(player) => {
+            let map = exec
+                .state()
+                .players
+                .get_mut(&player.connection)
+                .map(|player| &mut player.living_mut().attributes)
+                .filter(|map| map.has_attribute(&target.attribute));
+            match map {
+                Some(map) => Ok(act(map)),
+                None => Err(no_attribute(target)),
+            }
+        }
+        SelectorTarget::Entity(entity) => {
+            let (id, level) = (entity.id, entity.level);
+            with_level(exec, level, |exec| {
+                let state = exec.state();
+                let map = state
+                    .block_changes
+                    .context
+                    .entities
+                    .get_mut(id)
+                    .and_then(|record| match &mut record.kind {
+                        plank_game::entity::EntityKind::Mob(mob) => {
+                            Some(&mut mob.living.attributes)
+                        }
+                        _ => None,
+                    })
+                    .filter(|map| map.has_attribute(&target.attribute));
+                match map {
+                    Some(map) => {
+                        let result = act(map);
+                        if target.attribute == plank_game::attribute::definitions::names::SCALE {
+                            let mut world = exec.state().level_blocks();
+                            plank_game::entity::mob::refresh_dimensions_world(&mut world, id);
+                        }
+                        Ok(result)
+                    }
+                    None => Err(no_attribute(target)),
+                }
+            })
+        }
     }
+}
+
+fn no_attribute(target: &Target) -> CommandSyntaxError {
+    command_error_key_with(
+        "commands.attribute.failed.no_attribute",
+        vec![target.name(), target.description()],
+    )
 }
 
 /// Java's `(int) (value × scale)`: saturating, NaN is 0.

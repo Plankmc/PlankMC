@@ -50,6 +50,16 @@ use crate::world::game_event::{GameEvent, GameEventContext};
 /// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
 /// Whether it now rides.
 pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
+    mount_impl(world, passenger, vehicle, false)
+}
+
+/// `startRiding(vehicle, force = true, events = true)` of `/ride`: the passenger
+/// capacity (`canAddPassenger`) is not asked.
+pub fn mount_force(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
+    mount_impl(world, passenger, vehicle, true)
+}
+
+fn mount_impl(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32, force: bool) -> bool {
     if passenger == vehicle {
         return false;
     }
@@ -60,6 +70,9 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
     if !rider.base.is_alive() || !ridden.base.is_alive() || rider.base.vehicle == Some(vehicle) {
         return false;
     }
+    if !could_accept_passenger(ridden) || !type_serializable(ridden) {
+        return false;
+    }
     // No loop: the passenger may not carry the vehicle, directly or not.
     let mut up = ridden.base.vehicle;
     while let Some(id) = up {
@@ -68,7 +81,7 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
         }
         up = store.get(id).and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(world.as_dyn(), ridden) {
+    if !force && !can_add_passenger(world.as_dyn(), ridden) {
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
@@ -123,6 +136,26 @@ pub fn mount_player(
     player: i32,
     vehicle: i32,
 ) -> bool {
+    mount_player_impl(world, players, player, vehicle, false)
+}
+
+/// [`mount_player`] with `startRiding`'s force (`/ride`): no capacity question.
+pub fn mount_player_force(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) -> bool {
+    mount_player_impl(world, players, player, vehicle, true)
+}
+
+fn mount_player_impl(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+    force: bool,
+) -> bool {
     if player == vehicle {
         return false;
     }
@@ -141,6 +174,9 @@ pub fn mount_player(
     {
         return false;
     }
+    if !could_accept_passenger(ridden) || !type_serializable(ridden) {
+        return false;
+    }
     // No loop: the vehicle may not carry the player, directly or not.
     let mut up = ridden.base.vehicle;
     while let Some(id) = up {
@@ -153,7 +189,7 @@ pub fn mount_player(
             .get(id)
             .and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(world.as_dyn(), ridden) {
+    if !force && !can_add_passenger(world.as_dyn(), ridden) {
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
@@ -193,6 +229,10 @@ pub fn mount_player(
     // its client is teleported there (rotation relative).
     position_player_rider(world, players, vehicle, player);
     players.teleport_rider(player);
+    world
+        .context()
+        .award
+        .trigger(player, crate::award::trigger::STARTED_RIDING);
     true
 }
 
@@ -562,11 +602,12 @@ pub fn carries(world: &dyn BlockWorld, vehicle: i32, passenger: i32) -> bool {
         .is_some_and(|v| v.base.is_alive() && v.base.passenger_ids.contains(&passenger))
 }
 
-/// The root of `id`'s vehicle chain (a stored entity or a player), bounded against a stored
-/// loop (`getRootVehicle`).
+/// The root of `id`'s vehicle chain (a stored entity or a player): `Entity.getRootVehicle`,
+/// which walks until nothing rides anything. No loop can exist because mounting refuses one
+/// (`mount` and `mount_player` reject a passenger already in the vehicle's chain).
 pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
     let mut root = id;
-    for _ in 0..64 {
+    loop {
         let next = if players.living(root).is_some() {
             players.vehicle(root)
         } else {
@@ -581,7 +622,6 @@ pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -
             None => return root,
         }
     }
-    root
 }
 
 /// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the
@@ -717,9 +757,19 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     crate::entity::vehicle::boat::after_position_rider(world, vehicle, passenger);
 }
 
-/// A player's `VEHICLE` attachment point height (`Avatar.DEFAULT_VEHICLE_ATTACHMENT`).
-fn player_vehicle_height() -> f64 {
-    super::attachments::AVATAR_VEHICLE_HEIGHT
+/// The `getScale` of a stored entity (1 for a kind without an attribute map):
+/// `getDimensions` scales its attachments by it.
+fn entity_scale(entity: &Entity) -> f32 {
+    match &entity.kind {
+        EntityKind::Mob(mob) => super::mob::scale_of(mob),
+        _ => 1.0,
+    }
+}
+
+/// A player's `VEHICLE` attachment point height (`Avatar.DEFAULT_VEHICLE_ATTACHMENT`,
+/// scaled by the player's `getScale`).
+fn player_vehicle_height(scale: f64) -> f64 {
+    super::attachments::AVATAR_VEHICLE_HEIGHT * scale
 }
 
 /// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
@@ -747,10 +797,11 @@ pub fn position_player_rider(
             .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
             .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, false))
             .unwrap_or_else(|| passenger_attachment(ridden, index, None));
+    let rider_scale = f64::from(players.living(rider).map_or(1.0, |living| living.scale));
     let attach = rotate_y(point, ridden.base.yaw);
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x,
-        ridden.base.pos.y + attach.y - player_vehicle_height(),
+        ridden.base.pos.y + attach.y - player_vehicle_height(rider_scale),
         ridden.base.pos.z + attach.z,
     );
     players.move_rider(rider, pos);
@@ -781,6 +832,21 @@ fn is_baby(entity: &Entity) -> bool {
 /// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
 /// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
 /// that becomes one needs that check here.
+/// `Entity.couldAcceptPassenger`: markers and ominous item spawners refuse every
+/// passenger.
+fn could_accept_passenger(vehicle: &Entity) -> bool {
+    !matches!(
+        super::types::type_name(vehicle.base.type_id),
+        Some("minecraft:marker" | "minecraft:ominous_item_spawner")
+    )
+}
+
+/// `EntityType.canSerialize`: a vehicle of a type that cannot serialize refuses the
+/// mount (players, leash knots, lightning bolts, fishing bobbers).
+fn type_serializable(vehicle: &Entity) -> bool {
+    super::types::info(vehicle.base.type_id).is_none_or(|info| info.serializable)
+}
+
 fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
     if let Some(answer) = super::vehicle::boat::can_add_passenger(world, vehicle) {
         return answer;
@@ -800,36 +866,23 @@ fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
 }
 
 /// The vehicle's `PASSENGER` attachment point `index` for `passenger` (a type name when the
-/// rider is a stored entity), before the yaw rotation: the baby shapes, a cart's lowered point
-/// for a villager, then the entity types' table ([`super::attachments`]), and the top of the
-/// box for a type without an entry.
+/// rider is a stored entity), before the yaw rotation: a cart's lowered point for a
+/// villager, then the entity types' table (the baby table for a baby vehicle,
+/// [`super::attachments`]), and the top of the box for a type without an entry.
 fn passenger_attachment(vehicle: &Entity, index: usize, passenger: Option<&str>) -> Vec3 {
     let name = super::types::type_name(vehicle.base.type_id);
     let baby = is_baby(vehicle);
-    match name {
-        Some("minecraft:chicken") if baby => return Vec3::new(0.0, 0.375, 0.0),
-        // M11d NT: the nautilus's passenger attachment (a baby's 0.5).
-        Some("minecraft:nautilus" | "minecraft:zombie_nautilus") if baby => {
-            return Vec3::new(0.0, 0.5, 0.0);
-        }
-        // M11c1 PG: piglin babies ride hoglins and each other.
-        Some("minecraft:hoglin") if baby => return Vec3::new(0.0, f64::from(0.875_f32), 0.0),
-        Some("minecraft:piglin" | "minecraft:piglin_brute") if baby => {
-            return Vec3::new(0.0, f64::from(vehicle.base.height), 0.0);
-        }
-        // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
-        Some(cart)
-            if cart.ends_with("minecart")
-                && matches!(
-                    passenger,
-                    Some("minecraft:villager" | "minecraft:wandering_trader")
-                ) =>
-        {
-            return Vec3::default();
-        }
-        _ => {}
+    let scale = f64::from(entity_scale(vehicle));
+    // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
+    if name.is_some_and(|cart| cart.ends_with("minecart"))
+        && matches!(
+            passenger,
+            Some("minecraft:villager" | "minecraft:wandering_trader")
+        )
+    {
+        return Vec3::default();
     }
-    name.and_then(|name| super::attachments::passenger_point(name, index))
+    name.and_then(|name| super::attachments::passenger_point(name, index, baby, scale))
         .unwrap_or_else(|| Vec3::new(0.0, f64::from(vehicle.base.height), 0.0))
 }
 
@@ -839,27 +892,18 @@ fn passenger_attachment(vehicle: &Entity, index: usize, passenger: Option<&str>)
 fn vehicle_attachment(passenger: &Entity, vehicle: &Entity) -> Vec3 {
     let name = super::types::type_name(passenger.base.type_id);
     let baby = is_baby(passenger);
+    let scale = entity_scale(passenger);
+    let scaled = f64::from(scale);
     match name {
-        Some(
-            "minecraft:zombie"
-            | "minecraft:husk"
-            | "minecraft:frostbite"
-            | "minecraft:drowned"
-            | "minecraft:zombified_piglin"
-            // M11c1 PG: the piglin's baby dimensions.
-            | "minecraft:piglin",
-        ) if baby => return Vec3::new(0.0, 0.1875, 0.0),
-        // ZF: the zombie villager's baby.
-        Some("minecraft:zombie_villager") if baby => return Vec3::new(0.0, 0.125, 0.0),
         Some("minecraft:spider") if vehicle.base.width <= passenger.base.width => {
-            return Vec3::new(0.0, f64::from(0.3125_f32), 0.0);
+            return Vec3::new(0.0, f64::from(0.3125_f32 * scale), 0.0);
         }
         Some("minecraft:cave_spider") if vehicle.base.width <= passenger.base.width => {
-            return Vec3::new(0.0, f64::from(0.21875_f32), 0.0);
+            return Vec3::new(0.0, f64::from(0.21875_f32 * scale), 0.0);
         }
         _ => {}
     }
-    name.and_then(super::attachments::vehicle_height)
+    name.and_then(|name| super::attachments::vehicle_height(name, baby, scaled))
         .map_or_else(Vec3::default, |y| Vec3::new(0.0, y, 0.0))
 }
 

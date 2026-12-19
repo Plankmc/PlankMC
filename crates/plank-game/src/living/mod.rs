@@ -144,6 +144,13 @@ pub trait LivingCtx {
     fn pitch(&self) -> f32 {
         0.0
     }
+    /// `getMainArm() == HumanoidArm.RIGHT`: which side the entity's main arm is on (a
+    /// player's from their client information, synched data 15; a mob's from its
+    /// left-handed flag). The default is the right-handed player vanilla assumes
+    /// without client information.
+    fn main_arm_is_right(&self) -> bool {
+        true
+    }
     /// The eye position (a player's eyes: feet + 1.62, crouching 1.27).
     fn eye_position(&self) -> Vec3 {
         let feet = self.position();
@@ -303,6 +310,9 @@ pub enum LivingEvent {
     EffectUpdated {
         /// `minecraft:mob_effect` registry id.
         effect: u32,
+        /// The entity that applied the effect (`addEffect(effect, source)`), `None` for
+        /// the single-argument form.
+        source: Option<crate::entity::EntityRef>,
     },
     /// An effect was removed (`remove_mob_effect`).
     EffectRemoved {
@@ -374,6 +384,11 @@ pub enum LivingEvent {
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),
+    /// The awards queued so far go out now, before the events behind this one: a player
+    /// hurt that a shield blocked in full fires its hurt triggers inside the hurt (Paper's
+    /// duplicate trigger point), so their advancement updates and announcements precede
+    /// the block sound the hurt's tail plays.
+    FlushAwards,
 }
 
 /// The outbox of the living rules.

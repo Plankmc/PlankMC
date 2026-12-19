@@ -7,6 +7,8 @@
 
 use plank_types::{BlockPos, Vec3};
 
+use std::collections::HashMap;
+
 use crate::entity::ai::AiCx;
 use crate::entity::ai::goal::combat::MeleeAttackGoal;
 use crate::entity::ai::goal::target::{HurtByTargetGoal, NearestAttackableTargetGoal};
@@ -41,6 +43,8 @@ const HOVER_POS_OFFSET: f32 = 0.333_333_34;
 const FLOWER_SEARCH_RADIUS: i32 = 5;
 /// `Bee.BeePollinateGoal.MAX_POLLINATING_TICKS`.
 const MAX_POLLINATING_TICKS: i32 = 600;
+/// How long `findNearbyFlower` remembers a flower whose path failed (its 600-tick cache).
+const UNREACHABLE_FLOWER_TICKS: i64 = 600;
 /// `Bee.BeeGrowCropGoal.GROW_CHANCE`.
 const GROW_CHANCE: i32 = 30;
 
@@ -1028,11 +1032,12 @@ impl PollinateGoal {
         let mut should_set_wanted = true;
         if arrived {
             if cx.mob.e().next_int(POSITION_CHANGE_CHANCE) == 0 {
-                let offset = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+                let offset_x = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+                let offset_z = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
                 let hover = Vec3::new(
-                    flower_pos.x + f64::from(offset),
+                    flower_pos.x + f64::from(offset_x),
                     flower_pos.y,
-                    flower_pos.z + f64::from(offset),
+                    flower_pos.z + f64::from(offset_z),
                 );
                 set(cx, |data| data.hover_pos = Some(hover));
                 cx.nav.stop();
@@ -1069,9 +1074,14 @@ impl PollinateGoal {
 }
 
 /// `findNearbyFlower`: the nearest attracting block within a Manhattan radius of five whose
-/// path reaches it (the unreachable-flower cache is a known difference).
+/// path reaches it. A flower whose path fails is remembered as unreachable for 600 ticks
+/// (`unreachableFlowerCache`): inside that time it is skipped without a path attempt. Each
+/// search replaces the cache with the entries it met, so an expired one is retried, a
+/// reachable flower is not kept, and one no longer examined is dropped.
 fn find_nearby_flower(cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
     let pos = cx.mob.base().block_pos();
+    let now = cx.mob.world.game_time();
+    let cached = bee_state(cx).map_or_else(HashMap::new, |data| data.unreachable_flower_cache);
     let mut candidates = Vec::new();
     for dx in -FLOWER_SEARCH_RADIUS..=FLOWER_SEARCH_RADIUS {
         for dy in -FLOWER_SEARCH_RADIUS..=FLOWER_SEARCH_RADIUS {
@@ -1092,11 +1102,27 @@ fn find_nearby_flower(cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
             + i64::from(a.z - pos.z).pow(2)
     };
     candidates.sort_by_key(|&a| squared(a));
-    candidates.into_iter().find(|&flower| {
-        cx.nav
+    let mut kept = HashMap::new();
+    let mut found = None;
+    for flower in candidates {
+        if let Some(&until) = cached.get(&flower)
+            && now < until
+        {
+            kept.insert(flower, until);
+            continue;
+        }
+        if cx
+            .nav
             .create_path_to_pos(cx.mob, flower, 1)
             .is_some_and(|path| path.reached)
-    })
+        {
+            found = Some(flower);
+            break;
+        }
+        kept.insert(flower, now + UNREACHABLE_FLOWER_TICKS);
+    }
+    set(cx, |data| data.unreachable_flower_cache = kept);
+    found
 }
 
 // =============================================================================================

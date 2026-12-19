@@ -15,7 +15,8 @@
 //! while the AI is out of the record (a pickup during the mob's own tick) is carried by an
 //! [`AiNote::Equipped`] and reassessed when the AI is back, in the same tick.
 //!
-//! **The stray tracker**: 140 ticks in powder snow (the feet block), then 300; the stray is
+//! **The stray tracker**: 140 ticks in powder snow (the inside pass's flag for any touched
+//! block), then 300; the stray is
 //! not simulated yet, so the conversion draws and spawns nothing (design D11).
 //!
 //! **The shot** ([`perform_ranged_attack`]): [`crate::entity::projectile::mob_shot`].
@@ -169,12 +170,16 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 }
 
 /// The species part of `aiStep`: the freezing tracker (vanilla runs it at the start of
-/// `Skeleton.tick`), then the living flags.
+/// `Skeleton.tick`), then the living flags. 26.4's tracker also needs no freeze-immune
+/// wearables (`Skeleton` in the 26.4 tree); 26.3 tracked the powder snow alone.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let feet = cx.base().block_pos();
-    let in_powder_snow =
-        crate::blocks::families::state::name(cx.world.state(feet)) == "minecraft:powder_snow";
-    convert::tick_tracker(cx, &FREEZING, in_powder_snow);
+    let in_powder_snow = cx.base().in_powder_snow;
+    let converting = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        in_powder_snow && !crate::entity::mob::tick::freeze_immune_wearer(cx.mob())
+    } else {
+        in_powder_snow
+    };
+    convert::tick_tracker(cx, &FREEZING, converting);
     if cx.entity().is_some() {
         sync_living_flags(cx);
     }

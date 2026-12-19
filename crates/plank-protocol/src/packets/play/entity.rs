@@ -1378,6 +1378,21 @@ pub struct SetCamera {
     pub camera_id: VarInt,
 }
 
+/// `minecraft:player_rotation`: a forced rotation of the receiving player
+/// (`ClientboundPlayerRotationPacket`, `/rotate`).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::PLAYER_ROTATION)]
+pub struct PlayerRotation {
+    /// Yaw in degrees (a delta when `relative_y`).
+    pub y_rot: f32,
+    /// Whether the yaw is relative to the current one.
+    pub relative_y: bool,
+    /// Pitch in degrees (a delta when `relative_x`).
+    pub x_rot: f32,
+    /// Whether the pitch is relative to the current one.
+    pub relative_x: bool,
+}
+
 /// `minecraft:sound_entity`: a sound that follows an entity (`ClientboundSoundEntityPacket`),
 /// used for trident throws (M10b).
 #[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
@@ -1768,8 +1783,8 @@ mod tests {
 
     #[test]
     fn entity_data_rejects_unmodelled_serializers() {
-        // Index 8, PARTICLE with a type the particle codec does not model (angry villager).
-        assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0, 0xff]).is_err());
+        // Index 8, PARTICLE with a type id outside the registry (999 as a VarInt).
+        assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0xE7, 0x07, 0xff]).is_err());
         // Index 9, PAINTING_VARIANT (a holder: the registry id plus one) decodes (M10 W4).
         assert!(decode_exact::<SetEntityData>(&[1, 9, 34, 25, 0xff]).is_ok());
         let bad = SetEntityData {

@@ -287,6 +287,7 @@ fn use_in_air(
     let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let containers: &mut ContainerUse<'_> = &mut no_containers;
     let mut context = UseContext {
+        luck: 0.0,
         fall_flying: false,
         placer: &who,
         signs: &mut signs,
@@ -781,6 +782,54 @@ fn crossbow_sound_before_each_entity() {
     );
 }
 
+/// A bow release that shoots awards the bow's used statistic.
+#[test]
+fn bow_release_awards_the_used_statistic() {
+    let (mut world, mut body) = archer_with_bow(stack("minecraft:bow", 1), 5);
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    body.start(&mut world);
+    body.release_after(&mut world, 25);
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("award:{ID}:Used:minecraft:bow:1")),
+        "{log:?}"
+    );
+}
+
+/// A charged crossbow's shot fires `shot_crossbow` and awards its used statistic.
+#[test]
+fn crossbow_shot_awards_its_trigger_and_used_statistic() {
+    let mut world = world();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    let mut held = charged(
+        stack("minecraft:crossbow", 1),
+        &[stack("minecraft:arrow", 1)],
+    );
+    use_in_air(
+        &mut world,
+        GameMode::Survival,
+        &mut held,
+        ShooterMotion::default(),
+    );
+    assert_eq!(
+        *awards.items.lock().unwrap(),
+        [(
+            ID,
+            "minecraft:shot_crossbow",
+            "minecraft:crossbow".to_owned()
+        )]
+    );
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("award:{ID}:Used:minecraft:crossbow:1")),
+        "{log:?}"
+    );
+}
+
 /// B34 (X1 S10): a crossbow's arrow at 3.15, crit, `pickup 1`, the crossbow hit sound, at
 /// `eye − 0.1f`; Piercing II gives pierce level 2.
 #[test]
@@ -1129,6 +1178,7 @@ fn firework_while_gliding_or_on_a_block() {
     let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let containers: &mut ContainerUse<'_> = &mut no_containers;
     let mut context = UseContext {
+        luck: 0.0,
         fall_flying: false,
         placer: &who,
         signs: &mut signs,

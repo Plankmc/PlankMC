@@ -92,6 +92,10 @@ pub(crate) struct GamePlayers<'a> {
     pub(crate) seed: i64,
     /// The players of the other levels, set aside while the level ticks (M12 Q3).
     pub(crate) away: &'a FxHashMap<ConnectionId, Player>,
+    /// The living events held behind a `FlushAwards` marker until the entity phase ends
+    /// and the server (whole again) flushes the awards at that point, then sends them
+    /// (the port alone cannot flush: the advancement machinery sits on the server).
+    pub(crate) held: Vec<(ConnectionId, Vec<LivingEvent>)>,
 }
 
 impl PlayerPort for GamePlayers<'_> {
@@ -150,6 +154,11 @@ impl PlayerPort for GamePlayers<'_> {
             // The last mob the player attacked is not tracked by the application yet.
             last_hurt: None,
             knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the attribute value to a float"
+            )]
+            scale: living.attributes.value("minecraft:scale") as f32,
         })
     }
 
@@ -364,10 +373,10 @@ impl PlayerPort for GamePlayers<'_> {
         };
         match change {
             PlayerChange::AddEffect { effect, source } => {
-                // `addEffect(effect, source)`: the source is Paper's event cause only.
-                let _ = source;
+                // `addEffect(effect, source)`: the source rides the effect event to the
+                // effects-changed trigger.
                 self.run_living(world, connection, Knockback::Default, |state, ctx| {
-                    plank_game::living::effects::add_effect(state, ctx, effect);
+                    plank_game::living::effects::add_effect_with_source(state, ctx, effect, source);
                 });
             }
             PlayerChange::InstantEffect {
@@ -662,7 +671,8 @@ impl GamePlayers<'_> {
         connection: ConnectionId,
         events: Vec<LivingEvent>,
     ) {
-        for event in events {
+        let mut events = events.into_iter();
+        while let Some(event) = events.next() {
             let seed = self.next_seed();
             let Some(player) = self.players.get_mut(&connection) else {
                 return;
@@ -759,7 +769,7 @@ impl GamePlayers<'_> {
                             silent,
                         });
                 }
-                LivingEvent::EffectUpdated { effect } => {
+                LivingEvent::EffectUpdated { effect, source } => {
                     if let Some(wire) = player.living_mut().effects.take_wire(effect) {
                         player.send(&UpdateMobEffect {
                             entity_id: VarInt(entity_id),
@@ -769,11 +779,68 @@ impl GamePlayers<'_> {
                             flags: wire.flags(),
                         });
                     }
+                    // `ServerPlayer.onEffectAdded/onEffectUpdated`: levitation's start
+                    // is recorded (a refresh keeps it), then the effects trigger.
+                    let levitation = plank_items::registry::id_of(
+                        "minecraft:mob_effect",
+                        "minecraft:levitation",
+                    );
+                    if Some(effect) == levitation && player.living().levitation_start.is_none() {
+                        let at = player.pos();
+                        let time = world.game_time();
+                        player.living_mut().levitation_start = Some((at, time));
+                    }
+                    let effects = super::super::advancements::effect_facts_of(player);
+                    // `EffectsChangedTrigger.trigger(player, source)`: the applying
+                    // entity as the source fact (the axolotl's regeneration names it).
+                    let source_entity = source.and_then(|reference| match reference {
+                        plank_game::entity::EntityRef::Stored(id) => world
+                            .context_ref()
+                            .entities
+                            .get(id)
+                            .map(plank_game::entity::mob::tame::fact_of),
+                        plank_game::entity::EntityRef::Player(id) => world
+                            .players()
+                            .iter()
+                            .find(|facts| facts.entity_id == id)
+                            .map(|facts| plank_game::award::EntityFact {
+                                entity_type: "minecraft:player".to_owned(),
+                                position: Some(facts.feet),
+                                ..plank_game::award::EntityFact::default()
+                            }),
+                    });
+                    world.context().award.trigger_facts(
+                        entity_id,
+                        plank_game::award::trigger::EFFECTS_CHANGED,
+                        plank_game::award::TriggerFacts {
+                            effects,
+                            source_entity,
+                            ..plank_game::award::TriggerFacts::default()
+                        },
+                    );
                 }
-                LivingEvent::EffectRemoved { effect } => player.send(&RemoveMobEffect {
-                    entity_id: VarInt(entity_id),
-                    effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
-                }),
+                LivingEvent::EffectRemoved { effect } => {
+                    player.send(&RemoveMobEffect {
+                        entity_id: VarInt(entity_id),
+                        effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
+                    });
+                    let levitation = plank_items::registry::id_of(
+                        "minecraft:mob_effect",
+                        "minecraft:levitation",
+                    );
+                    if Some(effect) == levitation {
+                        player.living_mut().levitation_start = None;
+                    }
+                    let effects = super::super::advancements::effect_facts_of(player);
+                    world.context().award.trigger_facts(
+                        entity_id,
+                        plank_game::award::trigger::EFFECTS_CHANGED,
+                        plank_game::award::TriggerFacts {
+                            effects,
+                            ..plank_game::award::TriggerFacts::default()
+                        },
+                    );
+                }
                 LivingEvent::MotionChanged => player.vitals_mut().body.hurt_marked = true,
                 LivingEvent::HealthSync => {
                     let living = player.living();
@@ -814,6 +881,14 @@ impl GamePlayers<'_> {
                         self.tracking
                             .send_to_player_viewers(connection, &bytes, self.players);
                     }
+                }
+                // A shield-blocked hurt's triggers fired inside the hurt: hold the rest
+                // of this hurt's events behind the marker. The server flushes the awards
+                // at the marker's point when the entity phase ends, then sends them
+                // (`ServerState::tick_entity_phase`).
+                LivingEvent::FlushAwards => {
+                    self.held.push((connection, events.by_ref().collect()));
+                    return;
                 }
             }
         }
@@ -1215,6 +1290,7 @@ impl ServerState {
             entities: &mut self.entities,
             seed,
             away: &self.levels.away,
+            held: Vec::new(),
         };
         (world, players)
     }

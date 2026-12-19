@@ -627,6 +627,73 @@ fn m11d_be_navigation_reaches_a_flower() {
     assert!(reached, "the flower path must reach: {path:?}");
 }
 
+/// The path requests the navigator recorded so far.
+fn path_requests(h: &Harness) -> usize {
+    h.nav
+        .requests
+        .iter()
+        .filter(|request| {
+            matches!(
+                request,
+                crate::entity::ai::NavRequest::CreatePathToPos { .. }
+            )
+        })
+        .count()
+}
+
+/// One pollinate search at game time `at` with the locate wait cleared first.
+fn pollinate_search(h: &mut Harness, goal: &mut goals::PollinateGoal, at: i64) -> bool {
+    h.world.set_game_time(at);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.remaining_cooldown_before_locating_new_flower = 0;
+        });
+    });
+    h.run(|cx| goal.can_use(cx))
+}
+
+/// `BeePollinateGoal.findNearbyFlower` remembers an unreachable flower for 600 ticks: a
+/// retry is skipped inside that window, happens at its expiry, and a later search that does
+/// not meet the flower drops the entry (the official code replaces the cache each search).
+#[test]
+fn m11d_be_unreachable_flower_is_cached_for_six_hundred_ticks() {
+    let mut h = harness();
+    let flower = BlockPos::new(1, 64, 0);
+    let daisy = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+    h.world.put(flower, daisy);
+    let mut goal = goals::PollinateGoal::default();
+    assert!(
+        !pollinate_search(&mut h, &mut goal, 100),
+        "no path reaches the flower"
+    );
+    assert_eq!(path_requests(&h), 1, "the first search tries the flower");
+    assert!(!pollinate_search(&mut h, &mut goal, 699));
+    assert_eq!(
+        path_requests(&h),
+        1,
+        "inside 600 ticks the flower is not retried"
+    );
+    assert!(!pollinate_search(&mut h, &mut goal, 700));
+    assert_eq!(
+        path_requests(&h),
+        2,
+        "at 600 ticks the memory expired and it is retried"
+    );
+    h.world.put(flower, air);
+    assert!(
+        !pollinate_search(&mut h, &mut goal, 701),
+        "no flower is left"
+    );
+    h.world.put(flower, daisy);
+    assert!(!pollinate_search(&mut h, &mut goal, 702));
+    assert_eq!(
+        path_requests(&h),
+        3,
+        "the search without the flower dropped its entry"
+    );
+}
+
 /// `Bee.getWalkTargetValue`: an air block is worth 10 whatever the light, any other block 0
 /// (it overrides the animal's grass-and-light value).
 #[test]
@@ -854,5 +921,54 @@ fn m11d_be_pollinate_give_up_waits_two_hundred_ticks() {
         search, expected,
         "giving up sets a {COOLDOWN_BEFORE_LOCATING_NEW_FLOWER}-tick wait: the next search \
          belongs at tick {expected}, not {search}"
+    );
+}
+
+/// The pollinate tick that picks a new hover position around the flower draws the x offset
+/// and then the z offset as two separate floats, and afterwards the sound-chance float:
+/// one int and three floats in all. A seeded bee random shows that both offsets are
+/// consecutive draws, that x and z use different ones, and that the tick consumes exactly
+/// those draws.
+#[test]
+fn m11d_be_pollinate_hover_offsets_are_two_draws() {
+    // The goal's position-change chance and hover offset.
+    const POSITION_CHANGE_CHANCE: i32 = 25;
+    const HOVER_POS_OFFSET: f32 = 0.333_333_34;
+    // Seed 18: the position-change int is 0 and the two floats differ.
+    const SEED: i64 = 18;
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(SEED);
+    let flower = BlockPos::new(0, 64, 0);
+    let flower_center = Vec3::new(0.5, 64.6, 0.5);
+    h.mob(|cx| {
+        cx.base_mut().pos = flower_center;
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(flower);
+            data.hover_pos = Some(flower_center);
+            data.pollinating = true;
+        });
+    });
+    let mut expected = crate::util::java_random::JavaRandom::new(SEED);
+    assert_eq!(
+        expected.next_int(POSITION_CHANGE_CHANCE),
+        0,
+        "the seeded tick picks a new hover position"
+    );
+    let offset_x = (expected.next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+    let offset_z = (expected.next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+    expected.next_float(); // the sound chance
+    assert_ne!(offset_x, offset_z, "the two draws differ");
+    let mut goal = goals::PollinateGoal::default();
+    h.run(|cx| goal.tick(cx));
+    let hover = h
+        .mob(|cx| bee_data(cx).expect("the bee").hover_pos)
+        .expect("a hover position");
+    assert_eq!(hover.x, flower_center.x + f64::from(offset_x));
+    assert_eq!(hover.y, flower_center.y);
+    assert_eq!(hover.z, flower_center.z + f64::from(offset_z));
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expected.state(),
+        "the tick draws one int and three floats"
     );
 }

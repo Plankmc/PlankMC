@@ -155,10 +155,17 @@ pub struct EffectsDataChanges {
 /// A side effect of the map-only operations, carried out by [`apply_pending`].
 #[derive(Debug, Clone, PartialEq)]
 enum Notice {
-    /// `onEffectAdded` (and `MobEffect.onEffectAdded`).
-    Added(u32),
-    /// `onEffectUpdated(forced)`.
-    Updated { effect: u32, forced: bool },
+    /// `onEffectAdded` (and `MobEffect.onEffectAdded`), with the applying entity.
+    Added {
+        effect: u32,
+        source: Option<crate::entity::EntityRef>,
+    },
+    /// `onEffectUpdated(forced)`, with the applying entity.
+    Updated {
+        effect: u32,
+        forced: bool,
+        source: Option<crate::entity::EntityRef>,
+    },
     /// `onEffectStarted` with the amplifier of the instance given.
     Started { effect: u32, amplifier: i32 },
     /// `onEffectsRemoved`.
@@ -168,7 +175,10 @@ enum Notice {
 /// An add or remove Paper defers while the effects tick.
 #[derive(Debug, Clone, PartialEq)]
 enum Deferred {
-    Add(MobEffectInstance),
+    Add {
+        instance: MobEffectInstance,
+        source: Option<crate::entity::EntityRef>,
+    },
     Remove(u32),
 }
 
@@ -203,8 +213,18 @@ impl Effects {
     /// the effects tick, Paper defers the add (and answers `true`). The side effects wait for
     /// [`apply_pending`]; [`add_effect`] runs them at once.
     pub fn add(&mut self, instance: MobEffectInstance) -> bool {
+        self.add_with_source(instance, None)
+    }
+
+    /// `addEffect(effect, source)`: as [`Effects::add`] (the single-argument form), with
+    /// the applying entity carried to the added/updated notice.
+    pub fn add_with_source(
+        &mut self,
+        instance: MobEffectInstance,
+        source: Option<crate::entity::EntityRef>,
+    ) -> bool {
         if self.ticking {
-            self.deferred.push(Deferred::Add(instance));
+            self.deferred.push(Deferred::Add { instance, source });
             return true;
         }
         let effect = instance.effect;
@@ -214,7 +234,7 @@ impl Effects {
                 self.active.insert(effect, instance);
                 self.order.retain(|&id| id != effect);
                 self.order.push(effect);
-                self.notices.push(Notice::Added(effect));
+                self.notices.push(Notice::Added { effect, source });
                 true
             }
             Some(old) => {
@@ -223,6 +243,7 @@ impl Effects {
                     self.notices.push(Notice::Updated {
                         effect,
                         forced: true,
+                        source,
                     });
                 }
                 changed
@@ -497,10 +518,21 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
+    add_effect_with_source(state, ctx, instance, None)
+}
+
+/// `addEffect(effect, source)`: as [`add_effect`] (the single-argument form, whose
+/// source is `None`), with the applying entity carried to the added/updated event.
+pub fn add_effect_with_source(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    instance: MobEffectInstance,
+    source: Option<crate::entity::EntityRef>,
+) -> bool {
     if !state.effects.ticking && !accepts_add(ctx.entity_type(), instance.effect) {
         return false;
     }
-    let changed = state.effects.add(instance);
+    let changed = state.effects.add_with_source(instance, source);
     apply_pending(state, ctx);
     changed
 }
@@ -530,8 +562,12 @@ pub fn apply_pending(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
         }
         for notice in notices {
             match notice {
-                Notice::Added(effect) => on_effect_added(state, ctx, effect),
-                Notice::Updated { effect, forced } => on_effect_updated(state, ctx, effect, forced),
+                Notice::Added { effect, source } => on_effect_added(state, ctx, effect, source),
+                Notice::Updated {
+                    effect,
+                    forced,
+                    source,
+                } => on_effect_updated(state, ctx, effect, forced, source),
                 Notice::Started { effect, amplifier } => {
                     behaviour::on_effect_started(state, effect, amplifier);
                 }
@@ -542,7 +578,12 @@ pub fn apply_pending(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
 }
 
 /// `onEffectAdded`: dirty, the modifiers, the first update (with the blend bit), the sound.
-fn on_effect_added(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: u32) {
+fn on_effect_added(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    effect: u32,
+    source: Option<crate::entity::EntityRef>,
+) {
     let Some(amplifier) = state.effects.amplifier(effect) else {
         return;
     };
@@ -550,13 +591,20 @@ fn on_effect_added(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: u32
     behaviour::add_attribute_modifiers(&mut state.attributes, effect, amplifier);
     refresh_dirty_attributes(state, ctx);
     state.effects.push_wire(effect, true);
-    ctx.events().push(LivingEvent::EffectUpdated { effect });
+    ctx.events()
+        .push(LivingEvent::EffectUpdated { effect, source });
     behaviour::sound_on_added(ctx, effect);
 }
 
 /// `onEffectUpdated(forced)`: dirty, the modifiers again when forced, an update without the
 /// blend bit.
-fn on_effect_updated(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: u32, forced: bool) {
+fn on_effect_updated(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    effect: u32,
+    forced: bool,
+    source: Option<crate::entity::EntityRef>,
+) {
     let Some(amplifier) = state.effects.amplifier(effect) else {
         return;
     };
@@ -567,7 +615,8 @@ fn on_effect_updated(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: u
         refresh_dirty_attributes(state, ctx);
     }
     state.effects.push_wire(effect, false);
-    ctx.events().push(LivingEvent::EffectUpdated { effect });
+    ctx.events()
+        .push(LivingEvent::EffectUpdated { effect, source });
 }
 
 /// `onEffectsRemoved` for one instance: dirty, the modifiers removed (a lower maximum clamps
@@ -646,23 +695,23 @@ pub fn tick_effects(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
             state.effects.active.insert(effect, instance.clone());
         }
         if downgraded {
-            on_effect_updated(state, ctx, effect, true);
+            on_effect_updated(state, ctx, effect, true, None);
         }
         if !keep {
             state.effects.active.remove(&effect);
             state.effects.order.retain(|&id| id != effect);
             on_effect_removed(state, ctx, &instance);
         } else if duration > 0 && duration % REFRESH_INTERVAL == 0 {
-            on_effect_updated(state, ctx, effect, false);
+            on_effect_updated(state, ctx, effect, false, None);
         }
     }
     state.effects.ticking = false;
     for deferred in std::mem::take(&mut state.effects.deferred) {
         match deferred {
-            Deferred::Add(instance) => {
+            Deferred::Add { instance, source } => {
                 // Paper replays the add through `addEffect`, which asks the entity again.
                 if accepts_add(ctx.entity_type(), instance.effect) {
-                    state.effects.add(instance);
+                    state.effects.add_with_source(instance, source);
                 }
             }
             Deferred::Remove(effect) => {

@@ -630,25 +630,15 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     let sneaking = crate::entity::mob::steer::player_facts(cx.world.as_dyn(), player)
         .is_some_and(|facts| facts.sneaking);
-    if wearing_harness {
-        if !sneaking {
-            // The mount is the action, returned without the `Animal` super; the hand
-            // keeps its item (vanilla swings the arm, which the app would need a
-            // result for: a consuming result would run the food branch). The
-            // dispatcher turns the no-super pass into a plain `Pass` for the caller.
-            let _ = crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
-            return InteractionResult::PassNoSuper;
-        }
-        // A shears takes the harness off (`Equippable.canBeSheared`) and drops it.
-        if item.name() == "minecraft:shears" {
-            let harness = cx
-                .mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, plank_items::ItemStack::EMPTY);
-            super::sheep::spawn_with_offset(cx, harness, 0.0);
-            return InteractionResult::Success(SwingSource::Client);
-        }
+    if wearing_harness && !sneaking {
+        // The mount is the action, returned without the `Animal` super; the hand
+        // keeps its item (vanilla swings the arm, which the app would need a
+        // result for: a consuming result would run the food branch). The
+        // dispatcher turns the no-super pass into a plain `Pass` for the caller.
+        // Shears never reach this branch: the harness already came off in the
+        // generic equipment path, ahead of this interaction.
+        let _ = crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
+        return InteractionResult::PassNoSuper;
     }
     InteractionResult::Pass
 }
@@ -1250,7 +1240,12 @@ pub fn passenger_attachment(vehicle: &crate::entity::Entity, index: usize) -> Op
     if !is_happy_ghast(&mob.species) {
         return None;
     }
-    Some(SEATS[index.min(MAX_PASSENGERS - 1)])
+    // A baby ghast's seats are its baby dimensions' scaled points (the type's box
+    // scaled `BABY_SCALE`), then scaled by `getScale` like every attachment.
+    let baby_factor = if mob.is_baby() { BABY_SCALE } else { 1.0 };
+    let scale = f64::from(super::super::scale_of(mob) * baby_factor);
+    let seat = SEATS[index.min(MAX_PASSENGERS - 1)];
+    Some(Vec3::new(seat.x * scale, seat.y * scale, seat.z * scale))
 }
 
 /// `getDismountLocationForPassenger`: on top of the ghast.

@@ -139,6 +139,38 @@ fn modify(
     out
 }
 
+/// `Mob.swingForAttack(MAIN_HAND)`: the main-hand stack's attack animation, its duration
+/// adjusted by the mob's haste, conduit power and mining fatigue, queued as a
+/// `swing_animation` outbox event for the mob's viewers (vanilla sends it to the tracking
+/// players only, never to the swinging entity). Both mob melee paths run it before the hurt
+/// (`MeleeAttackGoal.checkAndPerformAttack`, `MeleeAttack`).
+pub fn swing_for_attack(cx: &mut MobCtx<'_>) {
+    let swing = {
+        let mob = cx.mob();
+        let effects = &mob.living.effects;
+        let amplifier = |name: &str| {
+            plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
+        };
+        crate::combat::strength::swing_of(
+            mob.mob.equipment.get(EquipmentSlot::Mainhand),
+            crate::combat::strength::SwingUse::Attack,
+            amplifier("minecraft:haste"),
+            amplifier("minecraft:conduit_power"),
+            amplifier("minecraft:mining_fatigue"),
+        )
+    };
+    cx.world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::SwingAnimation {
+            id: cx.id,
+            hand: 0,
+            kind: swing.kind,
+            duration: swing.duration,
+        });
+}
+
 /// `LivingEntity.knockback(strength, x, z)` of `target`.
 fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, x: f64, z: f64) {
     match target {
@@ -198,16 +230,21 @@ pub(crate) fn post_attack(
                 .map_or(ItemStack::EMPTY, |(_, stack)| stack.clone())
         })
         .collect();
-    let mut random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    // The requirements draw from the level random, the effects from the entity random.
+    let mut entity_random =
+        std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    let mut level_random = cx.world.context().random.clone();
     let effects = post_attack_with(
         weapon,
         &victim_equipment,
         victim.as_ref(),
         attacker.as_ref(),
         source,
-        &mut random,
+        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut entity_random,
     );
-    cx.world.context().entity_random = random;
+    cx.world.context().random = level_random;
+    cx.world.context().entity_random = entity_random;
     let resolve = |who: PostAttackTarget| match who {
         PostAttackTarget::Victim => target,
         PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
@@ -231,6 +268,30 @@ pub(crate) fn post_attack(
                 thorns.direct = Some(owner);
                 thorns.causing = Some(owner);
                 cx.hurt(resolve(who), &thorns, amount);
+            }
+            PostAttackEffect::MobEffect {
+                target: who,
+                effect,
+                duration,
+                amplifier,
+            } => {
+                let instance =
+                    crate::living::effects::MobEffectInstance::new(effect, duration, amplifier);
+                match resolve(who) {
+                    EntityRef::Player(player) => {
+                        cx.players.apply(
+                            &mut *cx.world,
+                            player,
+                            PlayerChange::AddEffect {
+                                effect: instance,
+                                source: None,
+                            },
+                        );
+                    }
+                    EntityRef::Stored(id) => {
+                        super::living::give_effect(&mut *cx.world, id, instance);
+                    }
+                }
             }
             PostAttackEffect::ChangeItemDamage { .. } | PostAttackEffect::Explode { .. } => {}
         }
@@ -452,6 +513,31 @@ mod tests {
             .get(EquipmentSlot::Mainhand)
             .clone();
         assert_eq!(worn.damage(), 1);
+    }
+
+    /// Bane of Arthropods on a mob's weapon slows an arthropod victim (amplifier 3) and leaves
+    /// a cow alone.
+    #[test]
+    fn bane_of_arthropods_slows_an_arthropod() {
+        let (mut world, a, v) = arena("minecraft:zombie", "minecraft:spider");
+        armed(
+            &mut world,
+            a,
+            tool("minecraft:iron_sword", &[("bane_of_arthropods", 5)]),
+        );
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        let slowness = u32::from(plank_data::effects::mob_effect_id("minecraft:slowness").unwrap());
+        let effects = &mob_mut(&mut world, v).living.effects;
+        assert!(effects.has(slowness), "the spider is slowed");
+        assert_eq!(effects.amplifier(slowness), Some(3));
+        let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+        armed(
+            &mut world,
+            a,
+            tool("minecraft:iron_sword", &[("bane_of_arthropods", 5)]),
+        );
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        assert!(!mob_mut(&mut world, v).living.effects.has(slowness));
     }
 
     /// A hit inside the victim's invulnerability window is refused: no knockback or fire.

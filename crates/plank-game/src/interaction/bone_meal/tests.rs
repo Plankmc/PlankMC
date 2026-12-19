@@ -81,6 +81,7 @@ fn with_context<T>(mode: GameMode, f: impl FnOnce(&mut UseContext<'_, '_>) -> T)
     let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let containers: &mut ContainerUse<'_> = &mut no_containers;
     let mut context = UseContext {
+        luck: 0.0,
         fall_flying: false,
         placer: &who,
         signs: &mut signs,
@@ -528,6 +529,59 @@ fn cases() -> Vec<Case> {
             valid: true,
             grown: |world, pos| {
                 world.state(up(pos)) == sw("big_dripleaf_stem", &[("facing", "west")])
+                    && world.state(up(up(pos))) == sw("big_dripleaf", &[("facing", "west")])
+            },
+        },
+        Case {
+            name: "waterlogged big dripleaf",
+            setup: || {
+                let mut world = on_soil("clay");
+                world.put(
+                    C,
+                    sw(
+                        "big_dripleaf",
+                        &[("facing", "south"), ("waterlogged", "true")],
+                    ),
+                );
+                (world, C)
+            },
+            valid: true,
+            grown: |world, pos| {
+                world.state(pos)
+                    == sw(
+                        "big_dripleaf_stem",
+                        &[("facing", "south"), ("waterlogged", "true")],
+                    )
+                    && world.state(up(pos)) == sw("big_dripleaf", &[("facing", "south")])
+            },
+        },
+        Case {
+            name: "waterlogged big dripleaf stem",
+            setup: || {
+                let mut world = on_soil("clay");
+                world.put(
+                    C,
+                    sw(
+                        "big_dripleaf_stem",
+                        &[("facing", "west"), ("waterlogged", "true")],
+                    ),
+                );
+                world.put(
+                    up(C),
+                    sw(
+                        "big_dripleaf",
+                        &[("facing", "north"), ("waterlogged", "true")],
+                    ),
+                );
+                (world, C)
+            },
+            valid: true,
+            grown: |world, pos| {
+                world.state(up(pos))
+                    == sw(
+                        "big_dripleaf_stem",
+                        &[("facing", "west"), ("waterlogged", "true")],
+                    )
                     && world.state(up(up(pos))) == sw("big_dripleaf", &[("facing", "west")])
             },
         },

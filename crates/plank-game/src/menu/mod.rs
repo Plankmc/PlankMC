@@ -151,6 +151,33 @@ pub struct EquipSound {
     pub at: usize,
 }
 
+/// An advancement award a menu operation fired (`Slot.onTake` of the brewing stand,
+/// the enchanting button): the application fires it for the clicking player at `at`,
+/// the packet count where it happened.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuAward {
+    /// `CriteriaTriggers.BREWED_POTION` of a taken potion: the taken stack and its
+    /// potion id.
+    BrewedPotion {
+        /// Packets sent before it.
+        at: usize,
+        /// The taken stack.
+        item: ItemStack,
+        /// The potion's effect id.
+        potion: Option<String>,
+    },
+    /// `CriteriaTriggers.ENCHANTED_ITEM` of a performed enchantment: the enchanted
+    /// stack and the levels paid.
+    EnchantedItem {
+        /// Packets sent before it.
+        at: usize,
+        /// The enchanted stack.
+        item: ItemStack,
+        /// The levels paid.
+        levels: i32,
+    },
+}
+
 /// What a menu operation produced besides state changes, in order of occurrence per kind.
 #[derive(Debug, Default)]
 pub struct MenuOutput {
@@ -165,6 +192,8 @@ pub struct MenuOutput {
     pub equip_sounds: Vec<EquipSound>,
     /// A click touched a locked slot (D19) and was refused.
     pub refused_locked: bool,
+    /// Advancement awards the operation fired, in order.
+    pub awards: Vec<MenuAward>,
 }
 
 impl MenuOutput {

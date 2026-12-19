@@ -189,10 +189,12 @@ impl ServerState {
                 self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
             }
             AttackEffect::DamageIndicators { pos, .. } => match hit {
-                Hurt::Through(hit) => self.damage_indicators(hit, pos),
+                Hurt::Through(hit) => self.damage_indicators(connection, hit, pos),
                 Hurt::ThroughMob(hit) => {
                     let health = self.mob_health(hit.id).unwrap_or(hit.health_before);
-                    self.indicators_for(hit.health_before - health, pos);
+                    let dealt = hit.health_before - health;
+                    self.damage_dealt_stat(connection, dealt);
+                    self.indicators_for(dealt, pos);
                 }
                 Hurt::Before | Hurt::Refused => {}
             },
@@ -879,17 +881,22 @@ impl ServerState {
         });
         attacker_facts.fall_flying = self.is_fall_flying(connection);
         let attacker_pos = attacker_facts.pos;
+        // The requirements draw from the level random, the effects (Bane's roll included)
+        // from the entity random.
+        let mut entity_random = self.block_changes.context.entity_random.clone();
         let effects = {
-            let mut random = SourceRandom(self.interaction.level_random());
+            let mut level_random = SourceRandom(self.interaction.level_random());
             plank_game::enchant::post_attack_with(
                 &weapon,
                 &equipment,
                 Some(&facts),
                 Some(&attacker_facts),
                 source,
-                &mut random,
+                &mut level_random,
+                &mut entity_random,
             )
         };
+        self.block_changes.context.entity_random = entity_random;
         let entity_of = |who: PostAttackTarget| match who {
             PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
                 EntityRef::Player(attacker_id)
@@ -940,6 +947,33 @@ impl ServerState {
                     // A mob's own armour wears too (M11a: the victim's Thorns).
                     EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
                 },
+                PostAttackEffect::MobEffect {
+                    target,
+                    effect,
+                    duration,
+                    amplifier,
+                } => {
+                    let instance = plank_game::living::effects::MobEffectInstance::new(
+                        effect, duration, amplifier,
+                    );
+                    match entity_of(target) {
+                        EntityRef::Player(id) => {
+                            if let Some(victim) = self.connection_of(id) {
+                                let _ = self.with_living(victim, |state, ctx| {
+                                    plank_game::living::effects::add_effect(state, ctx, instance);
+                                });
+                            }
+                        }
+                        EntityRef::Stored(id) => {
+                            plank_game::entity::mob::living::give_effect(
+                                &mut self.level_blocks(),
+                                id,
+                                instance,
+                            );
+                            self.drain_entity_events();
+                        }
+                    }
+                }
                 // B44: Wind Burst's burst, run from the attacker's next living tick.
                 PostAttackEffect::Explode {
                     target: affected,
@@ -1012,12 +1046,32 @@ impl ServerState {
         }
     }
 
+    /// `Player.damageStatsAndHearts`: the attacker's `damage_dealt` statistic for the
+    /// health the victim lost, in tenths of a heart.
+    pub(super) fn damage_dealt_stat(&mut self, connection: ConnectionId, dealt: f32) {
+        if dealt == 0.0 {
+            return;
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla narrows the rounded damage to int"
+        )]
+        let amount = (dealt * 10.0).round() as i32;
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.stats_mut().award(
+                plank_game::stat::StatKey::custom(plank_game::stat::custom::DAMAGE_DEALT),
+                amount,
+            );
+        }
+    }
+
     /// `damage_indicator` particles for the health the victim lost: `⌊dealt × 0.5⌋` above 2.
-    pub(super) fn damage_indicators(&mut self, hit: Hit, pos: Vec3) {
+    pub(super) fn damage_indicators(&mut self, connection: ConnectionId, hit: Hit, pos: Vec3) {
         let Some(victim) = self.players.get(&hit.victim) else {
             return;
         };
         let dealt = hit.health_before - victim.living().health;
+        self.damage_dealt_stat(connection, dealt);
         self.indicators_for(dealt, pos);
     }
 

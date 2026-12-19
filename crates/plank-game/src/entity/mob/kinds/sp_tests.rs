@@ -369,9 +369,11 @@ fn skeleton_turns_into_a_stray() {
         .equipment
         .set(EquipmentSlot::Mainhand, bow);
     for _ in 0..440 {
+        powder_pass(&mut h);
         h.mob(skeleton::ai_step);
         assert!(h.world.context_ref().entities.get(h.id).is_some());
     }
+    powder_pass(&mut h);
     h.mob(skeleton::ai_step);
     assert!(h.world.context_ref().entities.get(h.id).is_none());
     assert_eq!(count_of(&h.world, "minecraft:stray"), 1);
@@ -397,6 +399,75 @@ fn skeleton_turns_into_a_stray() {
         e,
         crate::world::events::WorldEvent::LevelEvent { event: 1048, .. }
     )));
+}
+
+/// Runs the inside pass over the mob's current box (a still mob: one zero-length move), the
+/// pass that sets `isInPowderSnow` for any touched powder snow.
+fn powder_pass(h: &mut Harness) {
+    let pos = h.world.context_ref().entities.get(h.id).unwrap().base.pos;
+    crate::entity::physics::inside::apply_effects_from_blocks(
+        &mut h.world,
+        crate::entity::EntityRef::Stored(h.id),
+        &[(pos, pos)],
+    );
+}
+
+/// A skeleton waist-deep in powder snow over a step turns into a stray: the tracker reads
+/// the inside pass's flag, not the feet block.
+#[test]
+fn skeleton_waist_deep_in_powder_snow_turns_into_a_stray() {
+    let mut h = Harness::new("minecraft:skeleton", AT);
+    let stone = plank_data::blocks::default_state("minecraft:stone_slab").unwrap();
+    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+    // The step: a slab in the feet block, powder snow at the waist.
+    h.world.put(BlockPos::new(0, 64, 0), stone);
+    h.world.put(BlockPos::new(0, 65, 0), snow);
+    let entity = h.world.context().entities.get_mut(h.id).unwrap();
+    entity.base.pos = Vec3::new(0.5, 64.5, 0.5);
+    entity.base.old_pos = entity.base.pos;
+    for _ in 0..440 {
+        powder_pass(&mut h);
+        h.mob(skeleton::ai_step);
+        assert!(h.world.context_ref().entities.get(h.id).is_some());
+    }
+    powder_pass(&mut h);
+    h.mob(skeleton::ai_step);
+    assert!(h.world.context_ref().entities.get(h.id).is_none());
+    assert_eq!(count_of(&h.world, "minecraft:stray"), 1);
+}
+
+/// 26.4's skeleton tracker also needs no freeze-immune wearables (as the zombie's); 26.3
+/// tracked only the powder snow, so the same skeleton still turns into a stray there.
+#[test]
+fn freeze_immune_wearables_stop_the_stray_conversion_only_in_26_4() {
+    let converts = |version| {
+        plank_data::game_data::with_version(version, || {
+            let mut h = Harness::new("minecraft:skeleton", AT);
+            let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+            h.world.put(BlockPos::new(0, 64, 0), snow);
+            let helmet = ItemId::from_name("minecraft:leather_helmet").unwrap();
+            record(&mut h)
+                .mob
+                .equipment
+                .set(EquipmentSlot::Head, ItemStack::of(helmet, 1));
+            for _ in 0..441 {
+                powder_pass(&mut h);
+                h.mob(skeleton::ai_step);
+                if h.world.context_ref().entities.get(h.id).is_none() {
+                    return true;
+                }
+            }
+            false
+        })
+    };
+    assert!(
+        converts(plank_data::GameVersion::V26_3),
+        "26.3: powder snow alone converts"
+    );
+    assert!(
+        !converts(plank_data::GameVersion::V26_4),
+        "26.4: leather stops it"
+    );
 }
 
 // ---- bogged ----
@@ -770,7 +841,8 @@ fn silverfish_walks_toward_host_blocks() {
     assert_ne!(value(&mut h, BlockPos::new(6, 64, 5)), 10.0);
 }
 
-/// The powder snow goal: only in powder snow, with powder snow or no collision above.
+/// The powder snow goal reads the inside pass's flag (this tick or the last), the type tag and
+/// the block above: the feet block alone is not "in powder snow".
 #[test]
 fn climbing_on_powder_snow() {
     let mut h = Harness::new("minecraft:silverfish", AT);
@@ -778,14 +850,36 @@ fn climbing_on_powder_snow() {
     assert!(!h.run(|cx| goal.can_use(cx)));
     let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
     h.world.put(BlockPos::new(0, 64, 0), snow);
+    assert!(
+        !h.run(|cx| goal.can_use(cx)),
+        "the feet block is not the flag"
+    );
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .in_powder_snow = true;
     assert!(h.run(|cx| goal.can_use(cx)));
     h.run(|cx| goal.tick(cx));
     assert!(h.jump.jump);
+    // The goal ticks before the move that sets the flag, so the last tick's counts too.
+    let base = &mut h.world.context().entities.get_mut(h.id).unwrap().base;
+    base.in_powder_snow = false;
+    base.was_in_powder_snow = true;
+    assert!(h.run(|cx| goal.can_use(cx)));
     let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
     h.world.put(BlockPos::new(0, 65, 0), stone);
     assert!(!h.run(|cx| goal.can_use(cx)));
     let mut cow = Harness::new("minecraft:cow", AT);
-    cow.world.put(BlockPos::new(0, 64, 0), snow);
+    cow.world
+        .context()
+        .entities
+        .get_mut(cow.id)
+        .unwrap()
+        .base
+        .in_powder_snow = true;
     let mut other = silverfish::SilverfishGoal::ClimbOnPowderSnow;
     assert!(!cow.run(|cx| other.can_use(cx)));
 }

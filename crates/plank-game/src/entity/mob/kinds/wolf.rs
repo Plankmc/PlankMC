@@ -421,11 +421,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             cx.mob_mut().mob.equipment.set(EquipmentSlot::Body, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
-        // Shears take off a shearable body item (Entity.mobInteract's generic path).
-        if shear_body(cx, item, player, owned, &body) {
-            return InteractionResult::Success(SwingSource::Client);
-        }
-        // The wolf armour equip and repair branches are not modelled yet.
+        // Shears take a shearable body item off in the generic equipment path, ahead of
+        // this interaction (for the owner only); nothing of it is modelled here.
         if !item_tagged(item, "minecraft:wolf_collar_dyes") || !owned {
             // `super.mobInteract`: the animal's breeding, before the sitting toggle.
             let bred = super::super::breeding::interact(cx, player, hand);
@@ -474,6 +471,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         wolf.sitting_pose = true;
         set_wolf_data(cx, &wolf);
         apply_taming_side_effects(cx);
+        let fact = super::super::tame::fact_of_cx(cx);
+        cx.world.context().award.tamed_animal(player, &fact);
         stop_navigation(cx);
         cx.set_target(None, TargetReason::Unknown);
         cx.entity_event(7);
@@ -481,30 +480,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         cx.entity_event(6);
     }
     InteractionResult::Success(SwingSource::Server)
-}
-
-/// Shears on a shearable body item: takes it out and drops it. Whether the branch ran.
-fn shear_body(
-    cx: &mut MobCtx<'_>,
-    item: ItemId,
-    player: i32,
-    owned: bool,
-    body: &ItemStack,
-) -> bool {
-    if item.name() != "minecraft:shears"
-        || !owned
-        || sneaking(cx, player)
-        || !body_can_be_sheared(body)
-    {
-        return false;
-    }
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Body, ItemStack::EMPTY);
-    let body = body.clone();
-    super::sheep::spawn_with_offset(cx, body, 0.0);
-    true
 }
 
 /// The 26.4 collar-dye sound, `level.playSound(player, this, DYE_USE, PLAYERS)`: everyone but
@@ -885,23 +860,6 @@ fn equippable_in_body(item: ItemId) -> bool {
         Some(plank_items::ComponentValue::Equippable(equippable))
             if equippable.slot == EquipmentSlot::Body
     )
-}
-
-/// Whether `stack`'s equippable component allows shearing it off.
-fn body_can_be_sheared(stack: &ItemStack) -> bool {
-    match stack.get(plank_items::ComponentType::EQUIPPABLE) {
-        Some(plank_items::ComponentValue::Equippable(equippable)) => equippable.can_be_sheared,
-        _ => false,
-    }
-}
-
-/// Whether the player `player` is sneaking (the shears path's `isSecondaryUseActive`).
-fn sneaking(cx: &MobCtx<'_>, player: i32) -> bool {
-    cx.world
-        .players()
-        .iter()
-        .find(|facts| facts.entity_id == player)
-        .is_some_and(|facts| facts.sneaking)
 }
 
 /// The food component's nutrition of `item` (0 without one).

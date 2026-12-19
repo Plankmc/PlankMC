@@ -8,8 +8,8 @@
 //! loot tables and delay the villager gift behavior (WG) throws.
 //!
 //! Vanilla also awards the `raid_win` statistic and triggers the hero-of-the-village
-//! advancement criterion; Plank has neither a statistics nor an advancement system (X2 S15),
-//! so only the effect is modelled (the observable reward).
+//! advancement criterion; the application does both when it applies a hero award, so
+//! this module only models the effect (the reward the game rules own).
 
 use crate::hooks::PlayerRef;
 use crate::living::effects::instance::MobEffectInstance;

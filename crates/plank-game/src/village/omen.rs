@@ -250,9 +250,11 @@ pub trait OmenWorld {
     /// Puts an unregistered raid into the level's store (`raidMap.put(getUniqueId(), raid)`).
     fn register_raid(&mut self, _raid: i32) {}
 
-    /// `Raid.absorbRaidOmen`: adds the raid omen effect's amplifier plus one to raid `raid`,
-    /// capped; the new level. Without a raid omen effect the level does not change.
-    fn absorb_raid_omen(&mut self, _raid: i32, _amplifier: Option<i32>) -> i32 {
+    /// `Raid.absorbRaidOmen(player)`: adds the raid omen effect's amplifier plus one to
+    /// raid `raid`, capped; the new level. Without a raid omen effect the level does
+    /// not change. When the raid's first wave has not spawned, the absorbing player
+    /// also gets the `raid_trigger` statistic and the raid-omen trigger.
+    fn absorb_raid_omen(&mut self, _raid: i32, _player: i32, _amplifier: Option<i32>) -> i32 {
         0
     }
 
@@ -399,7 +401,11 @@ pub fn create_or_extend_raid(
             world.register_raid(raid.id);
             raid.registered = true;
         }
-        world.absorb_raid_omen(raid.id, player.raid_omen.map(|omen| omen.level));
+        world.absorb_raid_omen(
+            raid.id,
+            player.entity,
+            player.raid_omen.map(|omen| omen.level),
+        );
     }
     world.mark_raids_dirty();
     RaidStart::Started(raid.id)
@@ -657,7 +663,7 @@ mod tests {
             self.raids.put(data);
         }
 
-        fn absorb_raid_omen(&mut self, raid: i32, amplifier: Option<i32>) -> i32 {
+        fn absorb_raid_omen(&mut self, raid: i32, _player: i32, amplifier: Option<i32>) -> i32 {
             if let Some(data) = self.pending.as_mut().filter(|data| data.id == raid) {
                 data.raid_omen_level = absorb_raid_omen(data.raid_omen_level, amplifier);
                 data.raid_omen_level

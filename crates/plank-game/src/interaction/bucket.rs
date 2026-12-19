@@ -196,6 +196,19 @@ pub fn use_item_with(
             }
             None => {}
         }
+        // `BucketItem.use` after a successful pour: the placed-block trigger for the
+        // block just filled, then the used statistic.
+        let placed_state = world.state(target);
+        world
+            .context()
+            .award
+            .placed_block(placer.entity_id, target, placed_state);
+        world.context().award.award(
+            placer.entity_id,
+            crate::stat::StatKind::Used,
+            stack.item().name(),
+            1,
+        );
         // `getEmptySuccessItem`: a creative player's full bucket is its own result, and the
         // inventory holds it already.
         if !placer.infinite_materials() {
@@ -206,6 +219,19 @@ pub fn use_item_with(
     let Some(taken) = pickup(world, Some(placer), pos) else {
         return Some(UseOutcome::of(InteractionResult::Fail));
     };
+    // `BucketItem.use` after a successful pickup: the used statistic, then the
+    // filled-bucket trigger with the taken stack.
+    world.context().award.award(
+        placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
+    world.context().award.trigger_item(
+        placer.entity_id,
+        crate::award::trigger::FILLED_BUCKET,
+        &taken,
+    );
     filled_result(stack, placer, taken, item_use);
     Some(success)
 }
@@ -656,6 +682,7 @@ mod tests {
         let mut random = LegacyRandom::new(1);
         let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: who,
             signs: &mut signs,
@@ -755,6 +782,45 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Filling a bucket fires `filled_bucket` with the taken stack and awards the used
+    /// statistic; pouring one fires `placed_block` and awards its used statistic.
+    #[test]
+    fn fill_and_pour_award_their_triggers_and_statistics() {
+        let mut world = floor();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        world.put(p(0, 0, 0), s("water"));
+        let who = survival();
+        let mut stack = item("bucket", 1);
+        assert_eq!(click(&mut world, &who, &mut stack), (SUCCESS, None));
+        assert_eq!(
+            *awards.items.lock().unwrap(),
+            [(
+                ME,
+                "minecraft:filled_bucket",
+                "minecraft:water_bucket".to_owned()
+            )]
+        );
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == &format!("award:{ME}:Used:minecraft:bucket:1")),
+            "{log:?}"
+        );
+        assert_eq!(click(&mut world, &who, &mut stack), (SUCCESS, None));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == &format!("award:{ME}:Used:minecraft:water_bucket:1")),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|line| line.starts_with(&format!("placed_block:{ME}:"))),
+            "the pour fires placed_block: {log:?}"
+        );
     }
 
     #[test]

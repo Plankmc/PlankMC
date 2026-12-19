@@ -108,6 +108,26 @@ impl StatKey {
         plank_data::registry::static_registry("minecraft:stat_type")
             .and_then(|registry| registry.id_of(self.kind.name()))
     }
+
+    /// The scoreboard criteria name of this statistic: the stat type and value ids
+    /// joined by a colon, each with its own colon written as a dot (for example
+    /// `minecraft.custom:minecraft.damage_blocked_by_shield`).
+    pub fn criteria_name(&self) -> String {
+        format!(
+            "{}:{}",
+            self.kind.name().replace(':', "."),
+            self.value.replace(':', ".")
+        )
+    }
+
+    /// The statistic a scoreboard criteria name ([`Self::criteria_name`]) refers to,
+    /// `None` when the type is no stat type or the value is no known statistic.
+    pub fn from_criteria_name(name: &str) -> Option<Self> {
+        let (kind_part, value_part) = name.split_once(':')?;
+        let kind = StatKind::from_name(&kind_part.replacen('.', ":", 1))?;
+        let key = Self::new(kind, value_part.replacen('.', ":", 1));
+        key.value_id().is_some().then_some(key)
+    }
 }
 
 /// Custom statistic ids the rules award, as full identifiers.
@@ -156,6 +176,20 @@ pub mod custom {
     pub const JUMP: &str = "minecraft:jump";
     /// `Stats.DROP`.
     pub const DROP: &str = "minecraft:drop";
+    /// `Stats.RAID_WIN`.
+    pub const RAID_WIN: &str = "minecraft:raid_win";
+    /// `Stats.RAID_TRIGGER`.
+    pub const RAID_TRIGGER: &str = "minecraft:raid_trigger";
+    /// `Stats.USE_CAULDRON`.
+    pub const USE_CAULDRON: &str = "minecraft:use_cauldron";
+    /// `Stats.FILL_CAULDRON`.
+    pub const FILL_CAULDRON: &str = "minecraft:fill_cauldron";
+    /// `Stats.CLEAN_ARMOR`.
+    pub const CLEAN_ARMOR: &str = "minecraft:clean_armor";
+    /// `Stats.CLEAN_BANNER`.
+    pub const CLEAN_BANNER: &str = "minecraft:clean_banner";
+    /// `Stats.CLEAN_SHULKER_BOX`.
+    pub const CLEAN_SHULKER_BOX: &str = "minecraft:clean_shulker_box";
 }
 
 #[cfg(test)]
@@ -171,6 +205,34 @@ mod tests {
         assert_eq!(StatKind::from_name("minecraft:nope"), None);
         assert_eq!(StatKind::Mined.value_registry(), "minecraft:block");
         assert_eq!(StatKind::KilledBy.value_registry(), "minecraft:entity_type");
+    }
+
+    #[test]
+    fn criteria_names_round_trip() {
+        let key = StatKey::custom(custom::DAMAGE_BLOCKED_BY_SHIELD);
+        assert_eq!(
+            key.criteria_name(),
+            "minecraft.custom:minecraft.damage_blocked_by_shield"
+        );
+        assert_eq!(
+            StatKey::from_criteria_name("minecraft.custom:minecraft.damage_blocked_by_shield"),
+            Some(key)
+        );
+        let mined = StatKey::new(StatKind::Mined, "minecraft:stone");
+        assert_eq!(mined.criteria_name(), "minecraft.mined:minecraft.stone");
+        assert_eq!(
+            StatKey::from_criteria_name("minecraft.mined:minecraft.stone"),
+            Some(mined)
+        );
+        assert_eq!(StatKey::from_criteria_name("dummy"), None);
+        assert_eq!(
+            StatKey::from_criteria_name("minecraft.custom:minecraft.not_a_stat"),
+            None
+        );
+        assert_eq!(
+            StatKey::from_criteria_name("minecraft.nope:minecraft.jump"),
+            None
+        );
     }
 
     #[test]

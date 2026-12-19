@@ -22,7 +22,7 @@ pub mod explosion_sound {
 
 /// A particle of the block-particle list (`ExplosionParticleInfo`): its option, a size factor
 /// and a speed factor.
-#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub struct ExplosionParticleInfo {
     /// The particle.
     pub particle: ParticleOptions,
@@ -33,7 +33,7 @@ pub struct ExplosionParticleInfo {
 }
 
 /// One entry of a weighted list (`Weighted`): the value, then its weight as a `VarInt`.
-#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub struct WeightedExplosionParticle {
     /// The particle.
     pub info: ExplosionParticleInfo,
@@ -99,6 +99,7 @@ impl Encode for Explode {
             self.player_knockback.encode(out)?;
             // 26.3's fields are not optional; the translation fills an absent one.
             self.explosion_particle
+                .clone()
                 .unwrap_or(ParticleOptions::EXPLOSION)
                 .encode(out)?;
             self.explosion_sound
@@ -333,7 +334,13 @@ mod tests {
     }
 
     fn arb_simple() -> impl Strategy<Value = ParticleOptions> {
-        proptest::sample::select(particle_type::SIMPLE.to_vec()).prop_map(ParticleOptions::Simple)
+        // The 26.4-only freezing has no 26.3 wire id, so the 26.3 round trip skips it.
+        let ids: Vec<i32> = particle_type::SIMPLE
+            .iter()
+            .copied()
+            .filter(|id| *id != particle_type::FREEZING)
+            .collect();
+        proptest::sample::select(ids).prop_map(ParticleOptions::Simple)
     }
 
     proptest! {
@@ -374,7 +381,7 @@ mod tests {
             let expected_sound = packet.play_sound.then(|| packet.explosion_sound.clone()).flatten();
             prop_assert_eq!(modern.play_sound, modern.explosion_sound.is_some());
             prop_assert_eq!(modern.explosion_sound, expected_sound);
-            prop_assert_eq!(modern.explosion_particle, packet.explosion_particle);
+            prop_assert_eq!(modern.explosion_particle, packet.explosion_particle.clone());
             // The 26.3 session form keeps every field.
             let old = round_trip_in(&packet, GameVersion::V26_3);
             prop_assert_eq!(old.player_knockback, packet.player_knockback);

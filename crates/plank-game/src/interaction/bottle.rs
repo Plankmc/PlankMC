@@ -60,10 +60,23 @@ pub fn use_item_with(
             placer.feet,
             &GameEventContext::of(crate::entity::EntityRef::Player(placer.entity_id)),
         );
-        world.context().award.trigger_entity(
+        let cloud_pos = world
+            .context_ref()
+            .entities
+            .get(cloud)
+            .map(|entity| entity.base.pos);
+        world.context().award.trigger_facts(
             placer.entity_id,
             trigger::PLAYER_INTERACTED_WITH_ENTITY,
-            "minecraft:area_effect_cloud",
+            crate::award::TriggerFacts {
+                item: Some(stack.clone()),
+                entity: Some(crate::award::EntityFact {
+                    entity_type: "minecraft:area_effect_cloud".to_owned(),
+                    position: cloud_pos,
+                    ..crate::award::EntityFact::default()
+                }),
+                ..crate::award::TriggerFacts::default()
+            },
         );
         award_item_use(world, placer);
         filled_result(stack, placer, one("minecraft:dragon_breath"), item_use);
@@ -264,6 +277,7 @@ mod tests {
                         _: u16|
          -> Option<InteractionResult> { None };
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: who,
             signs: &mut signs,

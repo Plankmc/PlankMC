@@ -339,6 +339,52 @@ fn ranged_zombie_swings_once_per_attack() {
     assert_eq!(swings, 1);
 }
 
+/// A melee hit queues the main-hand swing before the hurt's events (vanilla's
+/// `checkAndPerformAttack`: the cooldown resets, the mob swings, then `doHurtTarget` sends
+/// the damage event, the hurt animation and the hurt sound).
+#[test]
+fn melee_swings_before_the_hurt() {
+    use crate::entity::events::EntityEvent;
+
+    let (mut h, target) = with_target("zombie", Vec3::new(1.5, 64.0, 0.5));
+    h.nav = RecordingNavigator::accepting();
+    let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+    goal.ticks_until_attack = 0;
+    h.run(|cx| goal.check_and_perform_attack(cx, target));
+    let events = h.world.context_ref().events.entities.events();
+    let swing = events
+        .iter()
+        .position(|event| matches!(event, EntityEvent::SwingAnimation { .. }))
+        .expect("a swing");
+    let hurt = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                EntityEvent::DamageEvent { .. }
+                    | EntityEvent::EntityEvent { .. }
+                    | EntityEvent::Sound { .. }
+            )
+        })
+        .expect("the hurt's events");
+    assert!(swing < hurt, "{events:?}");
+    let EntityEvent::SwingAnimation {
+        id,
+        hand,
+        kind,
+        duration,
+    } = &events[swing]
+    else {
+        unreachable!()
+    };
+    // The empty main hand: WHACK for 6 ticks (the mob gets no self copy, like vanilla).
+    assert_eq!(
+        (*id, *hand, *kind, *duration),
+        (h.id, 0, 1, 6),
+        "{events:?}"
+    );
+}
+
 /// Gates audit: a frostbite's melee hit restarts the cooldown at its own interval, 30 ticks
 /// (26.4 `MeleeAttackGoal.resetAttackCooldown`); a zombie's stays 20. The goals are the ones
 /// the mobs registered.

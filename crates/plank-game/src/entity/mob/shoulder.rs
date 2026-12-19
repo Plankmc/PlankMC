@@ -103,8 +103,7 @@ pub fn set_entity_on_shoulder(cx: &mut MobCtx<'_>, player: i32) -> bool {
     };
     let in_water =
         crate::fluids::state::fluid_state(cx.world.state(block_of(facts.feet))).is_water();
-    let in_powder_snow = crate::blocks::families::state::name(cx.world.state(block_of(facts.feet)))
-        == "minecraft:powder_snow";
+    let in_powder_snow = facts.in_powder_snow;
     if cx.players.vehicle(player).is_some() || !facts.on_ground || in_water || in_powder_snow {
         return false;
     }

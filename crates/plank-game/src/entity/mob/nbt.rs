@@ -120,8 +120,9 @@ pub fn decode(
         return None;
     };
     // A baby's box, or a species' scaled one (ES: the slime's size; FI: the salmon's size, the
-    // pufferfish's puff).
-    let (width, height, _) = super::dimensions(type_id, &mob.species, mob.is_baby());
+    // pufferfish's puff), scaled by the loaded `minecraft:scale` (`getDimensions`).
+    let (width, height, _) =
+        super::scaled_dimensions(type_id, &mob.species, mob.is_baby(), super::scale_of(mob));
     entity.base.width = width;
     entity.base.height = height;
     Some(Box::new(entity))

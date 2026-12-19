@@ -3,7 +3,9 @@
 //! Objectives live in the board and are shown by display slots; scores belong to a holder
 //! (here: a player name) and an objective. Every change is broadcast as the packet vanilla
 //! sends, and the feedback uses vanilla's translation keys. Only `dummy` and `trigger`
-//! objectives are writable; the read-only criteria wait for their statistic readers.
+//! objectives are writable; a statistic's criteria (`minecraft.custom:...` and the other
+//! stat types) is accepted and mirrors its awards, the other read-only criteria
+//! (`health`, `food`, ...) wait for their readers.
 
 use plank_brigadier::arguments::{bool_arg, integer, integer_min, word};
 use plank_brigadier::{Requirement, argument, literal};
@@ -24,7 +26,9 @@ use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
-use crate::game::scoreboard::{set_objective_add, set_objective_change, set_objective_remove};
+use crate::game::scoreboard::{
+    formatted_objective_name, set_objective_add, set_objective_change, set_objective_remove,
+};
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -165,7 +169,9 @@ fn objective_add(
     criteria: &str,
     display_name: TextComponent,
 ) -> CommandOutcome {
-    if !exec.state().scoreboard.criteria.contains(criteria) {
+    if !exec.state().scoreboard.criteria.contains(criteria)
+        && plank_game::stat::StatKey::from_criteria_name(criteria).is_none()
+    {
         return Err(command_error_key_with(
             "argument.criteria.invalid",
             vec![TranslationArg::Component(TextComponent::text(criteria))],
@@ -448,6 +454,15 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                     let holders = holders(context, exec, "target")?;
                     let objective = context.argument::<String>("objective")?.clone();
                     require_objective(exec.state(), &objective)?;
+                    let formatted = exec
+                        .state()
+                        .scoreboard
+                        .board
+                        .objective(&objective)
+                        .map_or_else(
+                            || TextComponent::text(objective.clone()),
+                            formatted_objective_name,
+                        );
                     for holder in &holders {
                         let score = exec
                             .state()
@@ -461,7 +476,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                                 vec![
                                     holder.display.clone().into(),
                                     score.into(),
-                                    TextComponent::text(objective.clone()).into(),
+                                    formatted.clone().into(),
                                 ],
                             ),
                             false,

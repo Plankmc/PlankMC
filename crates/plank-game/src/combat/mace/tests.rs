@@ -304,6 +304,7 @@ fn wind_burst_next_tick_at_attacker() {
     let victim_facts = EntityFacts::at(EntityRef::Player(2), Vec3::new(2.5, Y, 0.5));
     let mut attacker = EntityFacts::at(EntityRef::Player(1), Vec3::new(0.5, Y, 0.5));
     let mut random = JavaRandom::new(0);
+    let mut level = JavaRandom::new(0);
     let mut post_attack = |attacker: &EntityFacts| {
         crate::enchant::post_attack_with(
             &weapon,
@@ -311,6 +312,7 @@ fn wind_burst_next_tick_at_attacker() {
             Some(&victim_facts),
             Some(attacker),
             &source,
+            &mut level,
             &mut random,
         )
     };

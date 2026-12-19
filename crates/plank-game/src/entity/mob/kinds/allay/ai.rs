@@ -259,10 +259,11 @@ fn remove_one_from_inventory(mob: &mut MobCtx<'_>) -> Option<plank_items::ItemSt
 /// `AllayAi.throwItem`: one inventory item thrown at `target_pos` + (0, 1, 0) with the throw
 /// velocity, the throw sound every 7th game tick, and the pickup cooldown is set by the
 /// caller.
-pub fn throw_item(cx: &mut AiCx<'_, '_>, target_pos: Vec3) {
+pub fn throw_item(cx: &mut AiCx<'_, '_>, memories: &Memories, target_pos: Vec3) {
     let Some(item) = remove_one_from_inventory(cx.mob) else {
         return;
     };
+    let removed_item = Some(item.clone());
     let pos = cx.mob.base().pos;
     let eye = cx.mob.eye_pos();
     let hand = Vec3::new(pos.x, eye.y - f64::from(HAND_Y_DISTANCE_FROM_EYE), pos.z);
@@ -296,6 +297,34 @@ pub fn throw_item(cx: &mut AiCx<'_, '_>, target_pos: Vec3) {
         };
         let entity = crate::entity::item::new_entity(id, uuid, item, &spec, yaw);
         crate::entity::add_fresh_entity(world, entity);
+    }
+    // `AllayAi.throwItem`: the liked player gets the allay-drop trigger with the thrown
+    // item at the block below the target (the deposit block).
+    if let Some(crate::entity::EntityRef::Player(player)) = liked_player(cx, memories)
+        && let Some(thrown) = removed_item.clone()
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        let (bx, by, bz) = (
+            target_pos.x.floor() as i32,
+            target_pos.y.floor() as i32 - 1,
+            target_pos.z.floor() as i32,
+        );
+        let block = BlockPos::new(bx, by, bz);
+        let state = cx.mob.world.state(block);
+        cx.mob.world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::ALLAY_DROP_ITEM_ON_BLOCK,
+            crate::award::TriggerFacts {
+                item: Some(thrown),
+                position: Some(Vec3::new(
+                    f64::from(block.x) + 0.5,
+                    f64::from(block.y) + 0.5,
+                    f64::from(block.z) + 0.5,
+                )),
+                block_state: Some(state),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
     }
     // `level.getGameTime() % 7 == 0 && level.getRandom().nextDouble() < 0.9`, then the pitch
     // drawn from the level random.

@@ -130,10 +130,12 @@ fn same_stack(world: &dyn BlockWorld, attacker: i32, target: i32) -> bool {
 }
 
 /// `Entity.getRootVehicle` of `id` from the world: a player's vehicle from its facts, a stored
-/// entity's from its record. Bounded against a stored loop.
+/// entity's from its record. It walks until nothing rides anything: no loop can exist because
+/// mounting refuses one (`mount` and `mount_player` in `entity/mount.rs` reject a passenger
+/// already in the vehicle's chain).
 fn root_vehicle(world: &dyn BlockWorld, id: i32) -> i32 {
     let mut root = id;
-    for _ in 0..64 {
+    loop {
         let next = world
             .players()
             .iter()
@@ -151,21 +153,19 @@ fn root_vehicle(world: &dyn BlockWorld, id: i32) -> i32 {
             None => return root,
         }
     }
-    root
 }
 
 /// `Entity.getGraphRoot` in 26.4: a multipart entity's graph root is its parent's (only
-/// `EnderDragonPart` overrides it); every other entity's is its root vehicle. Bounded
-/// against a stored loop.
+/// `EnderDragonPart` overrides it); every other entity's is its root vehicle. The part links
+/// are a forest, so this walk ends like `getRootVehicle`'s.
 fn graph_root(world: &dyn BlockWorld, id: i32) -> i32 {
     let mut root = id;
-    for _ in 0..64 {
+    loop {
         match world.context_ref().entities.part(root) {
             Some(part) => root = part.parent,
             None => return root_vehicle(world, root),
         }
     }
-    root
 }
 
 /// `ProjectileUtil.getHitEntitiesAlong(attacker, range, canHitEntity, COLLIDER)` for the stab
@@ -443,6 +443,11 @@ impl KineticMemory {
             self.use_start = Some(use_start);
             self.contacts.clear();
         }
+    }
+
+    /// The remembered stab contacts (`stabbedEntities`' source list).
+    pub fn contacts(&self) -> &[(EntityRef, i64)] {
+        &self.contacts
     }
 
     /// `wasRecentlyStabbed(target, cooldown)` at game time `now`.

@@ -12,8 +12,8 @@
 //! return what the caller applies ([`EnchantOutcome`]); blocks are placed directly.
 //!
 //! [`location_changed`] and [`tick_effects`] (the W0 signatures) build the entity's facts from
-//! the world, run with a throwaway state and apply only the world side (blocks, sounds): the
-//! living tick should call the stateful forms with the entity's own state.
+//! the world, run with a throwaway state and apply only the world side (blocks, sounds,
+//! particles): the living tick should call the stateful forms with the entity's own state.
 
 use plank_data::shapes::Aabb;
 use plank_items::components::equippable::EquipmentSlot;
@@ -22,16 +22,18 @@ use plank_types::{BlockPos, Vec3};
 
 use super::condition::{EffectContext, EntityFacts, PlayerFactsPart, block_containing};
 use super::effects::{
-    BlockTest, EntityEffect, LocationEffect, ReplaceDisk, fluid_properties_match,
+    BlockTest, EntityEffect, LocationEffect, ReplaceBlock, ReplaceDisk, SetBlockProperties,
+    fluid_properties_match,
 };
 use super::equipment_enchantments;
-use super::value::{EffectRandom, float_to_int};
+use super::value::{EffectRandom, SourceRandom, float_to_int};
 use crate::attribute::AttributeModifier;
 use crate::entity::EntityRef;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The active location effects of one entity (`activeLocationDependentEnchantments`): per
 /// slot and enchantment, the indexes of its active `location_changed` entries.
@@ -100,6 +102,29 @@ pub enum EnchantOutcome {
         /// The damage.
         amount: i32,
     },
+    /// `apply_mob_effect`: the entity gains the mob effect `effect`
+    /// (`minecraft:mob_effect` registry id) for `duration` ticks at `amplifier`.
+    MobEffect {
+        /// The `minecraft:mob_effect` registry id.
+        effect: u32,
+        /// Ticks.
+        duration: i32,
+        /// Amplifier.
+        amplifier: i32,
+    },
+    /// `spawn_particles`: one particle burst of `particle` at `pos` with the velocity
+    /// components as the packet's distances, `speed` on every axis and count 0 (the
+    /// wrappers push it as a [`WorldEvent::Particles`]).
+    Particles {
+        /// The particle and its options.
+        particle: crate::world::events::Particle,
+        /// Position.
+        pos: [f64; 3],
+        /// The velocity on each axis.
+        velocity: [f32; 3],
+        /// The speed (the same on every axis).
+        speed: f32,
+    },
     /// `play_sound` at the entity (the wrappers push it as a [`WorldEvent::Sound`]).
     Sound {
         /// The `minecraft:sound_event` key.
@@ -120,7 +145,8 @@ pub fn run_location_changed(
     facts: &EntityFacts,
     equipment: &[ItemStack],
     state: &mut LocationEffectState,
-    random: &mut dyn EffectRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<EnchantOutcome> {
     let mut out = Vec::new();
     for (slot, stack, enchantment, level) in equipment_enchantments(equipment) {
@@ -138,7 +164,7 @@ pub fn run_location_changed(
                     world: Some(world.as_dyn()),
                     ..EffectContext::new(level)
                 };
-                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, random)
+                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, level_random)
             };
             if met {
                 if !was_active {
@@ -151,7 +177,7 @@ pub fn run_location_changed(
                     &item,
                     facts,
                     !was_active,
-                    random,
+                    entity_random,
                     &mut out,
                 );
             } else if was_active {
@@ -191,7 +217,8 @@ pub fn run_tick_effects(
     world: &mut dyn BlockWorld,
     facts: &EntityFacts,
     equipment: &[ItemStack],
-    random: &mut dyn EffectRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<EnchantOutcome> {
     let mut out = Vec::new();
     for (slot, stack, enchantment, level) in equipment_enchantments(equipment) {
@@ -203,11 +230,11 @@ pub fn run_tick_effects(
                     world: Some(world.as_dyn()),
                     ..EffectContext::new(level)
                 };
-                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, random)
+                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, level_random)
             };
             if met {
                 let item = Item { slot, stack, level };
-                entity_effect(world, &entry.effect, &item, facts, random, &mut out);
+                entity_effect(world, &entry.effect, &item, facts, entity_random, &mut out);
             }
         }
     }
@@ -312,7 +339,7 @@ fn entity_effect(
                 || !mob
                 || world.context_ref().rules.mob_griefing
             {
-                replace_disk(world, disk, item.level, facts.pos);
+                replace_disk(world, facts.entity, disk, item.level, facts.pos);
             }
         }
         EntityEffect::PlaySound(sound) => {
@@ -329,19 +356,114 @@ fn entity_effect(
                 });
             }
         }
-        EntityEffect::SpawnParticles
-        | EntityEffect::NoOp(_)
-        | EntityEffect::SummonEntity(_)
-        | EntityEffect::Deferred(_) => {}
+        EntityEffect::Deferred(super::effects::DeferredEffect::ApplyMobEffect(effect)) => {
+            if let Some((effect_id, duration, amplifier)) = effect.roll(item.level, random) {
+                out.push(EnchantOutcome::MobEffect {
+                    effect: effect_id,
+                    duration,
+                    amplifier,
+                });
+            }
+        }
+        EntityEffect::ReplaceBlock(effect) => {
+            apply_replace_block(world, facts.entity, facts.pos, effect);
+        }
+        EntityEffect::SetBlockProperties(effect) => {
+            apply_set_block_properties(world, facts.entity, facts.pos, effect);
+        }
+        EntityEffect::SpawnParticles(effect) => {
+            let (particle, pos, velocity, speed) = effect.spawn(facts, random);
+            out.push(EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            });
+        }
+        EntityEffect::NoOp(_) | EntityEffect::SummonEntity(_) | EntityEffect::Deferred(_) => {}
+    }
+}
+
+/// Emits `name` (`trigger_game_event`) for `entity` at the centre of `pos`, with the
+/// entity as the context's source (vanilla's `level.gameEvent(entity, event, pos)`).
+pub(crate) fn emit_game_event(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    name: Option<&str>,
+    pos: BlockPos,
+) {
+    if let Some(name) = name
+        && let Some(event) = GameEvent::from_name(name)
+    {
+        world.post_game_event(event, block_center(pos), &GameEventContext::of(entity));
+    }
+}
+
+/// `ReplaceBlock.apply`: the block at the entity's block plus the offset is replaced by
+/// the state (`setBlockAndUpdate`) when the predicate passes; the game event is emitted
+/// there by `entity` when the block changed.
+pub fn apply_replace_block(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    position: Vec3,
+    effect: &ReplaceBlock,
+) {
+    let base = block_containing(position);
+    let pos = BlockPos::new(
+        base.x + effect.offset[0],
+        base.y + effect.offset[1],
+        base.z + effect.offset[2],
+    );
+    if effect
+        .predicate
+        .as_ref()
+        .is_some_and(|predicate| !block_test(world.as_dyn(), predicate, pos))
+    {
+        return;
+    }
+    let old = world.state(pos);
+    if world.set_block_default(pos, effect.state, UpdateFlags::ALL) && world.state(pos) != old {
+        emit_game_event(world, entity, effect.game_event.as_deref(), pos);
+    }
+}
+
+/// `SetBlockProperties.apply`: the block at the entity's block plus the offset gets the
+/// property map applied (unknown names and invalid values are ignored); when it changed
+/// and was set, the game event is emitted there by `entity`.
+pub fn apply_set_block_properties(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    position: Vec3,
+    effect: &SetBlockProperties,
+) {
+    let base = block_containing(position);
+    let pos = BlockPos::new(
+        base.x + effect.offset[0],
+        base.y + effect.offset[1],
+        base.z + effect.offset[2],
+    );
+    let state = world.state(pos);
+    let mut modified = state;
+    for (name, value) in &effect.properties {
+        modified = crate::blocks::families::state::with(modified, name, value);
+    }
+    if modified != state && world.set_block_default(pos, modified, UpdateFlags::ALL) {
+        emit_game_event(world, entity, effect.game_event.as_deref(), pos);
     }
 }
 
 /// `ReplaceDisk.apply`: around the entity's block plus the offset, every position of the
 /// layer (x fastest, then y, then z, as `BlockPos.betweenClosed` walks) whose centre lies
 /// within the radius of the entity laterally and that passes the predicate gets the state with
-/// `setBlockAndUpdate` (frosted ice then schedules its own tick). The game event is not
-/// modelled.
-pub fn replace_disk(world: &mut dyn BlockWorld, disk: &ReplaceDisk, level: i32, pos: Vec3) {
+/// `setBlockAndUpdate` (frosted ice then schedules its own tick); `trigger_game_event` is
+/// emitted by `entity` at each replaced block.
+pub fn replace_disk(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    disk: &ReplaceDisk,
+    level: i32,
+    pos: Vec3,
+) {
     let base = block_containing(pos);
     let center = BlockPos::new(
         base.x + disk.offset[0],
@@ -371,7 +493,12 @@ pub fn replace_disk(world: &mut dyn BlockWorld, disk: &ReplaceDisk, level: i32, 
                 {
                     continue;
                 }
-                world.set_block_default(at, disk.state, UpdateFlags::ALL);
+                let old = world.state(at);
+                if world.set_block_default(at, disk.state, UpdateFlags::ALL)
+                    && world.state(at) != old
+                {
+                    emit_game_event(world, entity, disk.game_event.as_deref(), at);
+                }
             }
         }
     }
@@ -441,6 +568,16 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
         EntityRef::Player(id) => {
             let player = world.players().iter().find(|p| p.entity_id == id)?;
             let mut facts = EntityFacts::at(entity, player.feet);
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a bounding box span as a float width"
+            )]
+            let (w, h) = (
+                (player.bounding_box[3] - player.bounding_box[0]) as f32,
+                (player.bounding_box[4] - player.bounding_box[1]) as f32,
+            );
+            facts.bb_width = w;
+            facts.bb_height = h;
             facts.on_ground = player.on_ground;
             facts.crouching = player.sneaking;
             facts.abilities_flying = player.creative_flying;
@@ -461,6 +598,8 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.on_fire = base.remaining_fire_ticks > 0;
             facts.silent = base.silent;
             facts.known_movement = base.motion;
+            facts.bb_width = base.width;
+            facts.bb_height = base.height;
             facts.fall_distance = base.fall_distance;
             facts.tick_count = base.tick_count;
             facts.in_water = base.physics.in_water;
@@ -495,33 +634,74 @@ fn with_entity_random<T>(
     out
 }
 
-/// Pushes the sounds of `outcomes` as world events (a player's sounds are in the `players`
-/// category, other entities' in `neutral`).
+/// Runs `body` with the level's level random (cloned out and put back): the requirements'
+/// random outside an attack, where the entity random is already taken out.
+pub(crate) fn with_level_random<T>(
+    world: &mut dyn BlockWorld,
+    body: impl FnOnce(&mut dyn BlockWorld, &mut dyn EffectRandom) -> T,
+) -> T {
+    let mut level = world.context().random.clone();
+    let out = body(world, &mut SourceRandom(&mut level));
+    world.context().random = level;
+    out
+}
+
+/// Pushes the sounds and particles of `outcomes` as world events (a player's sounds are in
+/// the `players` category, other entities' in `neutral`).
 fn push_sounds(world: &mut dyn BlockWorld, entity: EntityRef, outcomes: &[EnchantOutcome]) {
     for outcome in outcomes {
-        if let EnchantOutcome::Sound {
-            sound,
-            pos,
-            volume,
-            pitch,
-        } = outcome
-            && let Some(id) = plank_items::registry::id_of("minecraft:sound_event", sound)
-        {
-            let source = if entity.is_player() {
-                SoundSource::Players
-            } else {
-                SoundSource::Neutral
-            };
-            world.context().events.push(WorldEvent::Sound {
-                sound: id,
-                source,
-                pos: [pos.x, pos.y, pos.z],
-                volume: *volume,
-                pitch: *pitch,
-                except: None,
-            });
+        match outcome {
+            EnchantOutcome::Sound {
+                sound,
+                pos,
+                volume,
+                pitch,
+            } => {
+                if let Some(id) = plank_items::registry::id_of("minecraft:sound_event", sound) {
+                    let source = if entity.is_player() {
+                        SoundSource::Players
+                    } else {
+                        SoundSource::Neutral
+                    };
+                    world.context().events.push(WorldEvent::Sound {
+                        sound: id,
+                        source,
+                        pos: [pos.x, pos.y, pos.z],
+                        volume: *volume,
+                        pitch: *pitch,
+                        except: None,
+                    });
+                }
+            }
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => push_particles(world, *particle, *pos, *velocity, *speed),
+            _ => {}
         }
     }
+}
+
+/// Pushes one `spawn_particles` burst as a [`WorldEvent::Particles`] (count 0: one particle
+/// whose motion is `velocity`; the speed on every axis).
+pub(crate) fn push_particles(
+    world: &mut dyn BlockWorld,
+    particle: crate::world::events::Particle,
+    pos: [f64; 3],
+    velocity: [f32; 3],
+    speed: f32,
+) {
+    world.context().events.push(WorldEvent::Particles {
+        particle,
+        override_limiter: false,
+        always_show: false,
+        pos,
+        dist: velocity,
+        max_speed: [speed; 3],
+        count: 0,
+    });
 }
 
 /// `EnchantmentHelper.runLocationChangedEffects` for `entity` wearing `equipment`: the
@@ -531,8 +711,10 @@ pub fn location_changed(world: &mut dyn BlockWorld, entity: EntityRef, equipment
         return;
     };
     let outcomes = with_entity_random(world, |world, random| {
-        let mut state = LocationEffectState::default();
-        run_location_changed(world, &facts, equipment, &mut state, random)
+        with_level_random(world, |world, level_random| {
+            let mut state = LocationEffectState::default();
+            run_location_changed(world, &facts, equipment, &mut state, level_random, random)
+        })
     });
     push_sounds(world, entity, &outcomes);
 }
@@ -544,7 +726,9 @@ pub fn tick_effects(world: &mut dyn BlockWorld, entity: EntityRef, equipment: &[
         return;
     };
     let outcomes = with_entity_random(world, |world, random| {
-        run_tick_effects(world, &facts, equipment, random)
+        with_level_random(world, |world, level_random| {
+            run_tick_effects(world, &facts, equipment, level_random, random)
+        })
     });
     push_sounds(world, entity, &outcomes);
 }

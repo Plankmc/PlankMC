@@ -8,7 +8,8 @@ use serde_json::json;
 use super::condition::{EffectContext, EntityFacts, PlayerFactsPart, test as condition_test};
 use super::effects::{PostAttackEffect, PostAttackTarget};
 use super::location::{
-    EnchantOutcome, LocationEffectState, run_location_changed, stop_location_based_effects,
+    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed,
+    stop_location_based_effects,
 };
 use super::registry::enchantments;
 use super::value::{LevelBasedValue, SourceRandom, ValueEffect};
@@ -344,9 +345,10 @@ fn sweeping_edge_attribute() {
 #[test]
 fn fire_aspect_ignite_effect() {
     let mut random = JavaRandom::new(17);
+    let mut level = JavaRandom::new(17);
     let sword = tool("minecraft:diamond_sword", &[("fire_aspect", 2)]);
     assert_eq!(
-        post_attack(&sword, &[], &melee(), &mut random),
+        post_attack(&sword, &[], &melee(), &mut level, &mut random),
         [PostAttackEffect::Ignite {
             target: PostAttackTarget::Victim,
             seconds: 8.0
@@ -354,7 +356,7 @@ fn fire_aspect_ignite_effect() {
     );
     let level_one = tool("minecraft:diamond_sword", &[("fire_aspect", 1)]);
     assert_eq!(
-        post_attack(&level_one, &[], &melee(), &mut random),
+        post_attack(&level_one, &[], &melee(), &mut level, &mut random),
         [PostAttackEffect::Ignite {
             target: PostAttackTarget::Victim,
             seconds: 4.0
@@ -367,14 +369,24 @@ fn fire_aspect_ignite_effect() {
         causing: Some(EntityRef::Player(1)),
         position: None,
     };
-    assert!(post_attack(&sword, &[], &indirect, &mut random).is_empty());
+    assert!(post_attack(&sword, &[], &indirect, &mut level, &mut random).is_empty());
     // No causing entity: the weapon's effects do not run.
-    assert!(post_attack(&sword, &[], &source("minecraft:generic"), &mut random).is_empty());
+    assert!(
+        post_attack(
+            &sword,
+            &[],
+            &source("minecraft:generic"),
+            &mut level,
+            &mut random
+        )
+        .is_empty()
+    );
 }
 
 #[test]
 fn thorns_random_damage_and_item_damage() {
     let mut random = JavaRandom::new(19);
+    let mut level = JavaRandom::new(19);
     let armor = equipment(vec![(
         EquipmentSlot::Chest,
         tool("minecraft:diamond_chestplate", &[("thorns", 3)]),
@@ -383,7 +395,7 @@ fn thorns_random_damage_and_item_damage() {
     let hits = 4000;
     let mut procs = 0;
     for _ in 0..hits {
-        let effects = post_attack(&fist, &armor, &melee(), &mut random);
+        let effects = post_attack(&fist, &armor, &melee(), &mut level, &mut random);
         if effects.is_empty() {
             continue;
         }
@@ -417,8 +429,93 @@ fn thorns_random_damage_and_item_damage() {
     // Thorns on a held item does nothing (slots: any, but the attacker-side list is empty).
     let sword = tool("minecraft:diamond_sword", &[("thorns", 3)]);
     for _ in 0..50 {
-        assert!(post_attack(&sword, &[], &melee(), &mut random).is_empty());
+        assert!(post_attack(&sword, &[], &melee(), &mut level, &mut random).is_empty());
     }
+}
+
+/// Bane of Arthropods III: the post-attack `apply_mob_effect` draws, in the official order
+/// (`ApplyMobEffect.apply`): the effect from `to_apply` (`nextInt(size)`, even for one), the
+/// duration between the level-based seconds (`nextFloat`, times 20, rounded), then the
+/// amplifier (bounded below by 0); a non-arthropod or an indirect hit draws by its
+/// requirements alone and applies nothing.
+#[test]
+fn bane_of_arthropods_slows_its_victim() {
+    let mut world = MemoryWorld::new();
+    let spider = world.add_mob("minecraft:spider", Vec3::new(0.5, 64.0, 0.5));
+    let victim = facts_from_world(world.as_dyn(), EntityRef::Stored(spider)).unwrap();
+    let sword = tool("minecraft:diamond_sword", &[("bane_of_arthropods", 3)]);
+    // The twin random walks the official draws for level 3: seconds in [1.5, 2.5], amplifier 3.
+    let mut twin = JavaRandom::new(42);
+    assert_eq!(RandomSource::next_int_bounded(&mut twin, 1), 0);
+    let seconds = twin.next_float() * (2.5 - 1.5) + 1.5;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Math.round of a tick count"
+    )]
+    let ticks = (seconds * 20.0 + 0.5).floor() as i32;
+    assert_eq!(twin.next_float() * (3.0 - 3.0) + 3.0, 3.0);
+    // The effect roll draws from the entity random (`ApplyMobEffect.apply` uses
+    // `living.getRandom()`); the level random (the requirements' source) is untouched by
+    // it — Bane's requirements themselves draw nothing.
+    let mut level = JavaRandom::new(104);
+    let mut entity = JavaRandom::new(42);
+    let effects = post_attack_for(
+        &sword,
+        &[],
+        Some(&victim),
+        &melee(),
+        &mut level,
+        &mut entity,
+    );
+    let slowness =
+        plank_items::registry::id_of("minecraft:mob_effect", "minecraft:slowness").unwrap();
+    assert_eq!(
+        effects,
+        [PostAttackEffect::MobEffect {
+            target: PostAttackTarget::Victim,
+            effect: slowness,
+            duration: ticks,
+            amplifier: 3,
+        }]
+    );
+    // The entity random advanced by exactly the three official draws; the level random
+    // is unchanged.
+    assert_eq!(entity.next_long(), twin.next_long());
+    assert_eq!(level.next_long(), JavaRandom::new(104).next_long());
+    // A cow is no arthropod: nothing.
+    let cow = world.add_mob("minecraft:cow", Vec3::new(2.5, 64.0, 0.5));
+    let cow_facts = facts_from_world(world.as_dyn(), EntityRef::Stored(cow)).unwrap();
+    let mut level = JavaRandom::new(104);
+    let mut entity = JavaRandom::new(42);
+    assert!(
+        post_attack_for(
+            &sword,
+            &[],
+            Some(&cow_facts),
+            &melee(),
+            &mut level,
+            &mut entity
+        )
+        .is_empty()
+    );
+    // An indirect hit (the bow's arrow) fails `is_direct`: nothing.
+    let indirect = DamageSource {
+        kind: "minecraft:arrow".to_owned(),
+        direct: Some(EntityRef::Stored(9)),
+        causing: Some(EntityRef::Player(1)),
+        position: None,
+    };
+    assert!(
+        post_attack_for(
+            &sword,
+            &[],
+            Some(&victim),
+            &indirect,
+            &mut level,
+            &mut entity
+        )
+        .is_empty()
+    );
 }
 
 /// The pre-engine Unbreaking of `durability.rs`, as the reference rates.
@@ -542,6 +639,7 @@ fn frost_walker_replace_disk() {
         tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
     )]);
     let mut random = JavaRandom::new(29);
+    let mut level = JavaRandom::new(29);
     let mut lifted = LocationEffectState::default();
     // In the air: nothing.
     let out = run_location_changed(
@@ -549,6 +647,7 @@ fn frost_walker_replace_disk() {
         &walker(false, Vec3::new(0.5, 64.0, 0.5)),
         &boots,
         &mut lifted,
+        &mut level,
         &mut random,
     );
     assert!(out.is_empty());
@@ -560,6 +659,7 @@ fn frost_walker_replace_disk() {
         &walker(true, Vec3::new(0.5, 64.0, 0.5)),
         &boots,
         &mut active,
+        &mut level,
         &mut random,
     );
     assert!(out.is_empty());
@@ -579,6 +679,55 @@ fn frost_walker_replace_disk() {
     assert_eq!(count, 44);
 }
 
+/// Frost Walker's `replace_disk` carries `trigger_game_event: block_place`: every block
+/// it replaces emits that game event at the block centre, by the walking entity.
+#[test]
+fn frost_walker_emits_block_place_per_replaced_block() {
+    use crate::world::game_event::{GameEvent, GameEventContext};
+
+    let mut world = MemoryWorld::new();
+    let water = state("minecraft:water");
+    for x in -8..=8 {
+        for z in -8..=8 {
+            world.put(BlockPos::new(x, 63, z), water);
+        }
+    }
+    world.listen(BlockPos::new(0, 63, 0), 16);
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
+    )]);
+    let mut random = JavaRandom::new(29);
+    let mut level = JavaRandom::new(29);
+    let mut active = LocationEffectState::default();
+    run_location_changed(
+        &mut world,
+        &walker(true, Vec3::new(0.5, 64.0, 0.5)),
+        &boots,
+        &mut active,
+        &mut level,
+        &mut random,
+    );
+    let frosted = state("minecraft:frosted_ice");
+    let mut expected: Vec<Vec3> = Vec::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            if world.state(BlockPos::new(x, 63, z)) == frosted {
+                expected.push(Vec3::new(f64::from(x) + 0.5, 63.5, f64::from(z) + 0.5));
+            }
+        }
+    }
+    assert_eq!(expected.len(), 45);
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), expected.len(), "{posts:?}");
+    let mut origins: Vec<Vec3> = posts.iter().map(|post| post.origin).collect();
+    origins.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    expected.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    assert_eq!(origins, expected);
+    assert!(posts.iter().all(|post| post.event == GameEvent::BLOCK_PLACE
+        && post.context == GameEventContext::of(EntityRef::Player(1))));
+}
+
 #[test]
 fn soul_speed_attribute_and_boot_damage() {
     let mut world = MemoryWorld::new();
@@ -594,7 +743,15 @@ fn soul_speed_attribute_and_boot_damage() {
     let on_sand = walker(true, Vec3::new(0.5, 63.875, 0.5));
     let mut state = LocationEffectState::default();
     let mut random = JavaRandom::new(31);
-    let first = run_location_changed(&mut world, &on_sand, &boots, &mut state, &mut random);
+    let mut level = JavaRandom::new(31);
+    let first = run_location_changed(
+        &mut world,
+        &on_sand,
+        &boots,
+        &mut state,
+        &mut level,
+        &mut random,
+    );
     let adds: Vec<_> = first
         .iter()
         .filter_map(|o| match o {
@@ -616,7 +773,14 @@ fn soul_speed_attribute_and_boot_damage() {
     let mut damage = 0;
     let moves = 3000;
     for _ in 0..moves {
-        for outcome in run_location_changed(&mut world, &on_sand, &boots, &mut state, &mut random) {
+        for outcome in run_location_changed(
+            &mut world,
+            &on_sand,
+            &boots,
+            &mut state,
+            &mut level,
+            &mut random,
+        ) {
             match outcome {
                 EnchantOutcome::ItemDamage { slot, amount } => {
                     assert_eq!((slot, amount), (EquipmentSlot::Feet, 1));
@@ -630,7 +794,14 @@ fn soul_speed_attribute_and_boot_damage() {
     assert!((0.025..0.055).contains(&rate), "{rate}");
     // Onto stone: both modifiers removed.
     let on_stone = walker(true, Vec3::new(10.5, 64.0, 0.5));
-    let left = run_location_changed(&mut world, &on_stone, &boots, &mut state, &mut random);
+    let left = run_location_changed(
+        &mut world,
+        &on_stone,
+        &boots,
+        &mut state,
+        &mut level,
+        &mut random,
+    );
     let removed: Vec<_> = left
         .iter()
         .filter_map(|o| match o {
@@ -644,11 +815,183 @@ fn soul_speed_attribute_and_boot_damage() {
     );
     assert!(state.is_empty());
     // Taking the boots off while active removes the modifiers too.
-    run_location_changed(&mut world, &on_sand, &boots, &mut state, &mut random);
+    run_location_changed(
+        &mut world,
+        &on_sand,
+        &boots,
+        &mut state,
+        &mut level,
+        &mut random,
+    );
     assert!(!state.is_empty());
     let stopped = stop_location_based_effects(EquipmentSlot::Feet, &boots_stack, &mut state);
     assert_eq!(stopped.len(), 2);
     assert!(state.is_empty());
+}
+
+/// Soul Speed's tick `spawn_particles`: the fields decode and the apply draws in the
+/// official order (`SpawnParticlesEffect.apply`): the horizontal position in the bounding
+/// box (`nextDouble`), the vertical entity position (no draw), the horizontal again, then
+/// the velocity bases and the speed (all constant here, so no draws). One soul particle
+/// with count 0 and the movement-scaled velocity.
+#[test]
+fn soul_speed_spawns_soul_particles() {
+    let mut world = MemoryWorld::new();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), state("minecraft:soul_sand"));
+        }
+    }
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("soul_speed", 3)]),
+    )]);
+    let pos = Vec3::new(0.5, 63.875, 0.5);
+    let mut facts = walker(true, pos);
+    facts.known_movement = Vec3::new(0.1, 0.02, -0.05);
+    facts.tick_count = 5;
+    facts.bb_width = 0.6;
+    facts.bb_height = 1.8;
+    // The twin walks the official draws: x in the box, z in the box (y is the entity
+    // position plus its offset, the velocity bases and the speed are constants).
+    let mut twin = JavaRandom::new(53);
+    let x = pos.x + (twin.next_double() - 0.5) * f64::from(0.6_f32);
+    let z = pos.z + (twin.next_double() - 0.5) * f64::from(0.6_f32);
+    let mut random = JavaRandom::new(53);
+    // The requirements draw from the level random: the sound entry's `random_chance` is
+    // its only draw here (the particle entry's requirements draw nothing), while the
+    // particle draws above come from the entity random.
+    let mut level = JavaRandom::new(54);
+    let mut level_twin = JavaRandom::new(54);
+    level_twin.next_float();
+    let outcomes =
+        super::location::run_tick_effects(&mut world, &facts, &boots, &mut level, &mut random);
+    assert_eq!(level.next_long(), level_twin.next_long());
+    let particles: Vec<_> = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => Some((*particle, *pos, *velocity, *speed)),
+            _ => None,
+        })
+        .collect();
+    let soul = plank_items::registry::id_of("minecraft:particle_type", "minecraft:soul").unwrap();
+    assert_eq!(
+        particles,
+        [(
+            crate::world::events::Particle::Simple(soul),
+            [x, pos.y + f64::from(0.1_f32), z],
+            [-0.02, 0.1, 0.01],
+            1.0,
+        )],
+        "{outcomes:?}"
+    );
+    // An entity-position source with a scale other than 1 is refused at decode.
+    let bad = json!({
+        "type": "minecraft:spawn_particles",
+        "particle": {"type": "minecraft:soul"},
+        "horizontal_position": {"type": "entity_position", "scale": 2.0},
+        "vertical_position": {"type": "entity_position"},
+        "horizontal_velocity": {},
+        "vertical_velocity": {},
+    });
+    assert!(super::effects::EntityEffect::decode(&bad).is_err());
+}
+
+/// `replace_block` and `set_block_properties` (`EnchantmentEntityEffect.apply`): the
+/// block at the affected position plus the offset is replaced when the predicate passes
+/// (then the trigger game event is emitted at the block centre by the entity), and a
+/// property map is applied to the block there (unknown or invalid entries leave it
+/// unchanged, and an unchanged block sets and emits nothing).
+#[test]
+fn replace_block_and_set_block_properties_apply() {
+    use crate::enchant::effects::EntityEffect;
+    use crate::enchant::location::{apply_replace_block, apply_set_block_properties};
+    use crate::world::game_event::{GameEvent, GameEventContext};
+
+    let mut world = MemoryWorld::new();
+    let at = BlockPos::new(0, 64, 0);
+    world.put(at, state("minecraft:stone"));
+    world.listen(at, 16);
+    let decode = |value: serde_json::Value| EntityEffect::decode(&value).unwrap();
+    let replace = decode(json!({
+        "type": "minecraft:replace_block",
+        "offset": [0, 0, 0],
+        "predicate": {"type": "minecraft:matching_blocks", "blocks": "minecraft:stone"},
+        "block_state": {"id": "minecraft:glass"},
+        "trigger_game_event": "minecraft:block_change",
+    }));
+    let EntityEffect::ReplaceBlock(effect) = &replace else {
+        panic!("{replace:?}");
+    };
+    apply_replace_block(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(0.5, 64.5, 0.5),
+        effect,
+    );
+    assert_eq!(world.state(at), state("minecraft:glass"));
+    assert_eq!(
+        world.take_game_events(),
+        [crate::world::memory::GameEventPost {
+            event: GameEvent::BLOCK_CHANGE,
+            origin: Vec3::new(0.5, 64.5, 0.5),
+            context: GameEventContext::of(EntityRef::Player(1)),
+        }]
+    );
+    // The predicate no longer passes (the block is glass): nothing changes, nothing emits.
+    apply_replace_block(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(0.5, 64.5, 0.5),
+        effect,
+    );
+    assert_eq!(world.state(at), state("minecraft:glass"));
+    assert!(world.take_game_events().is_empty());
+
+    // Properties: the water's level becomes 2; an unknown property name is ignored.
+    let water_at = BlockPos::new(3, 64, 0);
+    let water = state("minecraft:water");
+    world.put(water_at, water);
+    world.listen(water_at, 16);
+    let props = decode(json!({
+        "type": "minecraft:set_block_properties",
+        "properties": {"level": "2", "nope": "x"},
+        "trigger_game_event": "minecraft:block_change",
+    }));
+    let EntityEffect::SetBlockProperties(effect) = &props else {
+        panic!("{props:?}");
+    };
+    apply_set_block_properties(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(3.5, 64.5, 0.5),
+        effect,
+    );
+    let level2 = crate::blocks::families::state::with(water, "level", "2");
+    assert_eq!(world.state(water_at), level2);
+    // Both registered listeners are within the event's radius.
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert!(
+        posts
+            .iter()
+            .all(|post| post.event == GameEvent::BLOCK_CHANGE
+                && post.origin == Vec3::new(3.5, 64.5, 0.5))
+    );
+    // Applying the same properties again changes nothing and emits nothing.
+    apply_set_block_properties(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(3.5, 64.5, 0.5),
+        effect,
+    );
+    assert_eq!(world.state(water_at), level2);
+    assert!(world.take_game_events().is_empty());
 }
 
 #[test]
@@ -784,6 +1127,7 @@ fn frost_walker_leaves_flowing_water(version: plank_data::GameVersion) {
             &boots,
             &mut LocationEffectState::default(),
             &mut JavaRandom::new(29),
+            &mut JavaRandom::new(29),
         );
         assert_eq!(
             world.state(still_at),
@@ -840,8 +1184,16 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
             tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
         )]);
         let mut random = JavaRandom::new(29);
+        let mut level = JavaRandom::new(29);
         let mut active = LocationEffectState::default();
-        run_location_changed(&mut world, &facts, &boots, &mut active, &mut random);
+        run_location_changed(
+            &mut world,
+            &facts,
+            &boots,
+            &mut active,
+            &mut level,
+            &mut random,
+        );
         world.state(BlockPos::new(0, 63, 0)) == state("minecraft:frosted_ice")
     };
 

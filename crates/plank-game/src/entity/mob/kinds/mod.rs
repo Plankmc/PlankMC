@@ -737,10 +737,63 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
     }
 }
 
-/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the mob `id`
+/// (a sheep, mooshroom, snow golem, copper golem, bogged or sulfur cube) is sheared
+/// as its species' shear does it — for the copper golem and the sulfur cube that
+/// takes a worn item off (the antenna, the body item). The generic equipment
+/// shearing of the player interaction is player-only and does not run here, as
+/// officially. Whether anything was sheared.
+pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let shearable = world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(
+                        mob.species,
+                        Species::Sheep(_)
+                            | Species::Mooshroom(_)
+                            | Species::SnowGolem(_)
+                            | Species::CopperGolem(_)
+                            | Species::Bogged(_)
+                            | Species::SulfurCube(_)
+                    )
+            }
+            _ => false,
+        });
+    if !shearable {
+        return false;
+    }
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut crate::entity::players::NoPlayers,
+        id,
+    };
+    match &cx.mob().species {
+        Species::Sheep(_) => sheep::shear_for_dispenser(&mut cx),
+        Species::Mooshroom(_) => mooshroom::shear_for_dispenser(&mut cx),
+        Species::SnowGolem(_) => snow_golem::shear_for_dispenser(&mut cx),
+        Species::CopperGolem(_) => copper_golem::shear_for_dispenser(&mut cx),
+        Species::Bogged(_) => bogged::shear_for_dispenser(&mut cx),
+        Species::SulfurCube(_) => sulfur_cube::shear_for_dispenser(&mut cx),
+        _ => false,
+    }
+}
+
+/// The entity interaction with a mob: first the generic equipment-shearing path (shears
+/// take a shearable worn item off, ahead of every kind's own branches), then `mobInteract`:
+/// milking and brushing, else the breeding core for animals. A kind
 /// that answers [`InteractionResult::PassNoSuper`] returned without calling its
 /// super, so the breeding core is skipped and the caller sees a plain `Pass`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    // The entity interaction's equipment-shearing branch, ahead of every kind's own
+    // interaction (mounting included), as the official path is.
+    if super::equipment_shear::interact(cx, player, hand) {
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
+    }
     let which = Which::of(&cx.mob().species);
     let result = match which {
         Which::Cow => cow::interact(cx, player, hand),

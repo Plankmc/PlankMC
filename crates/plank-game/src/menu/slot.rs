@@ -279,6 +279,21 @@ fn allows_mount(set: &HolderSet<EntityTypes>) -> bool {
     MOUNT_TYPES.iter().any(|name| entity_type_in(set, name))
 }
 
+/// `Equippable.canBeEquippedBy` for an entity type id (absent `allowed_entities` allows
+/// every type; the caller checks that case).
+pub(crate) fn can_be_equipped_by(set: &HolderSet<EntityTypes>, type_id: i32) -> bool {
+    let Ok(id) = u32::try_from(type_id) else {
+        return false;
+    };
+    match set {
+        HolderSet::Direct(_) => set.contains_direct(id),
+        HolderSet::Tag(tag) => {
+            plank_data::tags::registry_tag("minecraft:entity_type", tag.as_str())
+                .is_some_and(|tag| tag.contains(id))
+        }
+    }
+}
+
 /// Whether `set` allows the entity type `name`.
 fn entity_type_in(set: &HolderSet<EntityTypes>, name: &str) -> bool {
     let Some(id) = Ref::<EntityTypes>::from_name(name).map(Ref::id) else {

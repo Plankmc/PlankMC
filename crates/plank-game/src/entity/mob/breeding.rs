@@ -15,7 +15,7 @@
 
 use plank_types::Vec3;
 
-use super::{Mob, MobCtx, dimensions};
+use super::{Mob, MobCtx, scale_of, scaled_dimensions};
 use crate::entity::ai::AiCx;
 use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::hooks::{
@@ -110,7 +110,7 @@ pub fn set_age_of(entity: &mut Entity, age: i32) {
     let old = ageable.age;
     ageable.age = age;
     if (old < 0) != (age < 0) {
-        let (width, height, _) = dimensions(type_id, &mob.species, age < 0);
+        let (width, height, _) = scaled_dimensions(type_id, &mob.species, age < 0, scale_of(mob));
         entity.base.width = width;
         entity.base.height = height;
         // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).
@@ -538,6 +538,30 @@ pub fn spawn_child_with(
     let id = if let Some(child) = child {
         super::spawn::add_mob(cx.world, child, SpawnReason::Breeding)?
     } else {
+        // `finalizeSpawnChildFromBreeding` with no offspring (the turtle's egg, the
+        // frog's pregnancy, the sniffer's egg): the breeder still gets the statistic
+        // and the trigger, with no child.
+        if let Some(EntityRef::Player(breeder)) = breeder {
+            let parent_type =
+                crate::entity::types::type_name(type_id).unwrap_or("minecraft:unknown");
+            let partner_type = cx
+                .world
+                .context_ref()
+                .entities
+                .get(partner)
+                .map(|entity| entity.base.type_id)
+                .and_then(crate::entity::types::type_name)
+                .unwrap_or("minecraft:unknown");
+            let world = &mut *cx.world;
+            world
+                .context()
+                .award
+                .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
+            world
+                .context()
+                .award
+                .bred_animals(breeder, None, parent_type, partner_type);
+        }
         super::kinds::on_bred(cx, partner, None);
         return None;
     };
@@ -571,7 +595,7 @@ pub fn spawn_child_with(
         world
             .context()
             .award
-            .bred_animals(breeder, &child_type, &parent_type, &partner_type);
+            .bred_animals(breeder, Some(&child_type), &parent_type, &partner_type);
     }
     super::kinds::on_bred(cx, partner, Some(id));
     Some(id)

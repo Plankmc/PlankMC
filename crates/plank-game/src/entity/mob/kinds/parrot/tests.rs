@@ -315,6 +315,73 @@ fn m11d_pr_shoulder_lands_left_then_right_and_leaves_the_level() {
 }
 
 #[test]
+fn m11d_pr_shoulder_refuses_a_player_in_powder_snow() {
+    let mut world = MemoryWorld::new();
+    let mut facts = PlayerFacts::standing(PLAYER, AT);
+    // What the player's inside pass sets: any touched powder snow, not only the feet block.
+    facts.in_powder_snow = true;
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:parrot", AT);
+    let mut players = MemoryPlayers::new();
+    players.add(facts);
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    if let Some(data) = data_mut(&mut cx.mob_mut().species) {
+        data.shoulder_cooldown = 101;
+    }
+    assert!(!crate::entity::mob::shoulder::set_entity_on_shoulder(
+        &mut cx, PLAYER
+    ));
+    assert!(players.shoulders(PLAYER).left.is_empty());
+}
+
+#[test]
+fn m11d_pr_land_on_shoulder_reads_the_players_powder_snow_flag() {
+    use crate::entity::ai::AiCx;
+    let mut world = MemoryWorld::new();
+    let mut facts = PlayerFacts::standing(PLAYER, AT);
+    // What the player's inside pass sets: any touched powder snow, not only the feet block.
+    facts.in_powder_snow = true;
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:parrot", AT);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind
+        && let Species::Parrot(data) = &mut mob.species
+    {
+        data.tame.set_owner(Some(facts.uuid));
+        data.tame.tame = true;
+        data.shoulder_cooldown = 101;
+    }
+    let mut players = MemoryPlayers::new();
+    players.add(facts);
+    let mut mob_cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let mut nav = crate::entity::ai::RecordingNavigator::new();
+    let mut moves = crate::entity::ai::control::MoveControl::default();
+    let mut look = crate::entity::ai::control::LookControl::default();
+    let mut jump = crate::entity::ai::control::JumpControl::default();
+    let mut sensing = crate::entity::ai::sensing::Sensing::default();
+    let mut cx = AiCx {
+        mob: &mut mob_cx,
+        nav: &mut nav,
+        moves: &mut moves,
+        look: &mut look,
+        jump: &mut jump,
+        sensing: &mut sensing,
+    };
+    let mut goal = crate::entity::ai::goal::flying::LandOnShoulder::default();
+    assert!(
+        !goal.can_use(&mut cx),
+        "a player in powder snow cannot be sat on"
+    );
+}
+
+#[test]
 fn m11d_pr_shoulder_drops_only_after_the_grace() {
     let mut world = MemoryWorld::new();
     world.add_player(PlayerFacts::standing(PLAYER, AT));

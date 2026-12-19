@@ -295,6 +295,8 @@ pub(in crate::game) struct PlayerCtx<'a> {
     // changes are written back afterwards).
     uuid: u128,
     pitch: f32,
+    /// The player's main arm is the right one (synched data 15: 1 right, 0 left).
+    main_arm_is_right: bool,
     eyes: Vec3,
     known_movement: Vec3,
     inventory: Vec<ItemStack>,
@@ -333,6 +335,7 @@ impl<'a> PlayerCtx<'a> {
             // M10b (B11, B33): the shooter's facts and the inventory.
             uuid: player.uuid().as_u128(),
             pitch: player.pitch(),
+            main_arm_is_right: player.main_hand() == 1,
             eyes,
             known_movement: vitals.known_movement,
             inventory: (0..INVENTORY_SLOTS)
@@ -498,6 +501,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn pitch(&self) -> f32 {
         self.pitch
+    }
+
+    fn main_arm_is_right(&self) -> bool {
+        self.main_arm_is_right
     }
 
     fn eye_position(&self) -> Vec3 {
@@ -732,6 +739,8 @@ impl ServerState {
         let falling = player.living().fall_distance > 0.5;
         let flying = player.is_flying();
         let sleeping = player.sleeping().is_some();
+        // `isInPowderSnow`: the inside pass's flag on the player's body, not the feet block.
+        let in_powder_snow = player.vitals().body.is_in_powder_snow;
         let block = plank_types::BlockPos::new(
             #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
             {
@@ -748,8 +757,6 @@ impl ServerState {
         );
         let state = self.level_blocks().state(block);
         let in_water = plank_game::fluids::state::fluid_state(state).is_water();
-        let in_powder_snow =
-            plank_game::blocks::families::state::name(state) == "minecraft:powder_snow";
         if !(falling || in_water || flying || sleeping || in_powder_snow) {
             return;
         }
@@ -1029,6 +1036,28 @@ impl ServerState {
         }
     }
 
+    /// The equipment stacks rules with no player port queued for a player (a dispenser's
+    /// equip behaviour): each goes into its slot (`LivingEntity.setItemSlot`), in the tick
+    /// the rule queued it.
+    pub(in crate::game) fn drain_player_equipment_updates(&mut self) {
+        let updates = std::mem::take(&mut self.block_changes.context.player_equipment_updates);
+        if updates.is_empty() {
+            return;
+        }
+        let facts = self.player_facts();
+        for update in updates {
+            let Some(connection) = self.connection_of(update.player) else {
+                continue;
+            };
+            let outcome = self.with_player_living(connection, &facts, |_, _, ctx| {
+                ctx.set_equipment(update.slot, update.stack);
+            });
+            if let Some(((), events)) = outcome {
+                self.apply_living_events(connection, events);
+            }
+        }
+    }
+
     /// Runs the damage pipeline for the player with entity id `target` (an entity outbox
     /// `PlayerHurt`, `/damage`, `/kill`), sending its packets where vanilla does.
     pub(in crate::game) fn hurt_player(&mut self, target: i32, source: &DamageSource, amount: f32) {
@@ -1161,6 +1190,9 @@ impl ServerState {
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
                 | LivingEvent::MotionToTrackers(_) => {}
+                // A shield-blocked hurt's triggers fired inside the hurt: their awards
+                // go out now, before the block sound behind this marker.
+                LivingEvent::FlushAwards => self.flush_awards(),
                 LivingEvent::MotionChanged => {
                     // `markHurt` only: `needsSync` is the knockback's ([`PlayerCtx::finish`]).
                     player.movement.vitals.body.hurt_marked = true;

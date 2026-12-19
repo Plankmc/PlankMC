@@ -35,7 +35,7 @@ use plank_types::{BlockPos, Vec3};
 use super::super::convert::{self, TrackerSpec};
 use super::super::sounds::MobSoundSet;
 use super::super::species::{Species, ZombieData};
-use super::super::{Mob, MobCtx, dimensions, spawn};
+use super::super::{Mob, MobCtx, scale_of, scaled_dimensions, spawn};
 use crate::attribute::{AttributeModifier, Operation};
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::block::RemoveBlockGoal;
@@ -315,7 +315,7 @@ pub fn set_baby(entity: &mut Entity, baby: bool) {
             false,
         );
     }
-    let (width, height, _) = dimensions(type_id, &mob.species, baby);
+    let (width, height, _) = scaled_dimensions(type_id, &mob.species, baby, scale_of(mob));
     entity.base.width = width;
     entity.base.height = height;
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
@@ -344,9 +344,7 @@ pub fn tick_freezing(cx: &mut MobCtx<'_>) {
         Species::Drowned(_) => DROWNED_FREEZING,
         _ => return,
     };
-    let feet = cx.base().block_pos();
-    let in_powder_snow =
-        crate::blocks::families::state::name(cx.world.state(feet)) == "minecraft:powder_snow";
+    let in_powder_snow = cx.base().in_powder_snow;
     let immune = crate::entity::mob::tick::freeze_immune_wearer(cx.mob());
     convert::tick_tracker(cx, &spec, in_powder_snow && !immune);
     if cx.entity().is_some() {

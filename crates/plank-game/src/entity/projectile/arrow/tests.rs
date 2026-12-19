@@ -502,6 +502,59 @@ fn power_punch_flame() {
     assert_eq!(fire, 100);
 }
 
+/// A player owner's lethal crossbow arrow fires `killed_by_arrow` with the victim and the
+/// crossbow; a non-lethal hit fires nothing.
+#[test]
+fn lethal_crossbow_arrow_awards_killed_by_arrow() {
+    let mut world = world();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    player(&mut world, 1, v(0.5, -60.0, 0.5));
+    let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));
+    {
+        let entity = world.context().entities.get_mut(zombie).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.living.health = 1.0;
+    }
+    let id = spawn(
+        &mut world,
+        "minecraft:arrow",
+        v(0.5, -59.0, 0.5),
+        v(1.0, 0.0, 0.0),
+        |base, projectile| {
+            base.no_gravity = true;
+            projectile.common.owner = Some(1);
+            projectile.kind.arrow_mut().unwrap().weapon = Some(tool("minecraft:crossbow", &[]));
+        },
+    );
+    // A non-lethal arrow from the same setup fires nothing (health restored first is
+    // covered by the lethal shot below landing the kill).
+    step_until_gone(&mut world, id, 20);
+    let recorded = awards.facts.lock().unwrap().clone();
+    let facts: Vec<_> = recorded
+        .into_iter()
+        .filter(|(_, trigger, _)| *trigger == "minecraft:killed_by_arrow")
+        .collect();
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    let (player, trigger, facts) = &facts[0];
+    assert_eq!((*player, *trigger), (1, "minecraft:killed_by_arrow"));
+    assert_eq!(
+        facts
+            .victims
+            .iter()
+            .map(|v| v.entity_type.as_str())
+            .collect::<Vec<_>>(),
+        ["minecraft:zombie"]
+    );
+    assert_eq!(facts.unique_entity_types, Some(1));
+    assert_eq!(
+        facts.item.as_ref().unwrap().item().name(),
+        "minecraft:crossbow"
+    );
+}
+
 /// `AbstractArrow.doKnockback`: a player's `knockback_resistance` scales the Punch
 /// push by `max(0, 1 − resistance)`, like a record's own.
 #[test]
@@ -553,6 +606,9 @@ fn thorns_fire_for_projectile_hits() {
     let shoot = |seed: i64, mob_victim: bool| -> (f32, i32) {
         let mut world = world();
         world.context().entity_random = JavaRandom::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        // The thorns requirement (`random_chance`) draws from the level random.
+        world.context().random =
+            crate::loot::random::LegacyRandom::new(seed.wrapping_mul(0x5DEE_C66D));
         player(&mut world, 1, v(0.5, -60.0, 0.5));
         if mob_victim {
             let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));
