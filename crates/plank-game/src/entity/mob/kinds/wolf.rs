@@ -898,19 +898,28 @@ fn block_pos(pos: Vec3) -> plank_types::BlockPos {
 pub fn tail_angle(cx: &MobCtx<'_>) -> f32 {
     /// `Wolf.DEFAULT_TAIL_ANGLE`: π/5.
     const RESTING: f32 = std::f32::consts::PI / 5.0;
-    // Anger outranks tameness, so it is settled before the wolf record is read.
-    if anger::is_angry(cx) {
-        return 1.539_380_4;
+    /// How the tail is carried: raised in anger, scaled by a tame wolf's health,
+    /// or resting.
+    enum TailPosture {
+        Angry,
+        Tame(f32),
+        Resting,
     }
-    // The missing-health fraction exists only for a tame wolf; a wild wolf (or
-    // anything that is not a wolf) keeps the resting angle instead.
-    let missing_fraction = wolf_data(cx).filter(|wolf| wolf.tame.tame).map(|_| {
-        let living = &cx.mob().living;
-        (living.max_health() - living.health) / living.max_health()
-    });
-    match missing_fraction {
-        Some(fraction) => (0.55 - fraction * 0.4) * std::f32::consts::PI,
-        None => RESTING,
+    // Anger outranks tameness: an angry wolf's posture never reaches the
+    // health fraction, however tame it is.
+    let tame_wolf = wolf_data(cx).filter(|wolf| wolf.tame.tame);
+    let posture = match (anger::is_angry(cx), tame_wolf) {
+        (true, _) => TailPosture::Angry,
+        (false, Some(_)) => {
+            let living = &cx.mob().living;
+            TailPosture::Tame((living.max_health() - living.health) / living.max_health())
+        }
+        (false, None) => TailPosture::Resting,
+    };
+    match posture {
+        TailPosture::Angry => 1.539_380_4,
+        TailPosture::Tame(fraction) => (0.55 - fraction * 0.4) * std::f32::consts::PI,
+        TailPosture::Resting => RESTING,
     }
 }
 
