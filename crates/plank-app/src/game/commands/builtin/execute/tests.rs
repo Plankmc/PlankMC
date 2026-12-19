@@ -1126,6 +1126,33 @@ fn scoreboard_and_bossbar_commands_return_their_values() {
 }
 
 #[test]
+fn scoreboard_players_feedback_matches_vanilla_arguments() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("scoreboard players set Alex points 5");
+    // `set` single: objective (formatted), holder, value — in that order.
+    let answer = levels.rcon("scoreboard players set Alex points 7");
+    let objective_at = answer.find("[points]").expect(&answer);
+    let holder_at = answer.find("Alex").expect(&answer);
+    let value_at = answer.rfind('7').expect(&answer);
+    assert!(
+        objective_at < holder_at && holder_at < value_at,
+        "set feedback order: {answer}"
+    );
+    // `reset` specific names the objective too.
+    let answer = levels.rcon("scoreboard players reset Alex points");
+    assert!(answer.contains("[points]"), "reset feedback: {answer}");
+    assert!(answer.contains("Alex"), "reset feedback: {answer}");
+    // `add` single shows the change, the formatted objective, the holder and the new score.
+    levels.rcon("scoreboard players set Alex points 7");
+    let answer = levels.rcon("scoreboard players add Alex points 3");
+    let objective_at = answer.find("[points]").expect(&answer);
+    let holder_at = answer.find("Alex").expect(&answer);
+    assert!(objective_at < holder_at, "add feedback order: {answer}");
+    assert!(answer.contains("10"), "add feedback total: {answer}");
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");
