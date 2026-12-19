@@ -537,6 +537,102 @@ fn drowned_goes_to_water_by_day_and_swims_up_at_night() {
     assert!(!h.run(|cx| swim.can_use(cx)), "not 2 below the sea level");
 }
 
+/// `DrownedSwimUpGoal.tick`: the search runs only below one under the sea level and
+/// only when the navigation is done or its next position is close; a failed search
+/// sets `stuck` with no move, a found step moves at speed 1.
+#[test]
+fn swim_up_tick_searches_only_when_due_and_marks_a_failed_search_stuck() {
+    use crate::entity::ai::NavRequest;
+    use crate::entity::ai::goal::target::gl_test_support::harness;
+
+    let mut h = harness("drowned", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    h.world.set_sea_level(70);
+    h.nav.stable = true;
+    let mut goal = SwimUp::NEW;
+    // Navigation not done and no path at all: no search, no draw, not stuck.
+    h.world.context().entity_random = JavaRandom::new(9);
+    h.run(|cx| goal.tick(cx));
+    assert!(h.nav.requests.is_empty(), "{:?}", h.nav.requests);
+    assert!(!goal.stuck);
+    assert_eq!(
+        h.world.context().entity_random.next_long(),
+        JavaRandom::new(9).next_long(),
+        "no draw while the way up is not due"
+    );
+    // A close path target makes the search due even though navigation is not done.
+    h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+        vec![],
+        BlockPos::new(0, 64, 0),
+        false,
+    ));
+    h.run(|cx| goal.tick(cx));
+    assert!(
+        matches!(
+            h.nav.requests.last(),
+            Some(NavRequest::MoveToPos { speed, .. }) if (*speed - 1.0).abs() < f64::EPSILON
+        ),
+        "{:?}",
+        h.nav.requests
+    );
+    assert!(!goal.stuck);
+    // At one below the sea level the goal rests, however the navigation stands.
+    h.world.context().entities.get_mut(id).unwrap().base.pos = Vec3::new(0.5, 69.0, 0.5);
+    h.nav.requests.clear();
+    h.nav.done = true;
+    h.run(|cx| goal.tick(cx));
+    assert!(h.nav.requests.is_empty(), "{:?}", h.nav.requests);
+    assert!(!goal.stuck);
+    // Below it again with every candidate refused: stuck, and still no move.
+    h.world.context().entities.get_mut(id).unwrap().base.pos = Vec3::new(0.5, 64.0, 0.5);
+    h.nav.stable = false;
+    h.run(|cx| goal.tick(cx));
+    assert!(goal.stuck);
+    assert!(h.nav.requests.is_empty(), "{:?}", h.nav.requests);
+}
+
+/// `MoveToBlockGoal.start` as the beach goal runs it: the land search clears, the
+/// navigation heads for the block above the beach block, the tick counter resets
+/// and the stay length takes its two draws (the first sizes the second).
+#[test]
+fn beach_start_clears_the_search_heads_for_the_block_and_draws_the_stay() {
+    use crate::entity::ai::NavRequest;
+    use crate::entity::ai::goal::target::gl_test_support::harness;
+
+    let mut h = harness("drowned", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    if let Species::Drowned(data) = &mut mob_mut(&mut h.world, id).species {
+        data.searching_for_land = true;
+    }
+    let mut goal = GoToBeach {
+        block_pos: BlockPos::new(2, 64, -3),
+        try_ticks: 99,
+        max_stay_ticks: 7,
+        ..GoToBeach::NEW
+    };
+    h.world.context().entity_random = JavaRandom::new(42);
+    h.run(|cx| goal.start(cx));
+    let mut e = JavaRandom::new(42);
+    let outer = e.next_int(1200) + 1200;
+    let stay = e.next_int(outer) + 1200;
+    assert_eq!(goal.try_ticks, 0);
+    assert_eq!(goal.max_stay_ticks, stay);
+    assert_eq!(
+        h.nav.requests,
+        [NavRequest::MoveToPos {
+            x: 2.5,
+            y: 65.0,
+            z: -2.5,
+            speed: 1.0
+        }]
+    );
+    assert!(matches!(
+        &mob(&h.world, id).species,
+        Species::Drowned(data) if !data.searching_for_land
+    ));
+    assert_eq!(h.world.context().entity_random.next_long(), e.next_long());
+}
+
 /// Out of the water the control does not run: an airborne drowned sinks by 0.008 (grounded
 /// it does not), and in water while searching for land the lift of 0.002 lands before the
 /// idle branch zeroes the pace.
