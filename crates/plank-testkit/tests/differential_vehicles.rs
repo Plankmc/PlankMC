@@ -125,12 +125,12 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     ride_long(
         lab,
         "oak_boat",
-        [2.5, -59.0, 0.5],
+        [2.5, -59.6, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.0,
         35,
         false,
-        40,
+        10,
     )
     .await?;
     lab.cmds(&[
