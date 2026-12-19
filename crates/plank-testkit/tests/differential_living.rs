@@ -1513,7 +1513,7 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     l.pump(1.0).await?;
     let m = l.marks();
     l.pump(2.0).await?;
-    let airs: Vec<f64> = l
+    let airs: Vec<String> = l
         .crew
         .lines(&m, a)?
         .iter()
@@ -1522,7 +1522,7 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
             line.text.split(['[', ',', ']']).find_map(|part| {
                 part.trim()
                     .strip_prefix("1=")
-                    .and_then(|v| v.trim_end_matches('f').parse::<f64>().ok())
+                    .map(|v| v.trim_end_matches('f').to_owned())
             })
         })
         .collect();
