@@ -109,6 +109,38 @@ fn quick_move_sends_cuttable_items_to_the_input_and_others_across() {
     assert!(h.slot(30).is_empty());
 }
 
+/// Vanilla's `quickMoveStack` for the result: after `onTake`, the part that did not fit is
+/// dropped at the player's feet (`player.drop(stack, false, PREDICTED)`), never overwritten
+/// when the result slot is refilled.
+#[test]
+fn shift_clicking_the_result_drops_what_does_not_fit() {
+    let mut h = harness();
+    h.put(SLOT_INPUT, stack("minecraft:stone", 10));
+    let recipes = recipes_for(&stack("minecraft:stone", 1));
+    let slab = recipes
+        .iter()
+        .position(|r| r.item() == stack("minecraft:stone_slab", 1).item())
+        .expect("the slab recipe");
+    assert!(press(&mut h, slab as i32));
+    assert_eq!(h.local(SLOT_RESULT), stack("minecraft:stone_slab", 2));
+    // A full inventory with room for exactly one more slab.
+    for index in 0..36 {
+        h.give(index, stack("minecraft:dirt", 64));
+    }
+    h.give(8, stack("minecraft:stone_slab", 63));
+    let out = h.click(SLOT_RESULT as i32, 0, ClickInput::QuickMove);
+    assert_eq!(
+        h.inventory.stack(8),
+        Some(stack("minecraft:stone_slab", 64))
+    );
+    assert_eq!(h.local(SLOT_INPUT), stack("minecraft:stone", 9));
+    assert_eq!(h.local(SLOT_RESULT), stack("minecraft:stone_slab", 2));
+    assert_eq!(out.drops.len(), 1, "{:?}", out.drops);
+    assert_eq!(out.drops[0].stack, stack("minecraft:stone_slab", 1));
+    assert!(!out.drops[0].thrown_from_hand);
+    assert!(out.drops[0].predicted);
+}
+
 #[test]
 fn closing_returns_the_input() {
     let mut h = harness();

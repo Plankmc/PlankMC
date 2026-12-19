@@ -22,6 +22,7 @@ use super::quick_move::move_item_stack_to;
 use super::slot::{Slot, SlotKind, Source};
 use super::workstation::{Pitch, WorkContext, WorkEffect, clear_container, local_stack, set_local};
 use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerState};
+use crate::inventory::player::ItemDrop;
 use crate::recipe::{RecipeKind, manager, matching};
 
 /// The input slot.
@@ -164,6 +165,15 @@ impl MenuLogic for StonecutterMenu {
             return ItemStack::EMPTY;
         }
         self.on_take(core, access, index, &stack, out);
+        if index == SLOT_RESULT && !stack.is_empty() {
+            // Vanilla throws what did not fit at the player's feet after `onTake` (which may
+            // refill the result slot), instead of leaving it to be overwritten.
+            out.push_drop(ItemDrop {
+                stack,
+                thrown_from_hand: false,
+                predicted: true,
+            });
+        }
         clicked
     }
 
