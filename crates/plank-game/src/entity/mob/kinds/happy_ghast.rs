@@ -1020,10 +1020,10 @@ pub fn ridden_input(mob: &Mob, input: RideInput) -> Vec3 {
     // The look only counts while the rider pushes forward or back; a backward push
     // meets the look halfway, in both components.
     let push = input.zza();
-    let (forward, mut up) = if push != 0.0 {
-        pitch_look_components(rider_pitch, push < 0.0)
-    } else {
+    let (forward, mut up) = if push == 0.0 {
         (0.0_f32, 0.0_f32)
+    } else {
+        pitch_look_components(rider_pitch, push < 0.0)
     };
     if input.jump {
         up += 0.5;
