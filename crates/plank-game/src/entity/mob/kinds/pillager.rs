@@ -7,9 +7,9 @@
 //!   (ignoring raiders, alerting the others) 1, players (must see) 2, villagers 3, iron golems
 //!   (must see) 3.
 //! - **`finalizeSpawn`**: a crossbow in the main hand, the enchantment rolls (the main hand at
-//!   `0.25 × multiplier`, then `L.nextInt(300) == 0` for the pillager's crossbow provider,
-//!   whose enchanting is not modelled; the empty armour draws nothing), then the raider part
-//!   (`illager::raider_finalize`) and `Mob`'s.
+//!   `0.25 × multiplier` from the spawn-equipment provider, then `L.nextInt(300) == 0` for
+//!   the pillager crossbow provider, Piercing I; the empty armour draws nothing), then the
+//!   raider part (`illager::raider_finalize`) and `Mob`'s.
 //! - **Inventory** (`Inventory`, 5 slots): saved as the list of its non-empty stacks; a loaded
 //!   pillager may pick up loot. Without a raid it only picks up banners, which it equips like
 //!   any mob (`Pillager.pickUpItem`), so the inventory never fills yet.
@@ -208,27 +208,30 @@ pub(crate) fn finalize(
         EquipmentSlot::Mainhand,
         crate::entity::mob::crossbow::CROSSBOW,
     );
-    let multiplier = fin.difficulty.special_multiplier();
-    if !fin
-        .mob
-        .mob
-        .equipment
-        .get(EquipmentSlot::Mainhand)
-        .is_empty()
-    {
-        let _hit = fin.l().next_float() < 0.25 * multiplier;
+    // `Pillager.enchantSpawnedWeapon`: the shared spawn roll on the weapon first, then
+    // the 1-in-300 crossbow provider (Piercing I), drawn after the weapon roll's
+    // provider draws; then the armour slots at 0.5.
+    fin.enchant_spawned_equipment(EquipmentSlot::Mainhand, 0.25);
+    if fin.l().next_int_bounded(300) == 0 {
+        let mut stack = fin.mob.mob.equipment.get(EquipmentSlot::Mainhand).clone();
+        if stack.item().name() == crate::entity::mob::crossbow::CROSSBOW {
+            let multiplier = fin.difficulty.special_multiplier();
+            crate::enchant::provider::apply_with_difficulty(
+                &mut stack,
+                "minecraft:pillager_spawn_crossbow",
+                fin.l(),
+                multiplier,
+            );
+            fin.mob.mob.equipment.set(EquipmentSlot::Mainhand, stack);
+        }
     }
-    // `Pillager.enchantSpawnedWeapon`: the crossbow provider (its enchanting is not modelled).
-    let _provider = fin.l().next_int_bounded(300) == 0;
     for slot in [
         EquipmentSlot::Feet,
         EquipmentSlot::Legs,
         EquipmentSlot::Chest,
         EquipmentSlot::Head,
     ] {
-        if !fin.mob.mob.equipment.get(slot).is_empty() {
-            let _hit = fin.l().next_float() < 0.5 * multiplier;
-        }
+        fin.enchant_spawned_equipment(slot, 0.5);
     }
     super::illager::raider_finalize(fin, true);
     fin.mob_part();
@@ -567,6 +570,98 @@ pub fn spawn_patrol_member(world: &mut dyn BlockWorld, pos: BlockPos, leader: bo
     );
     let _ = crate::entity::mob::spawn::add_mob(world, entity, SpawnReason::Patrol);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ItemId, ItemStack};
+    use plank_types::Vec3;
+
+    use crate::entity::EntityKind;
+    use crate::entity::mob::spawn::{SpawnGroupData, create, finalize_with};
+    use crate::hooks::SpawnReason;
+    use crate::loot::random::{LegacyRandom, RandomSource};
+    use crate::world::difficulty::DifficultyInstance;
+    use crate::world::memory::MemoryWorld;
+
+    /// The main-hand crossbow of a pillager finalized on hard (special multiplier 1)
+    /// from a level random seeded with `seed`.
+    fn finalized_crossbow(seed: i64) -> ItemStack {
+        let mut world = MemoryWorld::new();
+        world.seed_randoms(0, seed, 0);
+        let type_id = crate::entity::types::type_id("minecraft:pillager").unwrap();
+        let mut entity = create(&mut world, type_id, Vec3::new(0.5, 64.0, 0.5));
+        finalize_with(
+            &mut world,
+            &mut entity,
+            SpawnReason::Natural,
+            &mut SpawnGroupData::default(),
+            DifficultyInstance::new(3, 3_600_000, 3_600_000, 1.0),
+        );
+        match &entity.kind {
+            EntityKind::Mob(mob) => mob.mob.equipment.get(EquipmentSlot::Mainhand).clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    fn enchanted(stack: &ItemStack) -> bool {
+        !crate::enchant::item_enchantments(stack).is_empty()
+    }
+
+    /// `Mob.enchantSpawnedEquipment` on the main hand: with the multiplier at 1 a
+    /// pillager's crossbow is enchanted from the spawn-equipment provider about a
+    /// quarter of the time (0.25), not never.
+    #[test]
+    fn spawn_crossbow_enchants_at_the_quarter_rate() {
+        let seeds = 400;
+        // Strided seeds: consecutive Java seeds start their streams within a hair of
+        // each other, so the first float would barely move.
+        let hits = (0..seeds)
+            .filter(|&i| enchanted(&finalized_crossbow(i * 7_919)))
+            .count();
+        assert!(
+            (60..=140).contains(&hits),
+            "about 0.25 of {seeds} crossbows enchanted, got {hits}"
+        );
+    }
+
+    /// `Pillager.enchantSpawnedWeapon` after the spawn-equipment roll: `nextInt(300)`
+    /// (drawn after that roll's provider draws) applies the single Piercing provider.
+    /// The seed is found by replaying the official draw order on a twin random, with
+    /// the main-hand roll missing so only the 1-in-300 provider can enchant.
+    #[test]
+    fn spawn_crossbow_piercing_roll_follows_the_spawn_roll() {
+        let piercing =
+            plank_items::registry::id_of("minecraft:enchantment", "minecraft:piercing").unwrap();
+        let mut seed = None;
+        for candidate in 0..200_000 {
+            let mut twin = LegacyRandom::new(candidate).with_float_double();
+            if twin.next_float() < 0.25 {
+                // The spawn-equipment provider would draw here; skip those seeds.
+                continue;
+            }
+            if twin.next_int_bounded(300) == 0 {
+                seed = Some(candidate);
+                break;
+            }
+        }
+        let seed = seed.expect("a seed whose 1-in-300 roll hits");
+        let crossbow = finalized_crossbow(seed);
+        let level = crate::enchant::item_enchantments(&crossbow)
+            .into_iter()
+            .find(|(enchantment, _)| enchantment.id == piercing)
+            .map(|(_, level)| level);
+        assert_eq!(
+            level,
+            Some(1),
+            "seed {seed} gives Piercing I from the provider"
+        );
+        assert_eq!(
+            crossbow.item(),
+            ItemId::from_name("minecraft:crossbow").unwrap()
+        );
+    }
 }
 
 #[cfg(test)]
