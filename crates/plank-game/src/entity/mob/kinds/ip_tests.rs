@@ -412,8 +412,125 @@ fn only_a_johnny_vindicator_hunts_everyone() {
         before,
         "no draw"
     );
-    let mut door = vindicator::VindicatorGoal::BreakDoor;
+    let mut door = vindicator::VindicatorGoal::BreakDoor(
+        crate::entity::ai::goal::door::BreakDoorGoal::new(vindicator::DOOR_DIFFICULTIES),
+    );
     assert!(!h.run(|cx| door.can_use(cx)));
+}
+
+/// `VindicatorBreakDoorGoal`: the `BreakDoorGoal` (240 ticks, the crack events) behind
+/// `hasActiveRaid`, a `nextInt(reducedTickDelay(10))` draw and the normal-or-hard predicate;
+/// `start` resets the no-action time and continuing needs the raid again.
+#[test]
+fn vindicator_break_door_needs_a_raid_and_draws_before_the_door_search() {
+    use crate::entity::ai::goal::door::BreakDoorGoal;
+    use crate::entity::ai::goal::target::gl_test_support::seed_e;
+    use crate::entity::ai::path::path::{Path, PathNode};
+    use crate::util::java_random::JavaRandom;
+    use crate::village::raid::RaidData;
+    use crate::village::raid_raider::join_raid;
+    use crate::village::raid_store::RaidsStore;
+
+    let door = |half: &str| {
+        plank_data::blocks::block("minecraft:oak_door")
+            .and_then(|b| b.state_with(&[("half", half), ("open", "false")]))
+            .expect("door state")
+    };
+    let lower = BlockPos::new(1, 64, 0);
+    let upper = BlockPos::new(1, 65, 0);
+    let mut h = Harness::new("minecraft:vindicator", Vec3::new(0.5, 64.0, 0.5));
+    h.world.context().environment.difficulty = 3;
+    h.world.put(lower, door("lower"));
+    h.world.put(upper, door("upper"));
+    h.nav.path = Some(Path::new(
+        vec![PathNode {
+            x: 1,
+            y: 64,
+            z: 0,
+            ..PathNode::default()
+        }],
+        lower,
+        true,
+    ));
+    h.mob(|mob| mob.base_mut().horizontal_collision = true);
+
+    let mut goal =
+        vindicator::VindicatorGoal::BreakDoor(BreakDoorGoal::new(vindicator::DOOR_DIFFICULTIES));
+    assert_eq!(goal.flags(), crate::entity::ai::goal::MOVE);
+    assert!(goal.requires_update_every_tick());
+    let draw = |seed: i64| JavaRandom::new(seed).next_int(5);
+    let zero = (0..1000).find(|s| draw(*s) == 0).unwrap();
+    let other = (0..1000).find(|s| draw(*s) != 0).unwrap();
+
+    // No raid: the goal refuses before drawing.
+    seed_e(&mut h, zero);
+    let before = h.world.context().entity_random.clone().next_int_unbounded();
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(
+        h.world.context().entity_random.clone().next_int_unbounded(),
+        before,
+        "no draw without a raid"
+    );
+
+    // Join an active raid as wave 1.
+    let uuid = h.mob(|mob| mob.base().uuid);
+    let mut store = RaidsStore::new();
+    store.put(RaidData::create(2, BlockPos::new(0, 64, 0), 2));
+    h.world.set_raids(store);
+    assert!(join_raid(&mut h.world, 2, 1, uuid, false));
+
+    // The draw comes before the door search: a non-zero draw refuses at a door.
+    seed_e(&mut h, other);
+    assert!(!h.run(|cx| goal.can_use(cx)), "the draw refused");
+    let mut twin = JavaRandom::new(other);
+    twin.next_int(5);
+    assert_eq!(
+        h.world.context().entity_random.clone().next_int_unbounded(),
+        twin.next_int_unbounded(),
+        "exactly one draw"
+    );
+    // The draw happens even when there is no door to break.
+    h.mob(|mob| mob.base_mut().horizontal_collision = false);
+    seed_e(&mut h, zero);
+    assert!(!h.run(|cx| goal.can_use(cx)), "no door ahead");
+    let mut twin = JavaRandom::new(zero);
+    twin.next_int(5);
+    assert_eq!(
+        h.world.context().entity_random.clone().next_int_unbounded(),
+        twin.next_int_unbounded(),
+        "the draw precedes the door search"
+    );
+    h.mob(|mob| mob.base_mut().horizontal_collision = true);
+
+    // A zero draw and a door: the shared break rules accept normal and hard only.
+    for (difficulty, expected) in [(3, true), (2, true), (1, false), (0, false)] {
+        h.world.context().environment.difficulty = difficulty;
+        seed_e(&mut h, zero);
+        assert_eq!(
+            h.run(|cx| goal.can_use(cx)),
+            expected,
+            "difficulty {difficulty}"
+        );
+    }
+    h.world.context().environment.difficulty = 3;
+    h.world.context().rules.mob_griefing = false;
+    seed_e(&mut h, zero);
+    assert!(!h.run(|cx| goal.can_use(cx)), "no griefing");
+    h.world.context().rules.mob_griefing = true;
+
+    // The door found is kept; start resets the no-action time; continuing needs the raid.
+    seed_e(&mut h, zero);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    let vindicator::VindicatorGoal::BreakDoor(inner) = &goal else {
+        panic!("the break goal")
+    };
+    assert_eq!(inner.door_pos, upper);
+    h.mob(|mob| mob.mob_mut().mob.body.no_action_time = 37);
+    h.run(|cx| goal.start(cx));
+    assert_eq!(h.mob(|mob| mob.mob().mob.body.no_action_time), 0);
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    h.world.set_raids(RaidsStore::new());
+    assert!(!h.run(|cx| goal.can_continue(cx)), "no raid, no continue");
 }
 
 // =============================================================================================

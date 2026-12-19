@@ -1,10 +1,11 @@
 //! `minecraft:vindicator` (M11c1 IP): an illager with an iron axe.
 //!
 //! - **Goals** (insertion order): the raider goals, float 0, avoid creakings 1, break doors 2
-//!   (only in a raid: never without one, no draw), open doors 3 (raids only), hold ground 4
-//!   (hostile radius 10), melee 5 (speed 1); targets: hurt by (ignoring raiders, alerting the
-//!   others) 1, players 2, villagers 3, iron golems 3 (all must see), then Johnny's 4; then
-//!   stroll 0.6 8, look at players within 3 (always) 9, look at mobs within 8 10.
+//!   (a `BreakDoorGoal` only in a raid, after a 1-in-5 draw), open doors 3 (raids only), hold
+//!   ground 4 (hostile radius 10), melee 5 (speed 1); targets: hurt by (ignoring raiders,
+//!   alerting the others) 1, players 2, villagers 3, iron golems 3 (all must see), then
+//!   Johnny's 4; then stroll 0.6 8, look at players within 3 (always) 9, look at mobs within 8
+//!   10.
 //! - **Johnny** (`Johnny`, saved only when set): the Johnny goal targets any attackable living
 //!   entity it can see and reach (no interval) and resets the no-action time when it starts.
 //!   Loading reads the key after the custom name, so only a later rename to "Johnny" (name
@@ -27,10 +28,11 @@ use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, MoveControl};
 use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
-use crate::entity::ai::goal::door::OpenDoorGoal;
+use crate::entity::ai::goal::door::{BreakDoorGoal, OpenDoorGoal};
 use crate::entity::ai::goal::look::LookAtPlayerGoal;
 use crate::entity::ai::goal::movement::RandomStrollGoal;
 use crate::entity::ai::goal::raider::{RaiderGoal, register_raider_goals};
+use crate::entity::ai::goal::reduced_tick_delay;
 use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::ai::goal::{Flags, GoalKind, MOVE, TARGET};
 use crate::entity::ai::{AiCx, LivingFacts, MobAi, Navigator};
@@ -41,6 +43,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
+use crate::village::raid_raider::has_active_raid;
 use crate::world::BlockWorld;
 
 /// `Vindicator`'s fields.
@@ -77,7 +80,12 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     register_raider_goals(ai);
     super::pillager::register_illager_goals(ai);
     let goals = &mut ai.goals;
-    goals.add(2, GoalKind::Vindicator(VindicatorGoal::BreakDoor));
+    goals.add(
+        2,
+        GoalKind::Vindicator(VindicatorGoal::BreakDoor(BreakDoorGoal::new(
+            DOOR_DIFFICULTIES,
+        ))),
+    );
     goals.add(
         3,
         GoalKind::Raider(RaiderGoal::RaiderOpenDoor(OpenDoorGoal::new(false))),
@@ -327,12 +335,19 @@ pub fn remove_when_far_away(
     None
 }
 
+/// `Vindicator.DOOR_BREAKING_PREDICATE`: normal or hard (Paper's configurable
+/// `door-breaking-difficulty` list defaults to the predicate's difficulties). The difficulty
+/// ids are peaceful 0, easy 1, normal 2, hard 3 (hardcore is hard).
+pub const DOOR_DIFFICULTIES: u8 = (1 << 2) | (1 << 3);
+
 /// The vindicator's own goals.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VindicatorGoal {
-    /// `VindicatorBreakDoorGoal`: needs an active raid (never starts yet, and the raid check
-    /// comes before its `E.nextInt` draw).
-    BreakDoor,
+    /// `VindicatorBreakDoorGoal`: a `BreakDoorGoal` (the 6-second argument is below the
+    /// 240-tick default, `getDoorBreakTime` being `max(240, doorBreakTime)`) that needs an
+    /// active raid (checked before the `nextInt(reducedTickDelay(10))` draw, which comes
+    /// before the door search) and resets the no-action time when it starts.
+    BreakDoor(BreakDoorGoal),
     /// `VindicatorJohnnyAttackGoal` (`None` only in [`Self::ALL`]; registered with its goal).
     JohnnyAttack(Option<Box<NearestAttackableTargetGoal>>),
 }
@@ -344,12 +359,15 @@ fn is_johnny(cx: &AiCx<'_, '_>) -> bool {
 
 impl VindicatorGoal {
     /// Every goal of the enum, in declaration order.
-    pub const ALL: &'static [Self] = &[Self::BreakDoor, Self::JohnnyAttack(None)];
+    pub const ALL: &'static [Self] = &[
+        Self::BreakDoor(BreakDoorGoal::new(DOOR_DIFFICULTIES)),
+        Self::JohnnyAttack(None),
+    ];
 
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
         match self {
-            Self::BreakDoor => MOVE,
+            Self::BreakDoor(_) => MOVE,
             Self::JohnnyAttack(_) => TARGET,
         }
     }
@@ -357,15 +375,23 @@ impl VindicatorGoal {
     /// The Java class name.
     pub fn java_name(&self) -> &'static str {
         match self {
-            Self::BreakDoor => "VindicatorBreakDoorGoal",
+            Self::BreakDoor(_) => "VindicatorBreakDoorGoal",
             Self::JohnnyAttack(_) => "VindicatorJohnnyAttackGoal",
         }
     }
 
-    /// `canUse`.
+    /// `canUse`: the raid gate, then the 1-in-5 draw, then the shared break rules.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
-            Self::BreakDoor => false,
+            Self::BreakDoor(goal) => {
+                if !has_active_raid(cx.mob.world.as_dyn(), cx.mob.base().uuid) {
+                    return false;
+                }
+                if cx.mob.e().next_int(reduced_tick_delay(10)) != 0 {
+                    return false;
+                }
+                goal.can_use(cx)
+            }
             Self::JohnnyAttack(goal) => {
                 is_johnny(cx)
                     && goal
@@ -378,7 +404,10 @@ impl VindicatorGoal {
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
-            Self::BreakDoor | Self::JohnnyAttack(None) => false,
+            Self::BreakDoor(goal) => {
+                has_active_raid(cx.mob.world.as_dyn(), cx.mob.base().uuid) && goal.can_continue(cx)
+            }
+            Self::JohnnyAttack(None) => false,
             Self::JohnnyAttack(Some(goal)) => goal.can_continue(cx),
         }
     }
@@ -389,33 +418,48 @@ impl VindicatorGoal {
         true
     }
 
-    /// `start`: Johnny's resets the no-action time.
+    /// `start`: the break goal's, then the no-action time reset; Johnny's resets it too.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        if let Self::JohnnyAttack(Some(goal)) = self {
-            goal.start(cx);
-            if cx.mob.entity().is_some() {
-                cx.mob.mob_mut().mob.body.no_action_time = 0;
+        match self {
+            Self::BreakDoor(goal) => {
+                goal.start(cx);
+                if cx.mob.entity().is_some() {
+                    cx.mob.mob_mut().mob.body.no_action_time = 0;
+                }
             }
+            Self::JohnnyAttack(Some(goal)) => {
+                goal.start(cx);
+                if cx.mob.entity().is_some() {
+                    cx.mob.mob_mut().mob.body.no_action_time = 0;
+                }
+            }
+            Self::JohnnyAttack(None) => {}
         }
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        if let Self::JohnnyAttack(Some(goal)) = self {
-            goal.stop(cx);
+        match self {
+            Self::BreakDoor(goal) => goal.stop(cx),
+            Self::JohnnyAttack(Some(goal)) => goal.stop(cx),
+            Self::JohnnyAttack(None) => {}
         }
     }
 
     /// `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        if let Self::JohnnyAttack(Some(goal)) = self {
-            goal.tick(cx);
+        match self {
+            Self::BreakDoor(goal) => goal.tick(cx),
+            Self::JohnnyAttack(Some(goal)) => goal.tick(cx),
+            Self::JohnnyAttack(None) => {}
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        let _ = self;
-        false
+        match self {
+            Self::BreakDoor(goal) => goal.requires_update_every_tick(),
+            Self::JohnnyAttack(_) => false,
+        }
     }
 }

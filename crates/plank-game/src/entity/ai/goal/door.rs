@@ -56,7 +56,7 @@ impl Default for BreakDoorGoal {
 
 impl BreakDoorGoal {
     /// `new BreakDoorGoal(mob, validDifficulties)`: the difficulty ids allowed, as a bit set.
-    pub fn new(difficulties: u8) -> Self {
+    pub const fn new(difficulties: u8) -> Self {
         Self {
             difficulties,
             door_pos: BlockPos::new(0, 0, 0),
