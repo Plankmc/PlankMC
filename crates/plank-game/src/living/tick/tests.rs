@@ -558,6 +558,12 @@ fn movement_exhaustion_per_move() {
         ..sprint
     };
     assert_eq!(super::movement_exhaustion(delta, flying), 0.0);
+    // On a climbable the ground branch never runs: no sprint exhaustion.
+    let climbable = MoveKind {
+        climbable: true,
+        ..sprint
+    };
+    assert_eq!(super::movement_exhaustion(delta, climbable), 0.0);
     assert_eq!(jump_exhaustion(false), 0.05);
     assert_eq!(jump_exhaustion(true), 0.2);
 }

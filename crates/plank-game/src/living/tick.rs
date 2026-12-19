@@ -1344,6 +1344,8 @@ pub struct MoveKind {
     pub eyes_in_water: bool,
     /// The box touches water.
     pub in_water: bool,
+    /// On a climbable block (`onClimbable`): only the climb statistic, no exhaustion.
+    pub climbable: bool,
     /// On the ground.
     pub on_ground: bool,
     /// Sprinting.
@@ -1353,8 +1355,9 @@ pub struct MoveKind {
 }
 
 /// Movement exhaustion per accepted move (`ServerPlayer.checkMovementStatistics`, the
-/// distance rounded to whole centimetres): swimming and under water 0.01 per metre of the
-/// whole move, walking in water 0.01 per metre laterally, sprinting on the ground 0.1 per metre
+/// distance rounded to whole centimetres), in its branch order: swimming and under water
+/// 0.01 per metre of the whole move, walking in water 0.01 per metre laterally, on a
+/// climbable nothing (only the climb statistic), sprinting on the ground 0.1 per metre
 /// laterally; nothing else (walking, flying, falling).
 pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
     let centimetres = |d: f64| -> f32 {
@@ -1366,12 +1369,12 @@ pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
     };
     let full = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
     let lateral = (delta.x * delta.x + delta.z * delta.z).sqrt();
-    let (per_cm, cm) = if kind.flying {
-        (0.0, 0.0)
-    } else if kind.swimming || kind.eyes_in_water {
+    let (per_cm, cm) = if kind.swimming || kind.eyes_in_water {
         (0.01, centimetres(full))
     } else if kind.in_water {
         (0.01, centimetres(lateral))
+    } else if kind.climbable || kind.flying {
+        (0.0, 0.0)
     } else if kind.on_ground && kind.sprinting {
         (0.1, centimetres(lateral))
     } else {

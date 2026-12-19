@@ -1152,6 +1152,8 @@ fn known_movement_resets_on_a_client_tick_without_a_move() {
     rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
     assert_eq!(rig.player().vitals().known_movement, Vec3::ZERO);
 }
+
+// =============================================================================================
 // Movement-2 package: vehicle ticks, Paper's vehicle allowance, riding, border, grace
 // =============================================================================================
 
@@ -1489,3 +1491,27 @@ fn fall_flying_cannot_start_while_riding() {
     );
 }
 
+/// #14: sprinting on the ground inside a climbable block charges no sprint exhaustion
+/// (`checkMovementStatistics` has its climbable branch before the ground branch).
+#[test]
+fn sprinting_on_a_climbable_charges_no_exhaustion() {
+    let mut rig = Rig::new();
+    let feet = BlockPos::new(
+        rig.spawn.x.floor() as i32,
+        rig.spawn.y.floor() as i32,
+        rig.spawn.z.floor() as i32,
+    );
+    rig.set_block(feet, "minecraft:ladder");
+    rig.set_block(
+        BlockPos::new(feet.x + 1, feet.y, feet.z),
+        "minecraft:ladder",
+    );
+    sprint(&mut rig, true);
+    rig.tick();
+    rig.move_to(rig.offset(1.0, 0.0, 0.0), play::move_flags::ON_GROUND);
+    assert_eq!(
+        rig.player().living().food.exhaustion,
+        0.0,
+        "no sprint exhaustion on a climbable"
+    );
+}
