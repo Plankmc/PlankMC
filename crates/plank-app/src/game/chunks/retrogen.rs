@@ -139,6 +139,7 @@ mod tests {
 
     #[test]
     fn a_noise_container_reads_its_palette_and_cells() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let values: Vec<u32> = (0..64)
             .map(|index| u32::try_from(index % 4).unwrap())
             .collect();

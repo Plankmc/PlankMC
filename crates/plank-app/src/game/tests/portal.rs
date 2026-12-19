@@ -231,6 +231,19 @@ fn a_player_arrives_in_an_existing_portal() {
     assert_eq!(built, 0, "no portal was built");
 }
 
+/// The `allow_entering_nether_using_portals` rule (`ServerLevel.isAllowedToEnterPortal`): off,
+/// a fired nether portal does not take the player to the nether, the traveller stays.
+#[test]
+fn the_allow_entering_nether_rule_guards_a_nether_portal() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    state.console_command("gamerule allow_entering_nether_using_portals false");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+}
+
 /// An item inside a nether portal is copied into the nether (a new record there, the old one
 /// removed as `CHANGED_DIMENSION`).
 #[test]

@@ -131,6 +131,7 @@ mod tests {
     use super::*;
 
     fn item(name: &str, count: i32) -> ItemSlot {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemSlot::Stack(ItemStack::of(
             plank_items::ItemId::from_name(name).unwrap(),
             count,

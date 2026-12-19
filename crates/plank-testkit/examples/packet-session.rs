@@ -584,5 +584,8 @@ mod session {
 }
 
 fn main() -> anyhow::Result<()> {
+    // The clients decode and translate the server's packets (item stacks included)
+    // through the registries read from the official server jars.
+    plank_mojang::testing::install_registries()?;
     session::run()
 }

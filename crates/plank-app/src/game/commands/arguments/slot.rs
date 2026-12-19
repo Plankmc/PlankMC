@@ -75,7 +75,7 @@ pub fn slot_range_names() -> Vec<String> {
         names.push((*name).to_owned());
     }
     for index in 0..CRAFTING.2 {
-        names.push(format!("{}.{index}", CRAFTING.0));
+        names.push(format!("{}{index}", CRAFTING.0));
     }
     names.push(format!("{}*", CRAFTING.0));
     names
@@ -375,6 +375,149 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
             "minecraft:loot_predicate",
             context_key_set("minecraft:command_predicate"),
         ))
+    }
+}
+
+/// A parsed `loot_table`: a shipped table by id, or an inline table (decoded).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LootTableValue {
+    /// The decoded table.
+    pub table: plank_game::loot::table::LootTable,
+    /// The registry id, `None` for an inline table.
+    pub id: Option<String>,
+}
+
+/// `loot_table` (`ResourceOrIdArgument.lootTable` in 26.3, the fishing and chest variants of
+/// `LootTableArgument` in 26.4): an id that must exist in the loot table registry
+/// (`argument.resource_or_id.no_such_element` otherwise) or an inline SNBT table
+/// (`argument.resource_or_id.failed_to_parse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LootTableArgument {
+    key_set: &'static str,
+}
+
+impl LootTableArgument {
+    /// The `fish` source's argument: the fishing param set.
+    pub fn fishing() -> Self {
+        Self {
+            key_set: "minecraft:fishing",
+        }
+    }
+
+    /// The `loot` source's argument: the chest param set.
+    pub fn chest() -> Self {
+        Self {
+            key_set: "minecraft:chest",
+        }
+    }
+}
+
+impl ArgumentType<CommandSource> for LootTableArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        if reader.can_read() && reader.peek() == u16::from(b'{') {
+            let tag = read_inline_tag(reader)?;
+            let json = tag_to_json(&tag);
+            let table = plank_game::loot::table::decode_inline_table(&json).map_err(|error| {
+                command_error(
+                    "argument.resource_or_id.failed_to_parse",
+                    vec![text_arg(error)],
+                )
+                .with_context(reader)
+            })?;
+            return Ok(ArgumentValue::new(LootTableValue { table, id: None }));
+        }
+        let id = read_identifier(reader)?;
+        let Some(table) = plank_game::loot::table_by_id(id.as_str()) else {
+            return Err(command_error(
+                "argument.resource_or_id.no_such_element",
+                vec![
+                    text_arg(id.to_string()),
+                    text_arg("minecraft:loot_table".to_owned()),
+                ],
+            )
+            .with_context(reader));
+        };
+        Ok(ArgumentValue::new(LootTableValue {
+            table: table.clone(),
+            id: Some(id.to_string()),
+        }))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(plank_game::loot::table_ids(), &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        [
+            "minecraft:gameplay/fishing",
+            "minecraft:chests/simple_dungeon",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::with_properties(
+            "minecraft:loot_table",
+            context_key_set(self.key_set),
+        ))
+    }
+}
+
+/// The names of vanilla's single-slot ranges (`SlotRanges.singleSlotNames`), for suggestions.
+pub fn single_slot_names() -> Vec<String> {
+    slot_range_names()
+        .into_iter()
+        .filter(|name| slot_range(name).is_some_and(|slots| slots.len() == 1))
+        .collect()
+}
+
+/// `slot` (`SlotArgument`): one of the single-slot range names, as its slot id
+/// (`slot.unknown` for a name no range has, `slot.only_single_allowed` for a range).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotArgument;
+
+impl ArgumentType<CommandSource> for SlotArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        while reader.can_read() && reader.peek() != u16::from(b' ') {
+            reader.skip();
+        }
+        let name = reader.substring(start, reader.cursor());
+        let Some(slots) = slot_range(&name) else {
+            return Err(
+                command_error("slot.unknown", vec![text_arg(name.clone())]).with_context(reader)
+            );
+        };
+        if slots.len() != 1 {
+            return Err(
+                command_error("slot.only_single_allowed", vec![text_arg(name.clone())])
+                    .with_context(reader),
+            );
+        }
+        Ok(ArgumentValue::new(slots[0]))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(single_slot_names(), &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["container.5", "weapon"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:item_slot"))
     }
 }
 

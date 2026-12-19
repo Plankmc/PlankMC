@@ -1,5 +1,5 @@
 //! Every enchantment of `minecraft:enchantment`, decoded once from the registry data the
-//! server sends (`D/registry_data.json`): its slots and its effect components.
+//! server sends: its slots and its effect components.
 //!
 //! Components are decoded by shape: the conditional value effects (`damage`, `knockback`,
 //! `item_damage`, `repair_with_xp`, `projectile_*`, ...), the unconditional value effects
@@ -448,6 +448,8 @@ impl Enchantments {
 /// Every enchantment, decoded on first use.
 pub fn enchantments() -> &'static Enchantments {
     static ENCHANTMENTS: PerVersion<Enchantments> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     ENCHANTMENTS.get_or_init(|| {
         Enchantments::decode(plank_data::registry::registry_data(REGISTRY).unwrap_or(&[]))
     })

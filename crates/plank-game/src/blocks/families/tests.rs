@@ -1679,6 +1679,7 @@ fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
     use plank_items::components::scalar::DyeColor;
     use plank_items::components::text::Text;
     use plank_items::{ComponentType, ComponentValue};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
         .and_then(|r| r.id_of("minecraft:sign"))

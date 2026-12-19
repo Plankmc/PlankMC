@@ -1243,3 +1243,66 @@ fn all_26_4_feature_graphs_compile_and_resolve() {
         );
     });
 }
+
+#[test]
+fn lake_in_stone_keeps_its_draw_order_and_result() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let stone = default_state("minecraft:stone").unwrap();
+    let lake = features.configured("minecraft:lake_lava").unwrap();
+    let mut region = filled_region(stone);
+    let mut random = Random::legacy(4242);
+    assert!(place_configured(&mut region, lake, &mut random));
+    // The tail pins every draw the placement made (spots, fluid, barrier rolls);
+    // the hash pins where the blocks landed.
+    assert_eq!(random.next_long(), -7_128_783_397_210_426_564);
+    assert_eq!(
+        region_hash(&region, stone),
+        (270, 2_779_059_001_086_590_592)
+    );
+}
+
+#[test]
+fn geode_in_stone_keeps_its_draw_order_and_result() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let stone = default_state("minecraft:stone").unwrap();
+    let geode = features.configured("minecraft:amethyst_geode").unwrap();
+    let mut region = filled_region(stone);
+    let mut random = Random::legacy(777);
+    assert!(place_configured(&mut region, geode, &mut random));
+    assert_eq!(random.next_long(), 9_152_958_198_511_653_536);
+    assert_eq!(
+        region_hash(&region, stone),
+        (3_876, -6_339_112_548_047_100_769)
+    );
+}
+
+#[test]
+fn monster_room_in_stone_keeps_its_draw_order_and_result() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let stone = default_state("minecraft:stone").unwrap();
+    let room = features.configured("minecraft:monster_room").unwrap();
+    let mut region = filled_region(stone);
+    let air = default_state("minecraft:air").unwrap();
+    // Size the hollow and its single wall hole from the radii the seeded stream
+    // draws first (x radius, then z radius), so a swapped draw misses the hole.
+    let mut probe = Random::legacy(99);
+    let xr = probe.next_int_bounded(2) + 2;
+    let zr = probe.next_int_bounded(2) + 2;
+    let (ox, oz) = (-1, -1);
+    for dx in -xr..=xr {
+        for dz in -zr..=zr {
+            for dy in 0..=3 {
+                set_region_block(&mut region, ox + dx, dy, oz + dz, air);
+            }
+        }
+    }
+    set_region_block(&mut region, ox - xr - 1, 0, oz, air);
+    set_region_block(&mut region, ox - xr - 1, 1, oz, air);
+    let mut random = Random::legacy(99);
+    assert!(place_configured(&mut region, room, &mut random));
+    assert_eq!(random.next_long(), -5_252_971_776_183_307_148);
+    assert_eq!(region_hash(&region, stone), (315, -677_271_204_112_076_587));
+}

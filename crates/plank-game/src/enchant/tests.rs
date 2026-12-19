@@ -74,6 +74,7 @@ fn magic_multiplier(epf: f32) -> f32 {
 
 #[test]
 fn every_enchantment_parses() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let all = enchantments();
     assert!(all.errors().is_empty(), "{:?}", all.errors());
     let entries = plank_data::registry::registry_data(registry::REGISTRY).unwrap();
@@ -1013,6 +1014,7 @@ fn binding_and_vanishing_flags() {
 
 #[test]
 fn conditions_entity_and_damage_source() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let condition = |value: serde_json::Value| decode_effect_condition(&value).unwrap();
     let mut random = JavaRandom::new(37);
     let player = walker(true, Vec3::new(0.0, 64.0, 0.0));

@@ -453,7 +453,7 @@ pub(crate) fn flush_crafted(player: &mut Player) {
                     plank_game::stat::StatKind::Crafted,
                     stack.item().name(),
                 ),
-                1,
+                stack.count(),
             );
         }
     }

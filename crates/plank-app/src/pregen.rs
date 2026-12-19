@@ -632,6 +632,7 @@ mod tests {
     use uuid::Uuid;
 
     fn overworld() -> &'static DimensionType {
+        plank_mojang::testing::install_registries().expect("official server jar");
         dimension_type("minecraft:overworld").unwrap()
     }
 
@@ -952,6 +953,7 @@ mod tests {
 
     #[test]
     fn workers_wait_while_the_write_backlog_is_too_large() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let storage = TestStorage::default();
         storage.set_writes(9); // above max_pending_writes (8)
         let report = thread::scope(|scope| {

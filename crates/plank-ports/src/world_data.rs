@@ -245,6 +245,8 @@ pub struct DifficultySetting {
 /// One clock per `minecraft:world_clock` registry entry, in registry order, with vanilla's
 /// `ClockState` defaults.
 fn default_clocks() -> Vec<ClockSnapshot> {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::registry::synced_registry("minecraft:world_clock").map_or_else(Vec::new, |r| {
         (0..r.len())
             .filter_map(|i| u32::try_from(i).ok().and_then(|i| r.entry(i)))
@@ -723,6 +725,7 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)] // exact defaults
     fn transient_world_is_classic_flat_with_default_clocks() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let spawn = SpawnPoint {
             pos: BlockPos::new(0, -60, 0),
             yaw: 0.0,

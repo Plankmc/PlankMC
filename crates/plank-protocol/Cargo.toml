@@ -35,6 +35,8 @@ proptest.workspace = true
 # `tests/packet_golden.rs` measures the component values of Paper's stacks with plank-items
 # (M7 W2-X); dev-dependencies may use any layer.
 plank-items.workspace = true
+# Tests read the synchronized registry data from the official server jar (not redistributed).
+plank-mojang.workspace = true
 
 [lints]
 workspace = true

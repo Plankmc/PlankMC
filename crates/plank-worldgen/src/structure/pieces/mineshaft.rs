@@ -2201,6 +2201,7 @@ mod tests {
     /// at their reach caps.
     #[test]
     fn pillar_and_chain_searches_alternate_below_then_above() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state_named("minecraft:stone");
         let lava = state_named("minecraft:lava");
         let log = known().oak.log;
@@ -2244,6 +2245,7 @@ mod tests {
     /// hanging chain), an unplanked side stays untouched.
     #[test]
     fn double_support_fills_each_planked_side_in_turn() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state_named("minecraft:stone");
         let planks = known().oak.planks;
         let log = known().oak.log;
@@ -2287,6 +2289,7 @@ mod tests {
     /// the south torch attempt is drawn before the north one.
     #[test]
     fn support_fences_draw_and_torch_order_stay_pinned() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state_named("minecraft:stone");
         let planks = known().oak.planks;
         let west_fence = with_property(known().oak.fence, "west", "true");
@@ -2375,6 +2378,7 @@ mod tests {
     /// neighbour outside the writable box never counts, however sturdy it is.
     #[test]
     fn sturdy_neighbour_count_stops_at_the_requested_total() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state_named("minecraft:stone");
         let reached = |blocks: &[((i32, i32, i32), u16)], at: (i32, i32, i32), required: usize| {
             let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
@@ -2444,6 +2448,7 @@ mod tests {
     /// centre) disqualifies the spot; liquid inside the box or just outside it does not.
     #[test]
     fn disqualified_location_scans_all_clipped_faces_and_the_centre_biome() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let water = state_named("minecraft:water");
         let plains = crate::plains_biome_id();
         let disqualified = |bbox: BoundingBox, blocks: &[((i32, i32, i32), u16)], biome: u32| {
@@ -2486,6 +2491,7 @@ mod tests {
     /// starts four above the room bottom.
     #[test]
     fn room_carves_keep_main_entrance_and_dome_bounds() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state_named("minecraft:stone");
         let air = known().cave_air;
         let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);

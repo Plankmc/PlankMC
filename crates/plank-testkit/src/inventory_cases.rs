@@ -1465,6 +1465,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_stack_is_shown_as_its_bytes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = stacks::encode_stack(&stacks::stack("stone", 2).unwrap()).unwrap();
         // One stone whose patch adds an unknown component type (200): nothing can measure it.
         let mut odd = enc(&VarInt(1));
