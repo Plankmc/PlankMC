@@ -113,8 +113,6 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
   A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
   original never modified); a full DataFixerUpper port is still missing.
-- Biomes: `/fillbiome` is not implemented (with the 26.4 section holding one biome per block
-  it is a fill of 4096 entries when it comes).
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
