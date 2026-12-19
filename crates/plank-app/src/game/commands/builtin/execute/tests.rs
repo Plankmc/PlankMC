@@ -426,6 +426,50 @@ fn a_fork_without_targets_does_nothing() {
     );
 }
 
+/// `max_command_forks` (`ExecutionContext.forkLimit`): a stage whose sources reach the
+/// limit fails with `command.forkLimit` and nothing runs.
+#[test]
+fn the_fork_limit_stops_a_stage_that_reaches_it() {
+    let mut levels = levels();
+    let before: Vec<Vec3> = [1, 2]
+        .iter()
+        .map(|c| levels.state.players[c].pos())
+        .collect();
+    levels.rcon("gamerule max_command_forks 2");
+    let answer = levels.rcon("execute as @a run tp @s 10 70 10");
+    assert!(
+        answer.contains("Maximum number of contexts (2) reached"),
+        "{answer}"
+    );
+    let after: Vec<Vec3> = [1, 2]
+        .iter()
+        .map(|c| levels.state.players[c].pos())
+        .collect();
+    assert_eq!(before, after, "the stage aborted before any command ran");
+}
+
+/// `max_command_sequence_length` (`ExecutionContext.commandLimit`): each stage and each
+/// command costs one, and execution stops once the quota is used up.
+#[test]
+fn the_command_sequence_length_limits_executed_commands() {
+    let mut levels = levels();
+    let moved = |levels: &mut Levels| {
+        [1, 2]
+            .iter()
+            .filter(|c| levels.state.players[c].pos().y == 70.0)
+            .count()
+    };
+    levels.rcon("gamerule max_command_sequence_length 1");
+    levels.rcon("execute as @a run tp @s 10 70 10");
+    assert_eq!(moved(&mut levels), 0, "the stage used the whole quota");
+    levels.rcon("gamerule max_command_sequence_length 2");
+    levels.rcon("execute as @a run tp @s 11 70 11");
+    assert_eq!(moved(&mut levels), 1, "one command after the stage");
+    levels.rcon("gamerule max_command_sequence_length 65536");
+    levels.rcon("execute as @a run tp @s 12 70 12");
+    assert_eq!(moved(&mut levels), 2, "the default lets both run");
+}
+
 #[test]
 fn world_spawn_commands_work_in_every_level() {
     let mut levels = levels();
