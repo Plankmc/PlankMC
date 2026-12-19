@@ -1,8 +1,9 @@
 //! `/trigger <objective> [add|set <value>]` (level 0; vanilla `TriggerCommand`).
 //!
 //! Only a player may trigger, only `trigger` objectives, and only ones they enabled with
-//! `/scoreboard players enable`. The objective's score is set (or added to), the change is
-//! broadcast, and the objective is disabled again.
+//! `/scoreboard players enable`. The objective's score is set (or added to; the plain form
+//! adds 1), the change is broadcast, and the objective is disabled again. The result is the
+//! amount for `set`, the new score otherwise.
 
 use plank_brigadier::arguments::integer;
 use plank_brigadier::{argument, literal};
@@ -89,8 +90,10 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
         ));
     };
     match mode {
-        Mode::Simple | Mode::Set => score.value = value,
+        // The plain form adds 1; `add` adds the value; `set` takes it.
+        Mode::Simple => score.value = score.value.wrapping_add(1),
         Mode::Add => score.value = score.value.wrapping_add(value),
+        Mode::Set => score.value = value,
     }
     let current = score.value;
     exec.state().broadcast_scoreboard(&SetScore {
@@ -115,5 +118,51 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
         ),
     };
     exec.success(message, true);
-    Ok(1.into())
+    // `set` returns the amount; `add` and the plain form return the new score.
+    let result = match mode {
+        Mode::Set => value,
+        Mode::Simple | Mode::Add => current,
+    };
+    Ok(result.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::setblock::test_support::{Server, server};
+
+    /// The returns are the score values: the amount for `set`, the new score for
+    /// `add` and for the plain form (which adds 1) — in both versions.
+    #[test]
+    fn trigger_returns_the_score() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                let stored = |server: &Server, holder: &str| {
+                    server
+                        .state
+                        .scoreboard
+                        .board
+                        .score("trig", holder)
+                        .map(|score| score.value)
+                };
+                server.run("scoreboard objectives add trig trigger");
+                server.run("scoreboard players set Alex trig 10");
+                server.run("scoreboard players enable Alex trig");
+                server.run("execute store result score #res trig run trigger trig set 42");
+                assert_eq!(stored(&server, "Alex"), Some(42), "{version}");
+                assert_eq!(stored(&server, "#res"), Some(42), "{version}");
+                server.run("scoreboard players enable Alex trig");
+                server.run("execute store result score #res trig run trigger trig add 8");
+                assert_eq!(stored(&server, "Alex"), Some(50), "{version}");
+                assert_eq!(stored(&server, "#res"), Some(50), "{version}");
+                server.run("scoreboard players enable Alex trig");
+                server.run("execute store result score #res trig run trigger trig");
+                assert_eq!(stored(&server, "Alex"), Some(51), "{version}");
+                assert_eq!(stored(&server, "#res"), Some(51), "{version}");
+            });
+        }
+    }
 }

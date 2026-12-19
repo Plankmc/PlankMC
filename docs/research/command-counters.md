@@ -47,14 +47,14 @@ scoreboard display-name keys).
 | `loot` (give/spawn/insert/replace) | Stacks handed out or placed (one tracked per stack) | The only stack's item count and name, else the stack count; the table id joins in the `_with_table` forms | Matches (its own small tracker has the same sums) |
 | `playsound` | Players who actually hear it: same level as the source, within the sound's range for the volume, or clamped to `minVolume` past it | Sound, then the hearers (named when one); failure `playsound.failed` (too far) when none hear it | Matches |
 | `recipe give\|take` | Total display entries changed, summed over players | That total, then the changed players (named when one); failure when the total is 0 | Matches by hand; moved to the shared tracker type with the fixes |
-| `scoreboard players set` | The set value times the number of holders (each holder tracks the value) | Non-zero dispatch on the value: with value 0 the multiple form prints 0 holders; otherwise the named holder or the holder count, with the objective and value | Differs: returns the holder count and prints the add form's arguments |
-| `scoreboard players add\|remove` | Sum of the holders' resulting scores (each tracks its new score) | Any-target dispatch: named holder with its resulting score when one holder, else the holder count | Differs: returns the holder count |
-| `scoreboard players operation` | Sum of the targets' resulting scores, after every source ran | Any-target dispatch: named target with its resulting score, else the target count | Differs: returns the target count (the message already follows the any-target dispatch) |
-| `scoreboard players reset` (all / one objective) | Holders (one tracked each) | Named holder or holder count; the specific form also prints the objective (named, or before the count) | Differs in the specific form's arguments: the objective is missing, so the count lands in its place |
-| `scoreboard players enable` | Holders unlocked (a locked trigger score becomes enabled; already-enabled ones are not tracked) | Unlocked holders (named when one); failure `enable.failed` when none was locked | Differs: counts every holder and never fails |
+| `scoreboard players set` | The set value times the number of holders (each holder tracks the value) | Non-zero dispatch on the value: with value 0 the multiple form prints 0 holders; otherwise the named holder or the holder count, with the objective and value | Matches |
+| `scoreboard players add\|remove` | Sum of the holders' resulting scores (each tracks its new score) | Any-target dispatch: named holder with its resulting score when one holder, else the holder count | Matches |
+| `scoreboard players operation` | Sum of the targets' resulting scores, after every source ran | Any-target dispatch: named target with its resulting score, else the target count | Matches |
+| `scoreboard players reset` (all / one objective) | Holders (one tracked each) | Named holder or holder count; the specific form also prints the objective (named, or before the count) | Matches |
+| `scoreboard players enable` | Holders unlocked (a locked trigger score becomes enabled; already-enabled ones are not tracked) | Unlocked holders (named when one); failure `enable.failed` when none was locked | Matches |
 | `scoreboard players display name\|numberformat` (set/clear) | Holders (one tracked each; the score is created when missing) | Named holder or holder count, with the objective | Matches |
-| `scoreboard players get` | The holder's score value | Holder, value, objective. No score is an error (`get.null`: objective name, holder), not a 0 | Differs: returns the holder count and answers 0 for a missing score |
-| `scoreboard players list` | All tracked holders; for one holder, its number of scored objectives | Holder count and names, or per-holder entries | Differs for one holder: returns the holder count instead of the entry count |
+| `scoreboard players get` | The holder's score value | Holder, value, objective. No score is an error (`get.null`: objective name, holder), not a 0 | Matches |
+| `scoreboard players list` | All tracked holders; for one holder, its number of scored objectives | Holder count and names, or per-holder entries | Matches |
 | `spawnpoint` | Players (one tracked each) | Position and rotation, then the named player or the player count | Matches |
 | `swing` | Living targets swung (non-living tracked as 0) | Swung targets (named when one); failure `swing.failed.notliving` when none swung | Matches |
 | `tag add\|remove` | Targets changed | Changed targets (named when one); failure when none changed | Matches |
@@ -117,9 +117,9 @@ is that same value unless noted.
 | `time query` forms | The current value wrapped (`total % 2147483647`) | Matches |
 | `time set` (absolute) | The ticks argument; `time add` returns the new total wrapped | Matches |
 | `time ... pause\|resume\|rate` | 1, with already-paused/running/same-rate failures | Matches |
-| `trigger add` | The score after adding | Differs: returns 1 |
-| `trigger set` | The amount set | Differs: returns 1 |
-| `trigger` (no mode) | The score after adding 1 | Differs: returns 1 and sets the score to 0 |
+| `trigger add` | The score after adding | Matches |
+| `trigger set` | The amount set | Matches |
+| `trigger` (no mode) | The score after adding 1 | Matches |
 | `version` | 1 | Matches |
 | `waypoint modify ...` | 0 | Matches |
 | `waypoint list` | Transmitters listed (0 with the empty message) | Matches |
