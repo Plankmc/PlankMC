@@ -153,20 +153,33 @@ fn check_pressed(world: &mut dyn BlockWorld, pos: BlockPos, pressed: bool) {
 
 /// `TripWireBlock.updateSource`: south, then west, the first hook facing back along strings
 /// recalculates with this string (`state`) as its source.
-pub fn update_source(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
-    for direction in [Direction::South, Direction::West] {
-        for i in 1..WIRE_DIST_MAX {
-            let test_pos = offset(pos, direction, i);
-            let test = world.state(test_pos);
-            if is_hook(test) {
-                if get_dir(test, "facing") == Some(direction.opposite()) {
-                    calculate_state(world, test_pos, test, false, true, i, Some(state));
-                }
-                break;
+pub fn update_source(world: &mut dyn BlockWorld, string_pos: BlockPos, source_state: u16) {
+    for side in [Direction::South, Direction::West] {
+        // The first block past the run of strings in this direction, reached in step
+        // order. The other side is scanned only after this side is settled, because
+        // telling a hook can change the world the next scan reads.
+        let first_non_string = (1..WIRE_DIST_MAX).find_map(|steps_out| {
+            let probed_pos = offset(string_pos, side, steps_out);
+            let probed_state = world.state(probed_pos);
+            if is_string(probed_state) {
+                None
+            } else {
+                Some((probed_pos, probed_state, steps_out))
             }
-            if !is_string(test) {
-                break;
-            }
+        });
+        if let Some((hook_pos, hook_state, distance)) = first_non_string
+            && is_hook(hook_state)
+            && get_dir(hook_state, "facing") == Some(side.opposite())
+        {
+            calculate_state(
+                world,
+                hook_pos,
+                hook_state,
+                false,
+                true,
+                distance,
+                Some(source_state),
+            );
         }
     }
 }
