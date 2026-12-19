@@ -772,7 +772,7 @@ impl Piece for MineshaftPiece {
         let level = &mut *context.level;
         let random = &mut *context.random;
         let chunk_box = context.chunk_box;
-        if self.is_in_invalid_location(level, &chunk_box) {
+        if self.location_is_unsuitable(level, &chunk_box) {
             return;
         }
         match self.variant {
@@ -845,47 +845,37 @@ impl Piece for MineshaftPiece {
 }
 
 impl MineshaftPiece {
-    /// `isInInvalidLocation`: the piece's box grown by one (clipped to the chunk) is centred
-    /// in a `#mineshaft_blocking` biome or has a liquid on one of its faces.
-    fn is_in_invalid_location(&self, level: &FeatureLevel<'_>, chunk_box: &BoundingBox) -> bool {
-        let bb = self.header.bbox;
-        let x0 = (bb.min_x - 1).max(chunk_box.min_x);
-        let y0 = (bb.min_y - 1).max(chunk_box.min_y);
-        let z0 = (bb.min_z - 1).max(chunk_box.min_z);
-        let x1 = (bb.max_x + 1).min(chunk_box.max_x);
-        let y1 = (bb.max_y + 1).min(chunk_box.max_y);
-        let z1 = (bb.max_z + 1).min(chunk_box.max_z);
-        #[allow(
-            clippy::manual_midpoint,
-            reason = "vanilla's division truncates towards zero"
-        )]
-        let center = BlockPos::new((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-        if blocking_biomes().contains(&level.biome(center)) {
+    /// Whether this piece's spot is unsuitable: the piece's box, grown by one block on
+    /// every side and clipped to the writable chunk, is centred in a biome a mineshaft
+    /// may not generate in, or carries liquid on any of its six faces.
+    fn location_is_unsuitable(&self, world: &FeatureLevel<'_>, writable: &BoundingBox) -> bool {
+        let surround = self.clipped_surround(writable);
+        let (low_corner, high_corner) = surround;
+        if blocking_biomes().contains(&world.biome(surround_centre(low_corner, high_corner))) {
             return true;
         }
-        let liquid = |x: i32, y: i32, z: i32| is_liquid(level.block(BlockPos::new(x, y, z)));
-        for x in x0..=x1 {
-            for z in z0..=z1 {
-                if liquid(x, y0, z) || liquid(x, y1, z) {
-                    return true;
-                }
-            }
-        }
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                if liquid(x, y, z0) || liquid(x, y, z1) {
-                    return true;
-                }
-            }
-        }
-        for z in z0..=z1 {
-            for y in y0..=y1 {
-                if liquid(x0, y, z) || liquid(x1, y, z) {
-                    return true;
-                }
-            }
-        }
-        false
+        // Exactly the six faces of the grown box, in face-table order.
+        Face::ALL
+            .iter()
+            .any(|face| surround_face_has_liquid(world, low_corner, high_corner, *face))
+    }
+
+    /// The piece's box grown by one block on every side, clipped to the writable box, as
+    /// its low and high corners.
+    fn clipped_surround(&self, writable: &BoundingBox) -> ((i32, i32, i32), (i32, i32, i32)) {
+        let piece_box = self.header.bbox;
+        (
+            (
+                (piece_box.min_x - 1).max(writable.min_x),
+                (piece_box.min_y - 1).max(writable.min_y),
+                (piece_box.min_z - 1).max(writable.min_z),
+            ),
+            (
+                (piece_box.max_x + 1).min(writable.max_x),
+                (piece_box.max_y + 1).min(writable.max_y),
+                (piece_box.max_z + 1).min(writable.max_z),
+            ),
+        )
     }
 
     /// Whether every block of the row just above the beam height at `along_run` is solid.
@@ -1572,6 +1562,57 @@ fn neighbour_is_sturdy_towards_centre(
             face_towards_centre,
             SupportType::Full,
         )
+}
+
+/// The centre of a surround box: half of each corner sum. The halving is plain integer
+/// division, which truncates towards zero — that truncation is part of where the centre
+/// lands for boxes spanning negative coordinates, so it stays.
+fn surround_centre(low_corner: (i32, i32, i32), high_corner: (i32, i32, i32)) -> BlockPos {
+    #[allow(
+        clippy::manual_midpoint,
+        reason = "the truncating halving above is the wanted centre"
+    )]
+    BlockPos::new(
+        (low_corner.0 + high_corner.0) / 2,
+        (low_corner.1 + high_corner.1) / 2,
+        (low_corner.2 + high_corner.2) / 2,
+    )
+}
+
+/// Whether any block of one face of a surround box is liquid. The two varying axes are
+/// swept in the order the face name implies (the first varying axis outermost).
+fn surround_face_has_liquid(
+    world: &FeatureLevel<'_>,
+    low_corner: (i32, i32, i32),
+    high_corner: (i32, i32, i32),
+    face: Face,
+) -> bool {
+    let (first_span, second_span) = match face {
+        Face::Down | Face::Up => (low_corner.0..=high_corner.0, low_corner.2..=high_corner.2),
+        Face::North | Face::South => (low_corner.0..=high_corner.0, low_corner.1..=high_corner.1),
+        Face::West | Face::East => (low_corner.2..=high_corner.2, low_corner.1..=high_corner.1),
+    };
+    let fixed_coordinate = match face {
+        Face::Down => low_corner.1,
+        Face::Up => high_corner.1,
+        Face::North => low_corner.2,
+        Face::South => high_corner.2,
+        Face::West => low_corner.0,
+        Face::East => high_corner.0,
+    };
+    for first in first_span {
+        for second in second_span.clone() {
+            let position = match face {
+                Face::Down | Face::Up => BlockPos::new(first, fixed_coordinate, second),
+                Face::North | Face::South => BlockPos::new(first, second, fixed_coordinate),
+                Face::West | Face::East => BlockPos::new(fixed_coordinate, second, first),
+            };
+            if is_liquid(world.block(position)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `isFaceSturdy(face, support)`; unknown states are not sturdy.
@@ -2354,7 +2395,7 @@ mod tests {
             let piece = corridor_piece(bbox, None);
             let mut seen = false;
             with_blocks(biome, blocks, |level| {
-                seen = piece.is_in_invalid_location(level, &chunk_box());
+                seen = piece.location_is_unsuitable(level, &chunk_box());
             });
             seen
         };
