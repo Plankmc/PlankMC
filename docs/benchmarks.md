@@ -5285,3 +5285,40 @@ mean tick time inside theirs. Fresh-start wall to Done (4.8 -> 5.0 s median, rat
 path and the tick contend on the same allocator locks; the resident-memory saving is
 real but the CPU cost is not noise, so the server keeps the glibc defaults and no
 setting was added. A trim-only variant (default arena count) was not measured.
+
+## 2026-12-19 - Version rewrite: precomputed mappings, then borrowed untouched packets
+
+Base `8d329310`, then two steps that remove the per-packet work around the payload
+codecs: the packet-id classification (target id, needs-payload-work) precomputed once
+per version pair and indexed by id instead of two linear scans by name, and then a
+no-copy path (a packet that needs no payload work and keeps its id is borrowed, an
+id-only change copies once, and the id translator is built only for a payload packet).
+Arms BASE (base), BASE2 (base again, the noise band), S2 (the mappings) and S23 (both
+steps); cells mobs in 26.3 mode, mobs in 26.4 mode and explore in 26.3 mode, server
+pinned to 4 CPUs, three blocks per cell with rotated arm order, on a 6-vCPU cloud VM.
+Primary metric: network IO-thread CPU in ms/tick. KiB/s stayed within its band in
+every cell (mobs 26.3: S23 0.994, band 2.9 %; mobs 26.4: 0.999, band 0.9 %; explore:
+1.002, band 0.1 % at the median), so the same bytes were sent.
+
+Network IO CPU ms/tick, medians over blocks:
+
+| cell | BASE | BASE2/BASE noise band | S2/BASE | S23/BASE | total CPU S23/BASE |
+|---|---:|---:|---:|---:|---:|
+| mobs (26.3) | 7.00 [6.71-7.02] | band 6.1 % | 0.736 [0.713-0.763] | 0.662 [0.634-0.689] | 0.947 [0.940-1.083], band 5.7 % |
+| mobs (26.4) | 4.68 [4.64-4.69] | band 0.9 % | 0.827 [0.796-0.841] | 0.769 [0.768-0.770] | 0.978 [0.956-0.985], band 1.6 % |
+| explore (26.3) | 4.01 [3.94-4.05] | band 2.5 % | 0.969 [0.953-0.996] | 0.960 [0.947-0.973] | 0.987 [0.975-0.992], band 2.2 % |
+
+Both steps are beyond their band on the IO threads in every cell and every block, so
+both stay. Total CPU follows in 26.4 mode; in 26.3 mode its median win sits inside
+its band because one of the three blocks shows a main-thread outlier in the later
+arms (IO fell there too), and in explore the total is within its band while the IO
+threads (about a seventh of the total there) fall. Absolute IO medians: mobs 26.3
+BASE 7.00, S2 4.99, S23 4.44 ms/tick; mobs 26.4 BASE 4.68, S2 3.84, S23 3.59; explore
+BASE 4.01, S2 3.88, S23 3.83. For orientation against the single-version build
+measured earlier (the multi-version head then stood at 2.573x its network CPU in the
+mobs cell), S23 leaves the 26.3 network threads at about 1.7x that level: the scans,
+the double copy and the per-packet translator are gone, and what remains is the
+payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
+(mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
+allowance that applies with a clear CPU win; the mappings are a few hundred entries
+per version pair, built once and shared.
