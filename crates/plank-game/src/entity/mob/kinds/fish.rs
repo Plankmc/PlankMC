@@ -619,18 +619,25 @@ pub fn post_tick(world: &mut dyn BlockWorld, id: i32) {
 
 /// `AbstractFish.aiStep`'s flop, before the living `aiStep` (see the module documentation).
 pub fn flop(cx: &mut MobCtx<'_>) {
-    let base = cx.base();
-    if base.physics.in_water || !base.on_ground || !base.vertical_collision {
+    // Only a stranded fish flops: out of the water, on the ground and pressed
+    // down by a vertical collision. Anything else keeps its motion and draws.
+    let stranded = {
+        let base = cx.base();
+        !base.physics.in_water && base.on_ground && base.vertical_collision
+    };
+    if !stranded {
         return;
     }
-    let x = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
-    let z = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    // Draw order matters: the sideways drift is drawn before the forward one.
+    let sideways = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    let forward = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    let launch = Vec3::new(f64::from(sideways), f64::from(0.4_f32), f64::from(forward));
     let base = cx.base_mut();
-    let m = base.motion;
+    let current = base.motion;
     base.motion = Vec3::new(
-        m.x + f64::from(x),
-        m.y + f64::from(0.4_f32),
-        m.z + f64::from(z),
+        current.x + launch.x,
+        current.y + launch.y,
+        current.z + launch.z,
     );
     base.on_ground = false;
     base.needs_sync = true;
