@@ -3890,18 +3890,6 @@ const KNOWN_SB: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "rcon: damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1] @Alpha",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "the husk's swing packet lands in this row on Plank and the next on Paper",
-    },
-    Known {
-        label: "rcon: damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1] @Bravo",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "as above, on Bravo",
-    },
-    Known {
         label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Alpha",
         paper: Expect::HasOrLate("swing_animation"),
         plank: Expect::HasOrLate("swing_animation"),
@@ -3935,6 +3923,18 @@ const KNOWN_SB: &[Known] = &[
         label: "rcon: data get storage test:store r @Bravo #16",
         paper: Expect::HasOrLate("death.attack.mob"),
         plank: Expect::HasOrLate("death.attack.mob"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Alpha",
+        paper: Expect::HasOrLate("waypoint Track"),
+        plank: Expect::HasOrLate("waypoint Track"),
+        why: "Bravo's waypoint remake after his death lands in neighbouring rows on the               two servers",
+    },
+    Known {
+        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Bravo",
+        paper: Expect::HasOrLate("waypoint Track"),
+        plank: Expect::HasOrLate("waypoint Track"),
         why: "as above, on Bravo",
     },
     Known {
