@@ -8,7 +8,8 @@
 //! same kind of text (block updates Alpha received, normalised, plus the answers of
 //! `data get block` / `scoreboard players get` read over RCON) and the texts must be
 //! equal. Command-block output timestamps are masked (the format is checked by the unit
-//! tests).
+//! tests). `LastOutput` is read through Alpha's chat instead: Paper folds long styled
+//! messages in its RCON plain rendering, which would hide the field's tail.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker \
@@ -110,6 +111,86 @@ async fn get_field(lab: &mut Lab<'_>, pos: BlockPos, path: &str) -> Result<Strin
     Ok(masked)
 }
 
+/// Renders a component as plain English text (the `en_us` table, styles dropped), like
+/// the game does for console text.
+fn render_english(component: &plank_types::TextComponent) -> String {
+    use plank_types::text::{Content, TranslationArg};
+    fn arg_text(arg: &TranslationArg) -> String {
+        match arg {
+            TranslationArg::Component(component) => render_english(component),
+            TranslationArg::Byte(v) => v.to_string(),
+            TranslationArg::Short(v) => v.to_string(),
+            TranslationArg::Int(v) => v.to_string(),
+            TranslationArg::Long(v) => v.to_string(),
+            TranslationArg::Float(v) => v.to_string(),
+            TranslationArg::Double(v) => v.to_string(),
+        }
+    }
+    let mut out = String::new();
+    match &component.content {
+        Content::Text(text) => out.push_str(text),
+        Content::Translatable {
+            key,
+            args,
+            fallback,
+        } => {
+            let template = plank_data::lang::get(key)
+                .or(fallback.as_deref())
+                .unwrap_or(key);
+            let args: Vec<String> = args.iter().map(arg_text).collect();
+            out.push_str(&plank_data::lang::format(template, &args));
+        }
+        other => other.write_plain(&mut out),
+    }
+    for child in &component.extra {
+        out.push_str(&render_english(child));
+    }
+    out
+}
+
+/// Reads one block-entity field through Alpha's chat command and records its rendered
+/// answer. Player chat carries the full styled result; the RCON plain rendering of a
+/// long styled message is folded by Paper, which would hide the field's tail.
+async fn get_field_chat(lab: &mut Lab<'_>, pos: BlockPos, path: &str) -> Result<String> {
+    static LANG: std::sync::Once = std::sync::Once::new();
+    LANG.call_once(|| {
+        let _ = plank_mojang::testing::install_lang();
+    });
+    let mark = lab.s.session(ALPHA)?.mark();
+    lab.s
+        .session(ALPHA)?
+        .send(&plank_protocol::packets::play::ChatCommand {
+            command: plank_protocol::types::BoundedString(format!(
+                "data get block {} {} {} {path}",
+                pos.x, pos.y, pos.z
+            )),
+        })
+        .await?;
+    lab.s.run_ticks("chat get", 1).await?;
+    let chats = lab.s.session(ALPHA)?.trace().system_chats_since(mark)?;
+    let mut found = None;
+    for chat in &chats {
+        let Ok(component) = plank_items::components::text::decode_component(
+            &plank_items::ops::NbtOps,
+            &chat.component,
+            0,
+        ) else {
+            continue;
+        };
+        let text = render_english(&component);
+        if text.contains("has the following block data") {
+            found = Some(text);
+        }
+    }
+    let text = found.with_context(|| format!("no data get answer for {path}"))?;
+    let masked = mask_time(&text);
+    lab.out.push(format!(
+        "get {} {} {} {} = {masked}",
+        pos.x, pos.y, pos.z, path
+    ));
+    Ok(masked)
+}
+
 /// Reads a scoreboard holder over RCON and records the answer.
 async fn get_score(lab: &mut Lab<'_>, objective: &str, holder: &str) -> Result<String> {
     let answer = lab
@@ -197,7 +278,7 @@ async fn clock_body(lab: &mut Lab<'_>) -> Result<()> {
     let runs = score_of(&answer).with_context(|| format!("the clock never counted: {answer}"))?;
     ensure!(runs >= 5, "the clock counted only {runs}");
     get_field(lab, clock, "SuccessCount").await?;
-    get_field(lab, clock, "LastOutput").await?;
+    get_field_chat(lab, clock, "LastOutput").await?;
     get_field(lab, clock, "auto").await?;
     get_field(lab, clock, "powered").await?;
     get_field(lab, clock, "conditionMet").await?;
@@ -286,7 +367,7 @@ async fn chain_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     get_field(lab, at(2), "conditionMet").await?;
     get_field(lab, at(4), "conditionMet").await?;
-    get_field(lab, at(0), "LastOutput").await?;
+    get_field_chat(lab, at(0), "LastOutput").await?;
     lab.require_lines(from, "the button press", |l| {
         l.starts_with("block_update ") && l.contains("stone_button")
     })?;
