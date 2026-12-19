@@ -300,6 +300,12 @@ impl ServerState {
         let Some(health_before) = self.mob_health(id) else {
             return false;
         };
+        let motion_before = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map_or(Vec3::ZERO, |entity| entity.base.motion);
         let hurt = hit
             .damage
             .is_some_and(|amount| self.hurt_mob(id, &hit.source, amount).hurt);
@@ -311,6 +317,8 @@ impl ServerState {
                     self.knock_back(hit.target, strength, x, z);
                     self.slow_attacker(connection);
                 }
+                // Each `causeExtraKnockback` tail (26.4: sync to a controlling rider).
+                self.sync_ridden_mount_motion(id, motion_before);
             }
         }
         if !hurt && !knocked {

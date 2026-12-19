@@ -86,6 +86,8 @@ pub(super) struct MobHit {
     pub(super) id: i32,
     /// Its health before the hurt.
     pub(super) health_before: f32,
+    /// Its motion before the hurt (`oldMovement` of `causeExtraKnockback`).
+    pub(super) motion_before: Vec3,
 }
 
 /// Where an effect list stands with its main hurt.
@@ -165,11 +167,15 @@ impl ServerState {
                 z,
             } => self.knock_back(target, strength, x, z),
             AttackEffect::AttackerSlowdown => self.slow_attacker(connection),
-            AttackEffect::SyncVictimMotion { .. } => {
-                if let Hurt::Through(hit) = hit {
-                    self.sync_victim_motion(hit);
+            AttackEffect::SyncVictimMotion { .. } => match hit {
+                Hurt::Through(hit) => self.sync_victim_motion(hit),
+                // 26.4 `Player.causeExtraKnockback`: a mount its rider controls syncs
+                // its knocked motion to the rider instead (see `sync_ridden_mount_motion`).
+                Hurt::ThroughMob(mhit) => {
+                    self.sync_ridden_mount_motion(mhit.id, mhit.motion_before);
                 }
-            }
+                Hurt::Before | Hurt::Refused => {}
+            },
             AttackEffect::Sweep {
                 target,
                 target_box,
@@ -493,8 +499,18 @@ impl ServerState {
         let Some(health_before) = self.mob_health(id) else {
             return Hurt::Refused;
         };
+        let motion_before = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map_or(Vec3::ZERO, |entity| entity.base.motion);
         if self.hurt_mob(id, source, amount).hurt {
-            Hurt::ThroughMob(MobHit { id, health_before })
+            Hurt::ThroughMob(MobHit {
+                id,
+                health_before,
+                motion_before,
+            })
         } else {
             Hurt::Refused
         }
@@ -659,6 +675,45 @@ impl ServerState {
             entity_id: VarInt(entity_id),
             velocity: LpVec3(motion),
         });
+    }
+
+    /// 26.4 `Player.causeExtraKnockback`'s tail for a stored victim: when the victim's
+    /// controlling passenger is a player and the victim is marked hurt, that player gets
+    /// the victim's (the mount's) current motion at once, the mark clears and the motion
+    /// from before the attack is restored on the mount. Does nothing on 26.3 (only a
+    /// player victim syncs there) or without a controlling rider.
+    pub(super) fn sync_ridden_mount_motion(&mut self, horse: i32, motion_before: Vec3) {
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return;
+        }
+        let facts = self.player_facts();
+        let (rider, motion) = {
+            let world = self.level_blocks().with_players(facts);
+            let rider =
+                plank_game::entity::riding::controlling_player_of_level(world.as_dyn(), horse);
+            let motion = world
+                .context_ref()
+                .entities
+                .get(horse)
+                .filter(|entity| entity.base.sync_velocity)
+                .map(|entity| entity.base.motion);
+            (rider, motion)
+        };
+        let (Some(rider), Some(motion)) = (rider, motion) else {
+            return;
+        };
+        if let Some(entity) = self.block_changes.context.entities.get_mut(horse) {
+            entity.base.sync_velocity = false;
+            entity.base.motion = motion_before;
+        }
+        if let Some(connection) = self.connection_of(rider)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.send(&SetEntityMotion {
+                entity_id: VarInt(horse),
+                velocity: LpVec3(motion),
+            });
+        }
     }
 
     /// `doSweepAttack`'s victims: each player of [`sweep::victims`] is hurt for the enchanted
