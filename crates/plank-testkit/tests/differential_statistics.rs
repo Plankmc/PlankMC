@@ -6,8 +6,9 @@
 //! other counter must match exactly.
 //!
 //! The session walks, opens one container of each counted kind, tunes and plays a note
-//! block, inserts a disc, pots a flower, talks to a villager, places a block, mines one,
-//! attacks and kills a zombie with a sword, and drops and picks an item back up.
+//! block, inserts a disc, pots a flower, takes it out and pots it again, rings a bell,
+//! equips a chestplate, talks to a villager, places a block, mines one, attacks and kills a
+//! zombie with a sword, and drops and picks an item back up.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -160,6 +161,50 @@ async fn session(s: &mut Script<'_>) -> Result<()> {
             1,
             [0.5, 0.5, 0.5],
         )
+        .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // The plant taken out of the pot and put back: the second pot_flower proves the pot
+    // emptied (taking it out counts no statistic itself).
+    s.session("Alpha")?
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(9, -60, 0),
+            1,
+            [0.5, 0.5, 0.5],
+        )
+        .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.session("Alpha")?
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(9, -60, 0),
+            1,
+            [0.5, 0.5, 0.5],
+        )
+        .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // A bell rung by a click on a proper side counts bell_ring.
+    s.quietly("setblock 11 -60 0 minecraft:bell[attachment=floor,facing=east]")
+        .await?;
+    s.session("Alpha")?
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(11, -60, 0),
+            4,
+            [0.0, 0.5, 0.5],
+        )
+        .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // A chestplate equipped by a right-click counts the item use.
+    s.quietly("clear Alpha").await?;
+    s.quietly("give Alpha minecraft:iron_chestplate").await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.session("Alpha")?
+        .use_item(InteractionHand::MainHand, 0.0, 0.0)
         .await?;
     s.wait(Duration::from_millis(300)).await?;
 
@@ -366,6 +411,8 @@ const EXPECTED: &[&str] = &[
     "file minecraft:custom:minecraft:play_noteblock",
     "file minecraft:custom:minecraft:play_record",
     "file minecraft:custom:minecraft:pot_flower",
+    "file minecraft:custom:minecraft:bell_ring",
+    "file minecraft:used:minecraft:iron_chestplate",
     "file minecraft:custom:minecraft:talked_to_villager",
     "file minecraft:killed:minecraft:zombie",
     "file minecraft:custom:minecraft:mob_kills",
