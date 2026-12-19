@@ -362,34 +362,45 @@ impl Crevasse {
         }
     }
 
-    /// `sealExternalSides`: where the carved column opens into a neighbour that no column
-    /// covers, restore the original surface block unless the neighbour is the placement block
-    /// or an acceptable barrier.
-    #[allow(clippy::too_many_arguments, reason = "vanilla's sealExternalSides")]
-    fn seal_external_sides(
+    /// Whether one wall face of a carved cell wants its surface block back: not
+    /// an acceptable barrier, not covered by a neighbouring column at this
+    /// height, and not already holding the block being placed here.
+    fn wall_face_wants_restoring(
+        &self,
+        level: &FeatureLevel<'_>,
+        columns: &HashMap<i64, CarveColumn>,
+        cell: BlockPos,
+        neighbour: BlockPos,
+        placement_block: Option<u32>,
+    ) -> bool {
+        if self.acceptable_barrier.test(level, neighbour) {
+            return false;
+        }
+        let covered = self
+            .find_column(columns, neighbour.x, neighbour.z)
+            .is_some_and(|covering| covering.contains_y(cell.y));
+        if covered {
+            return false;
+        }
+        let neighbour_block = plank_data::blocks::block_index(level.block(neighbour))
+            .and_then(|index| u32::try_from(index).ok());
+        neighbour_block != placement_block
+    }
+
+    /// Restores the original surface block on every exposed wall face of a
+    /// carved cell, in direction order.
+    fn restore_the_exposed_wall_faces(
         &self,
         level: &mut FeatureLevel<'_>,
         columns: &HashMap<i64, CarveColumn>,
         column: CarveColumn,
-        pos: BlockPos,
+        cell: BlockPos,
         placement_block: Option<u32>,
     ) {
         for direction in HORIZONTAL {
-            let neighbor = step(pos, direction);
-            if self.acceptable_barrier.test(level, neighbor) {
-                continue;
-            }
-            let covered = self
-                .find_column(columns, neighbor.x, neighbor.z)
-                .is_some_and(|neighbor_column| neighbor_column.contains_y(pos.y));
-            if covered {
-                continue;
-            }
-            let neighbor_state = level.block(neighbor);
-            let neighbor_block = plank_data::blocks::block_index(neighbor_state)
-                .and_then(|index| u32::try_from(index).ok());
-            if neighbor_block != placement_block {
-                level.set_block(neighbor, column.original_surface, 2);
+            let neighbour = step(cell, direction);
+            if self.wall_face_wants_restoring(level, columns, cell, neighbour, placement_block) {
+                level.set_block(neighbour, column.original_surface, 2);
             }
         }
     }
@@ -440,7 +451,7 @@ impl Crevasse {
             // already air must stay air, not become a wall.
             let placement_block = plank_data::blocks::block_index(placed.unwrap_or(air))
                 .and_then(|index| u32::try_from(index).ok());
-            self.seal_external_sides(level, columns, column, carve_pos, placement_block);
+            self.restore_the_exposed_wall_faces(level, columns, column, carve_pos, placement_block);
             level.set_block(carve_pos, placed.unwrap_or(air), 2);
             if should_fill && carve_pos.y == carve_min_y {
                 self.seal_filled_bottom(level, column, carve_pos, placement_block);
@@ -793,7 +804,7 @@ mod tests {
             ]);
             let placement =
                 plank_data::blocks::block_index(water).and_then(|index| u32::try_from(index).ok());
-            crevasse.seal_external_sides(
+            crevasse.restore_the_exposed_wall_faces(
                 &mut level,
                 &columns,
                 column,
