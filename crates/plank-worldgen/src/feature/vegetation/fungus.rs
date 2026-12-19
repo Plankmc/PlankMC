@@ -297,24 +297,24 @@ impl Placer for HugeFungus {
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
-        draw_source: &mut Random,
-        base_pos: BlockPos,
+        random: &mut Random,
+        origin: BlockPos,
     ) -> bool {
-        let feature_level = &mut *context.level;
-        if name(feature_level.block(offset(base_pos, 0, -1, 0))) != name(self.base) {
+        let level = &mut *context.level;
+        if name(level.block(offset(origin, 0, -1, 0))) != name(self.base) {
             return false;
         }
-        // Draw order matters: height first, then the doubling draw; the wide
-        // draw comes last and only for an unplanted fungus that fits.
-        let mut stem_height = draw_source.next_int_between(4, 13);
-        stem_height *= 1 + i32::from(draw_source.next_int_bounded(12) == 0);
-        if !self.planted && base_pos.y + stem_height + 1 >= context.heights.height {
+        let mut height = random.next_int_between(4, 13);
+        if random.next_int_bounded(12) == 0 {
+            height *= 2;
+        }
+        if !self.planted && origin.y + height + 1 >= context.heights.height {
             return false;
         }
-        let wide_stem = !self.planted && draw_source.next_float() < 0.06;
-        feature_level.set_block(base_pos, 0, UPDATE_NONE);
-        self.place_stem(feature_level, draw_source, base_pos, stem_height, wide_stem);
-        self.build_cap(feature_level, draw_source, base_pos, stem_height, wide_stem);
+        let huge = !self.planted && random.next_float() < 0.06;
+        level.set_block(origin, 0, UPDATE_NONE);
+        self.place_stem(level, random, origin, height, huge);
+        self.build_cap(level, random, origin, height, huge);
         true
     }
 }
