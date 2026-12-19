@@ -1453,9 +1453,12 @@ fn set_spawner_mob(level: &mut FeatureLevel<'_>, pos: BlockPos, mob: &str) {
 #[allow(clippy::print_stderr, reason = "mismatch reports")]
 mod tests {
     use super::*;
+    use crate::feature::level::ProtoChunk;
     use crate::pipeline::OverworldGenerator;
     use crate::structure::nbt::{fnv1a_64, piece_tag, start_tag};
     use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
     use std::fmt::Write as _;
 
     /// The oracle's canonical text (`StructureGolden.canon`): sorted bare keys, typed
@@ -1674,6 +1677,578 @@ mod tests {
             }
         }
         assert!(bad.is_empty());
+    }
+
+    /// An empty 3 by 3 neighbourhood of chunks with one uniform biome, centred on (0, 0).
+    fn test_chunk_map(biome: u32) -> FxHashMap<ChunkPos, ProtoChunk> {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut chunks = FxHashMap::default();
+        for chunk_x in -1..=1 {
+            for chunk_z in -1..=1 {
+                let pos = ChunkPos::new(chunk_x, chunk_z);
+                chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, biome)));
+            }
+        }
+        chunks
+    }
+
+    /// The writable box of chunk (0, 0) over the full build height.
+    fn chunk_box() -> BoundingBox {
+        BoundingBox::writable_area(ChunkPos::new(0, 0), -64, 384)
+    }
+
+    fn state_named(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap_or(0)
+    }
+
+    fn corridor_piece(bbox: BoundingBox, orientation: Option<Direction>) -> MineshaftPiece {
+        MineshaftPiece::new(
+            CORRIDOR,
+            0,
+            MineshaftType::Normal,
+            bbox,
+            orientation,
+            Variant::Corridor {
+                has_rails: false,
+                spider_corridor: false,
+                has_placed_spider: false,
+                num_sections: 1,
+            },
+        )
+    }
+
+    fn room_piece(bbox: BoundingBox, entrances: Vec<BoundingBox>) -> MineshaftPiece {
+        MineshaftPiece::new(
+            ROOM,
+            0,
+            MineshaftType::Normal,
+            bbox,
+            None,
+            Variant::Room { entrances },
+        )
+    }
+
+    fn read_block(chunks: &FxHashMap<ChunkPos, ProtoChunk>, pos: BlockPos) -> u16 {
+        let local = |value: i32| usize::try_from(value & 15).unwrap_or(0);
+        chunks[&pos.chunk()]
+            .chunk
+            .block(local(pos.x), pos.y, local(pos.z))
+    }
+
+    /// Runs `run` on a level over empty chunks carrying `blocks`, then returns the chunks.
+    fn with_blocks(
+        biome: u32,
+        blocks: &[((i32, i32, i32), u16)],
+        run: impl FnOnce(&mut FeatureLevel<'_>),
+    ) -> FxHashMap<ChunkPos, ProtoChunk> {
+        let mut chunks = test_chunk_map(biome);
+        {
+            let fallback = |_: i32, _: i32, _: i32| biome;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            for &((x, y, z), state) in blocks {
+                level.set_block(BlockPos::new(x, y, z), state, UPDATE_CLIENTS);
+            }
+            run(&mut level);
+        }
+        chunks
+    }
+
+    /// The crossing size is drawn once, before the collision test: a zero draw makes the
+    /// taller form, any other draw the short one, and a collision still spends the draw.
+    #[test]
+    fn crossing_plan_draws_once_before_the_collision_test() {
+        let foot = (10, 20, 20);
+        for seed in 0_i64..8 {
+            let mut probe = Random::legacy(seed);
+            let top = if probe.next_int_bounded(4) == 0 {
+                26
+            } else {
+                22
+            };
+            let expected_after = probe.next_int_bounded(1000);
+            let expected = [
+                (Direction::South, BoundingBox::new(9, 20, 20, 13, top, 24)),
+                (Direction::West, BoundingBox::new(6, 20, 19, 10, top, 23)),
+                (Direction::East, BoundingBox::new(10, 20, 19, 14, top, 23)),
+                (Direction::North, BoundingBox::new(9, 20, 16, 13, top, 20)),
+            ];
+            for (direction, want) in expected {
+                let builder = PiecesBuilder::new();
+                let mut draws = Random::legacy(seed);
+                assert_eq!(
+                    find_crossing(&builder, &mut draws, foot, direction),
+                    Some(want)
+                );
+                assert_eq!(
+                    draws.next_int_bounded(1000),
+                    expected_after,
+                    "one draw for {direction:?} seed {seed}"
+                );
+            }
+        }
+        let mut builder = PiecesBuilder::new();
+        builder.add(Box::new(room_piece(
+            BoundingBox::new(9, 20, 20, 13, 26, 24),
+            Vec::new(),
+        )));
+        let mut probe = Random::legacy(0);
+        probe.next_int_bounded(4);
+        let mut draws = Random::legacy(0);
+        assert_eq!(
+            find_crossing(&builder, &mut draws, foot, Direction::South),
+            None
+        );
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// The corridor length is drawn once up front; the longest form is tried first and the
+    /// plan shortens by one section only after a collision.
+    #[test]
+    fn corridor_plan_draws_once_and_shortens_after_collisions() {
+        let foot = (10, 20, 20);
+        for seed in 0_i64..6 {
+            let mut probe = Random::legacy(seed);
+            let length = (probe.next_int_bounded(3) + 2) * 5;
+            let expected_after = probe.next_int_bounded(1000);
+            let expected = [
+                (
+                    Direction::South,
+                    BoundingBox::new(10, 20, 20, 12, 22, 19 + length),
+                ),
+                (
+                    Direction::West,
+                    BoundingBox::new(11 - length, 20, 20, 10, 22, 22),
+                ),
+                (
+                    Direction::East,
+                    BoundingBox::new(10, 20, 20, 9 + length, 22, 22),
+                ),
+                (
+                    Direction::North,
+                    BoundingBox::new(10, 20, 21 - length, 12, 22, 20),
+                ),
+            ];
+            for (direction, want) in expected {
+                let builder = PiecesBuilder::new();
+                let mut draws = Random::legacy(seed);
+                assert_eq!(
+                    find_corridor_size(&builder, &mut draws, foot, direction),
+                    Some(want)
+                );
+                assert_eq!(
+                    draws.next_int_bounded(1000),
+                    expected_after,
+                    "one draw for {direction:?} seed {seed}"
+                );
+            }
+            // A blocker over only the far section: the next shorter form fits.
+            let mut builder = PiecesBuilder::new();
+            builder.add(Box::new(room_piece(
+                BoundingBox::new(10, 20, 15 + length, 12, 22, 19 + length),
+                Vec::new(),
+            )));
+            let mut draws = Random::legacy(seed);
+            assert_eq!(
+                find_corridor_size(&builder, &mut draws, foot, Direction::South),
+                Some(BoundingBox::new(10, 20, 20, 12, 22, 14 + length))
+            );
+            // A blocker over every form: nothing fits, still only the one draw spent.
+            let mut builder = PiecesBuilder::new();
+            builder.add(Box::new(room_piece(
+                BoundingBox::new(10, 20, 20, 12, 22, 19 + length),
+                Vec::new(),
+            )));
+            let mut draws = Random::legacy(seed);
+            assert_eq!(
+                find_corridor_size(&builder, &mut draws, foot, Direction::South),
+                None
+            );
+            assert_eq!(draws.next_int_bounded(1000), expected_after);
+        }
+    }
+
+    /// The depth and distance guards refuse before any creation draw; a grown piece is
+    /// inserted (with its box returned) before its children are grown.
+    #[test]
+    fn piece_growth_guards_run_before_any_draw() {
+        let start = Start {
+            min_x: 0,
+            min_z: 0,
+            kind: MineshaftType::Normal,
+        };
+        for (foot, depth) in [((0, 0, 0), 9), ((81, 0, 0), 0), ((0, 0, -81), 0)] {
+            let mut builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(3);
+            assert_eq!(
+                generate_and_add_piece(
+                    &start,
+                    &mut builder,
+                    &mut draws,
+                    foot,
+                    Direction::South,
+                    depth
+                ),
+                None
+            );
+            assert!(builder.pieces.is_empty());
+            let mut probe = Random::legacy(3);
+            assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        }
+        let mut grown = false;
+        for seed in 0_i64..64 {
+            let mut builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(seed);
+            let placed = generate_and_add_piece(
+                &start,
+                &mut builder,
+                &mut draws,
+                (2, 2, 2),
+                Direction::South,
+                0,
+            );
+            if let Some(placed) = placed
+                && builder.pieces.len() > 1
+            {
+                assert_eq!(builder.pieces[0].bbox(), placed);
+                assert_eq!(builder.pieces[0].header().gen_depth, 1);
+                grown = true;
+                break;
+            }
+        }
+        assert!(grown, "some seed grows a piece with children");
+    }
+
+    /// Below is probed before above at each distance: a floor found underneath wins over a
+    /// ceiling at the same distance, lava stops the downward search, and the searches end
+    /// at their reach caps.
+    #[test]
+    fn pillar_and_chain_searches_alternate_below_then_above() {
+        let stone = state_named("minecraft:stone");
+        let lava = state_named("minecraft:lava");
+        let log = known().oak.log;
+        let fence = known().oak.fence;
+        let chain = known().iron_chain;
+        let probe = |blocks: &[((i32, i32, i32), u16)], at: (i32, i32, i32)| {
+            let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
+            with_blocks(crate::plains_biome_id(), blocks, |level| {
+                piece.fill_pillar_down_or_chain_up(level, log, at, &chunk_box());
+            })
+        };
+        let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);
+        // Stone three below: logs fill the two cells above it, not the floor cell.
+        let chunks = probe(&[((5, 47, 5), stone)], (5, 50, 5));
+        assert_eq!(read_block(&chunks, at((5, 48, 5))), log);
+        assert_eq!(read_block(&chunks, at((5, 49, 5))), log);
+        assert!(is_air(read_block(&chunks, at((5, 50, 5)))));
+        // Stone three above: a fence under it, chain between fence and ceiling.
+        let chunks = probe(&[((5, 53, 5), stone)], (5, 50, 5));
+        assert_eq!(read_block(&chunks, at((5, 51, 5))), fence);
+        assert_eq!(read_block(&chunks, at((5, 52, 5))), chain);
+        // Supports at the same distance both ways: the pillar below wins.
+        let chunks = probe(&[((5, 48, 5), stone), ((5, 52, 5), stone)], (5, 50, 5));
+        assert_eq!(read_block(&chunks, at((5, 49, 5))), log);
+        assert!(is_air(read_block(&chunks, at((5, 51, 5)))));
+        // Lava just below ends the downward search before the stone under it.
+        let chunks = probe(&[((5, 49, 5), lava), ((5, 47, 5), stone)], (5, 50, 5));
+        assert!(is_air(read_block(&chunks, at((5, 48, 5)))));
+        assert_eq!(read_block(&chunks, at((5, 49, 5))), lava);
+        // Reach cap: stone 21 below is still reached, stone 22 below is not.
+        let chunks = probe(&[((5, 29, 5), stone)], (5, 50, 5));
+        assert_eq!(read_block(&chunks, at((5, 49, 5))), log);
+        let chunks = probe(&[((5, 28, 5), stone)], (5, 50, 5));
+        assert!(is_air(read_block(&chunks, at((5, 49, 5)))));
+        // A foot outside the writable box is refused outright.
+        let chunks = probe(&[((20, 47, 5), stone)], (20, 50, 5));
+        assert_eq!(read_block(&chunks, at((20, 48, 5))), 0);
+    }
+
+    /// Each floor side is read and underpinned in turn: a planked side gets its pillar (or
+    /// hanging chain), an unplanked side stays untouched.
+    #[test]
+    fn double_support_fills_each_planked_side_in_turn() {
+        let stone = state_named("minecraft:stone");
+        let planks = known().oak.planks;
+        let log = known().oak.log;
+        let fence = known().oak.fence;
+        let chain = known().iron_chain;
+        let run = |blocks: &[((i32, i32, i32), u16)]| {
+            let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
+            with_blocks(crate::plains_biome_id(), blocks, |level| {
+                piece.place_double_lower_or_upper_support(level, &chunk_box(), 5, 50, 5);
+            })
+        };
+        let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);
+        // Both sides planked, stone below each: both pillars are built.
+        let chunks = run(&[
+            ((5, 50, 5), planks),
+            ((7, 50, 5), planks),
+            ((5, 47, 5), stone),
+            ((7, 48, 5), stone),
+        ]);
+        assert_eq!(read_block(&chunks, at((5, 48, 5))), log);
+        assert_eq!(read_block(&chunks, at((5, 49, 5))), log);
+        assert_eq!(read_block(&chunks, at((7, 49, 5))), log);
+        // Only the far side planked: only its pillar is built.
+        let chunks = run(&[
+            ((5, 50, 5), stone),
+            ((7, 50, 5), planks),
+            ((5, 47, 5), stone),
+            ((7, 48, 5), stone),
+        ]);
+        assert_eq!(read_block(&chunks, at((5, 50, 5))), stone);
+        assert!(is_air(read_block(&chunks, at((5, 49, 5)))));
+        assert_eq!(read_block(&chunks, at((7, 49, 5))), log);
+        // A planked side with a ceiling above and air below hangs a chain instead.
+        let chunks = run(&[((5, 50, 5), planks), ((5, 53, 5), stone)]);
+        assert_eq!(read_block(&chunks, at((5, 51, 5))), fence);
+        assert_eq!(read_block(&chunks, at((5, 52, 5))), chain);
+    }
+
+    /// The support needs a solid ceiling row before anything is placed or drawn; the fences
+    /// then stand west before east, the branch draw follows them, and in the beam branch
+    /// the south torch attempt is drawn before the north one.
+    #[test]
+    fn support_fences_draw_and_torch_order_stay_pinned() {
+        let stone = state_named("minecraft:stone");
+        let planks = known().oak.planks;
+        let west_fence = with_property(known().oak.fence, "west", "true");
+        let east_fence = with_property(known().oak.fence, "east", "true");
+        let south_torch = with_property(known().wall_torch, "facing", "south");
+        let north_torch = with_property(known().wall_torch, "facing", "north");
+        let ceiling: [((i32, i32, i32), u16); 3] = [
+            ((0, 43, 2), stone),
+            ((1, 43, 2), stone),
+            ((2, 43, 2), stone),
+        ];
+        let run_support = |blocks: &[((i32, i32, i32), u16)], seed: i64| {
+            let piece =
+                corridor_piece(BoundingBox::new(0, 40, 0, 2, 42, 4), Some(Direction::North));
+            let mut draws = Random::legacy(seed);
+            let chunks = with_blocks(crate::plains_biome_id(), blocks, |level| {
+                piece.place_support(level, &chunk_box(), &mut draws, 2);
+            });
+            (chunks, draws.next_int_bounded(1000))
+        };
+        let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);
+        // A gap in the ceiling row: nothing placed, nothing drawn.
+        let gapped: [((i32, i32, i32), u16); 2] = [ceiling[0], ceiling[2]];
+        let (chunks, after) = run_support(&gapped, 7);
+        assert!(is_air(read_block(&chunks, at((0, 40, 2)))));
+        assert!(is_air(read_block(&chunks, at((2, 40, 2)))));
+        let mut probe = Random::legacy(7);
+        assert_eq!(after, probe.next_int_bounded(1000));
+        // A zero branch draw: two lone top planks instead of a beam, exactly one draw spent.
+        let mut zero_seed = None;
+        for seed in 0_i64..100_000 {
+            let mut candidate = Random::legacy(seed);
+            if candidate.next_int_bounded(4) == 0 {
+                zero_seed = Some(seed);
+                break;
+            }
+        }
+        let seed = zero_seed.expect("a zero draw seed");
+        let mut probe = Random::legacy(seed);
+        probe.next_int_bounded(4);
+        let expected_after = probe.next_int_bounded(1000);
+        let (chunks, after) = run_support(&ceiling, seed);
+        assert_eq!(read_block(&chunks, at((0, 40, 2))), west_fence);
+        assert_eq!(read_block(&chunks, at((0, 41, 2))), west_fence);
+        assert_eq!(read_block(&chunks, at((2, 40, 2))), east_fence);
+        assert_eq!(read_block(&chunks, at((2, 41, 2))), east_fence);
+        assert_eq!(read_block(&chunks, at((0, 42, 2))), planks);
+        assert_eq!(read_block(&chunks, at((2, 42, 2))), planks);
+        assert!(is_air(read_block(&chunks, at((1, 42, 2)))));
+        assert_eq!(after, expected_after);
+        // Beam branch: south attempt first, then north, each drawing once.
+        for want_south in [true, false] {
+            let mut picked = None;
+            for seed in 0_i64..100_000 {
+                let mut candidate = Random::legacy(seed);
+                if candidate.next_int_bounded(4) == 0 {
+                    continue;
+                }
+                let south_draw = candidate.next_float();
+                let north_draw = candidate.next_float();
+                if (south_draw < 0.05) == want_south && (north_draw < 0.05) != want_south {
+                    picked = Some((seed, candidate.next_int_bounded(1000)));
+                    break;
+                }
+            }
+            let (seed, expected_after) = picked.expect("a torch order seed");
+            let (chunks, after) = run_support(&ceiling, seed);
+            assert_eq!(read_block(&chunks, at((0, 42, 2))), planks);
+            assert_eq!(read_block(&chunks, at((1, 42, 2))), planks);
+            assert_eq!(read_block(&chunks, at((2, 42, 2))), planks);
+            assert_eq!(
+                read_block(&chunks, at((1, 42, 3))),
+                if want_south { south_torch } else { 0 },
+                "south attempt, seed {seed}"
+            );
+            assert_eq!(
+                read_block(&chunks, at((1, 42, 1))),
+                if want_south { 0 } else { north_torch },
+                "north attempt, seed {seed}"
+            );
+            assert_eq!(after, expected_after);
+        }
+    }
+
+    /// Sturdy neighbours are counted in face order until the requested total is met; a
+    /// neighbour outside the writable box never counts, however sturdy it is.
+    #[test]
+    fn sturdy_neighbour_count_stops_at_the_requested_total() {
+        let stone = state_named("minecraft:stone");
+        let reached = |blocks: &[((i32, i32, i32), u16)], at: (i32, i32, i32), required: usize| {
+            let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
+            let mut seen = false;
+            with_blocks(crate::plains_biome_id(), blocks, |level| {
+                seen = piece.has_sturdy_neighbours(level, &chunk_box(), at, required);
+            });
+            seen
+        };
+        assert!(reached(
+            &[((5, 49, 5), stone), ((5, 51, 5), stone)],
+            (5, 50, 5),
+            2
+        ));
+        assert!(!reached(&[((5, 49, 5), stone)], (5, 50, 5), 2));
+        assert!(!reached(
+            &[((5, 49, 5), stone), ((5, 51, 5), stone)],
+            (5, 50, 5),
+            3
+        ));
+        // The last two faces in the table still count when they complete the total.
+        assert!(reached(
+            &[((4, 50, 5), stone), ((6, 50, 5), stone)],
+            (5, 50, 5),
+            2
+        ));
+        // East of the chunk edge is outside the writable box: not counted.
+        assert!(!reached(&[((16, 50, 5), stone)], (15, 50, 5), 1));
+        assert!(reached(
+            &[((16, 50, 5), stone), ((14, 50, 5), stone)],
+            (15, 50, 5),
+            1
+        ));
+    }
+
+    /// A floor plank is laid only at an interior position whose block has no sturdy top.
+    #[test]
+    fn floor_plank_needs_an_interior_non_sturdy_top() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = OverworldGenerator::new(0).unwrap();
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let planks = known().oak.planks;
+        let stone = state_named("minecraft:stone");
+        // (piece floor height, block laid first, block expected afterwards)
+        for (floor_y, first, want) in [(30, 0, planks), (30, stone, stone), (250, 0, 0)] {
+            let mut chunks = FxHashMap::default();
+            let centre = ChunkPos::new(0, 0);
+            chunks.insert(
+                centre,
+                ProtoChunk::new(generator.terrain_chunk(centre, dimension)),
+            );
+            let env = generator.structure_env();
+            let fallback = |x: i32, y: i32, z: i32| env.noise_biome(x, y, z);
+            let mut level = FeatureLevel::new(&mut chunks, centre, 0, 63, &fallback);
+            let target = BlockPos::new(1, floor_y - 1, 7);
+            level.set_block(target, first, UPDATE_CLIENTS);
+            let piece = corridor_piece(
+                BoundingBox::new(0, floor_y, 0, 2, floor_y + 2, 9),
+                Some(Direction::North),
+            );
+            piece.set_planks_block(&mut level, &chunk_box(), planks, (1, -1, 2));
+            assert_eq!(read_block(&chunks, target), want, "floor_y {floor_y}");
+        }
+    }
+
+    /// Liquid on any face of the grown, chunk-clipped box (or a blocking biome at its
+    /// centre) disqualifies the spot; liquid inside the box or just outside it does not.
+    #[test]
+    fn disqualified_location_scans_all_clipped_faces_and_the_centre_biome() {
+        let water = state_named("minecraft:water");
+        let plains = crate::plains_biome_id();
+        let disqualified = |bbox: BoundingBox, blocks: &[((i32, i32, i32), u16)], biome: u32| {
+            let piece = corridor_piece(bbox, None);
+            let mut seen = false;
+            with_blocks(biome, blocks, |level| {
+                seen = piece.is_in_invalid_location(level, &chunk_box());
+            });
+            seen
+        };
+        let bbox = BoundingBox::new(2, 10, 2, 5, 13, 5);
+        assert!(!disqualified(bbox, &[], plains));
+        for face_pos in [
+            (3, 9, 3),
+            (3, 14, 3),
+            (3, 11, 1),
+            (3, 11, 6),
+            (1, 11, 3),
+            (6, 11, 3),
+        ] {
+            assert!(
+                disqualified(bbox, &[(face_pos, water)], plains),
+                "face {face_pos:?}"
+            );
+        }
+        assert!(!disqualified(bbox, &[((3, 11, 3), water)], plains));
+        assert!(!disqualified(bbox, &[((3, 8, 3), water)], plains));
+        // The grown box is clipped to the writable chunk: liquid past the edge is unseen,
+        // liquid on the clipped face plane still counts.
+        let edge = BoundingBox::new(12, 10, 12, 15, 13, 15);
+        assert!(!disqualified(edge, &[((16, 11, 13), water)], plains));
+        assert!(disqualified(edge, &[((15, 11, 13), water)], plains));
+        // A blocking biome at the centre disqualifies on its own.
+        let blocking = *blocking_biomes().first().expect("blocking biomes listed");
+        assert!(disqualified(bbox, &[], blocking));
+    }
+
+    /// The room carve runs main box, then entrance boxes, then the upper dome: the main box
+    /// stops at the room top, an entrance carves exactly its height span, and the dome
+    /// starts four above the room bottom.
+    #[test]
+    fn room_carves_keep_main_entrance_and_dome_bounds() {
+        let stone = state_named("minecraft:stone");
+        let air = known().cave_air;
+        let at = |pos: (i32, i32, i32)| BlockPos::new(pos.0, pos.1, pos.2);
+        let fill = |chunks: &FxHashMap<ChunkPos, ProtoChunk>, pos: (i32, i32, i32)| {
+            assert_eq!(read_block(chunks, at(pos)), air, "carved {pos:?}");
+        };
+        let keep = |chunks: &FxHashMap<ChunkPos, ProtoChunk>, pos: (i32, i32, i32)| {
+            assert_eq!(read_block(chunks, at(pos)), stone, "kept {pos:?}");
+        };
+        let preset: [((i32, i32, i32), u16); 7] = [
+            ((3, 31, 3), stone),
+            ((3, 33, 3), stone),
+            ((3, 34, 3), stone),
+            ((0, 35, 0), stone),
+            ((0, 36, 0), stone),
+            ((0, 39, 0), stone),
+            ((3, 30, 3), stone),
+        ];
+        let room = room_piece(
+            BoundingBox::new(0, 30, 0, 7, 39, 7),
+            vec![BoundingBox::new(0, 30, 0, 1, 38, 1)],
+        );
+        let chunks = with_blocks(crate::plains_biome_id(), &preset, |level| {
+            room.place_room(level, &chunk_box());
+        });
+        fill(&chunks, (3, 31, 3));
+        fill(&chunks, (3, 33, 3));
+        fill(&chunks, (3, 34, 3));
+        fill(&chunks, (0, 36, 0));
+        keep(&chunks, (0, 35, 0));
+        keep(&chunks, (0, 39, 0));
+        keep(&chunks, (3, 30, 3));
+        // A short room: the main carve is capped at the room top and the dome never starts.
+        let short = room_piece(BoundingBox::new(0, 30, 0, 7, 31, 7), Vec::new());
+        let preset: [((i32, i32, i32), u16); 2] = [((3, 31, 3), stone), ((3, 32, 3), stone)];
+        let chunks = with_blocks(crate::plains_biome_id(), &preset, |level| {
+            short.place_room(level, &chunk_box());
+        });
+        fill(&chunks, (3, 31, 3));
+        keep(&chunks, (3, 32, 3));
     }
 
     #[test]
