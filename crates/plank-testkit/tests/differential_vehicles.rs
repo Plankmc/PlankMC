@@ -54,6 +54,8 @@ async fn ride_long(
     settle: u32,
     track_y: bool,
 ) -> Result<()> {
+    lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
+    lab.steps("rider back at the lane", 3).await?;
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
     lab.steps("settle vehicle", settle).await?;
     let mount_from = lab.s.records().len();
@@ -134,12 +136,12 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     ride_long(
         lab,
         "oak_boat",
-        [2.5, -59.0, 0.5],
+        [2.5, -58.5, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.0,
         35,
         false,
-        1,
+        3,
         true,
     )
     .await?;
