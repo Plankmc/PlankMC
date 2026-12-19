@@ -392,18 +392,21 @@ impl MeleeAttackGoal {
 
     /// `checkAndPerformAttack`: when the cooldown is over, the target in melee range and in
     /// sight, the cooldown restarts and the mob hits.
-    fn check_and_perform_attack(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+    fn check_and_perform_attack(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef) {
         if self.kind == MeleeKind::PolarBear {
-            self.check_and_perform_polar_bear_attack(cx, target);
+            self.check_and_perform_polar_bear_attack(cx, quarry);
             return;
         }
-        if self.ticks_until_attack <= 0
-            && within_melee_range(cx.mob, target)
-            && cx.sensing.has_line_of_sight(cx.mob, target)
-        {
+        // The three tests short-circuit in this order, before anything happens:
+        // a due cooldown, the quarry in fist reach, the quarry in sight. Only
+        // then does the cooldown restart, the swing go out and the hurt land.
+        let cooldown_due = self.ticks_until_attack <= 0;
+        let in_fist_reach = cooldown_due && within_melee_range(cx.mob, quarry);
+        let strike_confirmed = in_fist_reach && cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if strike_confirmed {
             self.ticks_until_attack = adjusted_tick_delay(true, self.attack_interval);
             crate::entity::mob::attack::swing_for_attack(cx.mob);
-            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+            crate::entity::mob::attack::do_hurt_target(cx.mob, quarry);
         }
     }
 
