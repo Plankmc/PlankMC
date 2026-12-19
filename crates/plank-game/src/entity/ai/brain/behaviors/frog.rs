@@ -909,39 +909,38 @@ fn is_clear_transition(
     from: Vec3,
     to: Vec3,
 ) -> bool {
-    let direction = sub(to, from);
-    let min_dimension = width.min(height);
-    if min_dimension <= 0.0 {
+    // The walk accumulates step by step (never recomputes from the origin) and
+    // its last point is the target itself; the step width keeps its float width.
+    let span = sub(to, from);
+    let narrowest_side = width.min(height);
+    if narrowest_side <= 0.0 {
         return true;
     }
     #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
-    let checks = (length(direction) / f64::from(min_dimension)).ceil() as i32;
-    let normalized = normalize(direction);
-    let mut next = from;
-    for i in 0..checks {
-        next = if i == checks - 1 {
+    let step_count = (length(span) / f64::from(narrowest_side)).ceil() as i32;
+    let stride = scale(normalize(span), f64::from(narrowest_side * 0.9));
+    let mut cursor = from;
+    (0..step_count).all(|step| {
+        cursor = if step == step_count - 1 {
             to
         } else {
-            add(next, scale(normalized, f64::from(min_dimension * 0.9)))
+            add(cursor, stride)
         };
-        let half = f64::from(width) / 2.0;
-        let aabb = [
-            next.x - half,
-            next.y,
-            next.z - half,
-            next.x + half,
-            next.y + f64::from(height),
-            next.z + half,
+        let half_width = f64::from(width) / 2.0;
+        let body_box = [
+            cursor.x - half_width,
+            cursor.y,
+            cursor.z - half_width,
+            cursor.x + half_width,
+            cursor.y + f64::from(height),
+            cursor.z + half_width,
         ];
-        if !crate::entity::physics::collide::no_collision(
+        crate::entity::physics::collide::no_collision(
             cx.mob.world.as_dyn(),
-            &aabb,
+            &body_box,
             &crate::entity::physics::shapes::CollisionContext::empty(),
-        ) {
-            return false;
-        }
-    }
-    true
+        )
+    })
 }
 
 /// `FrogAi.isAcceptableLandingSpot`: the free target with a prefer-jump block (or a normal
