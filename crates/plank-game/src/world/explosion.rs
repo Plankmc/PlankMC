@@ -1178,9 +1178,10 @@ fn redirect(
     }
 }
 
-/// `ServerExplosion.getSeenPercent(centre, entity)`: the share of the points of a grid over
-/// the entity's box (steps `1 / (2 × size + 1)` per axis, centred laterally) from which a
-/// collider ray to the centre (no fluids) misses every block.
+/// `ServerExplosion.getSeenPercent(centre, entity)` as Paper's Moonrise runs it: the share
+/// of the points of a grid over the entity's box (steps `1 / (2 × size + 1)` per axis,
+/// centred laterally, the offset folded into the start and one fused multiply-add per
+/// axis) from which a collider ray to the centre (no fluids) misses every block.
 pub fn seen_percent(
     world: &dyn BlockWorld,
     center: Vec3,
@@ -1195,19 +1196,21 @@ pub fn seen_percent(
     if sx < 0.0 || sy < 0.0 || sz < 0.0 {
         return 0.0;
     }
+    // Moonrise: the lateral offsets folded into the starts, then one fused multiply-add
+    // per axis (one rounding; the two-rounding form flips rays grazing a shadow edge).
+    let (diff_x, diff_y, diff_z) = (aabb[3] - aabb[0], aabb[4] - aabb[1], aabb[5] - aabb[2]);
+    let (off_x, off_z) = (gx + aabb[0], gz + aabb[2]);
     let mut seen = 0_u16;
     let mut total = 0_u16;
-    let mut fx = 0.0;
+    let mut fx: f64 = 0.0;
     while fx <= 1.0 {
-        let mut fy = 0.0;
+        let from_x = fx.mul_add(diff_x, off_x);
+        let mut fy: f64 = 0.0;
         while fy <= 1.0 {
-            let mut fz = 0.0;
+            let from_y = fy.mul_add(diff_y, aabb[1]);
+            let mut fz: f64 = 0.0;
             while fz <= 1.0 {
-                let from = Vec3::new(
-                    aabb[0] + fx * (aabb[3] - aabb[0]) + gx,
-                    aabb[1] + fy * (aabb[4] - aabb[1]),
-                    aabb[2] + fz * (aabb[5] - aabb[2]) + gz,
-                );
+                let from = Vec3::new(from_x, from_y, fz.mul_add(diff_z, off_z));
                 if !collider_hit(world, from, center, context) {
                     seen = seen.saturating_add(1);
                 }
