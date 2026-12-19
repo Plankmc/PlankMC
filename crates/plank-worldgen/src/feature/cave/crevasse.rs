@@ -405,22 +405,22 @@ impl Crevasse {
         }
     }
 
-    /// `sealFilledBottom`.
-    fn seal_filled_bottom(
+    /// Plugs the cell under a filled bottom with the original surface block,
+    /// unless that cell is an acceptable barrier or already holds the fill.
+    fn plug_below_the_fill(
         &self,
         level: &mut FeatureLevel<'_>,
         column: CarveColumn,
-        pos: BlockPos,
+        cell: BlockPos,
         fill_block: Option<u32>,
     ) {
-        let below = offset(pos, 0, -1, 0);
-        if self.acceptable_barrier.test(level, below) {
-            return;
-        }
-        let below_block = plank_data::blocks::block_index(level.block(below))
-            .and_then(|index| u32::try_from(index).ok());
-        if below_block != fill_block {
-            level.set_block(below, column.original_surface, 2);
+        let underside = offset(cell, 0, -1, 0);
+        if !self.acceptable_barrier.test(level, underside)
+            && plank_data::blocks::block_index(level.block(underside))
+                .and_then(|index| u32::try_from(index).ok())
+                != fill_block
+        {
+            level.set_block(underside, column.original_surface, 2);
         }
     }
 
@@ -454,7 +454,7 @@ impl Crevasse {
             self.restore_the_exposed_wall_faces(level, columns, column, carve_pos, placement_block);
             level.set_block(carve_pos, placed.unwrap_or(air), 2);
             if should_fill && carve_pos.y == carve_min_y {
-                self.seal_filled_bottom(level, column, carve_pos, placement_block);
+                self.plug_below_the_fill(level, column, carve_pos, placement_block);
             }
             carved_any = true;
             carve_pos = offset(carve_pos, 0, -1, 0);
@@ -857,21 +857,21 @@ mod tests {
             let fill_block =
                 plank_data::blocks::block_index(water).and_then(|index| u32::try_from(index).ok());
             let at = BlockPos::new(8, 5, 8);
-            crevasse.seal_filled_bottom(&mut level, column, at, fill_block);
+            crevasse.plug_below_the_fill(&mut level, column, at, fill_block);
             assert_eq!(
                 level.block(BlockPos::new(8, 4, 8)),
                 brittle,
                 "open below plugged"
             );
             level.set_block(BlockPos::new(8, 4, 8), stone, 2);
-            crevasse.seal_filled_bottom(&mut level, column, at, fill_block);
+            crevasse.plug_below_the_fill(&mut level, column, at, fill_block);
             assert_eq!(
                 level.block(BlockPos::new(8, 4, 8)),
                 stone,
                 "barrier below kept"
             );
             level.set_block(BlockPos::new(8, 4, 8), water, 2);
-            crevasse.seal_filled_bottom(&mut level, column, at, fill_block);
+            crevasse.plug_below_the_fill(&mut level, column, at, fill_block);
             assert_eq!(
                 level.block(BlockPos::new(8, 4, 8)),
                 water,
