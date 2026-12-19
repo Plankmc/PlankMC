@@ -91,6 +91,8 @@ pub fn manager() -> &'static RecipeManager {
 /// The vanilla recipe manager of `version`, decoded on first use.
 pub fn manager_of(version: plank_data::GameVersion) -> &'static RecipeManager {
     static MANAGERS: [OnceLock<RecipeManager>; 2] = [OnceLock::new(), OnceLock::new()];
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let slot = match version {
         plank_data::GameVersion::V26_3 => &MANAGERS[0],
         plank_data::GameVersion::V26_4 => &MANAGERS[1],

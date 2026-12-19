@@ -241,10 +241,6 @@ impl MenuLogic for LoomMenu {
         clicked
     }
 
-    fn can_take_item_for_pick_all(&self, _core: &MenuCore, slot: usize) -> bool {
-        slot != SLOT_RESULT
-    }
-
     fn on_take(
         &mut self,
         _core: &mut MenuCore,

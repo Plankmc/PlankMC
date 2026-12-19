@@ -12,6 +12,11 @@ use super::table::{LootTable, decode_entity_table};
 /// The shipped tables, in the shape of `loot_blocks.json`.
 const TABLES_JSON: &str = include_str!("trial_chamber.json");
 
+/// The ids of the shipped trial chamber tables.
+pub fn ids() -> Vec<String> {
+    tables().iter().map(|(id, _)| id.clone()).collect()
+}
+
 /// The trial chamber reward table `id`.
 pub fn table(id: &str) -> Option<&'static LootTable> {
     tables()
@@ -22,6 +27,8 @@ pub fn table(id: &str) -> Option<&'static LootTable> {
 
 fn tables() -> &'static Vec<(String, LootTable)> {
     static TABLES: OnceLock<Vec<(String, LootTable)>> = OnceLock::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     TABLES.get_or_init(|| {
         let mut out = Vec::new();
         let Ok(document) = serde_json::from_str::<serde_json::Value>(TABLES_JSON) else {

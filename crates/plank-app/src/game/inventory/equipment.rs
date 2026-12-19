@@ -314,6 +314,7 @@ mod tests {
     use super::*;
 
     fn item(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), count)
     }
 
@@ -370,6 +371,7 @@ mod tests {
 
     #[test]
     fn bundle_becomes_paper_by_fullness() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut bundle = item("minecraft:bundle", 1);
         let mut pearls = ItemStackTemplate::of(ItemId::from_name("minecraft:ender_pearl").unwrap());
         pearls.count = 8;

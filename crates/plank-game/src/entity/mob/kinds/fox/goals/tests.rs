@@ -241,3 +241,380 @@ fn m11d_px_rot_lerp_wraps_like_mth() {
     assert_eq!(rot_lerp(0.2, 0.0, -1.0e-7), 0.2 * -1.0e-7);
     assert_eq!(rot_lerp(0.5, 10.0, 190.0), -80.0);
 }
+
+fn set_base(h: &mut Harness, f: impl FnOnce(&mut crate::entity::EntityBase)) {
+    let entity = h.world.context().entities.get_mut(h.id).unwrap();
+    f(&mut entity.base);
+}
+
+fn base_of(h: &Harness) -> crate::entity::EntityBase {
+    h.world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .clone()
+}
+
+/// The six sample columns along a straight line are all open in an empty level, and a
+/// stone three blocks above the fox on the middle sample closes the way.
+#[test]
+fn structure_ai4_path_clear_samples_every_height() {
+    let mut h = harness();
+    let ahead = Vec3::new(5.5, 64.0, 0.5);
+    h.mob(|cx| assert!(is_path_clear(cx, ahead), "open air"));
+    // Sample three (half way) sits over block x = 3; the top sample height is y = 67.
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    h.world.put(plank_types::BlockPos::new(3, 67, 0), stone);
+    h.mob(|cx| assert!(!is_path_clear(cx, ahead), "the top cell blocks"));
+    // A diagonal target follows the slope: both offsets advance together.
+    let mut h2 = harness();
+    let diagonal = Vec3::new(5.5, 64.0, 5.5);
+    h2.mob(|cx| assert!(is_path_clear(cx, diagonal), "open diagonal"));
+    h2.world.put(plank_types::BlockPos::new(3, 65, 3), stone);
+    h2.mob(|cx| assert!(!is_path_clear(cx, diagonal), "the sloped sample blocks"));
+}
+
+/// A blocked pounce path turns the fox towards its route and clears the crouch and the
+/// interest instead of leaping.
+#[test]
+fn structure_ai4_pounce_blocked_path_turns_away() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(5.5, 64.0, 0.5));
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    h.world.put(plank_types::BlockPos::new(3, 65, 0), stone);
+    edit(&mut h, |data| {
+        data.crouch_amount = MAX_CROUCH_AMOUNT;
+        data.set_crouching(true);
+        data.set_interested(true);
+    });
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        assert!(!goal.can_use(cx), "the wall closes the path");
+    });
+    assert!(
+        h.nav.requests.iter().any(|req| matches!(
+            req,
+            crate::entity::ai::NavRequest::CreatePathToEntity { .. }
+        )),
+        "a route to the target is requested: {:?}",
+        h.nav.requests
+    );
+    let flags = data(&mut h);
+    assert!(
+        !flags.crouching() && !flags.interested(),
+        "both poses cleared"
+    );
+}
+
+/// Starting a pounce without a target still jumps, marks the pounce and stops the
+/// navigator, but leaves the motion alone.
+#[test]
+fn structure_ai4_pounce_start_without_target_still_stops() {
+    let mut h = harness();
+    edit(&mut h, |data| data.set_interested(true));
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob.mob_mut().mob.body.jumping = false;
+        goal.start(cx);
+        assert!(cx.mob.mob().mob.body.jumping, "the jump flag is set first");
+    });
+    let flags = data(&mut h);
+    assert!(flags.pouncing() && !flags.interested());
+    assert_eq!(h.nav.requests, vec![crate::entity::ai::NavRequest::Stop]);
+    assert_eq!(base_of(&h).motion, Vec3::ZERO, "no target, no push");
+}
+
+/// Slow vertical motion eases the pitch back towards level instead of recomputing it
+/// from the direction of travel.
+#[test]
+fn structure_ai4_pounce_tick_eases_pitch_when_slow() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(9.5, 64.0, 0.5));
+    set_base(&mut h, |base| {
+        base.motion = Vec3::new(0.4, 0.1, 0.0);
+        base.pitch = 20.0;
+    });
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.tick(cx);
+    });
+    let pitch = base_of(&h).pitch;
+    assert!(
+        (pitch - 16.0).abs() < 1.0e-5,
+        "one fifth of the way to level: {pitch}"
+    );
+}
+
+/// Rising fast pitches the nose up by the angle of the travel direction.
+#[test]
+fn structure_ai4_pounce_tick_pitches_with_motion() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(9.5, 64.0, 0.5));
+    set_base(&mut h, |base| {
+        base.motion = Vec3::new(1.0, 1.0, 0.0);
+        base.pitch = 0.0;
+    });
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.tick(cx);
+    });
+    let pitch = base_of(&h).pitch;
+    assert!((pitch + 45.0).abs() < 1.0e-3, "equal rise and run: {pitch}");
+}
+
+/// A faceplanted fox keeps its pitch: the tick ends before the pitch is rewritten.
+#[test]
+fn structure_ai4_pounce_tick_faceplanted_keeps_pitch() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(9.5, 64.0, 0.5));
+    edit(&mut h, |data| data.set_faceplanted(true));
+    set_base(&mut h, |base| {
+        base.motion = Vec3::new(1.0, 1.0, 0.0);
+        base.pitch = 20.0;
+    });
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.tick(cx);
+    });
+    assert_eq!(base_of(&h).pitch, 20.0);
+}
+
+/// Landing nose-first in snow while pitched down faceplants: the pitch is forced, the
+/// target dropped and the faceplant flag set.
+#[test]
+fn structure_ai4_pounce_tick_snow_faceplant() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(9.5, 64.0, 0.5));
+    let snow = plank_data::blocks::default_state("minecraft:snow").unwrap();
+    h.world.put(plank_types::BlockPos::new(0, 64, 0), snow);
+    set_base(&mut h, |base| {
+        base.motion = Vec3::new(0.3, -1.0, 0.0);
+        base.pitch = 0.0;
+        base.on_ground = true;
+    });
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.tick(cx);
+        assert_eq!(cx.mob.target(), None, "the prey is forgotten");
+    });
+    assert_eq!(base_of(&h).pitch, 60.0);
+    assert!(data(&mut h).faceplanted());
+}
+
+/// A target within striking reach is bitten instead of triggering the faceplant branch.
+#[test]
+fn structure_ai4_pounce_tick_bites_close_target() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(1.5, 64.0, 0.5));
+    let health_of = |h: &Harness| {
+        let entity = h.world.context_ref().entities.get(target).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            unreachable!()
+        };
+        mob.living.health
+    };
+    let before = health_of(&h);
+    let mut goal = PounceGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.tick(cx);
+    });
+    let after = health_of(&h);
+    assert!(after < before, "the bite lands: {before} -> {after}");
+    assert!(!data(&mut h).faceplanted());
+}
+
+/// Stopping the stalk with a clear view of the prey leaves the fox interested and
+/// crouched, navigation stopped and gaze on the prey.
+#[test]
+fn structure_ai4_stalk_stop_clear_view_crouches() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(3.5, 64.0, 0.5));
+    let mut goal = StalkGoal::default();
+    let eye = h.mob(|cx| cx.living(EntityRef::Stored(target)).unwrap().eye_pos);
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.stop(cx);
+    });
+    let flags = data(&mut h);
+    assert!(flags.interested() && flags.crouching());
+    assert_eq!(h.nav.requests, vec![crate::entity::ai::NavRequest::Stop]);
+    assert_eq!(h.look.wanted, eye, "the gaze rests on the prey");
+}
+
+/// Stopping the stalk with a blocked view clears interest and crouch and does not
+/// touch the navigator.
+#[test]
+fn structure_ai4_stalk_stop_blocked_view_clears() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(3.5, 64.0, 0.5));
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    h.world.put(plank_types::BlockPos::new(2, 65, 0), stone);
+    edit(&mut h, |data| {
+        data.set_interested(true);
+        data.set_crouching(true);
+    });
+    let mut goal = StalkGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.stop(cx);
+    });
+    let flags = data(&mut h);
+    assert!(!flags.interested() && !flags.crouching());
+    assert!(
+        h.nav.requests.is_empty(),
+        "no navigation stop: {:?}",
+        h.nav.requests
+    );
+    assert_eq!(h.look.wanted, Vec3::ZERO, "no gaze is taken");
+}
+
+/// Within six blocks the stalk tick crouches and stops walking rather than moving on.
+#[test]
+fn structure_ai4_stalk_tick_close_target_stops() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(3.5, 64.0, 0.5));
+    let mut goal = StalkGoal::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        goal.tick(cx);
+    });
+    assert_eq!(h.nav.requests, vec![crate::entity::ai::NavRequest::Stop]);
+    let flags = data(&mut h);
+    assert!(flags.interested() && flags.crouching());
+}
+
+/// Starting a sleep clears every waking pose, sets sleeping, clears the jump, stops
+/// the navigator and holds position at zero speed.
+#[test]
+fn structure_ai4_sleep_start_poses_and_holds() {
+    let mut h = harness();
+    edit(&mut h, |data| {
+        data.set_sitting(true);
+        data.set_crouching(true);
+        data.set_interested(true);
+    });
+    let mut goal = SleepGoal::default();
+    h.run(|cx| {
+        cx.mob.mob_mut().mob.body.jumping = true;
+        goal.start(cx);
+        assert!(!cx.mob.mob().mob.body.jumping, "jumping cleared");
+    });
+    let flags = data(&mut h);
+    assert!(!flags.sitting() && !flags.crouching() && !flags.interested());
+    assert!(flags.sleeping());
+    assert_eq!(h.nav.requests, vec![crate::entity::ai::NavRequest::Stop]);
+    assert_eq!(h.moves.wanted, Vec3::new(0.5, 64.0, 0.5));
+    assert_eq!(h.moves.speed_modifier, 0.0);
+}
+
+/// Powder snow around the fox keeps it awake even when the rest of the shelter test
+/// passes, and the passed countdown is not spent.
+#[test]
+fn structure_ai4_sleep_powder_snow_refuses() {
+    let mut h = harness();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    h.world.put(plank_types::BlockPos::new(0, 63, 0), grass);
+    h.world.put(plank_types::BlockPos::new(0, 66, 0), stone);
+    h.world
+        .set_sky_light(plank_types::BlockPos::new(0, 64, 0), 0);
+    set_base(&mut h, |base| base.in_powder_snow = true);
+    let mut goal = SleepGoal {
+        countdown: 0,
+        initialized: true,
+    };
+    h.run(|cx| {
+        assert!(!goal.can_use(cx), "powder snow refuses sleep");
+        assert_eq!(goal.countdown, 0, "no countdown to spend");
+    });
+}
+
+/// A thunderstorm under the sky is answered with a shelter search before the interval
+/// countdown is touched.
+#[test]
+fn structure_ai4_seek_shelter_thunder_before_interval() {
+    let mut h = harness();
+    h.world.context().environment.thundering = true;
+    let mut goal = SeekShelterGoal::new(1.25);
+    goal.interval = 5;
+    h.run(|cx| {
+        // Open sky everywhere: the search finds nothing, but it ran first.
+        assert!(!goal.can_use(cx));
+        assert_eq!(
+            goal.interval, 5,
+            "the countdown is not spent on the thunder branch"
+        );
+    });
+}
+
+/// When the look timer runs out the perch picks a fresh direction (two draws) before
+/// turning the gaze to it; while time remains the direction is kept.
+#[test]
+fn structure_ai4_perch_tick_refreshes_direction_first() {
+    let mut h = harness();
+    let mut goal = PerchAndSearchGoal {
+        rel_x: 10.0,
+        rel_z: 20.0,
+        look_time: 1,
+        looks_remaining: 2,
+    };
+    let eye_y = h.mob(|cx| cx.eye_pos().y);
+    h.run(|cx| {
+        goal.tick(cx);
+        assert_eq!(goal.looks_remaining, 1);
+        assert!(
+            goal.look_time >= 40 && goal.look_time <= 49,
+            "fresh timer: {}",
+            goal.look_time
+        );
+        let len_sqr = goal.rel_x * goal.rel_x + goal.rel_z * goal.rel_z;
+        assert!(
+            (len_sqr - 1.0).abs() < 1.0e-9,
+            "a unit direction: {len_sqr}"
+        );
+        assert_eq!(cx.look.wanted.x, 0.5 + goal.rel_x);
+        assert_eq!(cx.look.wanted.z, 0.5 + goal.rel_z);
+        assert_eq!(cx.look.wanted.y, eye_y, "the gaze stays at eye height");
+        // Time remains now: neither direction nor remaining count changes.
+        let (rel_x, rel_z, remaining) = (goal.rel_x, goal.rel_z, goal.looks_remaining);
+        goal.tick(cx);
+        assert_eq!(goal.rel_x, rel_x);
+        assert_eq!(goal.rel_z, rel_z);
+        assert_eq!(goal.looks_remaining, remaining);
+    });
+}

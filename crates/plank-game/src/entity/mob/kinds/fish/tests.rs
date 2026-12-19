@@ -660,6 +660,7 @@ fn bucket_pickup_and_stack() {
 /// The tropical fish's bucket components round-trip its variant.
 #[test]
 fn tropical_bucket_components() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for variant in [0, 67_371_009, 118_293_505, 50_660_352] {
         let mut stack = plank_items::ItemStack::of(
             ItemId::from_name("minecraft:tropical_fish_bucket").unwrap(),

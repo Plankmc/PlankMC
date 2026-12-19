@@ -115,6 +115,8 @@ fn registry(name: &str) -> Option<&'static VariantRegistry> {
     static CHICKEN_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
     static ZOMBIE_NAUTILUS_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
     static PAINTING_VARIANT: PerVersion<VariantRegistry> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let cell = match name {
         "minecraft:wolf_variant" => &WOLF_VARIANT,
         "minecraft:wolf_sound_variant" => &WOLF_SOUND_VARIANT,

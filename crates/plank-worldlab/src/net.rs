@@ -1333,6 +1333,7 @@ mod tests {
 
     #[test]
     fn flat_chunk_packet_normalizes_like_the_generator() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let dimension = overworld().unwrap();
         let chunk = flat_chunk(2, -3);
         let (_, packet) = wire(&encode_chunk(&chunk).unwrap());
@@ -1392,6 +1393,7 @@ mod tests {
 
     #[test]
     fn a_26_3_session_trace_uses_canonical_block_and_biome_ids() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut chunk = flat_chunk(0, 0);
         chunk.set_block(1, -60, 1, state_of("minecraft:sunflower"));
         let (body, _) = wire(&encode_chunk(&chunk).unwrap());
@@ -1412,6 +1414,7 @@ mod tests {
 
     #[test]
     fn block_entities_and_unknown_ids() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut packet = encode_chunk(&flat_chunk(0, 0)).unwrap();
         let chest = plank_data::registry::static_registry("minecraft:block_entity_type")
             .unwrap()
@@ -1508,6 +1511,7 @@ mod tests {
 
     #[test]
     fn traces_keep_the_last_packet_and_apply_later_light_updates() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let chunk_id = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
         let light_id = ids::play::clientbound::LIGHT_UPDATE;
         let (first, _) = wire(&encode_chunk(&flat_chunk(1, 1)).unwrap());
@@ -1621,6 +1625,7 @@ mod tests {
     #[test]
     fn fold_applies_block_and_light_updates_in_order() {
         use plank_protocol::packets::play::SectionBlockChange;
+        plank_mojang::testing::install_registries().expect("official server jar");
         let chunk_id = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
         let light_id = ids::play::clientbound::LIGHT_UPDATE;
         let block_id = ids::play::clientbound::BLOCK_UPDATE;
@@ -1695,6 +1700,7 @@ mod tests {
     /// A changed block or light value on one side folds into exactly one difference.
     #[test]
     fn folded_differences_are_reported() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let chunk_id = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
         let light_id = ids::play::clientbound::LIGHT_UPDATE;
         let block_id = ids::play::clientbound::BLOCK_UPDATE;
@@ -1756,6 +1762,7 @@ mod tests {
 
     #[test]
     fn biome_names_come_from_the_trace() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let trace = synthetic_trace(Vec::new());
         let names = biome_names(&trace).unwrap();
         assert_eq!(
@@ -1767,6 +1774,7 @@ mod tests {
 
     #[test]
     fn positions_and_squares() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let columns = visit_columns(&[ColumnPos { x: 0, z: 0 }, ColumnPos { x: -20, z: 5 }]);
         assert_eq!(
             columns,
@@ -1841,6 +1849,7 @@ mod tests {
     /// The packet normalization agrees with the generator normalization of the same chunk.
     #[test]
     fn packet_normalization_equals_the_generator_normalization() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let dimension = overworld().unwrap();
         for (x, z) in [(0, 0), (-5, 7)] {
             let chunk = flat_chunk(x, z);
@@ -1924,6 +1933,7 @@ mod tests {
     #[test]
     fn single_packet_block_changes_are_reported() {
         use crate::diff::{Category, Verdict};
+        plank_mojang::testing::install_registries().expect("official server jar");
         let original = flat_chunk(4, -1);
         assert_eq!(
             compare_chunks(&original, &original).verdict(),
@@ -1974,6 +1984,7 @@ mod tests {
     #[test]
     fn single_packet_biome_light_and_heightmap_changes_are_reported() {
         use crate::diff::Category;
+        plank_mojang::testing::install_registries().expect("official server jar");
         let original = flat_chunk(4, -1);
 
         // One biome cell (x 68, y 136, z -4: cell 1, 2, 3 of section 8).
@@ -2146,6 +2157,7 @@ mod tests {
     /// compare equal.
     #[test]
     fn container_widths_the_client_misreads_are_refused() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = u32::from(state_of("minecraft:stone"));
         let biome_global = plank_world::ceil_log2(u32::try_from(synced_biomes().len()).unwrap());
         let biome_global_bits = u8::try_from(biome_global).unwrap();

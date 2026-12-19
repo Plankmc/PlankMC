@@ -318,6 +318,16 @@ pub enum EntityEvent {
         /// The effect instance.
         effect: crate::living::effects::MobEffectInstance,
     },
+    /// A witnessed kill changed a trading witness's reputation (`onReputationEventFrom`'s
+    /// tail in the death handling): the application recomputes the merchant's special
+    /// prices, updates its sell item and resends the offers, here in the death's own tick
+    /// and before the death's later packets.
+    MerchantPrices {
+        /// The merchant (the witness villager) entity id.
+        merchant: i32,
+        /// The trading player's entity id.
+        player: i32,
+    },
 }
 
 /// The outbox; see the module documentation.

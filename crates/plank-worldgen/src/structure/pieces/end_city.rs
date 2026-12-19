@@ -194,33 +194,50 @@ impl City<'_> {
     /// hits a piece there whose depth differs from the parent's.
     fn recursive_children(
         &mut self,
-        section: Section,
-        depth: i32,
-        parent: &EndCityPiece,
-        offset: Option<BlockPos>,
-        pieces: &mut Vec<EndCityPiece>,
+        kind: Section,
+        generation_depth: i32,
+        parent_piece: &EndCityPiece,
+        anchor_offset: Option<BlockPos>,
+        city_pieces: &mut Vec<EndCityPiece>,
     ) -> bool {
-        if depth > MAX_GEN_DEPTH {
+        if generation_depth > MAX_GEN_DEPTH {
             return false;
         }
-        let mut children = Vec::new();
-        if !self.generate(section, depth, parent, offset, &mut children) {
+        // Draw order matters: the section's own generation draws come before the tag
+        // draw below, and every fresh piece carries the tag before the collision scan.
+        let Some(mut fresh_pieces) =
+            self.build_section(kind, generation_depth, parent_piece, anchor_offset)
+        else {
+            return false;
+        };
+        let shared_tag = self.random.next_int();
+        for fresh in &mut fresh_pieces {
+            fresh.header.gen_depth = shared_tag;
+        }
+        if hits_earlier_section(parent_piece.header.gen_depth, city_pieces, &fresh_pieces) {
             return false;
         }
-        let tag = self.random.next_int();
-        for child in &mut children {
-            child.header.gen_depth = tag;
-            let bbox = child.header.bbox;
-            if let Some(hit) = pieces
-                .iter()
-                .find(|piece| piece.header.bbox.intersects(&bbox))
-                && hit.header.gen_depth != parent.header.gen_depth
-            {
-                return false;
-            }
-        }
-        pieces.append(&mut children);
+        city_pieces.append(&mut fresh_pieces);
         true
+    }
+
+    /// Builds one section into its own list, or `None` when the section refuses.
+    fn build_section(
+        &mut self,
+        kind: Section,
+        generation_depth: i32,
+        parent_piece: &EndCityPiece,
+        anchor_offset: Option<BlockPos>,
+    ) -> Option<Vec<EndCityPiece>> {
+        let mut built = Vec::new();
+        self.generate(
+            kind,
+            generation_depth,
+            parent_piece,
+            anchor_offset,
+            &mut built,
+        )
+        .then_some(built)
     }
 
     fn generate(
@@ -422,6 +439,18 @@ impl City<'_> {
     }
 }
 
+/// Whether a fresh piece collides with the earlier city: for each fresh piece, the
+/// first earlier piece it box-hits counts, and the section is refused when that piece's
+/// tag differs from the parent's.
+fn hits_earlier_section(parent_tag: i32, earlier: &[EndCityPiece], fresh: &[EndCityPiece]) -> bool {
+    fresh.iter().any(|candidate| {
+        earlier
+            .iter()
+            .find(|existing| existing.header.bbox.intersects(&candidate.header.bbox))
+            .is_some_and(|first_hit| first_hit.header.gen_depth != parent_tag)
+    })
+}
+
 /// `makeSettings(overwrite, rotation)`: entities ignored, structure blocks (and air unless
 /// the piece overwrites) ignored, rotated around zero.
 fn settings(overwrite: bool, rotation: Rotation) -> PlaceSettings {
@@ -543,26 +572,64 @@ impl Piece for EndCityPiece {
 /// `Sentry*` spawns a shulker and `Elytra*` the ship's item frame, when the marker is in the
 /// chunk being decorated.
 fn handle_data_marker(
-    marker: &str,
-    pos: BlockPos,
+    label: &str,
+    marker_pos: BlockPos,
     rotation: Rotation,
-    context: &mut PostProcessContext<'_, '_>,
+    post: &mut PostProcessContext<'_, '_>,
 ) {
-    if marker.starts_with("Chest") {
-        let chest = offset(pos, 0, -1, 0);
-        if context.chunk_box.is_inside(chest) {
-            set_container_loot_table(context.level, context.random, chest, TREASURE);
+    match marker_kind(label) {
+        MarkerKind::ChestBelow => give_below_chest_its_loot(marker_pos, post),
+        MarkerKind::Sentry if marker_reaches_actors(marker_pos, post) => {
+            post.level.add_entity(sentry(marker_pos));
         }
-    } else if context.chunk_box.is_inside(pos) && is_in_spawnable_bounds(pos) {
-        if marker.starts_with("Sentry") {
-            context.level.add_entity(sentry(pos));
-        } else if marker.starts_with("Elytra") {
+        MarkerKind::ElytraFrame if marker_reaches_actors(marker_pos, post) => {
             add_elytra_frame(
-                context.level,
-                pos,
+                post.level,
+                marker_pos,
                 rotation.rotate_direction(Direction::South),
             );
         }
+        _ => {}
+    }
+}
+
+/// What an end city data marker asks for, from its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerKind {
+    /// A treasure chest in the cell below the marker.
+    ChestBelow,
+    /// A sentry shulker at the marker.
+    Sentry,
+    /// The ship's elytra item frame at the marker.
+    ElytraFrame,
+    /// Anything else, which places nothing.
+    Unmarked,
+}
+
+fn marker_kind(label: &str) -> MarkerKind {
+    if label.starts_with("Chest") {
+        MarkerKind::ChestBelow
+    } else if label.starts_with("Sentry") {
+        MarkerKind::Sentry
+    } else if label.starts_with("Elytra") {
+        MarkerKind::ElytraFrame
+    } else {
+        MarkerKind::Unmarked
+    }
+}
+
+/// Whether an actor marker fires here: inside the chunk being decorated and inside the
+/// spawnable bounds.
+fn marker_reaches_actors(marker_pos: BlockPos, post: &PostProcessContext<'_, '_>) -> bool {
+    post.chunk_box.is_inside(marker_pos) && is_in_spawnable_bounds(marker_pos)
+}
+
+/// Gives the chest below a `Chest*` marker the treasure loot table, when that chest is
+/// in the chunk being decorated.
+fn give_below_chest_its_loot(marker_pos: BlockPos, post: &mut PostProcessContext<'_, '_>) {
+    let chest_cell = offset(marker_pos, 0, -1, 0);
+    if post.chunk_box.is_inside(chest_cell) {
+        set_container_loot_table(post.level, post.random, chest_cell, TREASURE);
     }
 }
 

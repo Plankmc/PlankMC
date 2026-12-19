@@ -379,6 +379,7 @@ mod tests {
     const COMPARATOR: BlockPos = BlockPos::new(2, -60, 3);
 
     fn writable_book(pages: usize) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut book = ItemStack::of(ItemId::from_name("minecraft:writable_book").unwrap(), 1);
         book.set(
             ComponentType::WRITABLE_BOOK_CONTENT,

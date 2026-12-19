@@ -338,6 +338,8 @@ pub fn fits_inside_container_items(stack: &ItemStack) -> bool {
 
 /// `AbstractFurnaceMenu.isFuel`: the stack has a `cooking_fuel` component.
 pub fn is_cooking_fuel(stack: &ItemStack) -> bool {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     !stack.is_empty() && stack.has(ComponentType::COOKING_FUEL)
 }
 
@@ -352,6 +354,7 @@ mod tests {
     use plank_items::ItemId;
 
     fn stack(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).expect(name), count)
     }
 
@@ -383,6 +386,7 @@ mod tests {
             creative: true,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         let planks = stack("minecraft:oak_planks", 4);
@@ -411,6 +415,7 @@ mod tests {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         assert!(!result.may_place(&ingot));

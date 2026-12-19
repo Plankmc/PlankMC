@@ -265,25 +265,61 @@ pub const MOVE_MAX_TURN: i32 = 20;
 /// goes off before the gap is measured. Idle, only the inputs clear; gravity is left
 /// exactly as it was. The bee's own tiny-distance limit keeps its widened
 /// single-precision form.
-#[allow(clippy::cast_precision_loss, reason = "a small constant")]
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut crate::entity::ai::control::MoveControl,
     _jump: &mut crate::entity::ai::control::JumpControl,
     _nav_done: bool,
 ) -> bool {
+    use crate::entity::ai::goal::flying::clear_flight_inputs;
+
+    match classify_flight_request(cx, moves) {
+        FlightRequest::NotABee => false,
+        FlightRequest::DriftIdle => {
+            clear_flight_inputs(cx);
+            true
+        }
+        FlightRequest::FlyToWanted => {
+            fly_toward_wanted(cx, moves);
+            true
+        }
+    }
+}
+
+/// What one move-control tick is asked to do: not a bee, an idle drift, or a
+/// flight toward the wanted position.
+enum FlightRequest {
+    NotABee,
+    DriftIdle,
+    FlyToWanted,
+}
+
+/// Classify the request from the species and the operation alone (no writes,
+/// so the flying path keeps its consume-then-gravity order afterwards).
+fn classify_flight_request(
+    cx: &MobCtx<'_>,
+    moves: &crate::entity::ai::control::MoveControl,
+) -> FlightRequest {
+    use crate::entity::ai::control::MoveOperation;
+
+    match (is_bee(&cx.mob().species), moves.operation) {
+        (false, _) => FlightRequest::NotABee,
+        (true, MoveOperation::MoveTo) => FlightRequest::FlyToWanted,
+        (true, _) => FlightRequest::DriftIdle,
+    }
+}
+
+/// Fly toward the wanted position: consume the operation and lift gravity
+/// before the gap is even measured, then steer with the bee's own limits (a
+/// twenty-degree turn, the widened tiny-distance limit) or just clear the
+/// inputs when the wanted point is that tiny distance away.
+#[allow(clippy::cast_precision_loss, reason = "a small constant")]
+fn fly_toward_wanted(cx: &mut MobCtx<'_>, moves: &mut crate::entity::ai::control::MoveControl) {
     use crate::entity::ai::control::MoveOperation;
     use crate::entity::ai::goal::flying::{
         HorizontalSpan, apply_flight_plan, clear_flight_inputs, plan_flight_steer,
     };
 
-    if !matches!(cx.mob().species, Species::Bee(_)) {
-        return false;
-    }
-    if moves.operation != MoveOperation::MoveTo {
-        clear_flight_inputs(cx);
-        return true;
-    }
     moves.operation = MoveOperation::Wait;
     cx.base_mut().no_gravity = true;
     let plan = plan_flight_steer(
@@ -298,7 +334,6 @@ pub fn move_control_tick(
         Some(plan) => apply_flight_plan(cx, &plan, true),
         None => clear_flight_inputs(cx),
     }
-    true
 }
 
 /// `Bee`'s hooks: BE overrides only the hooks it implements.
@@ -699,44 +734,65 @@ pub fn constructor_draws(
     }
 }
 
-/// `customServerAiStep`: the underwater ticks and drowning, the sting's death countdown, the
-/// no-nectar counter and the persistent anger update.
+/// `customServerAiStep`: count the underwater ticks (drowning past twenty), run
+/// the sting's death countdown, then the no-nectar counter and the persistent
+/// anger update, in that order.
 pub fn custom_server_ai_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-    let Some(data) = bee_data(cx.mob) else {
+    let Some(state) = bee_data(cx.mob) else {
         return;
     };
-    let in_water = cx.mob.base().physics.in_water;
-    set_bee_fields(cx.mob, |data| {
+    if submerged_tick_count(cx.mob, &state) > 20 {
+        let me = crate::entity::EntityRef::Stored(cx.mob.id);
+        let source = crate::living::damage::DamageSource::of("minecraft:drown");
+        let _ = cx.mob.hurt(me, &source, 1.0);
+    }
+    run_sting_countdown(cx, &state);
+    tend_nectar_clock_and_anger(cx, &state);
+}
+
+/// Advance the underwater counter for this tick (reset when dry) and report the
+/// submerged count, written before the caller tests it against the limit.
+fn submerged_tick_count(mob: &mut MobCtx<'_>, state: &BeeData) -> i32 {
+    let in_water = mob.base().physics.in_water;
+    set_bee_fields(mob, |data| {
         if in_water {
             data.under_water_ticks += 1;
         } else {
             data.under_water_ticks = 0;
         }
     });
-    let under_water = if in_water {
-        data.under_water_ticks + 1
+    if in_water {
+        state.under_water_ticks + 1
     } else {
         0
-    };
-    if under_water > 20 {
+    }
+}
+
+/// Advance the sting counter (unstung bees skip it); every fifth tick draws
+/// against the shrinking remaining countdown, and a hit hurts for the bee's
+/// whole remaining health.
+fn run_sting_countdown(cx: &mut crate::entity::ai::AiCx<'_, '_>, state: &BeeData) {
+    if !state.has_stung {
+        return;
+    }
+    let since = state.time_since_sting + 1;
+    set_bee_fields(cx.mob, |data| data.time_since_sting = since);
+    if since % 5 != 0 {
+        return;
+    }
+    let bound = (STING_DEATH_COUNTDOWN - since).clamp(1, STING_DEATH_COUNTDOWN);
+    if cx.mob.e().next_int(bound) == 0 {
+        let health = cx.mob.mob().living.health;
         let me = crate::entity::EntityRef::Stored(cx.mob.id);
-        let source = crate::living::damage::DamageSource::of("minecraft:drown");
-        let _ = cx.mob.hurt(me, &source, 1.0);
+        let source = crate::living::damage::DamageSource::of("minecraft:generic");
+        let _ = cx.mob.hurt(me, &source, health);
     }
-    if data.has_stung {
-        let since = data.time_since_sting + 1;
-        set_bee_fields(cx.mob, |data| data.time_since_sting = since);
-        if since % 5 == 0 {
-            let bound = (STING_DEATH_COUNTDOWN - since).clamp(1, STING_DEATH_COUNTDOWN);
-            if cx.mob.e().next_int(bound) == 0 {
-                let health = cx.mob.mob().living.health;
-                let me = crate::entity::EntityRef::Stored(cx.mob.id);
-                let source = crate::living::damage::DamageSource::of("minecraft:generic");
-                let _ = cx.mob.hurt(me, &source, health);
-            }
-        }
-    }
-    if !data.has_nectar {
+}
+
+/// Advance the no-nectar counter when the bee carries none, then run the
+/// persistent anger update.
+fn tend_nectar_clock_and_anger(cx: &mut crate::entity::ai::AiCx<'_, '_>, state: &BeeData) {
+    if !state.has_nectar {
         set_bee_fields(cx.mob, |data| {
             data.ticks_without_nectar_since_exiting_hive += 1;
         });
@@ -744,33 +800,52 @@ pub fn custom_server_ai_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
     anger::update_persistent_anger(cx.mob, false);
 }
 
-/// `aiStep`'s server tail: the stay-out and locate cooldowns, the rolling flag and the hive
-/// validation every 20 ticks.
+/// `aiStep`'s server tail: ease the three countdowns, refresh the rolling
+/// flag, and every twentieth tick drop a hive position that stopped holding a
+/// hive.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let Some(data) = bee_data(cx) else {
+    let Some(state) = bee_data(cx) else {
         return;
     };
+    ease_bee_countdowns(cx, &state);
+    refresh_rolling_flag(cx, &state);
+    drop_hive_when_due(cx, &state);
+}
+
+/// Ease the stay-out and both locate countdowns by one tick, never below zero,
+/// written back in that field order.
+fn ease_bee_countdowns(cx: &mut MobCtx<'_>, state: &BeeData) {
+    let stay_out = (state.stay_out_of_hive_countdown - 1).max(0);
+    let hive_wait = (state.remaining_cooldown_before_locating_new_hive - 1).max(0);
+    let flower_wait = (state.remaining_cooldown_before_locating_new_flower - 1).max(0);
     set_bee_fields(cx, |data| {
-        data.stay_out_of_hive_countdown = (data.stay_out_of_hive_countdown - 1).max(0);
-        data.remaining_cooldown_before_locating_new_hive =
-            (data.remaining_cooldown_before_locating_new_hive - 1).max(0);
-        data.remaining_cooldown_before_locating_new_flower =
-            (data.remaining_cooldown_before_locating_new_flower - 1).max(0);
+        data.stay_out_of_hive_countdown = stay_out;
+        data.remaining_cooldown_before_locating_new_hive = hive_wait;
+        data.remaining_cooldown_before_locating_new_flower = flower_wait;
     });
+}
+
+/// The rolling flag is set exactly while the bee is angry, has not stung, and
+/// its target stands within two blocks.
+fn refresh_rolling_flag(cx: &mut MobCtx<'_>, state: &BeeData) {
     let angry = anger::is_angry(cx);
     let target_close = cx.target().is_some_and(|target| {
         cx.living(target)
             .is_some_and(|facts| dist_sqr(cx.base().pos, facts.pos) < 4.0)
     });
-    let rolling = angry && !data.has_stung && target_close;
+    let rolling = angry && !state.has_stung && target_close;
     set_bee_fields(cx, |data| data.rolling = rolling);
-    let tick_count = cx.base().tick_count;
-    if tick_count % 20 == 0 {
-        let pos = cx.base().pos;
-        let valid = is_hive_valid(cx.world.as_dyn_mut(), pos, data.hive_pos);
-        if !valid {
-            set_bee_fields(cx, |data| data.hive_pos = None);
-        }
+}
+
+/// On every twentieth tick, forget the remembered hive when it no longer
+/// holds a valid hive.
+fn drop_hive_when_due(cx: &mut MobCtx<'_>, state: &BeeData) {
+    if cx.base().tick_count % 20 != 0 {
+        return;
+    }
+    let pos = cx.base().pos;
+    if !is_hive_valid(cx.world.as_dyn_mut(), pos, state.hive_pos) {
+        set_bee_fields(cx, |data| data.hive_pos = None);
     }
 }
 

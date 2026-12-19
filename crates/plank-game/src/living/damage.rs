@@ -171,6 +171,8 @@ pub struct DamageType {
 /// The damage type `kind` from the registry data.
 pub fn damage_type(kind: &str) -> Option<&'static DamageType> {
     static TYPES: PerVersion<HashMap<&'static str, DamageType>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     TYPES
         .get_or_init(|| {
             plank_data::registry::registry_data("minecraft:damage_type")
@@ -1726,6 +1728,7 @@ mod tests {
     }
 
     fn item(name: &str) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), 1)
     }
 
@@ -1772,6 +1775,7 @@ mod tests {
     #[test]
     fn damage_types_follow_both_version_data_sets() {
         use plank_data::{GameVersion, game_data};
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let all = |version| {
             game_data::with_version(version, || {

@@ -99,23 +99,37 @@ impl StructureGenerator for IglooGenerator {
 /// `IglooPieces.addPieces`: the basement (half of the time) and then the top.
 fn add_pieces(
     builder: &mut PiecesBuilder,
-    random: &mut crate::random::Random,
-    start: BlockPos,
+    draws: &mut crate::random::Random,
+    igloo_origin: BlockPos,
     rotation: Rotation,
 ) {
-    if random.next_double() < 0.5 {
-        let depth = random.next_int_bounded(8) + 4;
-        builder.add(Box::new(IglooPiece::new(
-            LABORATORY,
-            start,
-            rotation,
-            depth * 3,
-        )));
-        for i in 0..depth - 1 {
-            builder.add(Box::new(IglooPiece::new(LADDER, start, rotation, i * 3)));
+    // Draw order matters: the basement coin first, and the depth roll only inside it.
+    // The laboratory goes in before the ladder sections (rising), the top last.
+    if let Some(sections) = basement_sections(draws) {
+        append_igloo_piece(builder, LABORATORY, igloo_origin, rotation, sections * 3);
+        for section in 0..sections - 1 {
+            append_igloo_piece(builder, LADDER, igloo_origin, rotation, section * 3);
         }
     }
-    builder.add(Box::new(IglooPiece::new(TOP, start, rotation, 0)));
+    append_igloo_piece(builder, TOP, igloo_origin, rotation, 0);
+}
+
+/// How many ladder sections the basement has, when it has one: the coin, then the roll.
+fn basement_sections(draws: &mut crate::random::Random) -> Option<i32> {
+    (draws.next_double() < 0.5).then(|| draws.next_int_bounded(8) + 4)
+}
+
+/// Builds one igloo piece `descent` blocks below the origin and adds it to the start.
+fn append_igloo_piece(
+    builder: &mut PiecesBuilder,
+    template: &str,
+    origin: BlockPos,
+    rotation: Rotation,
+    descent: i32,
+) {
+    builder.add(Box::new(IglooPiece::new(
+        template, origin, rotation, descent,
+    )));
 }
 
 /// `makeSettings(rotation, template)`: rotated around the template's pivot, structure

@@ -29,6 +29,9 @@ struct Target {
 }
 
 fn main() {
+    // The biome names and the overworld dimension type below are read from the
+    // official server jar.
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut args = std::env::args().skip(1);
     let seed: i64 = args.next().and_then(|v| v.parse().ok()).unwrap_or_default();
     let radius: i32 = args.next().and_then(|v| v.parse().ok()).unwrap_or(64);

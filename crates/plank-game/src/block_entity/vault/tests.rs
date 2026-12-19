@@ -12,6 +12,7 @@ fn vault_state(name: &str) -> u16 {
 
 #[test]
 fn config_defaults_and_codec() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let default = VaultConfig::default();
     assert_eq!(default.activation_range, 4.0);
     assert_eq!(default.deactivation_range, 4.5);
@@ -47,6 +48,7 @@ fn config_defaults_and_codec() {
 
 #[test]
 fn ejection_progress() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut data = VaultServerData::default();
     let item = ItemStack::of(
         plank_items::ItemId::from_name("minecraft:emerald").unwrap(),
@@ -340,6 +342,7 @@ fn sound_names(world: &mut MemoryWorld) -> Vec<String> {
 /// vault passes, and the right key unlocks.
 #[test]
 fn vault_click_outcomes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // No block entity: passes, the key stays.
     let mut world = click_world("active", false, &VaultConfig::default(), false, &[]);
     let mut held = key("minecraft:trial_key");
@@ -407,6 +410,7 @@ fn vault_click_outcomes() {
 /// reward, and the inactive level event carries the ominous data (1).
 #[test]
 fn ominous_vault_click_ejects_and_reports_ominous() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let config = VaultConfig {
         loot_table: "minecraft:chests/trial_chambers/reward_ominous".to_owned(),
         key_item: key("minecraft:ominous_trial_key"),
@@ -453,6 +457,7 @@ fn ominous_vault_click_ejects_and_reports_ominous() {
 /// `tryInsertKey` with the same luck.
 #[test]
 fn vault_click_rolls_with_the_players_luck() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let items_of = |world: &MemoryWorld| {
         VaultServerData::decode(&world.block_entity(VAULT_POS).unwrap().nbt).items_to_eject
     };

@@ -462,6 +462,7 @@ mod tests {
     fn the_wake_search_uses_the_full_vanilla_offsets() {
         use plank_game::world::flags::UpdateFlags;
         use plank_game::world::memory::MemoryWorld;
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut world = MemoryWorld::new();
         let floor = plank_data::blocks::default_state("minecraft:stone").unwrap();
         for x in -3..=3 {

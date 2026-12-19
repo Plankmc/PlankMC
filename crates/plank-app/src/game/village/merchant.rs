@@ -616,6 +616,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: plank_game::menu::TakeCraft::Removed,
         };
         let Some(merchant) = menu.logic.as_merchant() else {
             return;
@@ -938,6 +939,7 @@ fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, p
 }
 
 /// Finishes a pending result take: the trade event, then the trade or Paper's cancel.
+#[allow(clippy::too_many_lines, reason = "one pending-trade sequence")]
 pub(crate) fn process_pending_trade(state: &mut ServerState, connection: ConnectionId) {
     let Some(session) = state.containers.merchants.get(connection).copied() else {
         return;
@@ -984,6 +986,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: plank_game::menu::TakeCraft::Removed,
             };
             let merchant = menu.logic.as_merchant()?;
             merchant.complete_trade(
@@ -1207,6 +1210,7 @@ pub(crate) fn sync_live_offers(
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: plank_game::menu::TakeCraft::Removed,
             };
             let Some(merchant) = menu.logic.as_merchant() else {
                 return false;
@@ -1230,6 +1234,51 @@ pub(crate) fn sync_live_offers(
         send_offers(state, connection);
     }
     true
+}
+
+/// `onReputationEventFrom`'s price tail after a witnessed kill, run from the death
+/// handling in its own tick: recompute the trading witness's special prices, update the
+/// open menu's sell item (its slot packet waits for the menu broadcast, as vanilla's
+/// `ServerPlayer.tick` does), play the trade-updated sound and resend the offers.
+pub(crate) fn refresh_prices_after_witnessed_kill(
+    state: &mut ServerState,
+    merchant: i32,
+    player: i32,
+) {
+    let Some(connection) = state.connection_of(player) else {
+        return;
+    };
+    if state.containers.merchants.get(connection).is_none() {
+        return;
+    }
+    update_special_prices(state, connection, merchant);
+    let Some((data, _)) = merchant_data(state, merchant) else {
+        return;
+    };
+    let updated = with_menus(state, connection, |menus, items, _external, _| {
+        let Some(menu) = menus.open_menu_mut() else {
+            return false;
+        };
+        let mut access = plank_game::menu::Access {
+            inventory: items,
+            local: &mut menu.local,
+            external: None,
+            local_changed: false,
+            local_notifications: 0,
+            take_craft: plank_game::menu::TakeCraft::Removed,
+        };
+        let Some(merchant_menu) = menu.logic.as_merchant() else {
+            return false;
+        };
+        merchant_menu.set_data(data);
+        merchant_menu.update_sell_item(&mut access);
+        true
+    });
+    if updated != Some(true) {
+        return;
+    }
+    play_trade_updated_sound(state, connection, merchant);
+    send_offers(state, connection);
 }
 
 /// Copies the entity's offers, level and experience into the open menu (after a level-up).

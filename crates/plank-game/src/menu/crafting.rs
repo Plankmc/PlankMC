@@ -335,11 +335,11 @@ impl MenuLogic for CraftingLogic {
         core: &mut MenuCore,
         access: &mut Access<'_>,
         index: usize,
-        _taken: &ItemStack,
+        taken: &ItemStack,
         out: &mut MenuOutput,
     ) {
         if index == RESULT_SLOT {
-            self.take_result(core, access, out);
+            self.take_result(core, access, out, taken);
         }
     }
 
@@ -523,6 +523,7 @@ pub fn handle_placement(
         external: None,
         local_changed: false,
         local_notifications: 0,
+        take_craft: crate::menu::TakeCraft::Removed,
     };
     logic.slots_changed(core, &mut access, out);
     Some(action)

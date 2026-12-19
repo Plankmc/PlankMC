@@ -403,6 +403,9 @@ fn main() -> Result<()> {
     };
     // As the server does at its start: item defaults and other data are read per version.
     plank_data::game_data::install(version);
+    // The stacks and components below are translated through the registries read
+    // from the official server jars.
+    plank_mojang::testing::install_registries()?;
     ensure!(
         plank_data::game_data::current() == version,
         "the game data is not that of {version}"
