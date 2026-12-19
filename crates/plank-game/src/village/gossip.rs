@@ -658,17 +658,6 @@ impl GossipContainer {
         results
     }
 
-    /// Merges one selected gossip into this container after its transfer decay.
-    fn merge_incoming(&mut self, incoming: &GossipEntry) {
-        let decayed = incoming.value.wrapping_sub(incoming.kind.transfer_decay());
-        if decayed >= Self::DISCARD_THRESHOLD {
-            let record = self
-                .subjects
-                .get_or_insert_with(incoming.target, EntityGossips::default);
-            record.merge_max(incoming.kind, decayed);
-        }
-    }
-
     /// `GossipContainer.transferFrom`: samples from `source`, reduces each selected value
     /// by its transfer decay and merges it by maximum. Returns the number of selected
     /// entries, including the ones whose decayed value is discarded.
@@ -683,7 +672,13 @@ impl GossipContainer {
         let chosen = source.select_gossips_for_transfer(random, topic_limit);
         let selected_count = chosen.len();
         for incoming in &chosen {
-            self.merge_incoming(incoming);
+            let decayed = incoming.value.wrapping_sub(incoming.kind.transfer_decay());
+            if decayed >= Self::DISCARD_THRESHOLD {
+                let record = self
+                    .subjects
+                    .get_or_insert_with(incoming.target, EntityGossips::default);
+                record.merge_max(incoming.kind, decayed);
+            }
         }
         selected_count
     }
