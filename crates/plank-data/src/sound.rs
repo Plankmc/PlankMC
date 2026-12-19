@@ -34,9 +34,15 @@ pub struct SoundType {
 }
 
 impl SoundType {
-    /// `sound`, unless the sound set has no such event ([`NO_SOUND`]).
+    /// `sound`, unless the sound set has no such event ([`NO_SOUND`]) or the running version
+    /// has no such `minecraft:sound_event` entry: the ids are the canonical ones, and a 26.3
+    /// session's registry is its own ([`crate::registry::entry_in_version`]), so an event it
+    /// lacks would be dropped at the version boundary anyway.
     fn event(sound: u32) -> Option<u32> {
-        (sound != NO_SOUND).then_some(sound)
+        if sound == NO_SOUND {
+            return None;
+        }
+        crate::registry::entry_in_version("minecraft:sound_event", sound).then_some(sound)
     }
 
     /// The break sound event, if the sound set has one.
@@ -114,5 +120,54 @@ mod tests {
             assert!(of_state(state).is_some());
         }
         assert!(by_name("glass").is_some());
+    }
+
+    /// Both versions, every block state: an event that exists is a real
+    /// `minecraft:sound_event` entry the running version can send, and an event that does not
+    /// is `None`, never the `NO_SOUND` sentinel (nor an entry the version lacks).
+    #[test]
+    fn every_block_sound_event_resolves_in_both_versions() {
+        for version in crate::game_version::ALL {
+            crate::game_data::with_version(version, || {
+                let registry = static_registry("minecraft:sound_event").unwrap();
+                assert!(
+                    registry.entry(NO_SOUND).is_none(),
+                    "{version:?}: the sentinel is not an entry"
+                );
+                for state in 0..u16::try_from(crate::blocks::STATE_COUNT).unwrap() {
+                    let sound = of_state(state).unwrap();
+                    for (what, raw, event) in [
+                        ("break", sound.break_sound, sound.break_event()),
+                        ("step", sound.step_sound, sound.step_event()),
+                        ("place", sound.place_sound, sound.place_event()),
+                        ("hit", sound.hit_sound, sound.hit_event()),
+                        ("fall", sound.fall_sound, sound.fall_event()),
+                    ] {
+                        match event {
+                            Some(id) => {
+                                assert_eq!(raw, id, "{version:?} state {state}: {what}");
+                                assert!(
+                                    registry.entry(id).is_some(),
+                                    "{version:?} state {state}: {what} {id} is no registry entry"
+                                );
+                                assert!(
+                                    crate::registry::entry_in_version("minecraft:sound_event", id),
+                                    "{version:?} state {state}: {what} {id} ({}) is not in this version",
+                                    registry.entry(id).unwrap()
+                                );
+                            }
+                            None => assert!(
+                                raw == NO_SOUND
+                                    || !crate::registry::entry_in_version(
+                                        "minecraft:sound_event",
+                                        raw
+                                    ),
+                                "{version:?} state {state}: {what} {raw} exists but reads None"
+                            ),
+                        }
+                    }
+                }
+            });
+        }
     }
 }
