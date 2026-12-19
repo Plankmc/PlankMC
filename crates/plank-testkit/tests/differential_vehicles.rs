@@ -54,6 +54,7 @@ async fn ride_long(
 ) -> Result<()> {
     lab.cmd(&format!("tp Alpha {} {} {} 0 0", at[0] - 2.0, at[1], at[2]))
         .await?;
+    lab.steps("teleported rider", 3).await?;
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
     lab.steps("settle vehicle", 6).await?;
     let start = vehicle_pos(lab).await?;
@@ -109,8 +110,8 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
         "gamemode survival Alpha",
-        "fill -5 -61 -5 48 -61 34 minecraft:stone",
-        "fill -4 -60 -4 46 -60 8 minecraft:water",
+        "fill -5 -62 -5 48 -61 34 minecraft:stone",
+        "fill -4 -61 -4 46 -60 8 minecraft:water",
         "fill 0 -61 12 46 -61 18 minecraft:blue_ice",
     ])
     .await?;
@@ -118,7 +119,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     ride_long(
         lab,
         "oak_boat",
-        [4.5, -60.0, 4.5],
+        [4.5, -59.0, 4.5],
         "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
         1.0,
         35,
