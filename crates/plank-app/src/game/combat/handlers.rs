@@ -1095,7 +1095,11 @@ impl ServerState {
         if super::super::village::merchant::trading_started(self, id, player_id) {
             super::super::village::merchant::open_merchant_screen(self, connection, id);
         }
-        if let InteractionResult::Success(SwingSource::Server) = result {
+        if matches!(
+            result,
+            InteractionResult::Success(SwingSource::Server)
+                | InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        ) {
             // `SUCCESS_SERVER`: the client did not predict the swing, so the server sends it
             // to the actor too (vanilla's `sendToSelf`).
             self.swing_for_server_and_self(connection, hand);

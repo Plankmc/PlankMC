@@ -92,6 +92,12 @@ pub enum InteractionResult {
     TryWithEmptyHand,
     /// Done, with an arm swing.
     Success(SwingSource),
+    /// Done, with an arm swing, without using the hand item (`SUCCESS.withoutItem`):
+    /// the application must not treat the answer as an item use. The wolf's sitting
+    /// toggle answers this officially; the cat's toggle and the panda's wake-up (both
+    /// plain `SUCCESS` officially, with no item use on those paths) take it here too,
+    /// because the application infers a plain success on food as a use.
+    SuccessWithoutItem(SwingSource),
     /// Done, without a swing (`CONSUME`).
     Consume,
 }
@@ -99,13 +105,16 @@ pub enum InteractionResult {
 impl InteractionResult {
     /// `consumesAction`.
     pub const fn consumes_action(self) -> bool {
-        matches!(self, Self::Success(_) | Self::Consume)
+        matches!(
+            self,
+            Self::Success(_) | Self::SuccessWithoutItem(_) | Self::Consume
+        )
     }
 
     /// The swing of a success.
     pub const fn swing(self) -> SwingSource {
         match self {
-            Self::Success(source) => source,
+            Self::Success(source) | Self::SuccessWithoutItem(source) => source,
             _ => SwingSource::None,
         }
     }

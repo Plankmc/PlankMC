@@ -519,7 +519,8 @@ fn toggle_sitting(cx: &mut MobCtx<'_>, mut wolf: WolfData) -> InteractionResult 
     cx.mob_mut().mob.body.jumping = false;
     stop_navigation(cx);
     cx.set_target(None, TargetReason::Unknown);
-    InteractionResult::Success(crate::interaction::use_on::SwingSource::Client)
+    // `SUCCESS.withoutItem`: the toggle does not use the hand item.
+    InteractionResult::SuccessWithoutItem(crate::interaction::use_on::SwingSource::Client)
 }
 
 /// `applyTamingSideEffects`: a tamed wolf has 40 max health and full health.

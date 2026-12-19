@@ -243,7 +243,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 data.tame.sitting = !sitting;
                 data.in_sitting_pose = !sitting;
             });
-            return InteractionResult::Success(SwingSource::Server);
+            // The toggle path uses no item officially, whatever the hand holds.
+            return InteractionResult::SuccessWithoutItem(SwingSource::Server);
         }
         return parent;
     }

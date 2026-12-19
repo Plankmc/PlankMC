@@ -235,15 +235,34 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     )]);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::Success(SwingSource::Server)
+        InteractionResult::SuccessWithoutItem(SwingSource::Server)
     );
     assert!(cat_data(&mut h).tame.sitting);
     assert!(cat_data(&mut h).in_sitting_pose);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::Success(SwingSource::Server)
+        InteractionResult::SuccessWithoutItem(SwingSource::Server)
     );
     assert!(!cat_data(&mut h).tame.sitting);
+
+    // A full-health owned cat on its breeding cooldown, clicked with cod: the toggle
+    // answers without using the item, so the hand keeps the cod.
+    use crate::interaction::use_on::SwingSource;
+
+    edit(&mut h, |data| {
+        data.tame.owner = Some(u128::from(PLAYER.cast_unsigned()));
+        data.tame.tame = true;
+    });
+    if let Some(ageable) = &mut mob(&mut h).mob.ageable {
+        ageable.age = 6000;
+    }
+    give(&mut h, "minecraft:cod");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::SuccessWithoutItem(SwingSource::Server),
+        "the toggle does not use the cod"
+    );
+    assert!(cat_data(&mut h).tame.sitting, "the sit toggle ran");
 }
 
 /// The `except` of every dye-use sound event queued in `world`.

@@ -456,6 +456,64 @@ fn mob_use_changes_the_hand_item() {
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
 }
 
+/// The sitting toggle of an owned, full-health wolf on its breeding cooldown does not
+/// use up the beef in hand (`SUCCESS.withoutItem`); the wolf sits.
+#[test]
+fn sitting_toggle_with_food_keeps_the_hand_item() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let wolf = summon(
+        &mut state,
+        "minecraft:wolf",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    let owner = state.players[&1].uuid().as_u128();
+    {
+        let entity = state.block_changes.context.entities.get_mut(wolf).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        if let mob::species::Species::Wolf(data) = &mut mob.species {
+            data.tame.set_owner(Some(owner));
+            data.tame.tame = true;
+        }
+        if let Some(ageable) = &mut mob.mob.ageable {
+            ageable.age = 6000;
+        }
+    }
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::of(
+                ItemId::from_name("minecraft:beef").unwrap(),
+                3
+            ))
+    );
+    state.handle_interact(1, wolf, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        3,
+        "the toggle kept the beef"
+    );
+    let entity = state.block_changes.context.entities.get(wolf).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert!(
+        matches!(&mob.species, mob::species::Species::Wolf(data) if data.tame.sitting),
+        "the wolf sat"
+    );
+}
+
 /// A survival player's flower is used up when a bee takes its effect
 /// (`Bee.mobInteract`'s `usePlayerItem` before the effect); in creative the
 /// flower is kept.

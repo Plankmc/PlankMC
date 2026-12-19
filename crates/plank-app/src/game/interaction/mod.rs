@@ -464,9 +464,12 @@ impl ServerState {
         } else if saddle_equipped {
             // M11d RD: the saddle went into the mob's saddle slot.
             self.consume_hand_item(connection, hand);
-        } else if plank_game::entity::mob::kinds::is_food(mob_type, item)
+        } else if (plank_game::entity::mob::kinds::is_food(mob_type, item)
+            && matches!(result, InteractionResult::Success(_)))
             || (age_lock_toggled && name == "minecraft:golden_dandelion")
         {
+            // A `SuccessWithoutItem` (the wolf and cat sitting toggles, waking a
+            // panda) used nothing, even with food in hand.
             self.consume_hand_item(connection, hand);
         }
     }
