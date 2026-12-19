@@ -1317,35 +1317,34 @@ impl MineshaftPiece {
     ) {
         if self.is_interior(level, x, y, z, chunk_box)
             && random.next_float() < probability
-            && self.has_sturdy_neighbours(level, chunk_box, (x, y, z), 2)
+            && self.sturdy_neighbour_quota_met(level, chunk_box, (x, y, z), 2)
         {
             self.place_block(level, known().cobweb, x, y, z, chunk_box);
         }
     }
 
-    /// `hasSturdyNeighbours`: at least `count` neighbours (inside the chunk, in direction
-    /// order) have a sturdy face towards the position.
-    fn has_sturdy_neighbours(
+    /// Whether at least `required` neighbours of the local position have a sturdy face
+    /// turned towards it. Neighbours are taken in face-table order and counting stops the
+    /// moment the quota is met; a neighbour outside the writable box never counts. A
+    /// quota of zero is met by the first sturdy neighbour, not before any is found.
+    fn sturdy_neighbour_quota_met(
         &self,
-        level: &FeatureLevel<'_>,
-        chunk_box: &BoundingBox,
-        (x, y, z): (i32, i32, i32),
-        count: usize,
+        world: &FeatureLevel<'_>,
+        writable: &BoundingBox,
+        (sideways, height, along_run): (i32, i32, i32),
+        required: usize,
     ) -> bool {
-        let pos = self.header.world_pos(x, y, z);
-        let mut sturdy_neighbours = 0;
-        for ((dx, dy, dz), opposite) in NEIGHBOURS {
-            let neighbour = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-            if chunk_box.is_inside(neighbour)
-                && sturdy(level.block(neighbour), opposite, SupportType::Full)
-            {
-                sturdy_neighbours += 1;
-                if sturdy_neighbours >= count {
-                    return true;
-                }
-            }
-        }
-        false
+        let centre_position = self.header.world_pos(sideways, height, along_run);
+        NEIGHBOUR_STEPS
+            .iter()
+            .filter(|step| {
+                neighbour_is_sturdy_towards_centre(world, writable, centre_position, **step)
+            })
+            .scan(0_usize, |counted, _step| {
+                *counted += 1;
+                Some(*counted)
+            })
+            .any(|counted| counted >= required)
     }
 
     /// Underpins both edges of a corridor floor, two blocks apart: an edge made of planks
@@ -1530,9 +1529,9 @@ fn hang_chain_below_ceiling(
     }
 }
 
-/// The offsets of the six neighbours in `Direction.values()` order, with the face each
-/// neighbour turns towards the position.
-const NEIGHBOURS: [((i32, i32, i32), Face); 6] = [
+/// The offsets of the six neighbours in face order (down, up, north, south, west, east),
+/// each paired with the face that neighbour turns towards the centre position.
+const NEIGHBOUR_STEPS: [((i32, i32, i32), Face); 6] = [
     ((0, -1, 0), Face::Up),
     ((0, 1, 0), Face::Down),
     ((0, 0, -1), Face::South),
@@ -1540,6 +1539,28 @@ const NEIGHBOURS: [((i32, i32, i32), Face); 6] = [
     ((-1, 0, 0), Face::East),
     ((1, 0, 0), Face::West),
 ];
+
+/// Whether the neighbour of `centre_position` reached by one face-table step lies inside
+/// the writable box and has a fully sturdy face turned towards the centre. The inside
+/// test comes first and short-circuits, so a neighbour outside the box is never read.
+fn neighbour_is_sturdy_towards_centre(
+    world: &FeatureLevel<'_>,
+    writable: &BoundingBox,
+    centre_position: BlockPos,
+    ((step_sideways, step_height, step_along), face_towards_centre): ((i32, i32, i32), Face),
+) -> bool {
+    let neighbour = BlockPos::new(
+        centre_position.x + step_sideways,
+        centre_position.y + step_height,
+        centre_position.z + step_along,
+    );
+    writable.is_inside(neighbour)
+        && sturdy(
+            world.block(neighbour),
+            face_towards_centre,
+            SupportType::Full,
+        )
+}
 
 /// `isFaceSturdy(face, support)`; unknown states are not sturdy.
 fn sturdy(state: u16, face: Face, support: SupportType) -> bool {
@@ -2251,7 +2272,7 @@ mod tests {
             let piece = corridor_piece(BoundingBox::new(0, 0, 0, 0, 0, 0), None);
             let mut seen = false;
             with_blocks(crate::plains_biome_id(), blocks, |level| {
-                seen = piece.has_sturdy_neighbours(level, &chunk_box(), at, required);
+                seen = piece.sturdy_neighbour_quota_met(level, &chunk_box(), at, required);
             });
             seen
         };
