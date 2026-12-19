@@ -314,6 +314,10 @@ fn available_threads() -> usize {
 /// environment the searches read), for a computation started before the generator
 /// whose environment they belong to exists ([`prefetch_rings`]). The candidates, their
 /// forked randoms and the scan order are exactly [`ring_positions`]'s.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the vanilla search signature plus the thread budget"
+)]
 pub(crate) fn ring_positions_with(
     biomes: &BiomeSource,
     router: Option<&NoiseRouter>,
