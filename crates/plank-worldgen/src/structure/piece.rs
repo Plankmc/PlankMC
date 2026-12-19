@@ -160,17 +160,28 @@ pub trait PieceExt: Piece {
         &self,
         level: &mut FeatureLevel<'_>,
         chunk_box: &BoundingBox,
-        x0: i32,
-        y0: i32,
-        z0: i32,
-        x1: i32,
-        y1: i32,
-        z1: i32,
+        near_x: i32,
+        near_y: i32,
+        near_z: i32,
+        far_x: i32,
+        far_y: i32,
+        far_z: i32,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    self.place_block(level, 0, x, y, z, chunk_box);
+        // One cursor walks the inclusive box like an odometer: z runs fastest, then
+        // x, then y. The cells are distinct and nothing is drawn, so the visit order
+        // itself cannot be observed.
+        let low_corner = BlockPos::new(near_x, near_y, near_z);
+        let high_corner = BlockPos::new(far_x, far_y, far_z);
+        let mut cursor = low_corner;
+        while cursor.y <= high_corner.y && cursor.x <= high_corner.x && cursor.z <= high_corner.z {
+            self.place_block(level, 0, cursor.x, cursor.y, cursor.z, chunk_box);
+            cursor.z += 1;
+            if cursor.z > high_corner.z {
+                cursor.z = low_corner.z;
+                cursor.x += 1;
+                if cursor.x > high_corner.x {
+                    cursor.x = low_corner.x;
+                    cursor.y += 1;
                 }
             }
         }
