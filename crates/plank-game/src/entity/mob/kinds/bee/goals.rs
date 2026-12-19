@@ -179,7 +179,7 @@ impl BeeGoal {
         match self {
             Self::Attack(goal) => goal.start(cx),
             Self::EnterHive(goal) => goal.start(cx),
-            Self::ValidateHive(goal) => goal.discard_stale_hive(cx),
+            Self::ValidateHive(goal) => goal.start(cx),
             Self::ValidateFlower(goal) => goal.start(cx),
             Self::Pollinate(goal) => goal.start(cx),
             Self::LocateHive(goal) => goal.start(cx),
@@ -436,7 +436,7 @@ impl ValidateHiveGoal {
 
     /// `start`: a loaded hive position that is no longer valid is dropped,
     /// and the validation stamp is taken last either way.
-    pub fn discard_stale_hive(&mut self, cx: &mut AiCx<'_, '_>) {
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         if loaded_hive_turned_invalid(cx) {
             bee::drop_hive(cx.mob);
         }

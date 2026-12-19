@@ -1268,7 +1268,7 @@ fn m11d_be_validate_hive_loaded_guard_then_timestamp() {
         set_bee_fields(cx, |data| data.hive_pos = Some(loaded));
     });
     let mut goal = goals::ValidateHiveGoal::default();
-    h.run(|cx| goal.discard_stale_hive(cx));
+    h.run(|cx| goal.start(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.hive_pos, None, "an invalid loaded hive is dropped");
     assert_eq!(
@@ -1285,7 +1285,7 @@ fn m11d_be_validate_hive_loaded_guard_then_timestamp() {
             data.remaining_cooldown_before_locating_new_hive = 0;
         });
     });
-    h.run(|cx| goal.discard_stale_hive(cx));
+    h.run(|cx| goal.start(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(
         data.hive_pos,
