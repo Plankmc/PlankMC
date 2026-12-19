@@ -4,10 +4,10 @@
 //!
 //! # Tracker
 //!
-//! Every placed player has a [`Tracked`] state, the port of vanilla's `ServerEntity` plus the
-//! `seenBy` set of `ChunkMap.TrackedEntity`. [`Tracking::tick`] runs once per tick after the
-//! chunk batches and does what Paper's Moonrise `newTrackerTick` does for each player entity,
-//! in entity id order:
+//! Every placed player has a [`Tracked`] state, following the behaviour of the official
+//! `ServerEntity` plus the `seenBy` set of `ChunkMap.TrackedEntity`. [`Tracking::tick`] runs
+//! once per tick after the chunk batches and does what Paper's Moonrise `newTrackerTick` does
+//! for each player entity, in entity id order:
 //!
 //! 1. Viewer update (`moonrise$tick` → `updatePlayer`): a player A sees B iff A is not B,
 //!    the horizontal distance is at most `min(128 × 100 %, A's view distance × 16)` blocks,
@@ -30,7 +30,7 @@
 //!
 //! # Locator bar
 //!
-//! [`Waypoints`] ports `ServerWaypointManager` with the player connections of
+//! [`Waypoints`] follows `ServerWaypointManager` with the player connections of
 //! `WaypointTransmitter`: block, chunk and azimuth links per (receiver, source). Like vanilla
 //! they are updated when a player's position changes (`Entity.setPosRaw`) and on every
 //! accepted move packet (`ServerChunkCache.move`). Paper's move handling sets the position

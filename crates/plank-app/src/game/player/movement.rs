@@ -3,13 +3,13 @@
 //! "moved too quickly", "moved wrongly", the clip-into-block rejection, the flying kick and the
 //! player's server-side motion.
 //!
-//! It ports vanilla 26.3 `ServerGamePacketListenerImpl` (`handleMovePlayer`,
-//! `handlePlayerPositionChange`, `handleAcceptTeleportPacket`, `updateAwaitingTeleport`,
-//! `teleport`, `tickPlayer`) with Paper's changes where they differ: the speed check uses
-//! Spigot's `moved-too-quickly-multiplier`, the "large move vectors" fix and the wall-clock
-//! `allowedPlayerTicks` allowance; "moved wrongly" rejects at once (Paper's fail-move event
-//! with no listener) and the clip check is Paper's `hasNewCollision` after the player was
-//! placed at the target. Vanilla's own formula is noted where it differs.
+//! It follows the behaviour of the official 26.3 `ServerGamePacketListenerImpl`
+//! (`handleMovePlayer`, `handlePlayerPositionChange`, `handleAcceptTeleportPacket`,
+//! `updateAwaitingTeleport`, `teleport`, `tickPlayer`) with Paper's changes where they differ:
+//! the speed check uses Spigot's `moved-too-quickly-multiplier`, the "large move vectors" fix
+//! and the wall-clock `allowedPlayerTicks` allowance; "moved wrongly" rejects at once (Paper's
+//! fail-move event with no listener) and the clip check is Paper's `hasNewCollision` after the
+//! player was placed at the target. Vanilla's own formula is noted where it differs.
 //!
 //! The speed check expects the player's server-side motion (`PlayerBody::motion`: knockback,
 //! explosion pushes, jumps), which the server-side travel ([`physics::travel`]) evolves once
@@ -19,7 +19,7 @@
 //! something", so the first move up from the ground is not counted by the flying kick.
 //!
 //! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
-//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not ported:
+//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not implemented:
 //! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`) and
 //! the sneaking edge back-off (see `docs/known-differences.md`).
 //!
@@ -957,7 +957,7 @@ impl Player {
     /// of walking later. In water, a step past the next one that makes no block step plays
     /// `entity.player.swim` and posts `swim` (M10b FX4). No emission at all while flying or
     /// sneaking on the ground (`Player.getMovementEmission`), and a swimming player makes no
-    /// step. Not ported: the amethyst chime and the carpet and snow combinations (the block
+    /// step. Not implemented: the amethyst chime and the carpet and snow combinations (the block
     /// above the step; see `docs/known-differences.md`). `swim_motion` is the motion after a
     /// travel's move in water.
     #[allow(

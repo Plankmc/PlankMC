@@ -1424,7 +1424,7 @@ impl ServerState {
 /// What happened, for the advancement triggers. Each variant names the trigger ids it fires.
 #[allow(
     dead_code,
-    reason = "the variants are fired by rules as they are ported; the engine evaluates them all"
+    reason = "the variants are fired by rules as they are implemented; the engine evaluates them all"
 )]
 #[derive(Debug, Clone)]
 pub enum TriggerEvent {
