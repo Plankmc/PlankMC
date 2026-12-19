@@ -89,50 +89,74 @@ fn merge_enchants_from(target: &mut ItemStack, source: &ItemStack) {
     set_enchantments(target, &levels);
 }
 
+/// The damage limit of a stack, 0 when it has none.
+fn damage_limit(stack: &ItemStack) -> i32 {
+    stack.max_damage().unwrap_or(0)
+}
+
+/// How much use a stack has left before it breaks.
+fn remaining_use(stack: &ItemStack) -> i32 {
+    damage_limit(stack) - stack.damage()
+}
+
+/// The count of a merged pair, or none when a non-damageable pair cannot stack together.
+fn merged_count(first: &ItemStack, second: &ItemStack) -> Option<i32> {
+    if crate::inventory::durability::is_damageable(first) {
+        Some(1)
+    } else if first.max_stack_size() >= 2 && stacks_match(first, second) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// The shared damage limit and combined remaining use of a pair, bonus included.
+fn durability_figures(first: &ItemStack, second: &ItemStack) -> (i32, i32) {
+    let shared_limit = damage_limit(first).max(damage_limit(second));
+    let combined_remaining = remaining_use(first) + remaining_use(second) + shared_limit * 5 / 100;
+    (shared_limit, combined_remaining)
+}
+
 /// `mergeItems`.
-fn merge_items(input: &ItemStack, additional: &ItemStack) -> ItemStack {
-    if input.item() != additional.item() {
+fn merge_items(first: &ItemStack, second: &ItemStack) -> ItemStack {
+    if first.item() != second.item() {
         return ItemStack::EMPTY;
     }
-    let max_input = input.max_damage().unwrap_or(0);
-    let max_additional = additional.max_damage().unwrap_or(0);
-    let durability = max_input.max(max_additional);
-    let remaining = (max_input - input.damage())
-        + (max_additional - additional.damage())
-        + durability * 5 / 100;
-    let mut count = 1;
-    if !crate::inventory::durability::is_damageable(input) {
-        if input.max_stack_size() < 2 || !stacks_match(input, additional) {
-            return ItemStack::EMPTY;
-        }
-        count = 2;
+    let (shared_limit, combined_remaining) = durability_figures(first, second);
+    let Some(count) = merged_count(first, second) else {
+        return ItemStack::EMPTY;
+    };
+    let mut combined = first.copy_with_count(count);
+    if crate::inventory::durability::is_damageable(&combined) {
+        combined.set(ComponentType::MAX_DAMAGE, ComponentValue::Int(shared_limit));
+        super::workstation::set_damage(&mut combined, (shared_limit - combined_remaining).max(0));
     }
-    let mut new_item = input.copy_with_count(count);
-    if crate::inventory::durability::is_damageable(&new_item) {
-        new_item.set(ComponentType::MAX_DAMAGE, ComponentValue::Int(durability));
-        super::workstation::set_damage(&mut new_item, (durability - remaining).max(0));
-    }
-    merge_enchants_from(&mut new_item, additional);
-    remove_non_curses(new_item)
+    merge_enchants_from(&mut combined, second);
+    remove_non_curses(combined)
 }
 
 /// `computeResult`.
-pub fn compute_result(input: &ItemStack, additional: &ItemStack) -> ItemStack {
-    if input.is_empty() && additional.is_empty() {
+pub fn compute_result(first: &ItemStack, second: &ItemStack) -> ItemStack {
+    if first.is_empty() && second.is_empty() {
         return ItemStack::EMPTY;
     }
-    if input.count() > 1 || additional.count() > 1 {
+    if first.count() > 1 || second.count() > 1 {
         return ItemStack::EMPTY;
     }
-    if input.is_empty() || additional.is_empty() {
-        let item = if input.is_empty() { additional } else { input };
-        return if has_any_enchantments(item) {
-            remove_non_curses(item.clone())
-        } else {
-            ItemStack::EMPTY
-        };
+    if first.is_empty() || second.is_empty() {
+        return lone_item_result(first, second);
     }
-    merge_items(input, additional)
+    merge_items(first, second)
+}
+
+/// The result for a lone input on either side: stripped of non-curses, or nothing.
+fn lone_item_result(first: &ItemStack, second: &ItemStack) -> ItemStack {
+    let lone_item = if first.is_empty() { second } else { first };
+    if has_any_enchantments(lone_item) {
+        remove_non_curses(lone_item.clone())
+    } else {
+        ItemStack::EMPTY
+    }
 }
 
 /// `getExperienceFromItem`: the minimum cost of every non-curse enchantment.
