@@ -280,6 +280,13 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         }
     }
 
+    /// Single blocks at the listed points, in list order.
+    fn dot_at(&mut self, state: u16, points: &[(i32, i32, i32)]) {
+        for &(px, py, pz) in points {
+            self.set(state, px, py, pz);
+        }
+    }
+
     /// Single blocks along a straight dotted line: `count` points starting at
     /// `start`, each `stride` past the one before.
     fn dot_run(&mut self, state: u16, start: [i32; 3], stride: [i32; 3], count: i32) {
@@ -1791,93 +1798,144 @@ fn paint_treasure_room<P: Piece + ?Sized>(brush: &mut Painter<'_, '_, '_, P>) {
     }
 }
 
-/// `OceanMonumentWingRoom.postProcess`.
+/// A wing room in one of its two designs.
 fn wing_room<P: Piece + ?Sized>(
     p: &mut Painter<'_, '_, '_, P>,
     design: i32,
     entities: &mut Vec<Compound>,
 ) {
-    let k = palette();
-    if design == 0 {
-        for i in 0..4 {
-            p.fill([10 - i, 3 - i, 20 - i, 12 + i, 3 - i, 20], k.light);
-        }
-        p.fill_all(
-            &[
-                [7, 0, 6, 15, 0, 16],
-                [6, 0, 6, 6, 3, 20],
-                [16, 0, 6, 16, 3, 20],
-                [7, 1, 7, 7, 1, 20],
-                [15, 1, 7, 15, 1, 20],
-                [7, 1, 6, 9, 3, 6],
-                [13, 1, 6, 15, 3, 6],
-                [8, 1, 7, 9, 1, 7],
-                [13, 1, 7, 14, 1, 7],
-                [9, 0, 5, 13, 0, 5],
-            ],
-            k.light,
+    paint_wing_room(p, design, entities);
+}
+
+/// Design dispatch for the wing rooms. Each design paints its own blocks and
+/// spawns its elder guardian last (see the design painters).
+fn paint_wing_room<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    design: i32,
+    entities: &mut Vec<Compound>,
+) {
+    match design {
+        0 => paint_wing_terraced(brush, entities),
+        1 => paint_wing_columned(brush, entities),
+        _ => {}
+    }
+}
+
+/// The terraced wing design: stepped light slabs at the far end, the side
+/// walls and floor dressing, lamps down both sides, corner stacks, and the
+/// elder guardian last.
+fn paint_wing_terraced<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    entities: &mut Vec<Compound>,
+) {
+    let pal = palette();
+    // The steps climb toward the far end, widening as they rise.
+    (0..4).for_each(|step| {
+        brush.span(
+            [10 - step, 3 - step, 20 - step],
+            [3 + step * 2, 1, step + 1],
+            pal.light,
         );
-        p.fill_all(
-            &[
-                [10, 0, 7, 12, 0, 7],
-                [8, 0, 10, 8, 0, 12],
-                [14, 0, 10, 14, 0, 12],
-            ],
-            k.black,
-        );
-        for z in [18, 15, 12, 9] {
-            p.set(k.lamp, 6, 3, z);
-            p.set(k.lamp, 16, 3, z);
-        }
-        for (x, y, z) in [
+    });
+    brush.spans(
+        &[
+            ([7, 0, 6], [9, 1, 11]),
+            ([6, 0, 6], [1, 4, 15]),
+            ([16, 0, 6], [1, 4, 15]),
+            ([7, 1, 7], [1, 1, 14]),
+            ([15, 1, 7], [1, 1, 14]),
+            ([7, 1, 6], [3, 3, 1]),
+            ([13, 1, 6], [3, 3, 1]),
+            ([8, 1, 7], [2, 1, 1]),
+            ([13, 1, 7], [2, 1, 1]),
+            ([9, 0, 5], [5, 1, 1]),
+        ],
+        pal.light,
+    );
+    brush.spans(
+        &[
+            ([10, 0, 7], [3, 1, 1]),
+            ([8, 0, 10], [1, 1, 3]),
+            ([14, 0, 10], [1, 1, 3]),
+        ],
+        pal.black,
+    );
+    // Lamp placement order matters: down each side from the far end, the
+    // west lamp before the east one at every step.
+    for lamp_z in [18, 15, 12, 9] {
+        brush.set(pal.lamp, 6, 3, lamp_z);
+        brush.set(pal.lamp, 16, 3, lamp_z);
+    }
+    brush.dot_at(
+        pal.lamp,
+        &[
             (10, 0, 10),
             (12, 0, 10),
             (10, 0, 12),
             (12, 0, 12),
             (8, 3, 6),
             (14, 3, 6),
-        ] {
-            p.set(k.lamp, x, y, z);
-        }
-        for (x, z) in [(4, 4), (18, 4), (4, 18), (18, 18)] {
-            p.set(k.light, x, 2, z);
-            p.set(k.lamp, x, 1, z);
-            p.set(k.light, x, 0, z);
-        }
-        p.set(k.light, 9, 7, 20);
-        p.set(k.light, 13, 7, 20);
-        p.fill_all(&[[6, 0, 21, 7, 4, 21], [15, 0, 21, 16, 4, 21]], k.light);
-        p.elder(11, 2, 16, entities);
-    } else if design == 1 {
-        p.fill_all(
-            &[
-                [9, 3, 18, 13, 3, 20],
-                [9, 0, 18, 9, 2, 18],
-                [13, 0, 18, 13, 2, 18],
-            ],
-            k.light,
-        );
-        for x in [9, 13] {
-            p.set(k.light, x, 6, 20);
-            p.set(k.lamp, x, 5, 20);
-            p.set(k.light, x, 4, 20);
-        }
-        p.fill([7, 3, 7, 15, 3, 14], k.light);
-        for x in [10, 12] {
-            p.fill([x, 0, 10, x, 6, 10], k.light);
-            p.fill([x, 0, 12, x, 6, 12], k.light);
-            p.set(k.lamp, x, 0, 10);
-            p.set(k.lamp, x, 0, 12);
-            p.set(k.lamp, x, 4, 10);
-            p.set(k.lamp, x, 4, 12);
-        }
-        for x in [8, 14] {
-            p.fill([x, 0, 7, x, 2, 7], k.light);
-            p.fill([x, 0, 14, x, 2, 14], k.light);
-        }
-        p.fill_all(&[[8, 3, 8, 8, 3, 13], [14, 3, 8, 14, 3, 13]], k.black);
-        p.elder(11, 5, 13, entities);
+        ],
+    );
+    // Corner stacks, in corner order: light over lamp over light.
+    for (stack_x, stack_z) in [(4, 4), (18, 4), (4, 18), (18, 18)] {
+        brush.set(pal.light, stack_x, 2, stack_z);
+        brush.set(pal.lamp, stack_x, 1, stack_z);
+        brush.set(pal.light, stack_x, 0, stack_z);
     }
+    brush.dot_at(pal.light, &[(9, 7, 20), (13, 7, 20)]);
+    brush.spans(
+        &[([6, 0, 21], [2, 5, 1]), ([15, 0, 21], [2, 5, 1])],
+        pal.light,
+    );
+    // The elder spawn comes last, after every placement of this design.
+    brush.elder(11, 2, 16, entities);
+}
+
+/// The columned wing design: a light slab at the far end with lamp stacks,
+/// four pillars with lamps set into them, side posts, black bars, and the
+/// elder guardian last.
+fn paint_wing_columned<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    entities: &mut Vec<Compound>,
+) {
+    let pal = palette();
+    brush.spans(
+        &[
+            ([9, 3, 18], [5, 1, 3]),
+            ([9, 0, 18], [1, 3, 1]),
+            ([13, 0, 18], [1, 3, 1]),
+        ],
+        pal.light,
+    );
+    for stack_x in [9, 13] {
+        brush.set(pal.light, stack_x, 6, 20);
+        brush.set(pal.lamp, stack_x, 5, 20);
+        brush.set(pal.light, stack_x, 4, 20);
+    }
+    brush.span([7, 3, 7], [9, 1, 8], pal.light);
+    // Lamp order matters within each pillar: the pillar is painted first,
+    // then its low lamps (near row before far row), then its high lamps.
+    for pillar_x in [10, 12] {
+        brush.span([pillar_x, 0, 10], [1, 7, 1], pal.light);
+        brush.span([pillar_x, 0, 12], [1, 7, 1], pal.light);
+        brush.set(pal.lamp, pillar_x, 0, 10);
+        brush.set(pal.lamp, pillar_x, 0, 12);
+        brush.set(pal.lamp, pillar_x, 4, 10);
+        brush.set(pal.lamp, pillar_x, 4, 12);
+    }
+    for side_x in [8, 14] {
+        brush.spans(
+            &[([side_x, 0, 7], [1, 3, 1]), ([side_x, 0, 14], [1, 3, 1])],
+            pal.light,
+        );
+    }
+    brush.spans(
+        &[([8, 3, 8], [1, 1, 6]), ([14, 3, 8], [1, 1, 6])],
+        pal.black,
+    );
+    // The elder spawn comes last, after every placement of this design.
+    brush.elder(11, 5, 13, entities);
 }
 
 /// `OceanMonumentPenthouse.postProcess`.
