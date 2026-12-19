@@ -1101,11 +1101,45 @@ impl ServerboundPlayerAbilities {
 #[packet(id = sb::PUNCH)]
 pub struct Punch;
 
+/// `minecraft:block_entity_tag_query` (serverbound): a gamemaster asks for a block entity's
+/// saved data (`BlockEntity.saveWithoutMetadata`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::BLOCK_ENTITY_TAG_QUERY)]
+pub struct BlockEntityTagQuery {
+    /// The client's id for the answer ([`TagQuery::transaction_id`]).
+    pub transaction_id: VarInt,
+    /// The block entity's position.
+    pub pos: BlockPos,
+}
+
+/// `minecraft:entity_tag_query` (serverbound): a gamemaster asks for an entity's saved data
+/// without its type id (`Entity.saveWithoutId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::ENTITY_TAG_QUERY)]
+pub struct EntityTagQuery {
+    /// The client's id for the answer ([`TagQuery::transaction_id`]).
+    pub transaction_id: VarInt,
+    /// The entity's id.
+    pub entity_id: VarInt,
+}
+
+/// `minecraft:tag_query` (clientbound): the answer to a [`BlockEntityTagQuery`] or
+/// [`EntityTagQuery`].
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::TAG_QUERY)]
+pub struct TagQuery {
+    /// The transaction id of the query.
+    pub transaction_id: VarInt,
+    /// The requested saved data; absent when a block entity query found no block entity.
+    pub tag: Nbt,
+}
+
 serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
         AcceptTeleportation(AcceptTeleportation),
         Attack(Attack),
+        BlockEntityTagQuery(BlockEntityTagQuery),
         BundleItemSelected(BundleItemSelected),
         Chat(Chat),
         ChatAck(ChatAck),
@@ -1125,6 +1159,7 @@ serverbound_enum! {
         CustomClickAction(CustomClickAction),
         DebugSubscriptionRequest(DebugSubscriptionRequest),
         EditBook(EditBook),
+        EntityTagQuery(EntityTagQuery),
         Interact(Interact),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),
@@ -1415,5 +1450,46 @@ mod tests {
         let mut expected = vec![71, 1];
         expected.extend_from_slice(id.as_bytes());
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn tag_queries_round_trip() {
+        let block = BlockEntityTagQuery {
+            transaction_id: VarInt(3),
+            pos: BlockPos::new(1, 64, -2),
+        };
+        let bytes = encode_packet(&block).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::BLOCK_ENTITY_TAG_QUERY).unwrap());
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::BlockEntityTagQuery(block)
+        );
+
+        let entity = EntityTagQuery {
+            transaction_id: VarInt(4),
+            entity_id: VarInt(41),
+        };
+        let bytes = encode_packet(&entity).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::ENTITY_TAG_QUERY).unwrap());
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::EntityTagQuery(entity)
+        );
+
+        let answer = TagQuery {
+            transaction_id: VarInt(3),
+            tag: Nbt(Some(plank_nbt::Tag::Compound(
+                plank_nbt::Compound::new().with("a", 1),
+            ))),
+        };
+        let bytes = encode_packet(&answer).unwrap();
+        assert_eq!(bytes[0], u8::try_from(cb::TAG_QUERY).unwrap());
+        assert_eq!(decode_exact::<TagQuery>(&bytes[1..]).unwrap(), answer);
+        let empty = TagQuery {
+            transaction_id: VarInt(3),
+            tag: Nbt(None),
+        };
+        let bytes = encode_packet(&empty).unwrap();
+        assert_eq!(decode_exact::<TagQuery>(&bytes[1..]).unwrap(), empty);
     }
 }

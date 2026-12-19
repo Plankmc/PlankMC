@@ -701,7 +701,7 @@ fn entity_data(
     }
 }
 
-fn player_data(
+pub(crate) fn player_data(
     state: &mut crate::game::ServerState,
     connection: plank_ports::ConnectionId,
 ) -> Compound {
