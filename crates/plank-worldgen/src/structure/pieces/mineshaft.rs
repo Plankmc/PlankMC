@@ -888,17 +888,45 @@ impl MineshaftPiece {
         false
     }
 
-    /// `isSupportingBox`: every block of the row above the local `y1` at `z` is solid.
-    fn is_supporting_box(
+    /// Whether every block of the row just above the beam height at `along_run` is solid.
+    fn row_above_is_solid(
         &self,
-        level: &FeatureLevel<'_>,
-        chunk_box: &BoundingBox,
-        x0: i32,
-        x1: i32,
-        y1: i32,
-        z: i32,
+        world: &FeatureLevel<'_>,
+        writable: &BoundingBox,
+        west_end: i32,
+        east_end: i32,
+        beam_height: i32,
+        along_run: i32,
     ) -> bool {
-        (x0..=x1).all(|x| !is_air(self.get_block(level, x, y1 + 1, z, chunk_box)))
+        (west_end..=east_end).all(|sideways| {
+            !is_air(self.get_block(world, sideways, beam_height + 1, along_run, writable))
+        })
+    }
+
+    /// Fills the span between two local corners, putting `edge_state` on the surface of the
+    /// span and `inner_state` inside it, never skipping air.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a span fill needs both corners and both states"
+    )]
+    fn fill_span(
+        &self,
+        world: &mut FeatureLevel<'_>,
+        writable: &BoundingBox,
+        low_corner: (i32, i32, i32),
+        high_corner: (i32, i32, i32),
+        edge_state: u16,
+        inner_state: u16,
+    ) {
+        self.generate_box(
+            world,
+            writable,
+            low_corner,
+            high_corner,
+            edge_state,
+            inner_state,
+            false,
+        );
     }
 
     /// `setPlanksBlock`: a floor plank where the local position is interior and the block
@@ -1093,7 +1121,7 @@ impl MineshaftPiece {
         }
         for section in 0..num_sections {
             let z = 2 + section * 5;
-            self.place_support(level, chunk_box, random, z);
+            self.build_fence_support(level, chunk_box, random, z);
             for (probability, x, dz) in [
                 (0.1, 0, -1),
                 (0.1, 2, -1),
@@ -1193,75 +1221,87 @@ impl MineshaftPiece {
         true
     }
 
-    /// `placeSupport`: two fences under a plank beam (or two lone planks one time in four)
-    /// where the ceiling above is solid, with rare torches on the beam.
-    fn place_support(
+    /// Builds the fence support across the corridor at one section: two fence posts hold a
+    /// plank beam, with a rare wall torch on each side of the beam's middle. One time in
+    /// four there is no beam, only a lone plank on each post. Nothing is built (or drawn)
+    /// unless the row above the beam is solid.
+    fn build_fence_support(
         &self,
-        level: &mut FeatureLevel<'_>,
-        chunk_box: &BoundingBox,
-        random: &mut Random,
-        z: i32,
+        world: &mut FeatureLevel<'_>,
+        writable: &BoundingBox,
+        draws: &mut Random,
+        along_run: i32,
     ) {
-        let (x0, y0, x1, y1) = (0, 0, 2, 2);
-        if !self.is_supporting_box(level, chunk_box, x0, x1, y1, z) {
+        let west_column = 0;
+        let east_column = 2;
+        let floor_height = 0;
+        let beam_height = 2;
+        // The ceiling test gates every placement and draw below.
+        if !self.row_above_is_solid(
+            world,
+            writable,
+            west_column,
+            east_column,
+            beam_height,
+            along_run,
+        ) {
             return;
         }
-        let known = known();
-        let air = known.cave_air;
-        let wood = self.kind.wood();
-        let west_fence = with_property(wood.fence, "west", "true");
-        let east_fence = with_property(wood.fence, "east", "true");
-        self.generate_box(
-            level,
-            chunk_box,
-            (x0, y0, z),
-            (x0, y1 - 1, z),
-            west_fence,
-            air,
-            false,
-        );
-        self.generate_box(
-            level,
-            chunk_box,
-            (x1, y0, z),
-            (x1, y1 - 1, z),
-            east_fence,
-            air,
-            false,
-        );
-        if random.next_int_bounded(4) == 0 {
-            self.generate_box(
-                level,
-                chunk_box,
-                (x0, y1, z),
-                (x0, y1, z),
-                wood.planks,
-                air,
-                false,
+        let materials = known();
+        let cavern_air = materials.cave_air;
+        let timber = self.kind.wood();
+        let west_fence = with_property(timber.fence, "west", "true");
+        let east_fence = with_property(timber.fence, "east", "true");
+        // Fences first, west before east: placement order matters where spans overlap.
+        for (column, fence_state) in [(west_column, west_fence), (east_column, east_fence)] {
+            self.fill_span(
+                world,
+                writable,
+                (column, floor_height, along_run),
+                (column, beam_height - 1, along_run),
+                fence_state,
+                cavern_air,
             );
-            self.generate_box(
-                level,
-                chunk_box,
-                (x1, y1, z),
-                (x1, y1, z),
-                wood.planks,
-                air,
-                false,
-            );
+        }
+        // Draw order matters: the beam-or-lone-planks draw comes after both fences.
+        if draws.next_int_bounded(4) == 0 {
+            for column in [west_column, east_column] {
+                self.fill_span(
+                    world,
+                    writable,
+                    (column, beam_height, along_run),
+                    (column, beam_height, along_run),
+                    timber.planks,
+                    cavern_air,
+                );
+            }
         } else {
-            self.generate_box(
-                level,
-                chunk_box,
-                (x0, y1, z),
-                (x1, y1, z),
-                wood.planks,
-                air,
-                false,
+            self.fill_span(
+                world,
+                writable,
+                (west_column, beam_height, along_run),
+                (east_column, beam_height, along_run),
+                timber.planks,
+                cavern_air,
             );
-            let south = with_property(known.wall_torch, "facing", "south");
-            let north = with_property(known.wall_torch, "facing", "north");
-            self.maybe_generate_block(level, chunk_box, random, 0.05, x0 + 1, y1, z - 1, south);
-            self.maybe_generate_block(level, chunk_box, random, 0.05, x0 + 1, y1, z + 1, north);
+            let south_torch = with_property(materials.wall_torch, "facing", "south");
+            let north_torch = with_property(materials.wall_torch, "facing", "north");
+            let beam_middle = west_column + 1;
+            // Torch attempts in south, north order; each attempt draws once.
+            for (torch_run, torch_state) in
+                [(along_run - 1, south_torch), (along_run + 1, north_torch)]
+            {
+                self.maybe_generate_block(
+                    world,
+                    writable,
+                    draws,
+                    0.05,
+                    beam_middle,
+                    beam_height,
+                    torch_run,
+                    torch_state,
+                );
+            }
         }
     }
 
@@ -2134,7 +2174,7 @@ mod tests {
                 corridor_piece(BoundingBox::new(0, 40, 0, 2, 42, 4), Some(Direction::North));
             let mut draws = Random::legacy(seed);
             let chunks = with_blocks(crate::plains_biome_id(), blocks, |level| {
-                piece.place_support(level, &chunk_box(), &mut draws, 2);
+                piece.build_fence_support(level, &chunk_box(), &mut draws, 2);
             });
             (chunks, draws.next_int_bounded(1000))
         };
