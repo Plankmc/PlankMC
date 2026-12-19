@@ -729,7 +729,7 @@ impl ServerState {
     }
 
     /// One spike's ritual step: clear its top, explode, and regenerate it with a crystal.
-    fn regenerate_spike(&mut self, seed: i64, index: usize) {
+    pub(in crate::game) fn regenerate_spike(&mut self, seed: i64, index: usize) {
         let Some(spike) = plank_game::world::end_spikes::end_spikes(seed)
             .get(index)
             .copied()
@@ -741,26 +741,11 @@ impl ServerState {
             f64::from(spike.height),
             f64::from(spike.center_z) + 0.5,
         );
-        // The existing crystal of the spike dies with the explosion in vanilla; static
-        // entities are not hurt by explosions in Plank, so the fight removes it.
-        let old: Vec<i32> = self
-            .block_changes
-            .context
-            .entities
-            .iter()
-            .filter(|entity| entity.base.is_alive() && end_crystal::is_end_crystal(entity))
-            .filter(|entity| {
-                (entity.base.pos.x - top.x).abs() <= 2.5
-                    && (entity.base.pos.z - top.z).abs() <= 2.5
-                    && (entity.base.pos.y - top.y).abs() <= 12.0
-            })
-            .map(|entity| entity.base.id)
-            .collect();
+        // The explosion below hurts the spike's existing crystal through the normal
+        // rules (`SUMMONING_PILLARS` lets `hurtServer` decide): an invulnerable one
+        // survives, a vulnerable one is destroyed by the blast.
         {
             let mut world = self.level_blocks();
-            for id in old {
-                plank_game::entity::remove_entity(&mut world, id, RemovalReason::Killed);
-            }
             let air = 0;
             for x in spike.center_x - 10..=spike.center_x + 10 {
                 for y in spike.height - 10..=spike.height + 10 {

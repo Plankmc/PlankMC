@@ -738,6 +738,60 @@ fn a_generated_crystal_heals_once_the_ritual_is_gone() {
     );
 }
 
+/// `SUMMONING_PILLARS`: the regeneration explosion hurts the spike's old crystal through
+/// the normal rules — an invulnerable one survives (and the feature adds a second), a
+/// vulnerable one is destroyed by the blast.
+#[test]
+fn spike_regeneration_blast_spares_an_invulnerable_crystal() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let spikes = plank_game::world::end_spikes::end_spikes(5);
+    let top = |index: usize| {
+        let spike = &spikes[index];
+        Vec3::new(
+            f64::from(spike.center_x) + 0.5,
+            f64::from(spike.height + 1),
+            f64::from(spike.center_z) + 0.5,
+        )
+    };
+    let guarded = state
+        .in_level(LevelId::END, true, |state| {
+            let guarded = state
+                .summon_entity("minecraft:end_crystal", top(0), None)
+                .expect("the guarded crystal");
+            let mut world = state.level_blocks();
+            plank_game::entity::static_entity::end_crystal::set_invulnerable(
+                &mut world, guarded, true,
+            );
+            drop(world);
+            state.regenerate_spike(5, 0);
+            guarded
+        })
+        .expect("the end");
+    let plain = state
+        .in_level(LevelId::END, true, |state| {
+            let plain = state
+                .summon_entity("minecraft:end_crystal", top(1), None)
+                .expect("the plain crystal");
+            state.regenerate_spike(5, 1);
+            plain
+        })
+        .expect("the end");
+    state.in_level(LevelId::END, true, |state| {
+        let world = state.level_blocks();
+        assert!(
+            world.context_ref().entities.get(guarded).is_some(),
+            "the invulnerable crystal survives its spike's regeneration blast"
+        );
+        assert!(
+            world.context_ref().entities.get(plain).is_none(),
+            "the vulnerable crystal dies in the blast"
+        );
+    });
+}
+
 /// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
 /// event: a ritual crystal still aborts the respawn.
 #[test]
