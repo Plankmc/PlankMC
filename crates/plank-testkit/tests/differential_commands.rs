@@ -2923,6 +2923,9 @@ async fn commands_2_script(server: &Server) -> Report {
         "dialog clear @a",
         "dialog show @s minecraft:no_such_dialog",
         "dialog show @s {type:\"minecraft:no_such_type\"}",
+        "dialog show @s {type:\"minecraft:notice\"}",
+        "dialog show @s {type:\"minecraft:confirmation\",title:\"T\",yes:{label:\"Y\"}}",
+        "dialog show @s {type:\"minecraft:notice\",title:\"T\",action:{label:\"OK\",width:5000}}",
         "dialog show Nobody minecraft:custom_options",
         "dialog bogus @s",
     ] {
