@@ -105,6 +105,16 @@ fn find<'a>(saved: &'a [Compound], tag: &str) -> Result<&'a Compound> {
         })
 }
 
+/// The position of a `data get entity ... Pos` answer (`[2.5d, -51.0d, 0.5d]`).
+fn pos_of(answer: &str) -> Option<[f64; 3]> {
+    let start = answer.find('[')?;
+    let end = start + answer[start..].find(']')?;
+    let mut values = answer[start + 1..end]
+        .split(',')
+        .filter_map(|word| word.trim().trim_end_matches(['f', 'd']).parse::<f64>().ok());
+    Some([values.next()?, values.next()?, values.next()?])
+}
+
 fn pos(e: &Compound) -> Result<[f64; 3]> {
     let p = e.numbers("Pos").context("no Pos")?;
     ensure!(p.len() == 3, "Pos {p:?}");
@@ -239,7 +249,7 @@ fn rail_ride_on_a_booster() {
 }
 
 // =============================================================================================
-// Boat paddled by input
+// Boat paddled by the client (the server does not move a player-driven boat)
 // =============================================================================================
 
 #[test]
@@ -249,26 +259,36 @@ fn boat_paddled_by_input() {
             preamble(script).await?;
             script
                 .commands(&[
-                    "fill -6 -61 -6 6 -61 6 minecraft:water",
-                    "fill -6 -60 -6 6 -60 6 minecraft:water",
-                    "fill -7 -61 -7 7 -59 7 minecraft:glass",
-                    "fill -6 -59 -6 6 -59 6 minecraft:air",
+                    "fill -6 -61 -6 6 -61 6 minecraft:stone",
                     "tp Alpha 0.5 -60 0.5",
                 ])
                 .await?;
-            script.run_ticks("settle water", 5).await?;
+            script.run_ticks("settle", 5).await?;
             let boat = script
                 .summon(
                     "boat",
                     "oak_boat",
-                    [0.5, -60.0, 0.5],
+                    [2.5, -60.0, 0.5],
                     "{Tags:[\"m\"],PersistenceRequired:1b}",
                 )
                 .await?
                 .expect("Alpha saw the boat");
+            script.run_ticks("landed", 3).await?;
             let id = script.labels().id_of(&boat).unwrap();
             interact(script, id).await?;
             script.steps("mounted", 1).await?;
+            // A player-driven boat is client-authoritative: holding the forward key
+            // alone does not move it on the server (measured against Paper: the
+            // client steers and moves it, and reports each move with `move_vehicle`).
+            let saved = script.saved_entity_list(&chunks_around(0, 0, 1)).await?;
+            let mounted = pos(find(&saved, "m")?)?;
+            let alpha_answer = script.command("data get entity Alpha Pos").await?;
+            let alpha_pos = pos_of(&alpha_answer)
+                .with_context(|| format!("Alpha's position: {alpha_answer:?}"))?;
+            ensure!(
+                (alpha_pos[0] - mounted[0]).abs() < 1.0 && (alpha_pos[2] - mounted[2]).abs() < 1.0,
+                "Alpha is not mounted on the boat: alpha={alpha_pos:?} boat={mounted:?}"
+            );
             script
                 .session(ALPHA)?
                 .send(&PlayerInput {
@@ -276,20 +296,58 @@ fn boat_paddled_by_input() {
                 })
                 .await?;
             script.run_ticks("paddle", 40).await?;
+            let saved = script.saved_entity_list(&chunks_around(0, 0, 1)).await?;
+            let held = pos(find(&saved, "m")?)?;
+            ensure!(
+                (held[0] - mounted[0]).abs() < 1.0e-6
+                    && (held[1] - mounted[1]).abs() < 1.0e-6
+                    && (held[2] - mounted[2]).abs() < 1.0e-6,
+                "the server moved the boat from the input alone: {mounted:?} -> {held:?}"
+            );
+            // The client then moves it itself, one `move_vehicle` a tick.
+            for step in 1..=40 {
+                let marks = script.begin();
+                script
+                    .session(ALPHA)?
+                    .send(&plank_protocol::packets::play::MoveVehicle {
+                        x: held[0],
+                        y: held[1],
+                        z: held[2] + 0.1 * f64::from(step),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        on_ground: false,
+                    })
+                    .await?;
+                script.end("client paddle", &marks).await?;
+                script.run_ticks("client paddle tick", 1).await?;
+            }
             script
                 .session(ALPHA)?
                 .send(&PlayerInput { flags: 0 })
                 .await?;
-            // Come to rest, then read the saved position (the rider sees no tracker lines of
-            // its own vehicle while riding).
-            script.run_ticks("coast", 100).await?;
+            script.run_ticks("coast", 5).await?;
             let saved = script.saved_entity_list(&chunks_around(0, 0, 1)).await?;
             let boat = find(&saved, "m")?;
             let p = pos(boat)?;
-            let distance = (p[0] - 0.5).hypot(p[2] - 0.5);
+            let distance = (p[0] - mounted[0]).hypot(p[2] - mounted[2]);
+            let corrections = script
+                .players()
+                .iter()
+                .find(|player| player.name == ALPHA)
+                .map_or(0, |player| {
+                    player
+                        .session
+                        .trace()
+                        .packets
+                        .iter()
+                        .filter(|packet| {
+                            packet.id == plank_protocol::ids_26_3::play::clientbound::MOVE_VEHICLE
+                        })
+                        .count()
+                });
             ensure!(
                 distance > 0.5,
-                "the boat moved {distance} blocks only ({p:?})"
+                "the boat moved {distance} blocks only ({p:?}, {corrections} corrections)"
             );
             Ok(())
         })
