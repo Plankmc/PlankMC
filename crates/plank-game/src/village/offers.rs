@@ -522,3 +522,95 @@ pub fn merge_enchantments(stack: &mut ItemStack, ty: ComponentType, entries: &[(
         ComponentValue::Enchantments(Arc::new(Enchantments { levels })),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use plank_items::{ItemId, ItemStack};
+
+    use super::{ItemCost, MerchantOffers, Offer};
+
+    /// Three offers identified by their xp: an emerald trade, a second emerald trade and a
+    /// wheat-and-emerald trade.
+    fn three_offers() -> MerchantOffers {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let emerald = ItemId::from_name("minecraft:emerald").expect("emerald");
+        let wheat = ItemId::from_name("minecraft:wheat").expect("wheat");
+        let bread = ItemId::from_name("minecraft:bread").expect("bread");
+        let cookie = ItemId::from_name("minecraft:cookie").expect("cookie");
+        let apple = ItemId::from_name("minecraft:apple").expect("apple");
+        let mut offers = MerchantOffers::new();
+        offers.push(Offer::new(
+            ItemCost::simple(emerald, 1),
+            None,
+            ItemStack::of(bread, 1),
+            12,
+            10,
+            0.05,
+        ));
+        offers.push(Offer::new(
+            ItemCost::simple(emerald, 1),
+            None,
+            ItemStack::of(cookie, 2),
+            12,
+            20,
+            0.05,
+        ));
+        offers.push(Offer::new(
+            ItemCost::simple(wheat, 3),
+            Some(ItemCost::simple(emerald, 1)),
+            ItemStack::of(apple, 1),
+            12,
+            30,
+            0.05,
+        ));
+        offers
+    }
+
+    fn stack(name: &str, count: i32) -> ItemStack {
+        ItemStack::of(ItemId::from_name(name).expect("a known item"), count)
+    }
+
+    /// The xp of the offer `recipe_for` picks, as the identity of the picked offer.
+    fn picked_xp(
+        offers: &MerchantOffers,
+        paid_a: &ItemStack,
+        paid_b: &ItemStack,
+        hint: i32,
+    ) -> Option<i32> {
+        offers
+            .recipe_for(paid_a, paid_b, hint)
+            .map(|offer| offer.xp)
+    }
+
+    #[test]
+    fn recipe_for_prefers_a_matching_hint_over_an_earlier_match() {
+        let offers = three_offers();
+        let emerald = stack("minecraft:emerald", 1);
+        // Both emerald offers match; a positive in-range hint wins over the first match.
+        assert_eq!(picked_xp(&offers, &emerald, &ItemStack::EMPTY, 1), Some(20));
+        assert_eq!(picked_xp(&offers, &emerald, &ItemStack::EMPTY, 2), Some(10));
+        assert_eq!(
+            picked_xp(&offers, &emerald, &ItemStack::EMPTY, 99),
+            Some(10)
+        );
+        assert_eq!(picked_xp(&offers, &emerald, &ItemStack::EMPTY, 0), Some(10));
+        assert_eq!(
+            picked_xp(&offers, &emerald, &ItemStack::EMPTY, -3),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn recipe_for_hint_must_satisfy_both_buys() {
+        let offers = three_offers();
+        let wheat = stack("minecraft:wheat", 3);
+        let emerald = stack("minecraft:emerald", 1);
+        // The hinted wheat trade needs its second buy too.
+        assert_eq!(picked_xp(&offers, &wheat, &ItemStack::EMPTY, 2), None);
+        assert_eq!(picked_xp(&offers, &wheat, &emerald, 2), Some(30));
+        // The same match is found from the fallback scan under a wrong hint.
+        assert_eq!(picked_xp(&offers, &wheat, &emerald, 1), Some(30));
+        let stone = stack("minecraft:stone", 1);
+        assert_eq!(picked_xp(&offers, &stone, &ItemStack::EMPTY, 1), None);
+    }
+}
