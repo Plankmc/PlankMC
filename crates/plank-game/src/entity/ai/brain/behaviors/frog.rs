@@ -1263,7 +1263,11 @@ mod tests {
         let overhead = h.run(|cx| {
             calculate_jump_vector_for_angle(cx, Vec3::new(8.5, 70.0, 8.5), 100.0, 70, false)
         });
-        assert_eq!(overhead, None, "straight up has no level distance");
+        assert_eq!(
+            overhead,
+            Some(Vec3::ZERO),
+            "straight up: zero level distance gives a zero launch"
+        );
         let clear = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, true));
         assert_eq!(clear, Some(open), "an empty level does not change the shot");
         for y in 64..=67 {
