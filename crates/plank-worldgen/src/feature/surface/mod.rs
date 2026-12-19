@@ -542,6 +542,10 @@ struct IcebergShape {
     ellipse_a: i32,
     ellipse_c: i32,
     ellipse: bool,
+    height_above_water: i32,
+    depth_below_water: i32,
+    width: i32,
+    horizontal_span: i32,
 }
 
 fn is_iceberg_state(state: u16) -> bool {
@@ -552,6 +556,57 @@ fn is_iceberg_state(state: u16) -> bool {
         || block == known.blue_ice_block
 }
 
+/// Draws the berg outline: whether snow caps it, its turn angle, the ellipse axes
+/// and whether it is elliptic at all. Draw order matters and is exactly this order.
+fn draw_iceberg_orientation(random: &mut Random) -> (bool, f64, i32, i32, bool) {
+    let snow_on_top = random.next_double() > 0.7;
+    let angle = random.next_double() * 2.0 * std::f64::consts::PI;
+    let ellipse_long = 11 - random.next_int_bounded(5);
+    let ellipse_short = 3 + random.next_int_bounded(3);
+    let elliptic = random.next_double() > 0.7;
+    (snow_on_top, angle, ellipse_long, ellipse_short, elliptic)
+}
+
+/// Draws the berg heights and width: above-water height, then below-water depth,
+/// then the width pair. Draw order matters: the height bound depends on the
+/// outline, the tall bonus draws only for a round berg past its chance test, and
+/// the width draws run wider-then-narrower.
+fn draw_iceberg_heights(random: &mut Random, elliptic: bool) -> (i32, i32, i32) {
+    let mut above = if elliptic {
+        random.next_int_bounded(6) + 6
+    } else {
+        random.next_int_bounded(15) + 3
+    };
+    if !elliptic && random.next_double() > 0.9 {
+        above += random.next_int_bounded(19) + 7;
+    }
+    let below = (above + random.next_int_bounded(11)).min(18);
+    let width = (above + random.next_int_bounded(7) - random.next_int_bounded(5)).min(11);
+    (above, below, width)
+}
+
+/// Whether this berg gets its notch carved out: most elliptic bergs do, fewer
+/// round ones. Draws once either way.
+fn draw_notch_decision(random: &mut Random, elliptic: bool) -> bool {
+    if elliptic {
+        random.next_double() > 0.1
+    } else {
+        random.next_double() > 0.7
+    }
+}
+
+/// The horizontal span of the berg at a depth below the water: an elliptic berg
+/// narrows with the square of the depth, a round one keeps its span.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float")]
+fn underwater_span(shape: &IcebergShape, lift: i32) -> i32 {
+    if !shape.ellipse {
+        return shape.horizontal_span;
+    }
+    let scale = shape.horizontal_span as f32
+        * (1.0 - (lift * lift) as f32 / (shape.depth_below_water as f32 * 8.0));
+    mth_ceil(scale)
+}
+
 impl Placer for Iceberg {
     fn place(
         &self,
@@ -560,93 +615,105 @@ impl Placer for Iceberg {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let origin = BlockPos::new(origin.x, level.sea_level(), origin.z);
-        let snow_on_top = random.next_double() > 0.7;
-        let angle = random.next_double() * 2.0 * std::f64::consts::PI;
-        let ellipse_a = 11 - random.next_int_bounded(5);
-        let ellipse_c = 3 + random.next_int_bounded(3);
-        let ellipse = random.next_double() > 0.7;
-        let mut over = if ellipse {
-            random.next_int_bounded(6) + 6
-        } else {
-            random.next_int_bounded(15) + 3
-        };
-        if !ellipse && random.next_double() > 0.9 {
-            over += random.next_int_bounded(19) + 7;
-        }
-        let under = (over + random.next_int_bounded(11)).min(18);
-        let width = (over + random.next_int_bounded(7) - random.next_int_bounded(5)).min(11);
-        let a = if ellipse { ellipse_a } else { 11 };
+        let sea_origin = BlockPos::new(origin.x, level.sea_level(), origin.z);
+        // All shape draws come first, in draw_iceberg_orientation then
+        // draw_iceberg_heights order.
+        let (snow_on_top, angle, ellipse_a, ellipse_c, elliptic) = draw_iceberg_orientation(random);
+        let (above, below, width) = draw_iceberg_heights(random, elliptic);
         let shape = IcebergShape {
-            origin,
+            origin: sea_origin,
             snow_on_top,
             angle,
             ellipse_a,
             ellipse_c,
-            ellipse,
+            ellipse: elliptic,
+            height_above_water: above,
+            depth_below_water: below,
+            width,
+            horizontal_span: if elliptic { ellipse_a } else { 11 },
         };
-        for xo in -a..a {
-            for zo in -a..a {
-                for y_off in 0..over {
-                    let radius = if ellipse {
-                        radius_ellipse(y_off, over, width)
-                    } else {
-                        tapered_round_radius(random, y_off, over, width)
-                    };
-                    if ellipse || xo < radius {
-                        self.fill_iceberg_cell(
-                            level,
-                            random,
-                            &shape,
-                            over,
-                            (xo, y_off, zo),
-                            radius,
-                            a,
-                        );
-                    }
-                }
-            }
-        }
-        prune_floating_ice(level, origin, width, over, ellipse, ellipse_a);
-        for xo in -a..a {
-            for zo in -a..a {
-                for y_off in (-under + 1..=-1).rev() {
-                    let new_a = if ellipse {
-                        #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float")]
-                        let scale =
-                            a as f32 * (1.0 - (y_off * y_off) as f32 / (under as f32 * 8.0));
-                        mth_ceil(scale)
-                    } else {
-                        a
-                    };
-                    let radius = radius_steep(random, -y_off, under, width);
-                    if xo < radius {
-                        self.fill_iceberg_cell(
-                            level,
-                            random,
-                            &shape,
-                            under,
-                            (xo, y_off, zo),
-                            radius,
-                            new_a,
-                        );
-                    }
-                }
-            }
-        }
-        let cut_out = if ellipse {
-            random.next_double() > 0.1
-        } else {
-            random.next_double() > 0.7
-        };
-        if cut_out {
-            cut_notch_into_iceberg(level, random, &shape, width, over);
+        self.raise_above_waterline(level, random, &shape);
+        prune_floating_ice(
+            level,
+            shape.origin,
+            shape.width,
+            shape.height_above_water,
+            shape.ellipse,
+            shape.ellipse_a,
+        );
+        self.sink_below_waterline(level, random, &shape);
+        if draw_notch_decision(random, shape.ellipse) {
+            cut_notch_into_iceberg(level, random, &shape, shape.width, shape.height_above_water);
         }
         true
     }
 }
 
 impl Iceberg {
+    /// Raises the part of the berg above the waterline, column by column. The layer
+    /// radius is drawn for every cell of a round berg (in visit order, interleaved
+    /// with the cell decisions), while an elliptic berg always offers its cells.
+    fn raise_above_waterline(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &IcebergShape,
+    ) {
+        let span = shape.horizontal_span;
+        for xo in -span..span {
+            for zo in -span..span {
+                for lift in 0..shape.height_above_water {
+                    let radius = if shape.ellipse {
+                        radius_ellipse(lift, shape.height_above_water, shape.width)
+                    } else {
+                        tapered_round_radius(random, lift, shape.height_above_water, shape.width)
+                    };
+                    if shape.ellipse || xo < radius {
+                        self.fill_iceberg_cell(
+                            level,
+                            random,
+                            shape,
+                            shape.height_above_water,
+                            (xo, lift, zo),
+                            radius,
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sinks the steeper part of the berg below the waterline, nearest the surface
+    /// first. As above water, a round berg draws its layer radius for every cell.
+    fn sink_below_waterline(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &IcebergShape,
+    ) {
+        let span = shape.horizontal_span;
+        for xo in -span..span {
+            for zo in -span..span {
+                for lift in (-shape.depth_below_water + 1..=-1).rev() {
+                    let span_here = underwater_span(shape, lift);
+                    let radius = radius_steep(random, -lift, shape.depth_below_water, shape.width);
+                    if xo < radius {
+                        self.fill_iceberg_cell(
+                            level,
+                            random,
+                            shape,
+                            shape.depth_below_water,
+                            (xo, lift, zo),
+                            radius,
+                            span_here,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Fills one berg cell when it lies inside the shape and passes the edge screen.
     /// Draw order matters: a round berg draws its circle fuzz first (inside the
     /// distance), then the compare draw, then the probability draw only when the
