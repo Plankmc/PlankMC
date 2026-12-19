@@ -220,7 +220,7 @@ impl BeeGoal {
             Self::Pollinate(goal) => goal.tick(cx),
             Self::LocateHive(goal) => goal.tick(cx),
             Self::GoToHive(goal) => goal.head_for_hive(cx),
-            Self::GoToKnownFlower(goal) => goal.tick(cx),
+            Self::GoToKnownFlower(goal) => goal.head_for_known_flower(cx),
             Self::GrowCrop(goal) => goal.tick(cx),
             Self::Wander(goal) => goal.tick(cx),
             Self::HurtByOther(goal) => goal.tick(cx),
@@ -910,31 +910,47 @@ impl GoToKnownFlowerGoal {
         cx.nav.reset_visited_nodes_multiplier();
     }
 
-    /// `tick`: travel counting (2400-tick cap drops the flower), then random pathing while
-    /// the navigation is idle.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(data) = bee_state(cx) else {
+    /// `tick`: head for the remembered flower. The journey is counted first
+    /// and its cap forgets the flower before any navigation question; a busy
+    /// navigation then holds the bee still, and an idle one steps randomly
+    /// toward the flower (forgetting one that is too far away).
+    pub fn head_for_known_flower(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(state) = bee_state(cx) else {
             return;
         };
-        let Some(flower) = data.flower_pos else {
+        let Some(flower) = state.flower_pos else {
             return;
         };
-        let travelling = data.go_to_flower_travelling_ticks + 1;
-        set(cx, |data| data.go_to_flower_travelling_ticks = travelling);
-        if travelling > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
-            bee::drop_flower(cx.mob);
-        } else if cx.nav.is_done() {
-            if bee::is_too_far_away(cx.mob.base().pos, flower) {
-                bee::drop_flower(cx.mob);
-            } else {
-                seek_air_position_toward(cx, flower);
-            }
+        if spend_flower_travel_tick(cx, &state) || !cx.nav.is_done() {
+            return;
         }
+        direct_flower_journey(cx, flower);
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+/// Count one flower-journey tick; past the cap the flower is forgotten.
+fn spend_flower_travel_tick(cx: &mut AiCx<'_, '_>, state: &BeeData) -> bool {
+    let spent = state.go_to_flower_travelling_ticks + 1;
+    set(cx, |data| data.go_to_flower_travelling_ticks = spent);
+    if spent > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
+        bee::drop_flower(cx.mob);
+        true
+    } else {
+        false
+    }
+}
+
+/// Step randomly toward the remembered flower, forgetting one that is too far.
+fn direct_flower_journey(cx: &mut AiCx<'_, '_>, flower: BlockPos) {
+    if bee::is_too_far_away(cx.mob.base().pos, flower) {
+        bee::drop_flower(cx.mob);
+    } else {
+        seek_air_position_toward(cx, flower);
     }
 }
 
