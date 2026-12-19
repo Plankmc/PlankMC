@@ -128,7 +128,9 @@ async fn ride_long(
     // Stand on the lane sending ground moves meanwhile (a passive idle would leave
     // the rider's floating flag from the eject to accumulate).
     lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
-    lab.steps("rider back after kill", 3).await?;
+    lab.steps("rider back after kill", 3)
+        .await
+        .with_context(|| format!("{label}: rider back after kill"))?;
     for _ in 0..58 {
         move_player(lab, "cooldown stand", [0.5, -60.0, 0.5], true).await?;
         lab.steps("cooldown tick", 1)
@@ -149,7 +151,9 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         "fill -4 -61 -1 47 -60 2 minecraft:water",
     ])
     .await?;
-    lab.steps("settle ground", 5).await?;
+    lab.steps("settle ground", 5)
+        .await
+        .context("settle ground")?;
     // Mounted dry on the stone first (the proven rider-fall shape), then the lane is
     // flooded under the boat and the packets start from the floating position.
     ride_long(
@@ -169,7 +173,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         "fill 0 -61 -1 47 -61 2 minecraft:blue_ice",
     ])
     .await?;
-    lab.steps("ice laid", 3).await?;
+    lab.steps("ice laid", 3).await.context("ice laid")?;
     ride_long(
         lab,
         "oak_boat",
@@ -183,7 +187,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.cmd("fill -4 -61 -1 47 -61 2 minecraft:stone").await?;
-    lab.steps("stone relaid", 3).await?;
+    lab.steps("stone relaid", 3).await.context("stone relaid")?;
     let owner = crate::differential_mobs::uuid_ints(plank_types::offline_uuid(ALPHA));
     let horse_nbt = format!(
         "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{owner},Variant:257,equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
@@ -204,7 +208,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     // offhand, so the mount interact's main hand stays empty (food in hand feeds).
     lab.cmd("item replace entity Alpha weapon.offhand with minecraft:warped_fungus_on_a_stick 1")
         .await?;
-    lab.steps("stick given", 2).await?;
+    lab.steps("stick given", 2).await.context("stick given")?;
     ride_long(
         lab,
         "strider",
