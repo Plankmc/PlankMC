@@ -70,6 +70,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Stream;
 import net.minecraft.SharedConstants;
@@ -101,6 +102,7 @@ import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.HashedPatchMap;
 import net.minecraft.network.HashedStack;
 import net.minecraft.network.ProtocolInfo;
@@ -118,7 +120,9 @@ import net.minecraft.network.protocol.common.custom.PropertyMap; // 26.4 only
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.handshake.HandshakeProtocols;
@@ -154,6 +158,12 @@ import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -321,6 +331,12 @@ public final class PacketOracle {
   static final Map<Integer, Stat> STATS = new TreeMap<>();
   static PrintWriter values;
   static PrintWriter problems;
+  /** The chunk sections per section count, reused like a client's. */
+  static Map<Integer, LevelChunkSection[]> sectionCache = new HashMap<>();
+  /** The section counts of the dimensions in the registry (16 for the nether and the end, 24 for the overworld). */
+  static int[] sectionCounts = {16, 24};
+  static LevelHeightAccessor levelHeight;
+  static PalettedContainerFactory containerFactory;
 
   static Stat stat(final int state, final int id) {
     return STATS.computeIfAbsent(state * 10_000 + id, key -> new Stat(state, id));
@@ -355,6 +371,7 @@ public final class PacketOracle {
     problems = new PrintWriter(Files.newBufferedWriter(out.resolveSibling("problems.txt"), StandardCharsets.UTF_8));
     long records = 0;
     rememberNested();
+    sectionSelfTest(registries);
     for (Path file : files) {
       records += decodeFile(file, registries, reencode);
     }
@@ -448,6 +465,10 @@ public final class PacketOracle {
       }
     }
     rememberNames(registries);
+    containerFactory = PalettedContainerFactory.create(registries);
+    levelHeight = defaultHeight(registries);
+    sectionCounts = dimensionSectionCounts(registries);
+    sectionCache = new HashMap<>();
 
     ENTITIES.clear();
     var codecs = codecs(registries);
@@ -532,6 +553,11 @@ public final class PacketOracle {
       return;
     }
     stat.name = packet.type().toString();
+    if (packet instanceof ClientboundLoginPacket login) {
+      levelHeight = height(login.commonPlayerSpawnInfo().dimensionType());
+    } else if (packet instanceof ClientboundRespawnPacket respawn) {
+      levelHeight = height(respawn.commonPlayerSpawnInfo().dimensionType());
+    }
     if (stat.count <= 5000 && !stat.name.contains("level_chunk") && !stat.name.contains("light_update")) {
       nested(packet, 0, new IdentityHashMap<>());
     }
@@ -539,6 +565,11 @@ public final class PacketOracle {
     if (entityProblem != null) {
       stat.error(frame.bytes, entityProblem);
       problems.println(where(file, index, frame, id) + " ENTITY-DATA " + entityProblem);
+    }
+    String sectionProblem = sections(packet);
+    if (sectionProblem != null) {
+      stat.error(frame.bytes, sectionProblem);
+      problems.println(where(file, index, frame, id) + " SECTION " + sectionProblem);
     }
     String printed = null;
     if (buf.isReadable()) {
@@ -582,6 +613,210 @@ public final class PacketOracle {
       stat.warning(frame.bytes, "re-encode failed: " + describeError(error));
       problems.println(where(file, index, frame, id) + " REENCODE-FAILED " + describeError(error));
     }
+  }
+
+  /** The height of a dimension a login or respawn packet named: a chunk carries one section per 16 blocks. */
+  static LevelHeightAccessor height(final Holder<DimensionType> type) {
+    DimensionType dimension = type.value();
+    return LevelHeightAccessor.create(dimension.minY(), dimension.height());
+  }
+
+  /** The height before a login: the overworld's, so corpus frames (which carry no login) still decode. */
+  static LevelHeightAccessor defaultHeight(final RegistryAccess registries) {
+    DimensionType overworld =
+        registries
+            .lookupOrThrow(Registries.DIMENSION_TYPE)
+            .getValue(Identifier.withDefaultNamespace("overworld"));
+    return overworld == null
+        ? LevelHeightAccessor.create(0, 256)
+        : LevelHeightAccessor.create(overworld.minY(), overworld.height());
+  }
+
+  /** The section counts of the dimensions in the registry. */
+  static int[] dimensionSectionCounts(final RegistryAccess registries) {
+    TreeSet<Integer> counts = new TreeSet<>();
+    for (DimensionType type : registries.lookupOrThrow(Registries.DIMENSION_TYPE)) {
+      counts.add(LevelHeightAccessor.create(type.minY(), type.height()).getSectionsCount());
+    }
+    return counts.stream().mapToInt(Integer::intValue).toArray();
+  }
+
+  /** The sections for a section count, made once and reused like a client's. */
+  static LevelChunkSection[] sectionsFor(final int count) {
+    return sectionCache.computeIfAbsent(
+        count,
+        size -> {
+          LevelChunkSection[] array = new LevelChunkSection[size];
+          for (int i = 0; i < size; i++) {
+            array[i] = new LevelChunkSection(containerFactory);
+          }
+          return array;
+        });
+  }
+
+  /** Reads a chunk packet's section payload with the official class; null when it is whole. */
+  static String sections(final Packet<?> packet) {
+    if (packet instanceof ClientboundLevelChunkWithLightPacket chunk) {
+      return readChunk(chunk.chunkData().getReadBuffer(), false);
+    }
+    return null;
+  }
+
+  /**
+   * Reads a chunk payload with the section count of the dimension the last login or respawn
+   * named. Frames of two connections share one tap file, so another connection may be in
+   * another dimension: a payload that is whole under another dimension's count is accepted
+   * (the count cannot be told apart in the tap).
+   */
+  static String readChunk(final FriendlyByteBuf buffer, final boolean biomesOnly) {
+    byte[] payload = bytes(buffer);
+    int preferred = levelHeight.getSectionsCount();
+    String first =
+        readSections(
+            sectionsFor(preferred), new FriendlyByteBuf(Unpooled.wrappedBuffer(payload)), biomesOnly);
+    if (first == null) {
+      return null;
+    }
+    for (int count : sectionCounts) {
+      if (count == preferred) {
+        continue;
+      }
+      String other =
+          readSections(
+              sectionsFor(count), new FriendlyByteBuf(Unpooled.wrappedBuffer(payload)), biomesOnly);
+      if (other == null) {
+        return null;
+      }
+    }
+    return first;
+  }
+
+  /**
+   * Reads one section per entry of {@code into} from {@code buffer} with {@code LevelChunkSection}
+   * (block states and biomes, or only biomes for a chunks_biomes payload) and resolves every
+   * value, so an id the registry does not have throws. Returns the problem, or null when every
+   * section read and no byte is left over.
+   */
+  static String readSections(
+      final LevelChunkSection[] into, final FriendlyByteBuf buffer, final boolean biomesOnly) {
+    try {
+      for (LevelChunkSection section : into) {
+        if (biomesOnly) {
+          section.readBiomes(buffer);
+          section.getBiomes().count((value, count) -> {});
+        } else {
+          section.read(buffer);
+          section.getStates().count((value, count) -> {});
+          section.getBiomes().count((value, count) -> {});
+        }
+      }
+    } catch (Throwable error) {
+      return (biomesOnly ? "biomes: " : "section: ") + describeError(error);
+    }
+    if (buffer.isReadable()) {
+      return buffer.readableBytes()
+          + " bytes left over after "
+          + into.length
+          + (biomesOnly ? " biome sections" : " sections");
+    }
+    return null;
+  }
+
+  /**
+   * Proves that {@link #readSections} catches a wrong section: the official writer's payload
+   * reads back, while one extra byte, a truncation, an unknown block state and an unknown biome
+   * are rejected (and the same for a biomes-only payload). Runs in every run, so a reader that
+   * stopped checking fails it instead of passing.
+   */
+  static void sectionSelfTest(final RegistryAccess registries) {
+    PalettedContainerFactory factory = PalettedContainerFactory.create(registries);
+    List<String> failures = new ArrayList<>();
+    FriendlyByteBuf written = new FriendlyByteBuf(Unpooled.buffer());
+    new LevelChunkSection(factory).write(written);
+    byte[] valid = bytes(written);
+    LevelChunkSection[] one = {new LevelChunkSection(factory)};
+    String problem = readSections(one, new FriendlyByteBuf(Unpooled.wrappedBuffer(valid)), false);
+    if (problem != null) {
+      failures.add("the official writer's section was rejected: " + problem);
+    } else {
+      long[] states = {0};
+      long[] biomes = {0};
+      one[0].getStates().count((value, count) -> states[0] += count);
+      one[0].getBiomes().count((value, count) -> biomes[0] += count);
+      System.err.printf(
+          "control: one section reads %d block states and %d biome cells%n", states[0], biomes[0]);
+      if (states[0] != 4096) {
+        failures.add("a section has " + states[0] + " block states, not 4096");
+      }
+    }
+    rejects(failures, factory, "one extra byte", Arrays.copyOf(valid, valid.length + 1), false);
+    rejects(failures, factory, "a truncated section", Arrays.copyOf(valid, valid.length - 1), false);
+    rejects(failures, factory, "an unknown block state", unknownBlockState(), false);
+    rejects(failures, factory, "an unknown biome", unknownBiome(registries), false);
+    FriendlyByteBuf biomeBytes = new FriendlyByteBuf(Unpooled.buffer());
+    new LevelChunkSection(factory).getBiomes().write(biomeBytes);
+    byte[] biomes = bytes(biomeBytes);
+    accepts(failures, factory, "the official biome writer's payload", biomes, true);
+    rejects(failures, factory, "one extra biome byte", Arrays.copyOf(biomes, biomes.length + 1), true);
+    if (!failures.isEmpty()) {
+      throw new IllegalStateException("section self-test failed: " + failures);
+    }
+    System.err.println(
+        "control: the section reader accepts the official writer and rejects a broken section");
+  }
+
+  static void accepts(
+      final List<String> failures,
+      final PalettedContainerFactory factory,
+      final String what,
+      final byte[] payload,
+      final boolean biomesOnly) {
+    String problem = readSection(factory, payload, biomesOnly);
+    if (problem != null) {
+      failures.add(what + " was rejected: " + problem);
+    }
+  }
+
+  static void rejects(
+      final List<String> failures,
+      final PalettedContainerFactory factory,
+      final String what,
+      final byte[] payload,
+      final boolean biomesOnly) {
+    String problem = readSection(factory, payload, biomesOnly);
+    if (problem == null) {
+      failures.add(what + " was accepted");
+    }
+  }
+
+  static String readSection(
+      final PalettedContainerFactory factory, final byte[] payload, final boolean biomesOnly) {
+    LevelChunkSection[] one = {new LevelChunkSection(factory)};
+    return readSections(one, new FriendlyByteBuf(Unpooled.wrappedBuffer(payload)), biomesOnly);
+  }
+
+  /** A section whose block palette names a state the block state registry does not have. */
+  static byte[] unknownBlockState() {
+    FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+    buffer.writeShort(0);
+    buffer.writeShort(0);
+    buffer.writeByte(4); // bits: the linear palette
+    buffer.writeVarInt(1);
+    buffer.writeVarInt(Block.BLOCK_STATE_REGISTRY.size());
+    return bytes(buffer);
+  }
+
+  /** A section with a valid block container and a biome palette entry the biome registry does not have. */
+  static byte[] unknownBiome(final RegistryAccess registries) {
+    FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+    buffer.writeShort(0);
+    buffer.writeShort(0);
+    buffer.writeByte(0);
+    buffer.writeVarInt(Block.BLOCK_STATE_REGISTRY.getId(Blocks.AIR.defaultBlockState()));
+    buffer.writeByte(1); // bits: the linear palette
+    buffer.writeVarInt(1);
+    buffer.writeVarInt(registries.lookupOrThrow(Registries.BIOME).size());
+    return bytes(buffer);
   }
 
   /** Entity types by network id, from the packets of the file read so far. */
