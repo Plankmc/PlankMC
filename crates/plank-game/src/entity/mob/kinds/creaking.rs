@@ -597,29 +597,21 @@ pub fn is_tearing_down(world: &dyn BlockWorld, id: i32) -> bool {
 /// `tickDeath` of a tearing-down creaking: counts its death time, past 45 tears it down.
 /// Returns whether it was removed.
 pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
-    match advance_death_counter(world, id) {
-        Some(elapsed) if elapsed > TWITCH_DEATH_DURATION => {
-            tear_down(world, id);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Counts one tick of a tearing-down creaking's death and returns the new count:
-/// `None` when the creaking is not tearing down (its counter is left untouched) or
-/// no mob is stored under `id`.
-fn advance_death_counter(world: &mut dyn BlockWorld, id: i32) -> Option<i32> {
     if !is_tearing_down(world.as_dyn(), id) {
-        return None;
+        return false;
     }
-    match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+    let time = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
         Some(EntityKind::Mob(mob)) => {
             mob.living.death_time += 1;
-            Some(mob.living.death_time)
+            mob.living.death_time
         }
-        _ => None,
+        _ => return false,
+    };
+    if time > TWITCH_DEATH_DURATION {
+        tear_down(world, id);
+        return true;
     }
+    false
 }
 
 /// `Creaking.creakingDeathEffects(source)`: blame the source, die, play the twitch sound.
