@@ -131,31 +131,42 @@ impl RootPlacer {
         true
     }
 
-    /// `potentialRootPositions`.
+    /// `potentialRootPositions`: the next root cells from one cell, by width
+    /// band around the trunk.
     fn potential(
         &self,
-        pos: BlockPos,
-        direction: Direction,
+        root_cell: BlockPos,
+        growth_direction: Direction,
         random: &mut Random,
-        origin: BlockPos,
+        trunk_centre: BlockPos,
     ) -> Vec<BlockPos> {
-        let below = off(pos, 0, -1, 0);
-        let next_to = rel(pos, direction, 1);
-        let width = manhattan(pos, origin);
-        let max_width = self.max_root_width;
-        if width > max_width - 3 && width <= max_width {
-            if random.next_float() < self.random_skew_chance {
-                vec![below, off(next_to, 0, -1, 0)]
-            } else {
-                vec![below]
+        let cell_below = off(root_cell, 0, -1, 0);
+        let forward_cell = rel(root_cell, growth_direction, 1);
+        let distance_from_trunk = manhattan(root_cell, trunk_centre);
+        let width_limit = self.max_root_width;
+        // Draw consumption per band is pinned: the outer band draws one skew
+        // float; beyond the limit nothing is drawn; inside, the skew float
+        // comes first and the boolean only when the skew misses.
+        let mut candidates = vec![cell_below];
+        match (
+            distance_from_trunk > width_limit - 3 && distance_from_trunk <= width_limit,
+            distance_from_trunk > width_limit,
+        ) {
+            (true, _) => {
+                if random.next_float() < self.random_skew_chance {
+                    candidates.push(off(forward_cell, 0, -1, 0));
+                }
             }
-        } else if width > max_width || random.next_float() < self.random_skew_chance {
-            vec![below]
-        } else if random.next_boolean() {
-            vec![next_to]
-        } else {
-            vec![below]
+            (_, true) => {}
+            _ => {
+                let skew_missed = !(random.next_float() < self.random_skew_chance);
+                if skew_missed && random.next_boolean() {
+                    candidates.clear();
+                    candidates.push(forward_cell);
+                }
+            }
         }
+        candidates
     }
 
     /// `MangroveRootPlacer.placeRoot`.
