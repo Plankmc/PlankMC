@@ -5,6 +5,7 @@ pub mod boat;
 pub mod bone_meal;
 pub mod bottle;
 pub mod bucket;
+pub mod bundle;
 pub mod clip;
 pub mod consume;
 pub mod destroy_speed;

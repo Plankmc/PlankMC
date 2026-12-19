@@ -120,6 +120,17 @@ impl LivingCtx for StoredMobLiving<'_> {
             .unwrap_or("")
     }
 
+    fn is_silent(&self) -> bool {
+        self.base().is_some_and(|base| base.silent)
+    }
+
+    fn sound_source(&self) -> crate::world::events::SoundSource {
+        self.mob()
+            .map_or(crate::world::events::SoundSource::Players, |mob| {
+                mob.sound_source()
+            })
+    }
+
     fn is_player(&self) -> bool {
         false
     }
