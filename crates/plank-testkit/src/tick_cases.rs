@@ -2825,17 +2825,13 @@ impl<'a> TickScript<'a> {
                         .await
                 }
             };
-            (player.name.as_str(), read)
+            let signal = player.session.last_settle_signal.clone();
+            (player.name.clone(), read, signal)
         });
-        for (name, read) in join_all(reads).await {
+        for (name, read, signal) in join_all(reads).await {
             match read {
                 Ok(true) => {}
                 Ok(false) => {
-                    let signal = self
-                        .players
-                        .iter()
-                        .find(|p| p.name == name)
-                        .and_then(|p| p.session.last_settle_signal.as_ref());
                     bail!("{name} was not quiet within {STEP_MAX:?} (last signal {signal:?})")
                 }
                 Err(e) => bail!("{name} lost its connection: {e:#}"),
