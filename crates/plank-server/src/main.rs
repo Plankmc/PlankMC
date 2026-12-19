@@ -36,37 +36,7 @@ struct Args {
     nogui: bool,
 }
 
-/// Pins the glibc malloc arena count and trim threshold before any other thread starts.
-///
-/// glibc lets each thread claim its own arena (up to 8 per online CPU by default) and keeps
-/// freed pages at each heap top until the trim threshold (128 KiB by default), so the pages
-/// a join or generation burst touched stay resident in every arena long after the burst.
-/// Capping the arenas at two measured about 26-36 MiB less resident memory at 50 idle
-/// players (see `docs/benchmarks.md`). An operator's `MALLOC_ARENA_MAX` or
-/// `MALLOC_TRIM_THRESHOLD_` environment value always wins: those are glibc's own knobs and
-/// are left untouched when set. Elsewhere (non-Linux, non-glibc) this does nothing.
-#[allow(
-    unsafe_code,
-    reason = "mallopt is the only way to set glibc arena limits"
-)]
-fn tune_allocator() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        // SAFETY: mallopt with these parameters only records integers glibc reads when it
-        // creates arenas and trims heaps; it takes no pointers and cannot fail unsafely.
-        unsafe {
-            if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-                libc::mallopt(libc::M_ARENA_MAX, 2);
-            }
-            if std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_none() {
-                libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
-            }
-        }
-    }
-}
-
 fn main() -> Result<()> {
-    tune_allocator();
     let args = Args::parse();
     std::fs::create_dir_all(&args.dir)?;
     let _log_guard = logging::init(&args.dir)?;
