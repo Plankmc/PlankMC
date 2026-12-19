@@ -823,6 +823,42 @@ fn a_missing_step_event_sends_no_sound_packet() {
     assert!(rig.online(), "the player is not disconnected");
 }
 
+/// An outbound packet that fails to encode is a fault, not a silent close: the official
+/// `Connection.exceptionCaught` logs it and sends the play disconnect with
+/// `disconnect.genericReason` ("Internal Exception: ...") before closing (Paper adds only
+/// the too-large packet path).
+#[test]
+fn an_encode_failure_sends_the_official_disconnect() {
+    let mut rig = Rig::new();
+    rig.player().send(&play::Sound {
+        sound: play::SoundEventRef::Registry(i32::MAX),
+        source: VarInt(0),
+        x: 0,
+        y: 0,
+        z: 0,
+        volume: 1.0,
+        pitch: 1.0,
+        seed: 0,
+    });
+    let disconnects = rig.decoded::<Disconnect>();
+    assert_eq!(disconnects.len(), 1, "{disconnects:?}");
+    match &disconnects[0].reason.content {
+        plank_types::text::Content::Translatable { key, args, .. } => {
+            assert_eq!(key, "disconnect.genericReason");
+            let argument = args.first().and_then(|arg| match arg {
+                plank_types::text::TranslationArg::Component(text) => Some(&text.content),
+                _ => None,
+            });
+            let Some(plank_types::text::Content::Text(argument)) = argument else {
+                panic!("the reason argument is text: {args:?}");
+            };
+            assert!(argument.starts_with("Internal Exception: "), "{argument}");
+        }
+        other => panic!("the official reason is disconnect.genericReason: {other:?}"),
+    }
+    assert!(!rig.online(), "the player is disconnected after the fault");
+}
+
 /// A block sound set with no step event (26.4's water, sound type `empty`) plays no step
 /// sound: the packet would carry no valid sound id (the official plays it `ifPresent`).
 #[test]
