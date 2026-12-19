@@ -1387,7 +1387,8 @@ impl Player {
             | S::UseItemOn(_)
             | S::BlockEntityTagQuery(_)
             | S::EntityTagQuery(_)
-            | S::SetGameRule(_) => {
+            | S::SetGameRule(_)
+            | S::SetStructureBlock(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
             // Menu buttons (the lectern's, M9b D35), the crafter's slot toggles (M9 R8) and

@@ -149,6 +149,128 @@ pub(super) fn decode(value: &Value) -> Result<Template, FeatureError> {
     Ok(Template::new(size, palettes, entities))
 }
 
+/// Decodes a structure template file's NBT (`StructureTemplate.load`): the size list, one
+/// palette per `palettes` entry (or the single `palette`), the block list against each
+/// palette, and the entity infos. A block whose state index is past its palette is air; a
+/// palette state whose block is unknown is air.
+pub(super) fn decode_nbt(tag: &Compound) -> Template {
+    let triple = |key: &str| -> (i32, i32, i32) {
+        let ints = |index: usize| {
+            tag.list(key)
+                .and_then(|list| list.get(index))
+                .and_then(Tag::to_int)
+                .unwrap_or(0)
+        };
+        (ints(0), ints(1), ints(2))
+    };
+    let size = triple("size");
+    let blocks = tag.list("blocks").unwrap_or(&[]);
+    let palette_states = |states: &[Tag]| -> Vec<u16> {
+        states
+            .iter()
+            .map(|state| match state {
+                Tag::Compound(state) => read_block_state(state),
+                _ => 0,
+            })
+            .collect()
+    };
+    let palettes: Vec<Vec<u16>> = match tag.list("palettes") {
+        Some(lists) => lists
+            .iter()
+            .map(|palette| match palette {
+                Tag::List(states) => palette_states(states),
+                _ => Vec::new(),
+            })
+            .collect(),
+        None => vec![palette_states(tag.list("palette").unwrap_or(&[]))],
+    };
+    let infos: Vec<((i32, i32, i32), i32, Option<Compound>)> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Tag::Compound(block) => {
+                let pos = |index: usize| {
+                    block
+                        .list("pos")
+                        .and_then(|list| list.get(index))
+                        .and_then(Tag::to_int)
+                        .unwrap_or(0)
+                };
+                Some((
+                    (pos(0), pos(1), pos(2)),
+                    block.int("state").unwrap_or(0),
+                    block.compound("nbt").cloned(),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let palettes = palettes
+        .iter()
+        .map(|palette| {
+            sorted(infos.iter().map(|&(pos, index, ref nbt)| {
+                BlockInfo {
+                    pos: BlockPos::new(pos.0, pos.1, pos.2),
+                    state: usize::try_from(index)
+                        .ok()
+                        .and_then(|index| palette.get(index).copied())
+                        .unwrap_or(0),
+                    nbt: nbt.clone(),
+                }
+            }))
+        })
+        .collect();
+    let entities = tag
+        .list("entities")
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|entity| match entity {
+            Tag::Compound(entity) => {
+                let nbt = entity.compound("nbt")?.clone();
+                let doubles = |index: usize| {
+                    entity
+                        .list("pos")
+                        .and_then(|list| list.get(index))
+                        .and_then(Tag::to_double)
+                        .unwrap_or(0.0)
+                };
+                let ints = |index: usize| {
+                    entity
+                        .list("blockPos")
+                        .and_then(|list| list.get(index))
+                        .and_then(Tag::to_int)
+                        .unwrap_or(0)
+                };
+                Some(EntityInfo {
+                    pos: (doubles(0), doubles(1), doubles(2)),
+                    block_pos: BlockPos::new(ints(0), ints(1), ints(2)),
+                    nbt,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    Template::new(size, palettes, entities)
+}
+
+/// `NbtUtils.readBlockState`: the block the `id` names (air when it is missing or unknown),
+/// with its `properties` applied where they name a real property value.
+fn read_block_state(tag: &Compound) -> u16 {
+    let Some(id) = tag.string("id") else {
+        return 0;
+    };
+    let Some(mut state) = plank_data::blocks::default_state(id) else {
+        return 0;
+    };
+    if let Some(properties) = tag.compound("properties") {
+        for (key, value) in properties.iter() {
+            if let Some(value) = value.as_str() {
+                state = crate::feature::provider::with_property(state, key, value);
+            }
+        }
+    }
+    state
+}
+
 /// `buildInfoList`: full blocks, then the other blocks, then the blocks with NBT; each sorted
 /// by y, x, z.
 fn sorted(blocks: impl Iterator<Item = BlockInfo>) -> Vec<BlockInfo> {

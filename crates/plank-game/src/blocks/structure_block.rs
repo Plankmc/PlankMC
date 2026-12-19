@@ -416,5 +416,76 @@ pub fn set_placed_by(world: &mut dyn BlockWorld, pos: BlockPos) {
     });
 }
 
+/// `StructureBlockEntity.SCAN_CORNER_BLOCKS_RANGE`: the scan for corner blocks is a cube
+/// of this half-width around the block, over the level's full height.
+pub const SCAN_RANGE: i32 = 80;
+
+/// `detectSize`: in SAVE mode, the corner blocks with the same structure name within
+/// [`SCAN_RANGE`] (over the level's full height) enclose the area; when the enclosure is
+/// more than a block thick on every axis, the offset and size are taken from it (the block
+/// itself sits just inside its min corner). With a single corner the block itself joins
+/// the enclosure. Returns whether the size was detected.
+pub fn detect_size(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+    let Some(before) = fields(world.as_dyn(), pos) else {
+        return false;
+    };
+    if before.mode != Mode::Save {
+        return false;
+    }
+    let min = BlockPos::new(pos.x - SCAN_RANGE, world.min_y(), pos.z - SCAN_RANGE);
+    let max = BlockPos::new(
+        pos.x + SCAN_RANGE,
+        world.min_y() + world.height() - 1,
+        pos.z + SCAN_RANGE,
+    );
+    let name = before.structure_name();
+    let mut corners: Vec<BlockPos> = Vec::new();
+    world.for_each_state(min, max, &mut |at, state| {
+        if is_structure_block(state)
+            && let Some(entity) = world.block_entity(at)
+        {
+            let corner = Fields::decode(&entity.nbt);
+            if corner.mode == Mode::Corner && corner.structure_name() == name {
+                corners.push(at);
+            }
+        }
+    });
+    if corners.is_empty() {
+        return false;
+    }
+    // The enclosing box of the corners, encapsulating the block itself when there is one.
+    let (lo, hi) = if corners.len() == 1 {
+        (
+            BlockPos::new(
+                corners[0].x.min(pos.x),
+                corners[0].y.min(pos.y),
+                corners[0].z.min(pos.z),
+            ),
+            BlockPos::new(
+                corners[0].x.max(pos.x),
+                corners[0].y.max(pos.y),
+                corners[0].z.max(pos.z),
+            ),
+        )
+    } else {
+        let mut lo = corners[0];
+        let mut hi = corners[0];
+        for corner in &corners[1..] {
+            lo = BlockPos::new(lo.x.min(corner.x), lo.y.min(corner.y), lo.z.min(corner.z));
+            hi = BlockPos::new(hi.x.max(corner.x), hi.y.max(corner.y), hi.z.max(corner.z));
+        }
+        (lo, hi)
+    };
+    let delta = (hi.x - lo.x, hi.y - lo.y, hi.z - lo.z);
+    if delta.0 <= 1 || delta.1 <= 1 || delta.2 <= 1 {
+        return false;
+    }
+    with_fields(world, pos, |fields| {
+        fields.pos = (lo.x - pos.x + 1, lo.y - pos.y + 1, lo.z - pos.z + 1);
+        fields.size = (delta.0 - 1, delta.1 - 1, delta.2 - 1);
+    });
+    true
+}
+
 #[cfg(test)]
 mod tests;
