@@ -21,7 +21,7 @@
 //! [`structure`] module) are complete for the overworld: with
 //! [`pipeline::NoiseChunkGenerator::with_structures`] the generator beards the
 //! terrain, places starts and pieces during decoration, stores the entities they spawn and
-//! writes each chunk's `structures` compound. The nether and end structures are not ported.
+//! writes each chunk's `structures` compound. The nether and end structures are not implemented.
 //!
 //! # Light (M8 D34)
 //!

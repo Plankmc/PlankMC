@@ -12,7 +12,7 @@
 //! here discard their coordinate offsets (the three offset draws still happen, scaled by 0),
 //! and every sample is computed in `f64` and returned as `f32`, in vanilla's order of
 //! operations, so the values match the game bit for bit (pinned by the climate probe, D36).
-//! Only the two-dimensional sample is ported (the climate reads nothing else); M12 adds the
+//! Only the two-dimensional sample is implemented (the climate reads nothing else); M12 adds the
 //! three-dimensional one when world generation needs it.
 
 use std::sync::OnceLock;

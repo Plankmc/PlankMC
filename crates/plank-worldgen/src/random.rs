@@ -1,6 +1,6 @@
 //! Random sources and positional factories (M12, layer 2).
 //!
-//! Reuses the bit-exact generators already ported in `plank-game` — [`Xoroshiro`]
+//! Reuses the bit-exact generators already implemented in `plank-game` — [`Xoroshiro`]
 //! (`Xoroshiro128PlusPlusRandomSource`) and [`LegacyRandom`] (`LegacyRandomSource`), together
 //! with their 128-bit seed support — and adds the parts world generation needs on top:
 //!

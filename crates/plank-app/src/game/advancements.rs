@@ -1424,7 +1424,7 @@ impl ServerState {
 /// What happened, for the advancement triggers. Each variant names the trigger ids it fires.
 #[allow(
     dead_code,
-    reason = "the variants are fired by rules as they are ported; the engine evaluates them all"
+    reason = "the variants are fired by rules as they are implemented; the engine evaluates them all"
 )]
 #[derive(Debug, Clone)]
 pub enum TriggerEvent {
@@ -2112,7 +2112,7 @@ pub(crate) fn set_criterion(
 
 /// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
 /// Returns how many criteria changed.
-#[allow(dead_code, reason = "the /advancement command is not ported yet")]
+#[allow(dead_code, reason = "the /advancement command is not implemented yet")]
 pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: bool) -> i32 {
     let manager = AdvancementManager::vanilla();
     let Some(advancement) = manager.get(a) else {
