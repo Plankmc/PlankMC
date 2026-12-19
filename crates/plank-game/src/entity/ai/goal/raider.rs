@@ -8,6 +8,7 @@
 //! below 0, every `canUse` draws `E.nextBoolean()`.
 
 use super::combat::set_aggressive;
+use super::door::OpenDoorGoal;
 use super::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector, dist_sqr, inflate};
 use super::{Flags, LOOK, MOVE, TARGET, reduced_tick_delay};
 use crate::entity::EntityRef;
@@ -288,8 +289,8 @@ pub enum RaiderGoal {
     RaiderMoveThroughVillage(MoveThroughVillage),
     /// `RaiderCelebration`.
     RaiderCelebration(RaiderCelebration),
-    /// `RaiderOpenDoorGoal`.
-    RaiderOpenDoor,
+    /// `RaiderOpenDoorGoal` (`OpenDoorGoal` with `closeDoor = false`).
+    RaiderOpenDoor(OpenDoorGoal),
     /// `PathfindToRaidGoal`.
     PathfindToRaid(PathfindToRaid),
 }
@@ -333,7 +334,7 @@ impl RaiderGoal {
         Self::ObtainRaidLeaderBanner(ObtainBanner::new()),
         Self::RaiderMoveThroughVillage(MoveThroughVillage::new()),
         Self::RaiderCelebration(RaiderCelebration::new()),
-        Self::RaiderOpenDoor,
+        Self::RaiderOpenDoor(OpenDoorGoal::new(false)),
         Self::PathfindToRaid(PathfindToRaid::new()),
     ];
 
@@ -345,7 +346,7 @@ impl RaiderGoal {
             Self::ObtainRaidLeaderBanner(_) => MOVE,
             Self::RaiderMoveThroughVillage(_) => MOVE,
             Self::RaiderCelebration(_) => MOVE,
-            Self::RaiderOpenDoor => 0,
+            Self::RaiderOpenDoor(_) => 0,
             Self::PathfindToRaid(_) => MOVE,
         }
     }
@@ -357,7 +358,7 @@ impl RaiderGoal {
             Self::ObtainRaidLeaderBanner(_) => "ObtainRaidLeaderBannerGoal",
             Self::RaiderMoveThroughVillage(_) => "RaiderMoveThroughVillageGoal",
             Self::RaiderCelebration(_) => "RaiderCelebration",
-            Self::RaiderOpenDoor => "RaiderOpenDoorGoal",
+            Self::RaiderOpenDoor(_) => "RaiderOpenDoorGoal",
             Self::PathfindToRaid(_) => "PathfindToRaidGoal",
         }
     }
@@ -369,7 +370,10 @@ impl RaiderGoal {
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_can_use(cx, goal),
             Self::RaiderMoveThroughVillage(goal) => move_through_can_use(cx, goal),
             Self::RaiderCelebration(_) => celebration_can_use_goal(cx),
-            Self::RaiderOpenDoor => false,
+            // `RaiderOpenDoorGoal.canUse`: the door search, then the active-raid gate.
+            Self::RaiderOpenDoor(goal) => {
+                goal.can_use(cx) && has_active_raid(cx.mob.world.as_dyn(), cx.mob.base().uuid)
+            }
             Self::PathfindToRaid(_) => pathfind_can_use(cx),
         }
     }
@@ -382,7 +386,7 @@ impl RaiderGoal {
             Self::PathfindToRaid(_) => pathfind_can_continue_goal(cx),
             Self::RaiderMoveThroughVillage(goal) => move_through_can_continue(cx, goal),
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_can_continue(cx, goal),
-            Self::RaiderOpenDoor => false,
+            Self::RaiderOpenDoor(goal) => goal.can_continue(),
         }
     }
 
@@ -407,7 +411,8 @@ impl RaiderGoal {
             Self::RaiderCelebration(goal) => goal.celebrating = true,
             Self::RaiderMoveThroughVillage(goal) => move_through_start(cx, goal),
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_start(cx, goal),
-            Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
+            Self::RaiderOpenDoor(goal) => goal.start(cx),
+            Self::PathfindToRaid(_) => {}
         }
     }
 
@@ -431,7 +436,8 @@ impl RaiderGoal {
             Self::RaiderCelebration(goal) => goal.celebrating = false,
             Self::RaiderMoveThroughVillage(goal) => move_through_stop(cx, goal),
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_stop(goal),
-            Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
+            Self::RaiderOpenDoor(goal) => goal.stop(cx),
+            Self::PathfindToRaid(_) => {}
         }
     }
 
@@ -443,13 +449,14 @@ impl RaiderGoal {
             Self::RaiderMoveThroughVillage(goal) => move_through_tick(cx, goal),
             Self::PathfindToRaid(goal) => pathfind_tick(cx, goal),
             Self::ObtainRaidLeaderBanner(goal) => obtain_banner_tick(cx, goal),
-            Self::RaiderOpenDoor => {}
+            Self::RaiderOpenDoor(goal) => goal.tick(cx),
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        matches!(self, Self::HoldGroundAttack)
+        // `DoorInteractGoal.requiresUpdateEveryTick` is true.
+        matches!(self, Self::HoldGroundAttack | Self::RaiderOpenDoor(_))
     }
 }
 

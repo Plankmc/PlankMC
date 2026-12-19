@@ -11,8 +11,8 @@
 //!   tags and anvils, not modelled yet) would set it.
 //! - **`finalizeSpawn`**: the raider part and `Mob`'s first, then doors may open, the iron axe
 //!   (no raid) and the enchantment rolls.
-//! - **`customServerAiStep`**: a ground navigation may open doors only in a raided village:
-//!   never yet.
+//! - **`customServerAiStep`**: a ground navigation may open doors only in a raided village
+//!   (an active raid within 96 blocks).
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
@@ -27,6 +27,7 @@ use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, MoveControl};
 use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
+use crate::entity::ai::goal::door::OpenDoorGoal;
 use crate::entity::ai::goal::look::LookAtPlayerGoal;
 use crate::entity::ai::goal::movement::RandomStrollGoal;
 use crate::entity::ai::goal::raider::{RaiderGoal, register_raider_goals};
@@ -77,7 +78,10 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     super::pillager::register_illager_goals(ai);
     let goals = &mut ai.goals;
     goals.add(2, GoalKind::Vindicator(VindicatorGoal::BreakDoor));
-    goals.add(3, GoalKind::Raider(RaiderGoal::RaiderOpenDoor));
+    goals.add(
+        3,
+        GoalKind::Raider(RaiderGoal::RaiderOpenDoor(OpenDoorGoal::new(false))),
+    );
     super::pillager::hold_ground(ai, 4);
     ai.goals.add(
         5,
@@ -156,9 +160,13 @@ pub fn check_spawn_rules(
 )]
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     let _ = brain;
-    // `level.isRaided(pos)`: no raids yet.
+    // `Vindicator.customServerAiStep`: a ground navigation may open doors only in a raided
+    // village (`level.isRaided(pos)`: an active raid within 96 blocks).
     if !cx.mob.mob().mob.no_ai && cx.nav.is_ground() {
-        cx.nav.set_can_open_doors(false);
+        let pos = cx.mob.base().block_pos();
+        let raided =
+            crate::village::raid_raider::nearby_active_raid(&mut *cx.mob.world, pos).is_some();
+        cx.nav.set_can_open_doors(raided);
     }
 }
 
