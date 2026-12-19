@@ -16,7 +16,7 @@ use plank_items::ops::NbtOps;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
 
-use crate::hooks::{Decision, GameHooks, Scope, VillagerReplenishTrade};
+use crate::hooks::{GameHooks, Scope, VillagerReplenishTrade};
 
 /// `ItemCost`: an item, a count and an exact component predicate.
 #[derive(Debug, Clone, PartialEq)]
@@ -478,31 +478,14 @@ impl MerchantOffers {
         }
     }
 
-    /// `restock`: update demand, reset every offer's uses through the replenish hook (a
-    /// cancel skips that offer; a modification grants that many trades back instead of the
-    /// full reset).
+    /// `restock`: update demand, then reset every offer's uses through the replenish
+    /// hook. A cancel skips that offer; anything else (allow or modify) resets in full —
+    /// Paper's event wraps `resetUses` in a cancellation check and never reads a bonus.
     pub fn restock(&mut self, hooks: &dyn GameHooks, scope: Scope, villager: i32) {
         for offer in self.offers_mut() {
             offer.update_demand();
         }
-        for (index, offer) in self.offers_mut().enumerate() {
-            let Ok(index) = i32::try_from(index) else {
-                break;
-            };
-            let event = VillagerReplenishTrade {
-                villager,
-                offer: index,
-                uses: offer.uses,
-            };
-            let decision = hooks.ask(|hooks| hooks.villager_replenish_trade(scope, &event));
-            match decision {
-                Decision::Cancel => {}
-                Decision::Allow => offer.reset_uses(),
-                Decision::Modify(bonus) => {
-                    offer.uses = offer.uses.saturating_sub(bonus).max(0);
-                }
-            }
-        }
+        self.replenish_reset(hooks, scope, villager);
     }
 }
 
