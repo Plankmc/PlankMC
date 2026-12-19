@@ -473,6 +473,33 @@ fn fall_damage_per_s13() {
     assert_eq!(fall_sound(5), "minecraft:entity.player.big_fall");
 }
 
+/// The fall distance accumulates each downward delta as a float in 26.3 but as the double
+/// itself in 26.4: twenty 0.1-block steps sum to slightly more than 2.0 through the float
+/// cast and to 2.0 (within double addition error) without it.
+#[test]
+fn fall_distance_accumulation_precision_by_version() {
+    use plank_data::GameVersion;
+
+    for (version, over_two) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+        plank_data::game_data::with_version(version, || {
+            let mut distance = 0.0;
+            for _ in 0..20 {
+                let FallCheck::Falling(next) = check_fall(distance, -0.1, false, false, false, 1.0)
+                else {
+                    panic!("no landing in the air");
+                };
+                distance = next;
+            }
+            assert_eq!(
+                distance > 2.00000002,
+                over_two,
+                "{version:?}: distance {distance}"
+            );
+            assert!(distance < 2.0000001, "{version:?}: distance {distance}");
+        });
+    }
+}
+
 #[test]
 fn fall_on_multipliers() {
     let at = |distance: f64, multiplier: f32| FallDamage {

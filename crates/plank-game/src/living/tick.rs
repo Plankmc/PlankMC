@@ -1110,9 +1110,10 @@ pub enum FallCheck {
 }
 
 /// `Entity.checkFallDamage(y, onGround)` for the client's move: out of water a downward
-/// `delta_y` adds to the distance (as a float) — the landing move's own delta included (S13)
-/// — then a landing with a positive distance asks for `fall_on`. Water, flying, slow falling
-/// and levitation reset the distance (`reset`).
+/// `delta_y` adds to the distance — the landing move's own delta included (S13) — then a
+/// landing with a positive distance asks for `fall_on`. Water, flying, slow falling
+/// and levitation reset the distance (`reset`). 26.3 subtracts the movement as a float
+/// (`fallDistance -= (float) ya`); 26.4 subtracts the double itself.
 pub fn check_fall(
     distance: f64,
     delta_y: f64,
@@ -1126,12 +1127,16 @@ pub fn check_fall(
     }
     let mut distance = distance;
     if delta_y < 0.0 {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla subtracts the movement as a float"
-        )]
-        let fallen = delta_y as f32;
-        distance -= f64::from(fallen);
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            distance -= delta_y;
+        } else {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "26.3 subtracts the movement as a float"
+            )]
+            let fallen = delta_y as f32;
+            distance -= f64::from(fallen);
+        }
     }
     // 26.4 `updateFallDistanceAndCheckFallDamage`: the multiplier of the fluids touched
     // while moving (0 for water, 1 otherwise here).
