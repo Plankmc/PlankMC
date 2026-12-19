@@ -548,7 +548,7 @@ impl Placer for Iceberg {
             random.next_double() > 0.7
         };
         if cut_out {
-            cut_out_notch(level, random, &shape, width, over);
+            cut_notch_into_iceberg(level, random, &shape, width, over);
         }
         true
     }
@@ -806,44 +806,64 @@ fn open_side_count(level: &FeatureLevel<'_>, pos: BlockPos) -> usize {
         .count()
 }
 
-/// `generateCutOut`: carves an elliptic notch into the iceberg, above and below the water.
-fn cut_out_notch(
+/// Carves an elliptic notch into the berg, above and below the water. Every draw of
+/// the centre selection stays in sequence (see `draw_notch_centre`), and the
+/// downward loop redraws its bound on every check.
+fn cut_notch_into_iceberg(
     level: &mut FeatureLevel<'_>,
     random: &mut Random,
     shape: &IcebergShape,
     width: i32,
     height: i32,
 ) {
-    let sign_x = if random.next_boolean() { -1 } else { 1 };
-    let sign_z = if random.next_boolean() { -1 } else { 1 };
-    let mut x_off = random.next_int_bounded((width / 2 - 2).max(1));
-    if random.next_boolean() {
-        x_off = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    let (centre, angle) = draw_notch_centre(random, shape, width);
+    for lift in 0..height - 3 {
+        let radius = tapered_round_radius(random, lift, height, width);
+        carve_elliptic_layer(level, shape, radius, lift, false, angle, centre);
     }
-    let mut z_off = random.next_int_bounded((width / 2 - 2).max(1));
-    if random.next_boolean() {
-        z_off = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    let mut lift = -1;
+    while lift > -height + random.next_int_bounded(5) {
+        let radius = radius_steep(random, -lift, height, width);
+        carve_elliptic_layer(level, shape, radius, lift, true, angle, centre);
+        lift -= 1;
     }
+}
+
+/// Draws the notch centre and ellipse angle. Draw order matters: both signs first,
+/// then each axis offset (each with its own redraw chance), then, for an elliptic
+/// berg, the single shared offset draw that overrides both axes; the angle draws
+/// only for a round berg.
+fn draw_notch_centre(random: &mut Random, shape: &IcebergShape, width: i32) -> ((i32, i32), f64) {
+    let sign_x = drawn_sign(random);
+    let sign_z = drawn_sign(random);
+    let mut along_x = drawn_axis_offset(random, width);
+    let mut along_z = drawn_axis_offset(random, width);
     if shape.ellipse {
-        x_off = random.next_int_bounded((shape.ellipse_a - 5).max(1));
-        z_off = x_off;
+        along_x = random.next_int_bounded((shape.ellipse_a - 5).max(1));
+        along_z = along_x;
     }
-    let centre = (sign_x * x_off, sign_z * z_off);
+    let centre = (sign_x * along_x, sign_z * along_z);
     let angle = if shape.ellipse {
         shape.angle + std::f64::consts::FRAC_PI_2
     } else {
         random.next_double() * 2.0 * std::f64::consts::PI
     };
-    for y_off in 0..height - 3 {
-        let radius = tapered_round_radius(random, y_off, height, width);
-        carve_elliptic_layer(level, shape, radius, y_off, false, angle, centre);
+    (centre, angle)
+}
+
+/// One sign draw: true places the notch on the negative side of the axis.
+fn drawn_sign(random: &mut Random) -> i32 {
+    if random.next_boolean() { -1 } else { 1 }
+}
+
+/// One axis offset of the notch centre: a draw near the middle of the berg, redrawn
+/// towards the far half when the boolean draw says so.
+fn drawn_axis_offset(random: &mut Random, width: i32) -> i32 {
+    let mut place = random.next_int_bounded((width / 2 - 2).max(1));
+    if random.next_boolean() {
+        place = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
     }
-    let mut y_off = -1;
-    while y_off > -height + random.next_int_bounded(5) {
-        let radius = radius_steep(random, -y_off, height, width);
-        carve_elliptic_layer(level, shape, radius, y_off, true, angle, centre);
-        y_off -= 1;
-    }
+    place
 }
 
 /// Clears the berg blocks inside one elliptic notch layer: water below the sea level,
