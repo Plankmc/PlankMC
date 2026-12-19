@@ -662,7 +662,8 @@ enum Outcome {
     Failure,
     /// A chain that ran out (`DispenseResult.Failure` through every behaviour): 26.4 plays
     /// the failed click, then the smoke. The carved pumpkin and the wither skull end here
-    /// when neither placing nor equipping took the item.
+    /// when neither placing nor equipping took the item, as do a failed grow-plant, ignite,
+    /// place-block and spawn-mob (their one-behaviour chains have no fallback).
     Exhausted,
 }
 
@@ -844,15 +845,15 @@ fn execute(
             let spawned = spawn_boat(world, source, &stack);
             if spawned {
                 stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                // `PlaceBoatDispenseBehavior` fails without stopping: the drop runs.
+                (default_execute(world, source, stack), Outcome::Success)
+            } else {
+                // 26.3: a created boat is used up whether or not its add landed.
+                stack.shrink(1);
+                (stack, Outcome::Success)
             }
-            (
-                stack,
-                if spawned {
-                    Outcome::Success
-                } else {
-                    Outcome::Failure
-                },
-            )
         }
         Behaviour::Minecart => {
             // 26.4's chain (`PlaceMinecartDispenseBehavior`, then drop): the kind comes
@@ -1047,6 +1048,10 @@ fn execute(
                 stack,
                 if placed {
                     Outcome::Success
+                } else if in_26_4() {
+                    // `PlaceBlockDispenseBehavior` fails without stopping; its
+                    // one-behaviour chain runs out.
+                    Outcome::Exhausted
                 } else {
                     Outcome::Failure
                 },
@@ -1150,6 +1155,10 @@ fn execute(
                 stack,
                 if success {
                     Outcome::Success
+                } else if in_26_4() {
+                    // `IgniteDispenseBehavior`'s non-stopping failure; the
+                    // one-behaviour chain runs out.
+                    Outcome::Exhausted
                 } else {
                     Outcome::Failure
                 },
@@ -1161,6 +1170,10 @@ fn execute(
                 stack,
                 if grown {
                     Outcome::Success
+                } else if in_26_4() {
+                    // `GrowPlantDispenseBehavior`'s non-stopping failure; the
+                    // one-behaviour chain runs out.
+                    Outcome::Exhausted
                 } else {
                     Outcome::Failure
                 },
@@ -1190,8 +1203,15 @@ fn execute(
                     block_center(source.pos),
                     &GameEventContext::default(),
                 );
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                // `SpawnMobDispenseBehavior` fails without stopping; the
+                // one-behaviour chain runs out and the egg is kept.
+                (stack, Outcome::Exhausted)
+            } else {
+                // 26.3: the egg is kept and the click still plays.
+                (stack, Outcome::Success)
             }
-            (stack, Outcome::Success)
         }
         // M11d RD/HG: the saddle and harness rows are the equipment behaviour under
         // their own names: the first entity in front that can take one is equipped with
@@ -3427,6 +3447,52 @@ mod tests {
         );
     }
 
+    /// 26.4 chains that run out (grow-plant, place-block, spawn-mob and ignite have no
+    /// fallback): the failed click comes before the smoke and every item is kept.
+    #[test]
+    fn v26_4_exhausted_chains_fail_click_first() {
+        use plank_data::GameVersion;
+        use std::sync::Arc;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+
+            // Bone meal on stone: nothing grows.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("bone_meal", 2))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
+
+            // A shulker box whose target is taken.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("red_shulker_box", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "red_shulker_box".into(), 1)]
+            );
+
+            // A spawn egg whose spawn is refused (the spawn hook cancels): no mob, the
+            // egg is kept, and the failed click precedes the smoke.
+            let mut world = MemoryWorld::new();
+            let hooks = Arc::new(crate::hooks::recording::RecordingHooks::new());
+            hooks.answer(
+                crate::hooks::HookId::EntitySpawn,
+                crate::hooks::recording::Answer::Cancel,
+            );
+            world.context().hooks = hooks;
+            dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "cow_spawn_egg".into(), 1)]);
+            assert!(world.context_ref().entities.is_empty(), "nothing spawned");
+        });
+    }
+
     /// 26.4 honeycomb on copper: the block transformer posts `BLOCK_CHANGE` with the waxed
     /// state (26.3's honeycomb behaviour posts none).
     #[test]
@@ -4708,13 +4774,14 @@ mod tests {
             assert!((0.8..1.2).contains(&heard[0].3), "{}", heard[0].3);
             assert_eq!(heard[0].4, SoundSource::Blocks);
 
-            // Flint and steel failing (TNT that cannot explode): smoke, failed click.
+            // Flint and steel failing (TNT that cannot explode): the ignite chain runs
+            // out, so the failed click comes before the smoke.
             let mut world = MemoryWorld::new();
             world.context().rules.tnt_explodes = false;
             world.put(front, sw("tnt", &[]));
             dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
             fire(&mut world);
-            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (FAIL, P, 0)]);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
             assert!(world_sounds(&world).is_empty());
 
             // A glass bottle filled from water: smoke, bottle fill at the face.
