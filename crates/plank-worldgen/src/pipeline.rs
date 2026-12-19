@@ -360,9 +360,15 @@ impl Decorations {
         }
     }
 
-    /// The finished chunk at `pos` if it was handed out recently.
+    /// The kept finished chunk at `pos`, unless it was handed out: a handed-out chunk
+    /// asked again at the top level is rebuilt by [`Self::finish`], so this shortcut
+    /// does not answer it. The kept copies answer decoration windows instead.
     pub(crate) fn cached(&self, pos: ChunkPos) -> Option<ProtoChunk> {
-        self.state.lock().ok()?.finished.get(&pos).cloned()
+        let state = self.state.lock().ok()?;
+        if state.handed_out.contains(&pos) {
+            return None;
+        }
+        state.finished.get(&pos).cloned()
     }
 
     /// Locks the shared state (a poisoned lock is taken over).
@@ -375,11 +381,14 @@ impl Decorations {
     /// the terrain status, `decorate` decorates a chunk inside the 5×5 window around it, and
     /// `finish` completes the finished chunk (its `structures` compound).
     ///
-    /// A chunk asked for again after its finished copy left the cache (the spawn search and
-    /// the margins of lit pregeneration ask for chunks twice) is rebuilt the way a fresh
-    /// generator builds it ([`Self::rebuild`]): its proto chunk left the shared state when it
-    /// was handed out and its 3×3 is decorated, so the shared state alone would give an
-    /// empty chunk.
+    /// A chunk asked for again after it was handed out (the spawn search and the margins
+    /// of lit pregeneration ask for chunks twice) is rebuilt the way a fresh generator
+    /// builds it ([`Self::rebuild`]), whether or not a finished copy is still kept: its
+    /// proto chunk left the shared state when it was handed out and its 3×3 is
+    /// decorated, so the shared state alone would give an empty chunk, and a kept copy
+    /// is the chunk as first decorated through its neighbours' windows, which a rebuild
+    /// does not repeat. Kept copies answer decoration windows instead (see
+    /// [`Self::keep_finished`]).
     pub(crate) fn finish(
         &self,
         pos: ChunkPos,
@@ -396,7 +405,13 @@ impl Decorations {
         };
         let _claim = self.claims.claim(pos);
         let mut guard = self.lock();
-        if let Some(proto) = guard.finished.get(&pos) {
+        // A handed-out chunk asked again is rebuilt below even when a copy is kept:
+        // the kept copy answers decoration windows, whose reads the rebuild would
+        // answer with that same copy while it is kept. (A kept copy is handed out by
+        // construction, so the guarded hit is only a safety net.)
+        if !guard.handed_out.contains(&pos)
+            && let Some(proto) = guard.finished.get(&pos)
+        {
             return proto.clone();
         }
         let proto = if guard.handed_out.contains(&pos) {
@@ -685,6 +700,23 @@ mod finished_cache_tests {
         assert!(!state.finished.contains_key(&dead));
         assert!(state.finished.contains_key(&alive));
         assert!(state.finished.contains_key(&newest));
+    }
+
+    #[test]
+    fn a_handed_out_chunk_is_not_answered_from_the_kept_copies() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let pos = ChunkPos::new(0, 0);
+        let decorations = Decorations::with_capacity(2);
+        {
+            let mut state = decorations.lock();
+            decorations.keep_finished(&mut state, pos, proto_at(pos));
+        }
+        assert!(decorations.cached(pos).is_some());
+        {
+            let mut state = decorations.lock();
+            state.handed_out.insert(pos);
+        }
+        assert!(decorations.cached(pos).is_none());
     }
 
     #[test]
