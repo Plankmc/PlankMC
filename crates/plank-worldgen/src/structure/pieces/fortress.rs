@@ -496,32 +496,53 @@ impl GenState {
             ),
             _ => return,
         };
-        self.generate_and_add_piece(builder, random, foot, direction, parent.gen_depth, castle);
+        self.grow_piece_from_exit(builder, random, foot, direction, parent.gen_depth, castle);
     }
 
-    /// `generateAndAddPiece`: a drawn child (added and pending) within reach of the start;
-    /// beyond it only a filler is created, and dropped.
-    fn generate_and_add_piece(
+    /// Grows a piece from an exit foot within reach of the start, inserts it, and
+    /// records it for later expansion. Beyond reach only a filler is created and
+    /// dropped.
+    ///
+    /// Order matters: the reach test is inclusive on both axes, the drafted piece is
+    /// grown at the next depth, insertion precedes the pending record, and beyond
+    /// reach the discarded filler's seed draw is still spent.
+    fn grow_piece_from_exit(
         &mut self,
-        builder: &mut PiecesBuilder,
-        random: &mut Random,
-        foot: (i32, i32, i32),
-        direction: Direction,
-        depth: i32,
-        castle: bool,
+        placed_pieces: &mut PiecesBuilder,
+        draws: &mut Random,
+        exit_foot: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
+        castle_side: bool,
     ) {
-        if (foot.0 - self.start_box.min_x).abs() > MAX_REACH
-            || (foot.2 - self.start_box.min_z).abs() > MAX_REACH
-        {
-            let _dropped = end_filler(builder, random, foot, direction, depth);
+        if exit_beyond_reach(&self.start_box, exit_foot) {
+            let _discarded_filler =
+                end_filler(placed_pieces, draws, exit_foot, facing, nesting_depth);
             return;
         }
-        if let Some(piece) =
-            self.draft_weighted_piece_at_exit(builder, random, foot, direction, depth + 1, castle)
-        {
-            builder.add(Box::new(piece));
-            self.pending.push(builder.pieces.len() - 1);
+        let drafted_piece = self.draft_weighted_piece_at_exit(
+            placed_pieces,
+            draws,
+            exit_foot,
+            facing,
+            nesting_depth + 1,
+            castle_side,
+        );
+        if let Some(fresh_piece) = drafted_piece {
+            self.record_inserted_piece(placed_pieces, fresh_piece);
         }
+    }
+
+    /// Inserts a drafted piece among the placed pieces, then records its slot as pending
+    /// so it is expanded later.
+    fn record_inserted_piece(
+        &mut self,
+        placed_pieces: &mut PiecesBuilder,
+        drafted_piece: FortressPiece,
+    ) {
+        placed_pieces.add(Box::new(drafted_piece));
+        let inserted_slot = placed_pieces.pieces.len() - 1;
+        self.pending.push(inserted_slot);
     }
 
     /// The weight table an exit draws from: the castle table for a castle exit, the
@@ -622,6 +643,14 @@ fn scan_weight_table_once(
         return Some((entry.kind, drafted_piece));
     }
     None
+}
+
+/// Whether an exit foot lies more than the reach from the start corner on either
+/// horizontal axis (the boundary itself is within reach).
+fn exit_beyond_reach(start_corner: &BoundingBox, exit_foot: (i32, i32, i32)) -> bool {
+    let sideways_gap = (exit_foot.0 - start_corner.min_x).abs();
+    let along_gap = (exit_foot.2 - start_corner.min_z).abs();
+    sideways_gap > MAX_REACH || along_gap > MAX_REACH
 }
 
 /// `isOkBox` and no collision with a placed piece.
@@ -1632,14 +1661,7 @@ mod tests {
             state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
             let mut builder = PiecesBuilder::new();
             let mut draws = Random::legacy(3);
-            state.generate_and_add_piece(
-                &mut builder,
-                &mut draws,
-                foot,
-                Direction::South,
-                3,
-                false,
-            );
+            state.grow_piece_from_exit(&mut builder, &mut draws, foot, Direction::South, 3, false);
             assert!(builder.pieces.is_empty());
             assert!(state.pending.is_empty());
             assert_eq!(state.bridge[0].placed, 0);
@@ -1653,7 +1675,7 @@ mod tests {
         state.bridge = vec![table_weight(Kind::MonsterThrone, 10, 2, 0, false)];
         let mut builder = PiecesBuilder::new();
         let mut draws = Random::legacy(3);
-        state.generate_and_add_piece(
+        state.grow_piece_from_exit(
             &mut builder,
             &mut draws,
             (112, 64, 0),
@@ -1676,7 +1698,7 @@ mod tests {
         state.previous = Some(Kind::MonsterThrone);
         let mut builder = PiecesBuilder::new();
         let mut draws = Random::legacy(3);
-        state.generate_and_add_piece(
+        state.grow_piece_from_exit(
             &mut builder,
             &mut draws,
             (20, 64, 20),
@@ -1706,7 +1728,7 @@ mod tests {
         state.previous = Some(Kind::MonsterThrone);
         let mut builder = PiecesBuilder::new();
         let mut draws = Random::legacy(3);
-        state.generate_and_add_piece(
+        state.grow_piece_from_exit(
             &mut builder,
             &mut draws,
             (20, 12, 20),
