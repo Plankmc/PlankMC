@@ -42,6 +42,15 @@ fn is_bed(state: u16) -> bool {
 /// `AbstractBedBlock.getSleepHeight`: the highest point of the bed's collision shape, as an
 /// absolute Y, `None` for an empty shape.
 fn bed_sleep_height(state: u16) -> Option<f64> {
+    // `StrawBedBlock.getSleepHeight`: from the head too, the laying height is the foot's
+    // shape top (the head's pillow is higher).
+    let state = if state::name(state) == "minecraft:straw_bed"
+        && state::get(state, "part") == Some("head")
+    {
+        state::with(state, "part", "foot")
+    } else {
+        state
+    };
     let shape = plank_game::blocks::support::collision_shape(state);
     let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
     Some(max_y)
@@ -419,6 +428,9 @@ pub(in crate::game) fn wake_up_player(
         world.set_block_default(bed, awake, UpdateFlags::ALL);
         let straw = state::name(bed_state) == "minecraft:straw_bed";
         let rule = bed_rule(world.context_ref().environment.dimension, straw);
+        // The stand-up spot is found first (vanilla teleports there and only then does
+        // `onStopSleeping` destroy a straw bed).
+        stand = stand_up_position(world, bed, bed_state, player_yaw);
         if rule.destroy_on_leave {
             plank_game::blocks::sign::play_block_sound(
                 world,
@@ -426,8 +438,6 @@ pub(in crate::game) fn wake_up_player(
                 "minecraft:block.straw_bed.break_leave",
             );
             world.set_block_default(bed, 0, UpdateFlags::ALL);
-        } else {
-            stand = stand_up_position(world, bed, bed_state, player_yaw);
         }
     }
     let Some(player) = players.get_mut(&connection) else {
@@ -556,5 +566,15 @@ mod tests {
             .unwrap();
         assert_eq!(bed_sleep_height(state), Some(0.5625));
         assert_eq!(bed_sleep_height(0), None);
+        // A straw bed sleeps at its foot's shape top from the head too.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let straw = plank_data::blocks::block("minecraft:straw_bed").unwrap();
+            for part in ["head", "foot"] {
+                let state = straw
+                    .state_with(&[("facing", "south"), ("part", part)])
+                    .unwrap();
+                assert_eq!(bed_sleep_height(state), Some(0.25), "{part}");
+            }
+        });
     }
 }
