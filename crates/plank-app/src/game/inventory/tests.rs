@@ -694,6 +694,44 @@ fn a_dead_players_click_is_ignored() {
     );
 }
 
+/// At shutdown the players are saved, then disconnected (Paper's stop order): an open
+/// menu's carried stack and grid drop as item entities before the chunks are saved, so
+/// they survive in the world even when the inventory is full.
+#[test]
+fn shutdown_drops_the_carried_and_grid_when_the_inventory_is_full() {
+    let mut game = Game::new(None);
+    game.take();
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    {
+        let player = game.state.players.get_mut(&ALEX).unwrap();
+        for index in 0..36 {
+            player.inventory_mut().items.set_stack(index, stone(64));
+        }
+        let menu = &mut player.inventory_mut().menus.inventory;
+        menu.local[0] = plank_items::ItemSlot::from_stack(ItemStack::of(
+            ItemId::from_name("minecraft:oak_log").unwrap(),
+            3,
+        ));
+        menu.core.carried = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 7);
+    }
+    super::before_shutdown_save(&mut game.state, ALEX);
+    let stacks: Vec<ItemStack> = game
+        .state
+        .item_snapshot()
+        .into_iter()
+        .map(|(stack, _, _)| stack)
+        .collect();
+    for want in [
+        ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 7),
+        ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 3),
+    ] {
+        assert!(stacks.contains(&want), "missing {want:?} in {stacks:?}");
+    }
+}
+
 #[test]
 fn swapping_hands_resyncs_both_slots_next_tick() {
     let stored = StoredPlayer {
