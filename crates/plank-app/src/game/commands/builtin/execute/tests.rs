@@ -1466,6 +1466,26 @@ fn execute_on_relations_cover_every_entity_kind() {
     levels
         .rcon("execute as @e[type=minecraft:pig] on owner run scoreboard players set @s points 9");
     assert_eq!(alex_score(&levels), Some(3), "a pig has no owner relation");
+    // The camel family (the abstract horse base's `Owner`) and the vex (its own
+    // `owner`) are ownable too: their summon tags name Alex.
+    for (kind, key, value) in [
+        ("minecraft:camel", "Owner", 11),
+        ("minecraft:camel_husk", "Owner", 12),
+        ("minecraft:vex", "owner", 13),
+    ] {
+        levels.rcon(&format!(
+            "summon {kind} 5 -60 0 {{{key}:{}}}",
+            words(alex_uuid)
+        ));
+        levels.rcon(&format!(
+            "execute as @e[type={kind}] on owner run scoreboard players set @s points {value}"
+        ));
+        assert_eq!(
+            alex_score(&levels),
+            Some(value),
+            "the {kind}'s owner ran the set"
+        );
+    }
     // Origin: a projectile's shooter.
     levels.rcon(&format!(
         "summon minecraft:arrow 2 -60 0 {{Owner:{}}}",

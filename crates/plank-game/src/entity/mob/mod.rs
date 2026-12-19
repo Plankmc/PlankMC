@@ -101,6 +101,11 @@ impl Mob {
             Species::Parrot(data) => data.tame.owner,
             Species::Nautilus(data) => data.base.tame.owner,
             Species::ZombieNautilus(data) => data.base.tame.owner,
+            // The camel family is `AbstractHorse` too (its own `Owner`, not the
+            // `HorseData` the other horse kinds embed), and the vex is ownable.
+            Species::Camel(data) => data.camel.owner(),
+            Species::CamelHusk(data) => data.camel.owner(),
+            Species::Vex(data) => data.owner,
             _ => kinds::abstract_horse::with_horse(self, |horse| horse.tame.owner).flatten(),
         }
     }

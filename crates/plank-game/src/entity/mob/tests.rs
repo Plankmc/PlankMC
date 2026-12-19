@@ -1293,6 +1293,42 @@ fn eye_height_of_follows_baby_scale_and_sleeping_pose() {
     );
 }
 
+/// `OwnableEntity.getOwner`'s UUID for the ownable kinds the relation reads it from:
+/// a camel's horse-base `Owner` and a vex's `owner` (both stored as the UUID int
+/// array), where a pig's stray `Owner` tag names nobody.
+#[test]
+fn owner_uuid_covers_the_camel_family_and_the_vex() {
+    let mut e = JavaRandom::new(7);
+    let owner_words = [1_i32, -2, 3, -4];
+    let owner_uuid = crate::entity::mob::anger::uuid_from_ints(owner_words);
+    let stored = |extra: &[(&str, Tag)]| {
+        let mut compound = Compound::new()
+            .with(
+                "Pos",
+                Tag::List(vec![
+                    Tag::Double(64.5),
+                    Tag::Double(64.0),
+                    Tag::Double(64.5),
+                ]),
+            )
+            .with("Health", 20.0_f32);
+        for (key, value) in extra {
+            compound.insert(*key, value.clone());
+        }
+        compound
+    };
+    for (name, key, expect) in [
+        ("camel", "Owner", Some(owner_uuid)),
+        ("camel_husk", "Owner", Some(owner_uuid)),
+        ("vex", "owner", Some(owner_uuid)),
+        ("pig", "Owner", None),
+    ] {
+        let compound = stored(&[(key, Tag::IntArray(owner_words.to_vec()))]);
+        let entity = super::nbt::decode(&compound, name, type_id(name), &mut e).unwrap();
+        assert_eq!(the_mob(&entity).owner_uuid(), expect, "{name} with {key}");
+    }
+}
+
 fn the_mob_mut(entity: &mut Entity) -> &mut Mob {
     match &mut entity.kind {
         EntityKind::Mob(mob) => mob,

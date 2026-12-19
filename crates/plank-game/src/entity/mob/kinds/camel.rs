@@ -2,9 +2,9 @@
 //! here and the camel species in M11d.
 //!
 //! * **State** ([`CamelState`]): `AbstractHorse`'s saved keys (`EatingHaystack`, `Bred`,
-//!   `Temper`, `Tame`, always written true: a camel `isTamed`) and the camel's synched
-//!   `LastPoseTick` (`LAST_POSE_CHANGE_TICK`: negative while it sits) and `DASH`. An `Owner` is
-//!   kept as an unknown key.
+//!   `Temper`, `Tame`, always written true: a camel `isTamed`, and `Owner`, the horse
+//!   base's `EntityReference` UUID) and the camel's synched `LastPoseTick`
+//!   (`LAST_POSE_CHANGE_TICK`: negative while it sits) and `DASH`.
 //! * **Pose**: `sitDown`, `standUp` and `standUpInstantly` set the pose, the synched tick and
 //!   the box (sitting: the camel's width and its height minus 1.43, eyes at 0.845);
 //!   `refuseToMove` while sitting or in a pose transition (40 ticks sitting down, 52 standing
@@ -96,12 +96,25 @@ pub struct CamelState {
     pub temper: i32,
     /// The `DATA_ID_FLAGS` tamed bit as loaded (`Tame`; a camel answers `isTamed` anyway).
     pub tame_flag: bool,
+    /// The owner (`OwnableEntity.getOwner`'s UUID), when `Owner` is a canonical
+    /// four-int array.
+    pub owner: Option<u128>,
+    /// The `Owner` tag exactly as read when it is not a canonical UUID (kept verbatim,
+    /// like [`super::super::tame::TameData`]'s).
+    raw_owner: Option<plank_nbt::Tag>,
     /// `tailCounter`.
     pub tail_counter: i32,
 }
 
 /// The keys the camel base owns.
-pub const KEYS: &[&str] = &["EatingHaystack", "Bred", "Temper", "Tame", "LastPoseTick"];
+pub const KEYS: &[&str] = &[
+    "EatingHaystack",
+    "Bred",
+    "Temper",
+    "Tame",
+    "Owner",
+    "LastPoseTick",
+];
 
 impl CamelState {
     /// `readAdditionalSaveData` of `AbstractHorse` and `Camel`.
@@ -110,6 +123,14 @@ impl CamelState {
         self.bred = nbt.boolean("Bred").unwrap_or(false);
         self.temper = nbt.int("Temper").unwrap_or(0);
         self.tame_flag = nbt.boolean("Tame").unwrap_or(false);
+        self.owner = None;
+        self.raw_owner = None;
+        if let Some(tag) = nbt.get("Owner") {
+            match super::super::tame::owner_of(tag) {
+                Some(uuid) => self.owner = Some(uuid),
+                None => self.raw_owner = Some(tag.clone()),
+            }
+        }
         self.last_pose_tick = nbt.long("LastPoseTick").unwrap_or(0);
     }
 
@@ -119,7 +140,29 @@ impl CamelState {
         out.insert("Bred", self.bred);
         out.insert("Temper", self.temper);
         out.insert("Tame", true);
+        match (&self.raw_owner, self.owner) {
+            (Some(raw), _) => {
+                out.insert("Owner", raw.clone());
+            }
+            (None, Some(uuid)) => {
+                out.insert(
+                    "Owner",
+                    plank_nbt::Tag::IntArray(super::super::anger::uuid_to_ints(uuid).to_vec()),
+                );
+            }
+            (None, None) => {}
+        }
         out.insert("LastPoseTick", self.last_pose_tick);
+    }
+
+    /// `OwnableEntity.getOwner`'s UUID.
+    pub const fn owner(&self) -> Option<u128> {
+        self.owner
+    }
+
+    /// The `Owner` tag kept verbatim, when it was not a canonical UUID.
+    pub fn raw_owner(&self) -> Option<&plank_nbt::Tag> {
+        self.raw_owner.as_ref()
     }
 
     /// `isCamelSitting`.
@@ -1222,6 +1265,51 @@ mod tests {
         assert!(camel.refuses_to_move(2051), "standing up");
         assert!(!camel.refuses_to_move(2052));
         assert_eq!(full_stand_tick(10), 0);
+    }
+
+    /// `AbstractHorse`'s `Owner` (an `EntityReference` UUID): a canonical four-int
+    /// array loads as the owner and saves back in place (after `Tame`, before
+    /// `LastPoseTick`); a non-canonical tag is kept verbatim and names no owner.
+    #[test]
+    fn the_owner_loads_and_saves_like_the_horse_base() {
+        use plank_nbt::Tag;
+        let owner = [0x0123_4567i32, -0x1111_2222, 0x3333_4444, -0x5555_6666];
+        let nbt = Compound::new()
+            .with("EatingHaystack", true)
+            .with("Bred", false)
+            .with("Temper", 7)
+            .with("Tame", true)
+            .with("Owner", Tag::IntArray(owner.to_vec()))
+            .with("LastPoseTick", 42_i64);
+        let mut camel = CamelState::default();
+        camel.load(&nbt);
+        assert_eq!(
+            camel.owner(),
+            Some(crate::entity::mob::anger::uuid_from_ints(owner))
+        );
+        let mut out = Compound::new();
+        camel.save(&mut out);
+        assert_eq!(out.get("Owner"), Some(&Tag::IntArray(owner.to_vec())));
+        let keys: Vec<&str> = out.iter().map(|(key, _)| key).collect();
+        assert_eq!(
+            keys,
+            [
+                "EatingHaystack",
+                "Bred",
+                "Temper",
+                "Tame",
+                "Owner",
+                "LastPoseTick"
+            ]
+        );
+
+        let raw = Tag::String("Notch".to_owned());
+        let mut camel = CamelState::default();
+        camel.load(&Compound::new().with("Owner", raw.clone()));
+        assert_eq!(camel.owner(), None, "a legacy name is not a UUID here");
+        let mut out = Compound::new();
+        camel.save(&mut out);
+        assert_eq!(out.get("Owner"), Some(&raw), "the raw tag round trips");
     }
 
     #[test]

@@ -107,8 +107,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `scores`/`team`/`nbt`/`advancements` filters, holders of every entity and fake players,
   stored command results, the `/trigger` lock, the built-in and team-kill criteria,
   tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
-  compared with Paper and with the official 26.4 server; a camel's owner is not stored, so
-  `execute on owner` finds none for camels; `execute` has `store`, `on`, `summon`,
+  compared with Paper and with the official 26.4 server; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` is not there yet, and predicate registry
   ids need data packs); `data`, `clone`, `locate`, `item` and
