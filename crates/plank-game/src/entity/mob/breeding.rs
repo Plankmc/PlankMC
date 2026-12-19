@@ -565,6 +565,35 @@ pub fn spawn_child_with(
     }
     let mother = cx.id;
     let id = if let Some(child) = child {
+        // Paper's `finalizeSpawnChildFromBreeding` awards the statistic and fires
+        // the trigger before the child is added: a refused spawn (a cancelled
+        // `entity.spawn`) still leaves both, with the parents aged and the orb
+        // already spawned above.
+        if let Some(EntityRef::Player(breeder)) = breeder {
+            let child_type =
+                crate::entity::types::type_name(child.base.type_id).unwrap_or("minecraft:unknown");
+            let partner_type = cx
+                .world
+                .context_ref()
+                .entities
+                .get(partner)
+                .map(|entity| entity.base.type_id)
+                .and_then(crate::entity::types::type_name)
+                .unwrap_or("minecraft:unknown");
+            let parent_type =
+                crate::entity::types::type_name(type_id).unwrap_or("minecraft:unknown");
+            let world = &mut *cx.world;
+            world
+                .context()
+                .award
+                .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
+            world.context().award.bred_animals(
+                breeder,
+                Some(child_type),
+                parent_type,
+                partner_type,
+            );
+        }
         super::spawn::add_mob(cx.world, child, SpawnReason::Breeding)?
     } else {
         // `finalizeSpawnChildFromBreeding` with no offspring (the turtle's egg, the
@@ -600,32 +629,6 @@ pub fn spawn_child_with(
         child: id,
         breeder,
     });
-    if let Some(EntityRef::Player(breeder)) = breeder {
-        let type_of = |world: &dyn crate::world::BlockWorld, id: i32| {
-            world
-                .context_ref()
-                .entities
-                .get(id)
-                .map(|entity| entity.base.type_id)
-                .and_then(crate::entity::types::type_name)
-                .unwrap_or("minecraft:unknown")
-                .to_owned()
-        };
-        let child_type = type_of(cx.world.as_dyn(), id);
-        let partner_type = type_of(cx.world.as_dyn(), partner);
-        let parent_type = crate::entity::types::type_name(type_id)
-            .unwrap_or("minecraft:unknown")
-            .to_owned();
-        let world = &mut *cx.world;
-        world
-            .context()
-            .award
-            .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
-        world
-            .context()
-            .award
-            .bred_animals(breeder, Some(&child_type), &parent_type, &partner_type);
-    }
     super::kinds::on_bred(cx, partner, Some(id));
     Some(id)
 }
