@@ -220,28 +220,26 @@ impl OceanRuinGenerator {
         rotation: Rotation,
         position: BlockPos,
     ) {
-        let parent = BlockPos::new(position.x, 90, position.z);
-        let parent_corner = rotated_corner(parent, (15, 0, 15), rotation);
-        let parent_box = BoundingBox::from_corners(parent, parent_corner);
-        let bottom_left = BlockPos::new(
-            parent.x.min(parent_corner.x),
-            parent.y,
-            parent.z.min(parent_corner.z),
+        let anchor = BlockPos::new(position.x, 90, position.z);
+        let large_ruin_box = ruin_footprint(anchor, (15, 0, 15), rotation);
+        let cluster_origin = BlockPos::new(
+            large_ruin_box.min_x,
+            large_ruin_box.min_y,
+            large_ruin_box.min_z,
         );
-        let mut spots = cluster_spots(random, bottom_left);
-        let ruins = random.next_int_between(4, 8);
-        for _ in 0..ruins {
-            if spots.is_empty() {
+        // Draw order matters: the spots around the large ruin come first, then the count.
+        let mut candidate_spots = cluster_spots(random, cluster_origin);
+        let ruin_count = 4 + random.next_int_bounded(5);
+        for _ in 0..ruin_count {
+            let Some((spot, spot_rotation)) = next_cluster_spot(&mut candidate_spots, random)
+            else {
+                continue;
+            };
+            let spot_box = ruin_footprint(spot, (5, 0, 6), spot_rotation);
+            if spot_box.intersects(&large_ruin_box) {
                 continue;
             }
-            let index = random.next_int_bounded(i32::try_from(spots.len()).unwrap_or(1));
-            let spot = spots.remove(usize::try_from(index).unwrap_or(0));
-            let next_rotation = Rotation::random(random);
-            let next_corner = rotated_corner(spot, (5, 0, 6), next_rotation);
-            let next_box = BoundingBox::from_corners(spot, next_corner);
-            if !next_box.intersects(&parent_box) {
-                self.add_piece(builder, random, spot, next_rotation, false, 0.8);
-            }
+            self.add_piece(builder, random, spot, spot_rotation, false, 0.8);
         }
     }
 
@@ -313,6 +311,29 @@ impl OceanRuinGenerator {
             large,
         )));
     }
+}
+
+/// The box a ruin at `anchor` with the rotated `far_offset` corner covers.
+fn ruin_footprint(
+    anchor: BlockPos,
+    far_offset: (i32, i32, i32),
+    rotation: Rotation,
+) -> BoundingBox {
+    BoundingBox::from_corners(anchor, rotated_corner(anchor, far_offset, rotation))
+}
+
+/// Takes a random remaining cluster spot and rolls its rotation, in that order. `None`
+/// (with no draw) once every spot has been taken.
+fn next_cluster_spot(
+    spots: &mut Vec<BlockPos>,
+    random: &mut Random,
+) -> Option<(BlockPos, Rotation)> {
+    if spots.is_empty() {
+        return None;
+    }
+    let chosen = random.next_int_bounded(i32::try_from(spots.len()).unwrap_or(1));
+    let spot = spots.remove(usize::try_from(chosen).unwrap_or(0));
+    Some((spot, Rotation::random(random)))
 }
 
 /// `allPositions(random, origin)`: the eight cluster spots around the large ruin.
