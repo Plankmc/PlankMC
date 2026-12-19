@@ -1402,6 +1402,38 @@ async fn feedback_script(server: &Server) -> Report {
     }
     s.run("Bravo", "execute as Alpha run say ok").await;
 
+    // Command limits: the fork limit counts the sources one stage produced (reaching it is
+    // already an error, and a forked stage reports nothing), the sequence length counts
+    // every stage and every command of a chain. Feedback is off while the count is read
+    // through RCON, so only the bare success line of each executed command is recorded (no
+    // entity names or UUIDs), one per command that ran.
+    s.run("Alpha", "gamerule send_command_feedback false").await;
+    for command in [
+        "summon minecraft:cow 0 -60 0 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 1 -60 1 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 2 -60 2 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 3 -60 3 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 4 -60 4 {Tags:[\"limit_cow\"]}",
+    ] {
+        s.quietly(command);
+    }
+    for command in [
+        "gamerule max_command_forks 3",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_forks 6",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_forks 65536",
+        "gamerule max_command_sequence_length 2",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_sequence_length 3",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_sequence_length 65536",
+    ] {
+        s.rcon(command).await;
+    }
+    s.quietly("kill @e[type=minecraft:cow,tag=limit_cow]");
+    s.run("Alpha", "gamerule send_command_feedback true").await;
+
     // World commands.
     for command in [
         "time set day",
