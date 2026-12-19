@@ -1,7 +1,7 @@
-//! Speleothems: the single pointed spike (`minecraft:speleothem`), the clustered
-//! formations (`minecraft:speleothem_cluster`) and the large paired columns
-//! (`minecraft:large_dripstone`, `minecraft:large_speleothem` in the later
-//! build), with the shared column, ring and profile helpers they all build on.
+//! Speleothems: `minecraft:speleothem` (vanilla `SpeleothemFeature`, one pointed dripstone or
+//! sulfur spike), `minecraft:speleothem_cluster` (`SpeleothemClusterFeature`) and
+//! `minecraft:large_dripstone` (`LargeDripstoneFeature`), with the shared helpers of vanilla
+//! `SpeleothemUtils`.
 
 use serde_json::Value;
 
@@ -154,7 +154,7 @@ fn available_speleothem_height(
     available
 }
 
-/// The tapered profile of a wide dripstone column: a reach below the blunt
+/// `getSpeleothemHeight`: the tapered profile of a wide dripstone column: a reach below the blunt
 /// tip is read at the tip itself, the curve terms are the flare, the shoulder
 /// and the logarithmic falloff of the normalised reach, and a negative result
 /// reads as zero height. Term order matters as written.
@@ -180,26 +180,26 @@ fn profile_curve_terms(normalised_reach: f64) -> (f64, f64, f64) {
     (flare, shoulder, falloff)
 }
 
-/// Whether the ring of the given radius around `centre` sits in stone: the
+/// `isCircleMostlyEmbeddedInStone`: whether the ring of the given radius around `centre` sits in stone: the
 /// centre and every sampled ring cell must be solid. Sampling order matters:
 /// the centre is read first, then the ring is walked by repeated angle steps
 /// (cosine offset before sine offset at each step), stopping at the first
 /// open cell.
 #[allow(clippy::cast_possible_truncation, reason = "the ring offsets truncate")]
-fn ring_sits_in_stone(world: &FeatureLevel<'_>, centre: BlockPos, ring_radius: i32) -> bool {
-    if is_empty_or_water_or_lava(world.block(centre)) {
+fn ring_sits_in_stone(level: &FeatureLevel<'_>, centre: BlockPos, ring_radius: i32) -> bool {
+    if is_empty_or_water_or_lava(level.block(centre)) {
         return false;
     }
     #[allow(clippy::cast_precision_loss, reason = "small radius")]
-    let ring_span = ring_radius as f32;
-    let angle_step = 6.0f32 / ring_span;
+    let radius = ring_radius as f32;
+    let angle_step = 6.0f32 / radius;
     let full_turn = (std::f64::consts::PI * 2.0) as f32;
     std::iter::successors(Some(0.0f32), |angle| Some(angle + angle_step))
         .take_while(|angle| *angle < full_turn)
         .all(|angle| {
-            let east = (mth_cos(f64::from(angle)) * ring_span) as i32;
-            let north = (mth_sin(f64::from(angle)) * ring_span) as i32;
-            !is_empty_or_water_or_lava(world.block(offset(centre, east, 0, north)))
+            let east = (mth_cos(f64::from(angle)) * radius) as i32;
+            let north = (mth_sin(f64::from(angle)) * radius) as i32;
+            !is_empty_or_water_or_lava(level.block(offset(centre, east, 0, north)))
         })
 }
 
@@ -530,7 +530,7 @@ impl SpeleothemCluster {
         mapped as f32
     }
 
-    /// A biased column height for this offset, or zero when the density draw
+    /// `getSpeleothemHeight`: a biased column height for this offset, or zero when the density draw
     /// fails. Draw order matters: the density draw runs before the gaussian
     /// deviation.
     #[allow(
@@ -865,7 +865,7 @@ impl SpeleothemCluster {
         }
     }
 
-    /// Builds the pointed runs of one cluster column. Draw order matters
+    /// `placeColumn`: builds the pointed runs of one cluster column. Draw order matters
     /// throughout: pool chance, then each run's growth chance before its
     /// thickness and height draws, the overlap draw only where the runs
     /// cross, and the merge draw before growth.
@@ -1047,7 +1047,7 @@ impl Placer for SpeleothemCluster {
 // ----- LargeDripstoneFeature ---------------------------------------------------------------
 
 #[derive(Debug)]
-pub(super) struct LargeColumnPair {
+pub(super) struct LargeDripstone {
     replaceable: BlockSet,
     /// The block the column is embedded in: `dripstone_block` in 26.3, configurable from
     /// 26.4 (`large_speleothem`).
@@ -1065,7 +1065,7 @@ pub(super) struct LargeColumnPair {
     min_bluntness_for_wind: f32,
 }
 
-impl LargeColumnPair {
+impl LargeDripstone {
     pub(super) fn decode(object: &Object) -> Result<Self, FeatureError> {
         Ok(Self {
             replaceable: block_set_field(object, "replaceable_blocks")?,
@@ -1195,7 +1195,7 @@ struct CaveSpan {
     clear_height: i32,
 }
 
-/// The sideways drift applied to a large column as it hangs or rises.
+/// `LargeDripstoneFeature.WindOffsetter`.
 #[derive(Debug, Clone, Copy)]
 struct Wind {
     origin_y: i32,
@@ -1239,8 +1239,7 @@ impl Wind {
     }
 }
 
-/// One side of the large column pair: hanging from the roof or rising from
-/// the ground, with the radius, bluntness and scale its profile was drawn with.
+/// `LargeDripstoneFeature.LargeDripstone`.
 #[derive(Debug)]
 struct Dripstone {
     root: BlockPos,
@@ -1343,7 +1342,7 @@ impl Dripstone {
         }
     }
 
-    /// Lays the whole column cell by cell, east offsets outer and north
+    /// `placeBlocks`: lays the whole column cell by cell, east offsets outer and north
     /// offsets inner. Cells past the radius and cells with no height are
     /// skipped before any draw.
     #[allow(
@@ -1374,7 +1373,7 @@ impl Dripstone {
     }
 }
 
-impl Placer for LargeColumnPair {
+impl Placer for LargeDripstone {
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
@@ -1927,7 +1926,7 @@ mod tests {
             ),
         ];
         for (seed, tail, hash, counts) in cases {
-            let large = LargeColumnPair::decode(&decoded("minecraft:large_dripstone")).unwrap();
+            let large = LargeDripstone::decode(&decoded("minecraft:large_dripstone")).unwrap();
             let mut chunks = one_chunk();
             let fallback = |_: i32, _: i32, _: i32| 0;
             let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);

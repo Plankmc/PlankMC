@@ -43,7 +43,7 @@ pub(super) fn decode(
             Arc::new(speleothem::SpeleothemCluster::decode(object()?)?)
         }
         FeatureKind::LargeDripstone | FeatureKind::LargeSpeleothem => {
-            Arc::new(speleothem::LargeColumnPair::decode(object()?)?)
+            Arc::new(speleothem::LargeDripstone::decode(object()?)?)
         }
         FeatureKind::Crevasse => Arc::new(crevasse::Crevasse::decode(object()?)?),
         FeatureKind::Geode => Arc::new(geode::Geode::decode(object()?)?),
