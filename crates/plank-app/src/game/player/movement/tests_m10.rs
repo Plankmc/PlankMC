@@ -1575,6 +1575,37 @@ fn frozen_ticks_do_not_advance_the_movement_counter() {
     assert_eq!(rig.player().movement.tick_count, before + 1);
 }
 
+/// The teleport confirmation echo is validated not on the ground (official), so it
+/// never triggers the support-block resend, even mid-air past the 200-tick throttle.
+#[test]
+fn teleport_echo_does_not_resend_support_blocks() {
+    let mut rig = Rig::new();
+    let at = rig.offset(0.0, 5.0, 0.0);
+    rig.player().on_ground = true;
+    rig.player().teleport_to(at, 0.0, 0.0);
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.ticks(3);
+    rig.player().movement.tick_count = 250;
+    let before = rig
+        .decoded::<plank_protocol::packets::play::BlockUpdate>()
+        .len();
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    let after = rig
+        .decoded::<plank_protocol::packets::play::BlockUpdate>()
+        .len();
+    assert_eq!(after, before, "no support resend from the teleport echo");
+    assert_eq!(rig.pos(), at);
+}
+
 /// #14: sprinting on the ground inside a climbable block charges no sprint exhaustion
 /// (`checkMovementStatistics` has its climbable branch before the ground branch).
 #[test]
