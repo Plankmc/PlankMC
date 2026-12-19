@@ -79,11 +79,6 @@ async fn ride_long(
         .filter(|l| l.contains("passenger"))
         .collect();
     let mut start = vehicle_pos(lab, &tag).await?;
-    anyhow::ensure!(
-        passenger_lines.iter().any(|l| l.contains("@Alpha")),
-        "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}"
-    );
-    let _ = start;
     let from = lab.s.records().len();
     let mut first_pos: Option<[f64; 3]> = None;
     for i in 1..=steps {
@@ -97,6 +92,13 @@ async fn ride_long(
         .with_context(|| format!("{label}: ride packet {i}"))?;
         if i == 1 {
             first_pos = Some(vehicle_pos(lab, &tag).await?);
+            // Mounted evidence: the passenger sync, or (on 26.4, where the sync
+            // packet renders under a shifted id) the first packet moving the vehicle.
+            let moved = first_pos.is_some_and(|p| p[0] > start[0] + step * 0.5);
+            anyhow::ensure!(
+                passenger_lines.iter().any(|l| l.contains("@Alpha")) || moved,
+                "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}, after packet 1 {first_pos:?}"
+            );
         }
         if track_y {
             // The boat sinks slowly toward its floating depth; aim each packet at
