@@ -209,11 +209,6 @@ impl Spike {
 }
 
 impl Placer for Spike {
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        reason = "Java's int/float conversions"
-    )]
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
@@ -221,56 +216,56 @@ impl Placer for Spike {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let mut origin = origin;
-        while level.is_empty(origin) && origin.y > level.min_y() + 2 {
-            origin = offset(origin, 0, -1, 0);
-        }
-        if !self.can_place_on.test(level, origin) {
+        let base = settle_on_support(level, origin);
+        if !self.can_place_on.test(level, base) {
             return false;
         }
-        origin = offset(origin, 0, random.next_int_bounded(4), 0);
-        let height = random.next_int_bounded(4) + 7;
-        let width = height / 4 + random.next_int_bounded(2);
-        if width > 1 && random.next_int_bounded(60) == 0 {
-            origin = offset(origin, 0, 10 + random.next_int_bounded(30), 0);
-        }
-        for y_off in 0..height {
-            let scale = (1.0 - y_off as f32 / height as f32) * width as f32;
-            let new_width = mth_ceil(scale);
-            for xo in -new_width..=new_width {
-                let dx = xo.abs() as f32 - 0.25;
-                for zo in -new_width..=new_width {
-                    let dz = zo.abs() as f32 - 0.25;
-                    let inside = (xo == 0 && zo == 0) || dx * dx + dz * dz <= scale * scale;
-                    if !inside {
-                        continue;
-                    }
-                    let edge =
-                        xo == -new_width || xo == new_width || zo == -new_width || zo == new_width;
-                    if edge && random.next_float() > 0.75 {
-                        continue;
-                    }
-                    let up = offset(origin, xo, y_off, zo);
-                    if self.replaceable(level, up) {
-                        level.set_block(up, self.state, UPDATE_ALL);
-                    }
-                    if y_off != 0 && new_width > 1 {
-                        let down = offset(origin, xo, -y_off, zo);
-                        if self.replaceable(level, down) {
-                            level.set_block(down, self.state, UPDATE_ALL);
-                        }
-                    }
-                }
+        let (raised, height, width) = draw_spike_dimensions(random, base);
+        let cells = spike_layer_cells(random, raised, height, width);
+        self.lay_spike_cells(level, &cells);
+        self.grow_spike_pillar(level, random, raised, width);
+        true
+    }
+}
+
+impl Spike {
+    /// Lays the collected spike cells in visit order: the cell above the base first,
+    /// then its mirror below when the layer has one.
+    fn lay_spike_cells(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        cells: &[(BlockPos, Option<BlockPos>)],
+    ) {
+        for &(up, down) in cells {
+            if self.replaceable(level, up) {
+                level.set_block(up, self.state, UPDATE_ALL);
+            }
+            if let Some(down_cell) = down
+                && self.replaceable(level, down_cell)
+            {
+                level.set_block(down_cell, self.state, UPDATE_ALL);
             }
         }
-        let pillar = (width - 1).clamp(0, 1);
-        for xo in -pillar..=pillar {
-            for zo in -pillar..=pillar {
-                let mut cursor = offset(origin, xo, -1, zo);
-                let mut run = 50;
-                if xo.abs() == 1 && zo.abs() == 1 {
-                    run = random.next_int_bounded(5);
-                }
+    }
+
+    /// Grows the pillar below the spike down towards the middle of the world,
+    /// skipping random gaps; corner columns draw their first run length up front.
+    fn grow_spike_pillar(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        base: BlockPos,
+        width: i32,
+    ) {
+        let pillar_half = (width - 1).clamp(0, 1);
+        for xo in -pillar_half..=pillar_half {
+            for zo in -pillar_half..=pillar_half {
+                let mut cursor = offset(base, xo, -1, zo);
+                let mut run_left = if xo.abs() == 1 && zo.abs() == 1 {
+                    random.next_int_bounded(5)
+                } else {
+                    50
+                };
                 while cursor.y > 50 {
                     let state = level.block(cursor);
                     if !is_air(state)
@@ -281,16 +276,91 @@ impl Placer for Spike {
                     }
                     level.set_block(cursor, self.state, UPDATE_ALL);
                     cursor = offset(cursor, 0, -1, 0);
-                    run -= 1;
-                    if run <= 0 {
+                    run_left -= 1;
+                    if run_left <= 0 {
                         cursor = offset(cursor, 0, -(random.next_int_bounded(5) + 1), 0);
-                        run = random.next_int_bounded(5);
+                        run_left = random.next_int_bounded(5);
                     }
                 }
             }
         }
-        true
     }
+}
+
+/// Drops the spike origin through air until it rests on a solid block (or comes
+/// close to the bottom of the world).
+fn settle_on_support(level: &FeatureLevel<'_>, origin: BlockPos) -> BlockPos {
+    let mut settled = origin;
+    while level.is_empty(settled) && settled.y > level.min_y() + 2 {
+        settled = offset(settled, 0, -1, 0);
+    }
+    settled
+}
+
+/// Draws the spike size and its raised base. Draw order matters: the base lift,
+/// then height, then the width bonus, then only for a wide spike the tall-base
+/// chance draw and (when it hits) the tall lift draw.
+fn draw_spike_dimensions(random: &mut Random, base: BlockPos) -> (BlockPos, i32, i32) {
+    let raised = offset(base, 0, random.next_int_bounded(4), 0);
+    let height = random.next_int_bounded(4) + 7;
+    let width = height / 4 + random.next_int_bounded(2);
+    let raised = if width > 1 && random.next_int_bounded(60) == 0 {
+        offset(raised, 0, 10 + random.next_int_bounded(30), 0)
+    } else {
+        raised
+    };
+    (raised, height, width)
+}
+
+/// Collects the spike body cells layer by layer, bottom layer first. Edge cells
+/// draw a float in visit order and are dropped when it exceeds the threshold;
+/// collecting first does not change that draw order, and the cells keep the
+/// up-then-down placement order used when they are laid.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+fn spike_layer_cells(
+    random: &mut Random,
+    base: BlockPos,
+    height: i32,
+    width: i32,
+) -> Vec<(BlockPos, Option<BlockPos>)> {
+    let mut cells = Vec::new();
+    for lift in 0..height {
+        let (scale, half_width) = spike_layer_half_width(lift, height, width);
+        for xo in -half_width..=half_width {
+            let along_x = xo.abs() as f32 - 0.25;
+            for zo in -half_width..=half_width {
+                let along_z = zo.abs() as f32 - 0.25;
+                if !spike_cell_inside(xo, zo, scale, along_x, along_z) {
+                    continue;
+                }
+                let on_edge =
+                    xo == -half_width || xo == half_width || zo == -half_width || zo == half_width;
+                if on_edge && random.next_float() > 0.75 {
+                    continue;
+                }
+                let up = offset(base, xo, lift, zo);
+                let down = (lift != 0 && half_width > 1).then(|| offset(base, xo, -lift, zo));
+                cells.push((up, down));
+            }
+        }
+    }
+    cells
+}
+
+/// The taper scale and rounded half-width of one spike layer.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "Java's int/float conversions"
+)]
+fn spike_layer_half_width(lift: i32, height: i32, width: i32) -> (f32, i32) {
+    let scale = (1.0 - lift as f32 / height as f32) * width as f32;
+    (scale, mth_ceil(scale))
+}
+
+/// Whether a layer cell is inside the tapered outline; the centre column always is.
+fn spike_cell_inside(xo: i32, zo: i32, scale: f32, along_x: f32, along_z: f32) -> bool {
+    (xo == 0 && zo == 0) || along_x * along_x + along_z * along_z <= scale * scale
 }
 
 /// `Mth.ceil(float)`.
