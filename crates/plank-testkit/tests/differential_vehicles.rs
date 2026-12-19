@@ -53,10 +53,10 @@ async fn ride_long(
     on_ground: bool,
 ) -> Result<()> {
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
-    lab.steps("settle vehicle", 6).await?;
-    let start = vehicle_pos(lab).await?;
+    lab.steps("settle vehicle", 3).await?;
     lab.interact("mount vehicle", &vehicle).await?;
     lab.steps("mounted vehicle", 2).await?;
+    let start = vehicle_pos(lab).await?;
     let passengers = lab
         .cmd("data get entity @e[tag=m,limit=1] Passengers")
         .await?;
@@ -116,7 +116,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         lab,
         "oak_boat",
         [2.5, -59.0, 0.5],
-        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.0,
         35,
         false,
@@ -132,7 +132,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         lab,
         "oak_boat",
         [2.5, -60.0, 0.5],
-        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.2,
         30,
         true,
@@ -648,7 +648,7 @@ fn detector_rail() {
                 "cart",
                 "minecart",
                 [4.5, -60.0, 4.5],
-                "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+                "{Tags:[\"m\"],PersistenceRequired:1b}",
             )
             .await?;
             lab.steps("on the rail", 6).await?;
