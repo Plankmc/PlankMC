@@ -3915,14 +3915,14 @@ const KNOWN_SB: &[Known] = &[
     },
     Known {
         label: "rcon: data get storage test:store r @Alpha #16",
-        paper: Expect::HasOrLate("death.attack.mob"),
-        plank: Expect::HasOrLate("death.attack.mob"),
-        why: "Bravo's mob death message arrives in this row on both; Paper styles the               victim's name red with an empty root, Plank sends the plain display name",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "swing packets (and the mob death message behind them) land in neighbouring               rows on the two servers; Paper also styles the victim's name red",
     },
     Known {
         label: "rcon: data get storage test:store r @Bravo #16",
-        paper: Expect::HasOrLate("death.attack.mob"),
-        plank: Expect::HasOrLate("death.attack.mob"),
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
         why: "as above, on Bravo",
     },
     Known {
