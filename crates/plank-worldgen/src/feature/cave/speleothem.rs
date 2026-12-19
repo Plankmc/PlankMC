@@ -455,40 +455,53 @@ impl SpeleothemCluster {
         f64::from(value)
     }
 
-    /// `getSpeleothemHeight` of the cluster: a biased height, or 0 when the density draw
-    /// fails.
+    /// The centre-biased mean height for an offset: half the tallest height at
+    /// the centre, falling to zero at the outermost reach, and holding the
+    /// nearer endpoint outside that reach. The mapped value keeps its
+    /// endpoint precedence as written.
+    #[allow(clippy::cast_precision_loss, reason = "the mean is read as a float")]
+    fn centre_biased_mean(&self, east: i32, north: i32, tallest: i32) -> f32 {
+        let centre_distance = f64::from(east.abs() + north.abs());
+        let outer_reach = f64::from(self.max_distance_from_center_affecting_height_bias);
+        let centre_value = f64::from(tallest) / 2.0;
+        let along = centre_distance / outer_reach;
+        let mapped = if along < 0.0 {
+            centre_value
+        } else if along > 1.0 {
+            0.0
+        } else {
+            centre_value + along * (0.0 - centre_value)
+        };
+        mapped as f32
+    }
+
+    /// A biased column height for this offset, or zero when the density draw
+    /// fails. Draw order matters: the density draw runs before the gaussian
+    /// deviation.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        reason = "Java's casts"
+        reason = "the height is read as a float and truncated at the end"
     )]
-    fn speleothem_height(
+    fn sampled_column_height(
         &self,
         random: &mut Random,
-        dx: i32,
-        dz: i32,
+        east: i32,
+        north: i32,
         density: f32,
-        max_height: i32,
+        tallest: i32,
     ) -> i32 {
         if random.next_float() > density {
             return 0;
         }
-        let distance = f64::from(dx.abs() + dz.abs());
-        let from_max = f64::from(self.max_distance_from_center_affecting_height_bias);
-        let to_min = f64::from(max_height) / 2.0;
-        let t = distance / from_max;
-        let mean = if t < 0.0 {
-            to_min
-        } else if t > 1.0 {
-            0.0
+        let mean_height = self.centre_biased_mean(east, north, tallest);
+        let spread = self.height_deviation as f32;
+        let drawn = mean_height + random.next_gaussian() as f32 * spread;
+        if drawn < 0.0 {
+            0
         } else {
-            to_min + t * (0.0 - to_min)
-        } as f32;
-        let deviation = self.height_deviation as f32;
-        let sample = mean + random.next_gaussian() as f32 * deviation;
-        let max = max_height as f32;
-        // `Mth.clamp(float)`, which never panics on an empty range.
-        (if sample < 0.0 { 0.0 } else { sample.min(max) }) as i32
+            drawn.min(tallest as f32) as i32
+        }
     }
 
     /// `canPlacePool`.
@@ -598,7 +611,7 @@ impl SpeleothemCluster {
                     Some(floor_y) => cluster_height.min(ceiling_y - floor_y),
                     None => cluster_height,
                 };
-                self.speleothem_height(random, dx, dz, density, max_height)
+                self.sampled_column_height(random, dx, dz, density, max_height)
             }
             _ => 0,
         };
@@ -611,7 +624,7 @@ impl SpeleothemCluster {
                     let diff = self.max_stalagmite_stalactite_height_diff;
                     0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
                 } else {
-                    self.speleothem_height(random, dx, dz, density, cluster_height)
+                    self.sampled_column_height(random, dx, dz, density, cluster_height)
                 }
             }
             _ => 0,
@@ -718,7 +731,7 @@ impl SpeleothemCluster {
                 {
                     max_height = cluster_height.min(ceiling_y - floor_y);
                 }
-                self.speleothem_height(random, dx, dz, density, max_height)
+                self.sampled_column_height(random, dx, dz, density, max_height)
             }
             _ => 0,
         };
@@ -732,7 +745,7 @@ impl SpeleothemCluster {
                     0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
                 } else {
                     let max_height = self.max_height_for_column(scanned, cluster_height);
-                    self.speleothem_height(random, dx, dz, density, max_height)
+                    self.sampled_column_height(random, dx, dz, density, max_height)
                 }
             }
             _ => 0,
@@ -1263,7 +1276,7 @@ mod tests {
         for (seed, dx, dz, density, max_height, value, tail) in cases {
             let mut random = Random::legacy(seed);
             assert_eq!(
-                cluster.speleothem_height(&mut random, dx, dz, density, max_height),
+                cluster.sampled_column_height(&mut random, dx, dz, density, max_height),
                 value,
                 "seed {seed}"
             );
