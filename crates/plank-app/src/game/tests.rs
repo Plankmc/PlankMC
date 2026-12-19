@@ -297,6 +297,26 @@ fn a_join_loads_through_storage_and_chunks_follow_once_neighbours_are_ready() {
     assert_eq!(state.world.chunks.loaded_count(), 81);
 }
 
+/// `spectators_generate_chunks` off: a spectator's join owns no chunk tickets, so nothing
+/// loads for them (with the rule on, the join loads the 81 chunks of the view).
+#[test]
+fn a_spectator_generates_chunks_only_when_the_rule_allows() {
+    let (mut state, storage, rx) = state(2);
+    state.console_command("gamerule spectators_generate_chunks false");
+    let mut stored = stored_player();
+    stored.game_type = Some(3);
+    storage.script_player(uuid_of("Alex"), loaded(stored));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    let loads = storage
+        .requests()
+        .iter()
+        .filter(|r| matches!(r, Request::LoadChunk(_)))
+        .count();
+    assert_eq!(loads, 0, "a spectator loads no chunk");
+    assert_eq!(state.world.chunks.loaded_count(), 0);
+}
+
 #[test]
 fn leaving_unloads_and_saves_the_generated_chunks() {
     let (mut state, storage, rx) = state(2);

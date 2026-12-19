@@ -1283,6 +1283,10 @@ impl Player {
         }
         let chunks = &world.chunks;
         self.movement.runs_normally = world.ticking.runs_normally;
+        // `shouldCheckPlayerMovement` reads the level's rules (M4 D3).
+        let rules = world.level_state.rules();
+        self.movement.player_movement_check = rules.get_bool("player_movement_check");
+        self.movement.elytra_movement_check = rules.get_bool("elytra_movement_check");
         match packet {
             // Movement (see `movement`).
             S::AcceptTeleportation(p) => self.handle_accept_teleport(&p, chunks, settings),

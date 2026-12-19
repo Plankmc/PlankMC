@@ -146,6 +146,9 @@ impl ServerState {
                 let packet = self.world.level_state.set_time_packet();
                 broadcast(&mut self.players, &packet);
             }
+            ("locator_bar", RuleValue::Bool(on)) => {
+                self.tracking.set_locator_bar(on, &mut self.players);
+            }
             _ => {}
         }
     }

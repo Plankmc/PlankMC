@@ -933,3 +933,38 @@ fn ip_kinds_keep_their_goal_kinds() {
             .any(|e| matches!(e.goal, GoalKind::CrossbowAttack(_)) && e.priority == 3)
     );
 }
+
+/// `spawn_patrols` off (`PatrolSpawner.tick`): the spawner returns before counting its delay
+/// down; on, the delay runs and restarts.
+#[test]
+fn spawn_patrols_gamerule_stops_the_patrol_spawner() {
+    use crate::world::PlayerFacts;
+    let mut world = MemoryWorld::new();
+    for x in -50..=50 {
+        for z in -50..=50 {
+            world.put(
+                BlockPos::new(x, 63, z),
+                plank_data::blocks::default_state("minecraft:stone").unwrap(),
+            );
+        }
+    }
+    let player = PlayerFacts::standing(1, Vec3::new(0.5, 64.0, 0.5));
+    world.add_player(player);
+    world.seed_randoms(7, 8, 9);
+    world.context().rules.spawn_patrols = false;
+    let mut next_tick = 1;
+    assert_eq!(
+        pillager::patrol_spawner_tick(&mut world, &[player], &mut next_tick, true),
+        0
+    );
+    assert_eq!(
+        next_tick, 1,
+        "the rule returns before the delay counts down"
+    );
+    world.context().rules.spawn_patrols = true;
+    assert_eq!(
+        pillager::patrol_spawner_tick(&mut world, &[player], &mut next_tick, true),
+        0
+    );
+    assert!(next_tick > 1000, "the delay restarted: {next_tick}");
+}

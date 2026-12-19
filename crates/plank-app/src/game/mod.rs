@@ -593,6 +593,9 @@ impl ServerState {
             world.set_debug(debug_blocks);
             state.add_level(world);
         }
+        // The locator bar starts from the stored rule.
+        let bar = state.world.level_state.rules().get_bool("locator_bar");
+        state.tracking.set_locator_bar(bar, &mut state.players);
         state
     }
 
@@ -913,9 +916,20 @@ impl ServerState {
                 let before = player.pos();
                 player.handle_packet(packet, &self.world, &self.settings);
                 if let Some(center) = player.take_moved_chunk() {
-                    self.world
-                        .chunks
-                        .move_player(connection, center, self.tick_count);
+                    // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule
+                    // is off.
+                    let ignored = player.is_spectator()
+                        && !self
+                            .world
+                            .level_state
+                            .rules()
+                            .get_bool("spectators_generate_chunks");
+                    self.world.chunks.move_player_with(
+                        connection,
+                        center,
+                        self.tick_count,
+                        ignored,
+                    );
                 }
                 let hat_changed = player.show_hat() != hat;
                 // M4 W1-A: sneaking, sprinting, arm swings and locator bar updates.
@@ -1396,9 +1410,19 @@ impl ServerState {
             "{}",
             chat::spawn_log_line(&name, address, entity_id, self.world.name(), pos)
         );
+        // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+        let ignored = self
+            .players
+            .get(&connection)
+            .is_some_and(Player::is_spectator)
+            && !self
+                .world
+                .level_state
+                .rules()
+                .get_bool("spectators_generate_chunks");
         self.world
             .chunks
-            .add_player(connection, ticket_chunk, self.tick_count);
+            .add_player_with(connection, ticket_chunk, self.tick_count, ignored);
         self.player_saves.joined(connection, self.tick_count);
         if let Ok(mut players) = self.shared.players.lock() {
             players.push((name, id));
@@ -1723,7 +1747,11 @@ impl ServerState {
         // chunk's block updates and block entity data. Light work stays in the outbox until
         // step 6d.
         self.prepare_world_outbox();
-        let item_events = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let item_events = broadcast::dispatch_events(
+            &mut self.block_changes,
+            &mut self.players,
+            self.world.level,
+        );
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
         self.spawn_from_events(item_events);
         light::broadcast(&mut self.world.chunks, &mut self.players);
