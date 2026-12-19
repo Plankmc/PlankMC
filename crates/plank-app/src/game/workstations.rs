@@ -202,6 +202,44 @@ pub(crate) fn open(
         },
     );
     deliver_now(state, connection, out);
+    award_interact_stat(state, connection, pos, kind);
+}
+
+/// The `interact_with_*` statistic each workstation's `useWithoutItem` awards after
+/// `openMenu` (the enchanting table has none); a spectator's menu provider opens the menu
+/// without one, and the beacon only counts when its block entity is there
+/// (`instanceof BeaconBlockEntity`).
+fn award_interact_stat(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    pos: BlockPos,
+    kind: StationKind,
+) {
+    use plank_game::award::stat;
+
+    if state
+        .players
+        .get(&connection)
+        .is_some_and(super::player::Player::is_spectator)
+    {
+        return;
+    }
+    let stat = match kind {
+        StationKind::Anvil => stat::INTERACT_WITH_ANVIL,
+        StationKind::Grindstone => stat::INTERACT_WITH_GRINDSTONE,
+        StationKind::Stonecutter => stat::INTERACT_WITH_STONECUTTER,
+        StationKind::SmithingTable => stat::INTERACT_WITH_SMITHING_TABLE,
+        StationKind::Loom => stat::INTERACT_WITH_LOOM,
+        StationKind::CartographyTable => stat::INTERACT_WITH_CARTOGRAPHY_TABLE,
+        StationKind::Beacon => {
+            if state.level_blocks().block_entity(pos).is_none() {
+                return;
+            }
+            stat::INTERACT_WITH_BEACON
+        }
+        StationKind::EnchantingTable => return,
+    };
+    state.award_stat(connection, plank_game::stat::StatKey::custom(stat), 1);
 }
 
 /// Refreshes the player facts the open station's menu reads (before every menu operation).

@@ -1014,15 +1014,29 @@ fn sneak(state: &mut ServerState) {
 
 #[test]
 fn workstation_blocks_open_their_menu_and_the_held_block_is_not_placed() {
-    for block in [
-        "minecraft:stonecutter",
-        "minecraft:anvil",
-        "minecraft:grindstone",
-        "minecraft:loom",
-        "minecraft:smithing_table",
-        "minecraft:cartography_table",
-        "minecraft:enchanting_table",
-    ] {
+    use plank_game::award::stat;
+    use plank_game::stat::StatKey;
+
+    let cases: [(&str, Option<&str>); 8] = [
+        (
+            "minecraft:stonecutter",
+            Some(stat::INTERACT_WITH_STONECUTTER),
+        ),
+        ("minecraft:anvil", Some(stat::INTERACT_WITH_ANVIL)),
+        ("minecraft:grindstone", Some(stat::INTERACT_WITH_GRINDSTONE)),
+        ("minecraft:loom", Some(stat::INTERACT_WITH_LOOM)),
+        (
+            "minecraft:smithing_table",
+            Some(stat::INTERACT_WITH_SMITHING_TABLE),
+        ),
+        (
+            "minecraft:cartography_table",
+            Some(stat::INTERACT_WITH_CARTOGRAPHY_TABLE),
+        ),
+        ("minecraft:enchanting_table", None),
+        ("minecraft:beacon", Some(stat::INTERACT_WITH_BEACON)),
+    ];
+    for (block, expected) in cases {
         let mut setup = setup("stone");
         let target = setup.target;
         // The target floats: an anvil would fall (M10 D17), so it gets a floor.
@@ -1037,6 +1051,16 @@ fn workstation_blocks_open_their_menu_and_the_held_block_is_not_placed() {
             "{block}"
         );
         assert!(open_menu(&setup.state).is_some(), "{block}");
+        // The `interact_with_*` statistic of the block's use (the enchanting table has none).
+        if let Some(expected) = expected {
+            assert_eq!(
+                setup.state.players[&1]
+                    .stats()
+                    .get(&StatKey::custom(expected)),
+                1,
+                "{block}: its interact statistic"
+            );
+        }
     }
 }
 
@@ -1092,6 +1116,15 @@ fn lecterns_consume_held_blocks_and_open_the_book_menu() {
     place_on_top(&mut setup.state, lectern, 2);
     assert_eq!(state_name(&mut setup.state, up(lectern)), "minecraft:air");
     assert!(open_menu(&setup.state).is_some());
+    // The book's menu counts the lectern interaction once; the book-less click counted none.
+    assert_eq!(
+        setup.state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::custom(
+                plank_game::award::stat::INTERACT_WITH_LECTERN
+            )),
+        1
+    );
     assert_eq!(
         menu_ids(&observer),
         [ids::SWING_ANIMATION, ids::SWING_ANIMATION]

@@ -728,14 +728,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     let no_offers = state(cx.mob())
         .and_then(|state| state.offers.as_ref())
         .is_none_or(crate::village::offers::MerchantOffers::is_empty);
-    if hand == Hand::Main {
-        if no_offers {
-            set_unhappy(cx);
-        }
-        cx.world
-            .context()
-            .award
-            .award_stat(player, crate::stat::custom::TALKED_TO_VILLAGER, 1);
+    if hand == Hand::Main && no_offers {
+        set_unhappy(cx);
     }
     if no_offers {
         return InteractionResult::Consume;

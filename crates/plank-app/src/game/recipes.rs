@@ -667,6 +667,21 @@ pub(crate) fn open_crafting_table(
     }
     player.recipes_mut().table = Some((id, pos));
     deliver_now(state, connection, out);
+    // `CraftingTableBlock.useWithoutItem`: the statistic after the menu; a spectator's menu
+    // provider opens the table without one.
+    if !state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator)
+    {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(
+                plank_game::award::stat::INTERACT_WITH_CRAFTING_TABLE,
+            ),
+            1,
+        );
+    }
 }
 
 /// Server-side close of an invalid crafting table (`closeContainer`).

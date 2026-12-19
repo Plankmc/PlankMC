@@ -354,6 +354,15 @@ fn crafting_table_opens_and_closes_when_invalid() {
         .open_menu()
         .unwrap();
     assert_eq!(menu.container_id(), screens[0].container_id.0);
+    // `CraftingTableBlock.useWithoutItem` counts the interaction after the menu.
+    assert_eq!(
+        game.state.players[&ALEX]
+            .stats()
+            .get(&plank_game::stat::StatKey::custom(
+                plank_game::award::stat::INTERACT_WITH_CRAFTING_TABLE
+            )),
+        1
+    );
     // The test world has no crafting table at that position: `stillValid` fails.
     assert!(!super::crafting_table_still_valid(&game.state, ALEX));
     game.tick();

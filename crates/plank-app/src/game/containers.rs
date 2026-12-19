@@ -891,6 +891,19 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
         menus.send_all_data(items, external, &mut out);
     });
     deliver_now(state, connection, out);
+    // `LecternBlock.openScreen`: the menu opened, now the statistic (a spectator's menu
+    // provider opens it without one).
+    if !state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator)
+    {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::award::stat::INTERACT_WITH_LECTERN),
+            1,
+        );
+    }
 }
 
 /// `handleContainerButtonClick` for the open lectern menu `container_id` (M9b D35): a player
@@ -1208,7 +1221,10 @@ fn container_open_stat(kind: ContainerKind) -> Option<&'static str> {
         ContainerKind::Dispenser => Some(stat::INSPECT_DISPENSER),
         ContainerKind::Dropper => Some(stat::INSPECT_DROPPER),
         ContainerKind::Hopper => Some(stat::INSPECT_HOPPER),
-        _ => None,
+        ContainerKind::Furnace => Some(stat::INTERACT_WITH_FURNACE),
+        ContainerKind::Smoker => Some(stat::INTERACT_WITH_SMOKER),
+        ContainerKind::BlastFurnace => Some(stat::INTERACT_WITH_BLAST_FURNACE),
+        ContainerKind::BrewingStand => Some(stat::INTERACT_WITH_BREWINGSTAND),
     }
 }
 
@@ -1218,11 +1234,13 @@ fn container_open_stat(kind: ContainerKind) -> Option<&'static str> {
 )]
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
     // The statistic of a container block's use (an entity's menu, a chest boat or a
-    // minecart, awards none).
-    let open_stat = request
-        .target
-        .entity()
-        .is_none()
+    // minecart, awards none; a spectator opens menus without statistics, `useWithoutItem`
+    // never running for them).
+    let spectator = state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator);
+    let open_stat = (!spectator && request.target.entity().is_none())
         .then(|| container_open_stat(request.kind))
         .flatten();
     // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a

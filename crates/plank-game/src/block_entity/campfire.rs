@@ -345,6 +345,14 @@ pub fn use_item_on(
         )),
         _ => None,
     })??;
+    if placed {
+        // `CampfireBlock.useItemOn`: a placed food counts the campfire interaction.
+        world.context().award.award_stat(
+            context.placer.entity_id,
+            crate::award::stat::INTERACT_WITH_CAMPFIRE,
+            1,
+        );
+    }
     Some(UseOutcome::of(if placed {
         InteractionResult::Success(SwingSource::Server)
     } else {
@@ -478,6 +486,8 @@ mod tests {
     #[test]
     fn campfire_food_by_use() {
         let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
         let pos = BlockPos::new(2, -60, 0);
         place(&mut world, pos, "minecraft:campfire", true);
         world.listen(pos, 16);
@@ -547,6 +557,14 @@ mod tests {
             )
             .is_none()
         );
+        // `CampfireBlock.useItemOn`: each placed food counts the interaction, the consumed
+        // click of a full campfire does not.
+        let log = awards.log.lock().unwrap();
+        let counted = log
+            .iter()
+            .filter(|line| line.as_str() == "stat:7:minecraft:interact_with_campfire:1")
+            .count();
+        assert_eq!(counted, 5, "{log:?}");
     }
 
     /// D27, S3 item 3: the result drops in the tick the progress reaches 600, at the exact

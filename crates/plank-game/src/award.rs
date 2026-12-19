@@ -355,6 +355,34 @@ pub mod stat {
     pub const INSPECT_DROPPER: &str = "minecraft:inspect_dropper";
     /// `Stats.INSPECT_HOPPER`.
     pub const INSPECT_HOPPER: &str = "minecraft:inspect_hopper";
+    /// `Stats.INTERACT_WITH_ANVIL`.
+    pub const INTERACT_WITH_ANVIL: &str = "minecraft:interact_with_anvil";
+    /// `Stats.INTERACT_WITH_BEACON`.
+    pub const INTERACT_WITH_BEACON: &str = "minecraft:interact_with_beacon";
+    /// `Stats.INTERACT_WITH_BLAST_FURNACE`.
+    pub const INTERACT_WITH_BLAST_FURNACE: &str = "minecraft:interact_with_blast_furnace";
+    /// `Stats.INTERACT_WITH_BREWINGSTAND`.
+    pub const INTERACT_WITH_BREWINGSTAND: &str = "minecraft:interact_with_brewingstand";
+    /// `Stats.INTERACT_WITH_CAMPFIRE`.
+    pub const INTERACT_WITH_CAMPFIRE: &str = "minecraft:interact_with_campfire";
+    /// `Stats.INTERACT_WITH_CARTOGRAPHY_TABLE`.
+    pub const INTERACT_WITH_CARTOGRAPHY_TABLE: &str = "minecraft:interact_with_cartography_table";
+    /// `Stats.INTERACT_WITH_CRAFTING_TABLE`.
+    pub const INTERACT_WITH_CRAFTING_TABLE: &str = "minecraft:interact_with_crafting_table";
+    /// `Stats.INTERACT_WITH_FURNACE`.
+    pub const INTERACT_WITH_FURNACE: &str = "minecraft:interact_with_furnace";
+    /// `Stats.INTERACT_WITH_GRINDSTONE`.
+    pub const INTERACT_WITH_GRINDSTONE: &str = "minecraft:interact_with_grindstone";
+    /// `Stats.INTERACT_WITH_LECTERN`.
+    pub const INTERACT_WITH_LECTERN: &str = "minecraft:interact_with_lectern";
+    /// `Stats.INTERACT_WITH_LOOM`.
+    pub const INTERACT_WITH_LOOM: &str = "minecraft:interact_with_loom";
+    /// `Stats.INTERACT_WITH_SMITHING_TABLE`.
+    pub const INTERACT_WITH_SMITHING_TABLE: &str = "minecraft:interact_with_smithing_table";
+    /// `Stats.INTERACT_WITH_SMOKER`.
+    pub const INTERACT_WITH_SMOKER: &str = "minecraft:interact_with_smoker";
+    /// `Stats.INTERACT_WITH_STONECUTTER`.
+    pub const INTERACT_WITH_STONECUTTER: &str = "minecraft:interact_with_stonecutter";
     /// `Stats.PLAY_NOTEBLOCK`.
     pub const PLAY_NOTEBLOCK: &str = "minecraft:play_noteblock";
     /// `Stats.TUNE_NOTEBLOCK`.
@@ -367,8 +395,6 @@ pub mod stat {
     pub const PLAY_RECORD: &str = "minecraft:play_record";
     /// `Stats.BELL_RING`.
     pub const BELL_RING: &str = "minecraft:bell_ring";
-    /// `Stats.TALKED_TO_VILLAGER`.
-    pub const TALKED_TO_VILLAGER: &str = "minecraft:talked_to_villager";
 }
 
 /// Advancement criteria trigger ids (`CriteriaTriggers.*`) the rules fire.
