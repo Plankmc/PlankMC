@@ -430,10 +430,12 @@ fn store_node(
                     let source = exec.source().clone();
                     let names = {
                         let state = exec.state();
+                        let entities = state.command_entities();
                         score_holder_names(
                             context,
                             &source,
                             &StateWorld::new(state),
+                            &entities,
                             "targets",
                             true,
                         )?
@@ -1419,7 +1421,15 @@ fn holder_of(
     let source = exec.source().clone();
     let names: Vec<ScoreHolderName> = {
         let state = exec.state();
-        score_holder_names(context, &source, &StateWorld::new(state), name, false)?
+        let entities = state.command_entities();
+        score_holder_names(
+            context,
+            &source,
+            &StateWorld::new(state),
+            &entities,
+            name,
+            false,
+        )?
     };
     names
         .into_iter()

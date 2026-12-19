@@ -862,6 +862,16 @@ impl Scoreboard {
         reset
     }
 
+    /// Every tracked holder (`Scoreboard.getTrackedPlayers`): any name with a score in some
+    /// objective, sorted.
+    pub fn tracked_holders(&self) -> Vec<String> {
+        let mut holders = BTreeSet::new();
+        for scores in self.scores.values() {
+            holders.extend(scores.keys().cloned());
+        }
+        holders.into_iter().collect()
+    }
+
     /// Every holder with a score in `objective`.
     pub fn score_holders(&self, objective: &str) -> impl Iterator<Item = &str> {
         self.scores

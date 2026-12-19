@@ -70,6 +70,14 @@ impl CommandWorld for StateWorld<'_> {
             .collect()
     }
 
+    fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
+        self.state.selector_entities()
+    }
+
+    fn tracked_holders(&self) -> Vec<String> {
+        self.state.scoreboard.board.tracked_holders()
+    }
+
     fn random_below(&self, bound: usize) -> usize {
         if bound <= 1 {
             return 0;

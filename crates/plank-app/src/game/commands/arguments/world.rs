@@ -113,6 +113,20 @@ pub trait CommandWorld {
     /// The online players in join order (vanilla's player list order).
     fn players(&self) -> Vec<PlayerView>;
 
+    /// The non-player entities of the level being worked on, in entity id order (the stored
+    /// entities selectors and score holders resolve against; empty where a command world has
+    /// none). `StateWorld` reads the current level only; callers that need every level pass
+    /// `ServerState::command_entities` instead.
+    fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
+        Vec::new()
+    }
+
+    /// Every tracked score holder (`Scoreboard.getTrackedPlayers`): the names with a score
+    /// somewhere, for the `*` wildcard of `score_holder`.
+    fn tracked_holders(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// A uniformly random index below `bound` (`bound > 0`), for `@r` and `sort=random`
     /// (implementations may keep their generator in a `Cell`).
     fn random_below(&self, bound: usize) -> usize;
@@ -158,6 +172,10 @@ pub trait CommandWorld {
 pub struct TestWorld {
     /// The online players in join order.
     pub players: Vec<PlayerView>,
+    /// The non-player entities.
+    pub entities: Vec<crate::game::entities::EntityTargetView>,
+    /// The tracked score holders.
+    pub tracked: Vec<String>,
     /// Extra levels besides the overworld.
     pub extra_levels: Vec<(Identifier, LevelId)>,
     /// State of the random source (a linear congruential generator).
@@ -179,6 +197,14 @@ impl TestWorld {
 impl CommandWorld for TestWorld {
     fn players(&self) -> Vec<PlayerView> {
         self.players.clone()
+    }
+
+    fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
+        self.entities.clone()
+    }
+
+    fn tracked_holders(&self) -> Vec<String> {
+        self.tracked.clone()
     }
 
     fn random_below(&self, bound: usize) -> usize {

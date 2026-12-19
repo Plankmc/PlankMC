@@ -922,6 +922,102 @@ fn if_score_reads_missing_scores_like_vanilla() {
 }
 
 #[test]
+fn score_holders_include_entities_fake_players_and_tracked_wildcard() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("summon minecraft:armor_stand 0 -60 0");
+    let stand_uuid = levels
+        .state
+        .command_entities()
+        .into_iter()
+        .find(|entity| entity.type_id.as_str() == "minecraft:armor_stand")
+        .map(|entity| entity.uuid.to_string())
+        .expect("the armor stand");
+    // A selector over a non-player entity holds scores under its UUID string.
+    levels.rcon("scoreboard players set @e[type=minecraft:armor_stand] points 7");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .map(|score| score.value),
+        Some(7)
+    );
+    // `@s` after `execute as @e` is the entity, not empty.
+    levels.rcon("execute as @e[type=minecraft:armor_stand] run scoreboard players set @s points 9");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .map(|score| score.value),
+        Some(9)
+    );
+    // A UUID written as a plain name finds the entity again.
+    levels.rcon(&format!("scoreboard players add {stand_uuid} points 1"));
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .map(|score| score.value),
+        Some(10)
+    );
+    levels.rcon("scoreboard players set #counter points 3");
+    // `*` is every tracked holder (players, entities and fake players alike).
+    levels.rcon("scoreboard players set Alex points 4");
+    levels.rcon("scoreboard players reset *");
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .is_none(),
+        "the tracked stand was reset by *"
+    );
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .is_none(),
+        "the tracked player was reset by *"
+    );
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "#counter")
+            .is_none(),
+        "the tracked fake player was reset by *"
+    );
+    // Team join as an entity, through the source entity.
+    levels.rcon("team add red");
+    levels.rcon("execute as @e[type=minecraft:armor_stand] run team join red");
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .team("red")
+            .is_some_and(|team| team.players.contains(&stand_uuid)),
+        "the stand joined by its UUID"
+    );
+    // The console has no entity: joining without members fails like vanilla.
+    let answer = levels.rcon("team join red");
+    assert!(
+        answer.contains("entity") || answer.contains("Entity"),
+        "console team join refused: {answer}"
+    );
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");

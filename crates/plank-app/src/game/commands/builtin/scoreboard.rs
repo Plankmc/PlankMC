@@ -650,7 +650,15 @@ fn holders(
 ) -> Result<Vec<ScoreHolderName>, plank_brigadier::CommandSyntaxError> {
     let source = exec.source().clone();
     let state = exec.state();
-    score_holder_names(context, &source, &StateWorld::new(state), name, true)
+    let entities = state.command_entities();
+    score_holder_names(
+        context,
+        &source,
+        &StateWorld::new(state),
+        &entities,
+        name,
+        true,
+    )
 }
 
 /// A component argument resolved against the source and the world.
