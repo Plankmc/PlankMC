@@ -929,22 +929,34 @@ impl MineshaftPiece {
         );
     }
 
-    /// `setPlanksBlock`: a floor plank where the local position is interior and the block
-    /// there has no sturdy top.
-    fn set_planks_block(
+    /// Lays a floor plank at a local position, but only where the position is interior and
+    /// the block already there has no fully sturdy top face to rest it on.
+    fn lay_floor_plank_where_open(
         &self,
-        level: &mut FeatureLevel<'_>,
-        chunk_box: &BoundingBox,
-        planks: u16,
-        (x, y, z): (i32, i32, i32),
+        world: &mut FeatureLevel<'_>,
+        writable: &BoundingBox,
+        plank_state: u16,
+        local_position: (i32, i32, i32),
     ) {
-        if !self.is_interior(level, x, y, z, chunk_box) {
-            return;
+        if let Some(floor_position) = self.open_floor_position(world, writable, local_position) {
+            world.set_block(floor_position, plank_state, UPDATE_CLIENTS);
         }
-        let pos = self.header.world_pos(x, y, z);
-        if !sturdy(level.block(pos), Face::Up, SupportType::Full) {
-            level.set_block(pos, planks, UPDATE_CLIENTS);
+    }
+
+    /// The world position of a local floor cell that can take a plank: interior positions
+    /// only, read for sturdiness only once interior.
+    fn open_floor_position(
+        &self,
+        world: &FeatureLevel<'_>,
+        writable: &BoundingBox,
+        (sideways, height, along_run): (i32, i32, i32),
+    ) -> Option<BlockPos> {
+        if !self.is_interior(world, sideways, height, along_run, writable) {
+            return None;
         }
+        let floor_position = self.header.world_pos(sideways, height, along_run);
+        (!sturdy(world.block(floor_position), Face::Up, SupportType::Full))
+            .then_some(floor_position)
     }
 
     fn place_room(&self, level: &mut FeatureLevel<'_>, chunk_box: &BoundingBox) {
@@ -1050,7 +1062,7 @@ impl MineshaftPiece {
         let y = bb.min_y - 1;
         for x in bb.min_x..=bb.max_x {
             for z in bb.min_z..=bb.max_z {
-                self.set_planks_block(level, chunk_box, planks, (x, y, z));
+                self.lay_floor_plank_where_open(level, chunk_box, planks, (x, y, z));
             }
         }
     }
@@ -1157,7 +1169,7 @@ impl MineshaftPiece {
         }
         for x in 0..=2 {
             for z in 0..=length {
-                self.set_planks_block(level, chunk_box, wood.planks, (x, -1, z));
+                self.lay_floor_plank_where_open(level, chunk_box, wood.planks, (x, -1, z));
             }
         }
         self.underpin_both_floor_edges(level, chunk_box, 0, -1, 2);
@@ -2327,7 +2339,7 @@ mod tests {
                 BoundingBox::new(0, floor_y, 0, 2, floor_y + 2, 9),
                 Some(Direction::North),
             );
-            piece.set_planks_block(&mut level, &chunk_box(), planks, (1, -1, 2));
+            piece.lay_floor_plank_where_open(&mut level, &chunk_box(), planks, (1, -1, 2));
             assert_eq!(read_block(&chunks, target), want, "floor_y {floor_y}");
         }
     }
