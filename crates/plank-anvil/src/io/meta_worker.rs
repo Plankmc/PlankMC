@@ -145,8 +145,17 @@ impl MetaWorker {
         }
         if let Some(save) = self.failed_players.get(&uuid) {
             let raw = player::merge_player(save, uuid, now_ms());
+            // The side files stand as the failed save left them: they load on their own,
+            // whatever the `.dat` said.
+            let mut stored = player::extract_stored(&raw);
+            stored.stats_json = save.fields.stats_json.clone();
+            stored.time_since_rest = stored
+                .stats_json
+                .as_deref()
+                .and_then(crate::stats::parse_time_since_rest);
+            stored.advancements_json = save.fields.advancements_json.clone();
             return PlayerLoadResult::Loaded(Box::new(PlayerData {
-                stored: player::extract_stored(&raw),
+                stored,
                 raw: Arc::new(raw),
             }));
         }

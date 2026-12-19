@@ -28,7 +28,7 @@ use plank_anvil::{NbtFileError, WorldPaths};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     LevelId, PlayerData, PlayerFields, PlayerItems, PlayerLoadRequest, PlayerLoadResult,
-    PlayerSave, StoredAbilities,
+    PlayerSave, SideFiles, StoredAbilities,
 };
 use plank_types::offline_uuid;
 use tempfile::TempDir;
@@ -594,7 +594,9 @@ fn a_new_player_is_saved_without_a_backup() {
     let request = offline("Newcomer");
     assert_eq!(
         load_player(&paths, &request, now()),
-        PlayerLoadResult::NotFound
+        PlayerLoadResult::NotFound {
+            side_files: SideFiles::default(),
+        }
     );
     let save = PlayerSave {
         raw: None,
@@ -653,7 +655,8 @@ fn a_corrupt_dat_with_a_refused_dat_old_is_refused() {
     assert_eq!(
         result,
         PlayerLoadResult::Refused {
-            data_version: Some(4903)
+            data_version: Some(4903),
+            side_files: SideFiles::default(),
         }
     );
     // Both files are unchanged; the only new file is the backup of `.dat`.
@@ -811,7 +814,8 @@ fn a_4903_file_is_refused_and_left_alone() {
     assert_eq!(
         load_player(&paths, &offline("DiffJoin"), now()),
         PlayerLoadResult::Refused {
-            data_version: Some(4903)
+            data_version: Some(4903),
+            side_files: SideFiles::default(),
         }
     );
     assert_eq!(snapshot(&players), before);
@@ -822,13 +826,17 @@ fn a_4903_file_is_refused_and_left_alone() {
     write_player(&dat, &doc);
     assert_eq!(
         load_player(&paths, &offline("DiffJoin"), now()),
-        PlayerLoadResult::Refused { data_version: None }
+        PlayerLoadResult::Refused {
+            data_version: None,
+            side_files: SideFiles::default(),
+        }
     );
     write_player(&dat, &with_data_version(doc, 5024));
     assert_eq!(
         load_player(&paths, &offline("DiffJoin"), now()),
         PlayerLoadResult::Refused {
-            data_version: Some(5024)
+            data_version: Some(5024),
+            side_files: SideFiles::default(),
         }
     );
 }
@@ -839,7 +847,9 @@ fn a_player_without_files_is_not_found_and_nothing_is_created() {
     let before = snapshot(paths.root());
     assert_eq!(
         load_player(&paths, &offline("Stranger"), now()),
-        PlayerLoadResult::NotFound
+        PlayerLoadResult::NotFound {
+            side_files: SideFiles::default(),
+        }
     );
     assert_eq!(snapshot(paths.root()), before);
 
@@ -847,7 +857,9 @@ fn a_player_without_files_is_not_found_and_nothing_is_created() {
     let empty = WorldPaths::new(temp.path());
     assert_eq!(
         load_player(&empty, &offline("Stranger"), now()),
-        PlayerLoadResult::NotFound
+        PlayerLoadResult::NotFound {
+            side_files: SideFiles::default(),
+        }
     );
     assert!(names(temp.path()).is_empty());
 }
@@ -882,7 +894,8 @@ fn online_mode_adopts_the_offline_file_only_after_parse_and_gate() {
     assert_eq!(
         load_player(&paths, &online("DiffJoin"), now()),
         PlayerLoadResult::Refused {
-            data_version: Some(4903)
+            data_version: Some(4903),
+            side_files: SideFiles::default(),
         }
     );
     assert_eq!(snapshot(&paths.players_dir()), before);
@@ -916,7 +929,9 @@ fn online_mode_adopts_the_offline_file_only_after_parse_and_gate() {
     let before = snapshot(&paths.players_dir());
     assert_eq!(
         load_player(&paths, &request, now()),
-        PlayerLoadResult::NotFound
+        PlayerLoadResult::NotFound {
+            side_files: SideFiles::default(),
+        }
     );
     assert_eq!(snapshot(&paths.players_dir()), before);
 }

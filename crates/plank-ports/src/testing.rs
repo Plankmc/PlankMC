@@ -27,8 +27,8 @@ use crate::{
     ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer, ForwardingError,
     IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
     PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, PoiSectionSave, ProfileKeyAuthority,
-    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, StorageBacklog, StorageError,
-    StorageErrorKind, StoredEntities, StoredPlayer, UserCache, WorldStorage,
+    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, SideFiles, StorageBacklog,
+    StorageError, StorageErrorKind, StoredEntities, StoredPlayer, UserCache, WorldStorage,
 };
 
 /// An authenticator that never confirms an account (offline-mode tests).
@@ -725,7 +725,9 @@ impl State {
         self.scripted_players
             .get(&uuid)
             .cloned()
-            .unwrap_or(PlayerLoadResult::NotFound)
+            .unwrap_or(PlayerLoadResult::NotFound {
+                side_files: SideFiles::default(),
+            })
     }
 
     fn absorb_save(&mut self, key: ChunkKey, save: ChunkSave, request: u64) {
@@ -1316,7 +1318,7 @@ mod tests {
         assert!(storage.complete_next());
         assert!(matches!(
             sink.drain()[..],
-            [IoCompletion::PlayerLoaded { uuid: u, result: PlayerLoadResult::NotFound, .. }]
+            [IoCompletion::PlayerLoaded { uuid: u, result: PlayerLoadResult::NotFound { .. }, .. }]
                 if u == uuid
         ));
         assert_eq!(storage.complete_all(), 1);
@@ -1353,6 +1355,7 @@ mod tests {
             uuid,
             PlayerLoadResult::Refused {
                 data_version: Some(4903),
+                side_files: SideFiles::default(),
             },
         );
         storage.load_player(PlayerLoadRequest {
@@ -1365,7 +1368,8 @@ mod tests {
             sink.drain()[..],
             [IoCompletion::PlayerLoaded {
                 result: PlayerLoadResult::Refused {
-                    data_version: Some(4903)
+                    data_version: Some(4903),
+                    ..
                 },
                 ..
             }]

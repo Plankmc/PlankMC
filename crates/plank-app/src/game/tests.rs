@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use plank_ports::testing::{EmptyUserCache, MemoryStorage, NoKeys, Request};
 use plank_ports::{
-    ChunkGenerator, ClientSink, NullStorage, Outbound, SinkClosed, SpawnPoint, WorldInfo,
+    ChunkGenerator, ClientSink, NullStorage, Outbound, SideFiles, SinkClosed, SpawnPoint, WorldInfo,
 };
 use plank_protocol::Decode;
 use plank_protocol::types::VarInt;
@@ -1045,12 +1045,14 @@ fn a_refused_file_is_never_saved() {
         uuid_of("Alex"),
         PlayerLoadResult::Refused {
             data_version: Some(4903),
+            side_files: SideFiles::default(),
         },
     );
     storage.script_player(
         uuid_of("Steve"),
         PlayerLoadResult::Refused {
             data_version: Some(9999),
+            side_files: SideFiles::default(),
         },
     );
     join(&mut state, &storage, &rx, 1, "Alex");

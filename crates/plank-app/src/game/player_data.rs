@@ -17,7 +17,7 @@ use std::sync::Arc;
 use plank_game::inventory::persist::{LoadedItems, decode_items};
 use plank_nbt::Compound;
 use plank_ports::{
-    ConnectionId, LevelId, PlayerLoadResult, SpawnPoint, StoredAbilities, StoredPlayer,
+    ConnectionId, LevelId, PlayerLoadResult, SideFiles, SpawnPoint, StoredAbilities, StoredPlayer,
 };
 use plank_types::{GameMode, Vec3};
 use rustc_hash::FxHashMap;
@@ -146,10 +146,13 @@ pub(crate) fn resolve_spawn(
     ctx: &SpawnContext,
 ) -> Result<PlayerSpawn, SpawnRejection> {
     match result {
-        PlayerLoadResult::NotFound | PlayerLoadResult::Corrupt { .. } => {
-            Ok(fresh(ctx, at_ms, PlayerPersistence::Normal))
+        PlayerLoadResult::NotFound { side_files }
+        | PlayerLoadResult::Corrupt { side_files, .. } => {
+            Ok(fresh(ctx, at_ms, PlayerPersistence::Normal, &side_files))
         }
-        PlayerLoadResult::Refused { .. } => Ok(fresh(ctx, at_ms, PlayerPersistence::ReadOnly)),
+        PlayerLoadResult::Refused { side_files, .. } => {
+            Ok(fresh(ctx, at_ms, PlayerPersistence::ReadOnly, &side_files))
+        }
         PlayerLoadResult::Unavailable { error } => Err(SpawnRejection::DataUnavailable(error)),
         PlayerLoadResult::Loaded(data) => {
             let raw = Arc::clone(&data.raw);
@@ -159,7 +162,15 @@ pub(crate) fn resolve_spawn(
 }
 
 /// A player without usable data: the spawn, the default mode and vanilla's default abilities.
-fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> PlayerSpawn {
+/// The statistics and advancements files still load on their own (vanilla's
+/// `PlayerList.getPlayerStats` / `getPlayerAdvancements`), so they travel with the fresh
+/// player instead of being wiped at the next save.
+fn fresh(
+    ctx: &SpawnContext,
+    at_ms: i64,
+    persistence: PlayerPersistence,
+    side_files: &SideFiles,
+) -> PlayerSpawn {
     let (yaw, pitch) = sanitize_rotation(None, &ctx.spawn);
     PlayerSpawn {
         level: ctx.spawn_level(),
@@ -183,9 +194,9 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         login_ms: at_ms,
         items: LoadedItems::default(),
         search_spawn: true,
-        time_since_rest: 0,
-        stats_json: None,
-        advancements_json: None,
+        time_since_rest: side_files.time_since_rest.unwrap_or(0),
+        stats_json: side_files.stats_json.clone(),
+        advancements_json: side_files.advancements_json.clone(),
     }
 }
 
@@ -683,6 +694,7 @@ mod tests {
         let spawn = resolve_spawn(
             PlayerLoadResult::Refused {
                 data_version: Some(4903),
+                side_files: SideFiles::default(),
             },
             5,
             &ctx(),
@@ -715,9 +727,12 @@ mod tests {
     #[test]
     fn missing_and_corrupt_data_join_as_new_players() {
         for result in [
-            PlayerLoadResult::NotFound,
+            PlayerLoadResult::NotFound {
+                side_files: SideFiles::default(),
+            },
             PlayerLoadResult::Corrupt {
                 error: "bad gzip".to_owned(),
+                side_files: SideFiles::default(),
             },
         ] {
             let spawn = resolve_spawn(result, 9, &ctx()).unwrap();
@@ -730,6 +745,33 @@ mod tests {
             // Adventure abilities from vanilla defaults.
             assert!(!spawn.abilities.may_build);
             assert_eq!(spawn.raw, None);
+        }
+    }
+
+    /// The statistics and advancements files load on their own: a player whose `.dat` is
+    /// missing or corrupt keeps both files (and the rest statistic read from the statistics
+    /// file), so the next save cannot wipe them.
+    #[test]
+    fn missing_and_corrupt_data_keep_their_side_files() {
+        let side_files = plank_ports::SideFiles {
+            stats_json: Some("{\"stats\":{}}".to_owned()),
+            advancements_json: Some("{\"minecraft:story/root\":{}}".to_owned()),
+            time_since_rest: Some(73_500),
+        };
+        for result in [
+            PlayerLoadResult::NotFound {
+                side_files: side_files.clone(),
+            },
+            PlayerLoadResult::Corrupt {
+                error: "bad gzip".to_owned(),
+                side_files: side_files.clone(),
+            },
+        ] {
+            let spawn = resolve_spawn(result, 9, &ctx()).unwrap();
+            assert_eq!(spawn.stats_json, side_files.stats_json);
+            assert_eq!(spawn.advancements_json, side_files.advancements_json);
+            assert_eq!(spawn.time_since_rest, 73_500);
+            assert_eq!(spawn.persistence, PlayerPersistence::Normal);
         }
     }
 

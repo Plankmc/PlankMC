@@ -23,17 +23,27 @@ pub enum PlayerLoadResult {
     /// The data was read and accepted.
     Loaded(Box<PlayerData>),
     /// The player has no saved data (a first join).
-    NotFound,
+    NotFound {
+        /// The player's statistics and advancements files, read on their own (vanilla's
+        /// `PlayerList.getPlayerStats` / `getPlayerAdvancements` load them whatever happened
+        /// to the `.dat`).
+        side_files: SideFiles,
+    },
     /// The data was saved by a version Plank does not read. The player joins at the spawn and
     /// the file is never written this session.
     Refused {
         /// The stored `DataVersion`, `None` when absent.
         data_version: Option<i32>,
+        /// The player's statistics and advancements files, as for [`Self::NotFound`].
+        side_files: SideFiles,
     },
     /// Every copy of the data is damaged (backups were made). The player joins as new.
     Corrupt {
         /// What was wrong.
         error: String,
+        /// The player's statistics and advancements files, as for [`Self::NotFound`]: they
+        /// survive a damaged `.dat`, as vanilla keeps them.
+        side_files: SideFiles,
     },
     /// The data could not be read because of an I/O error. The join is refused and nothing is
     /// written or backed up.
@@ -41,6 +51,19 @@ pub enum PlayerLoadResult {
         /// The I/O error.
         error: String,
     },
+}
+
+/// A player's statistics and advancements files (`players/stats/<uuid>.json` and
+/// `players/advancements/<uuid>.json`), read independently of the `.dat`: each is `None`
+/// when it does not exist or cannot be read.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SideFiles {
+    /// The statistics file, verbatim.
+    pub stats_json: Option<String>,
+    /// The advancements file, verbatim.
+    pub advancements_json: Option<String>,
+    /// The `minecraft:time_since_rest` statistic of the statistics file, in ticks.
+    pub time_since_rest: Option<i32>,
 }
 
 /// A player's accepted saved data.

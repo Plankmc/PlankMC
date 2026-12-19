@@ -19,7 +19,9 @@ use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, ProtoCarry};
 use uuid::Uuid;
 
-use crate::{EntityLoadResult, EntitySave, LevelSave, MapsSave, PlayerLoadResult, PlayerSave};
+use crate::{
+    EntityLoadResult, EntitySave, LevelSave, MapsSave, PlayerLoadResult, PlayerSave, SideFiles,
+};
 
 /// Identifies a level (dimension) of the world.
 ///
@@ -572,7 +574,9 @@ impl WorldStorage for NullStorage {
         if self.running() {
             self.sink.complete(IoCompletion::PlayerLoaded {
                 uuid: request.uuid,
-                result: PlayerLoadResult::NotFound,
+                result: PlayerLoadResult::NotFound {
+                    side_files: SideFiles::default(),
+                },
                 at_ms: now_ms(),
             });
         }
@@ -724,7 +728,7 @@ mod tests {
         );
         assert!(matches!(
             completions[1],
-            IoCompletion::PlayerLoaded { uuid: u, result: PlayerLoadResult::NotFound, at_ms }
+            IoCompletion::PlayerLoaded { uuid: u, result: PlayerLoadResult::NotFound { .. }, at_ms }
                 if u == uuid && at_ms > 0
         ));
         assert_eq!(completions[2], IoCompletion::Flushed { token: 9 });
