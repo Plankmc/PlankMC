@@ -1556,6 +1556,25 @@ fn fall_flying_cannot_start_while_riding() {
     );
 }
 
+/// While the game is frozen (`/tick freeze`), `tickPlayer` does not run at all, so the
+/// listener tick count does not advance: the support-block resend's 200-tick throttle
+/// (and every other tick-counted rule) is measured in unfrozen ticks.
+#[test]
+fn frozen_ticks_do_not_advance_the_movement_counter() {
+    let mut rig = Rig::new();
+    rig.state.tick_rate.set_frozen(true);
+    let before = rig.player().movement.tick_count;
+    rig.ticks(10);
+    assert_eq!(
+        rig.player().movement.tick_count,
+        before,
+        "tickPlayer does not run while paused"
+    );
+    rig.state.tick_rate.set_frozen(false);
+    rig.tick();
+    assert_eq!(rig.player().movement.tick_count, before + 1);
+}
+
 /// #14: sprinting on the ground inside a climbable block charges no sprint exhaustion
 /// (`checkMovementStatistics` has its climbable branch before the ground branch).
 #[test]
