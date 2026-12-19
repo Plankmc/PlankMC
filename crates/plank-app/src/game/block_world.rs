@@ -1681,6 +1681,10 @@ mod tests {
     /// screen through `apply_game_rule` (including an unchanged value), a direct write
     /// to the rule store, and a level switch, for every rule and both data versions.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table-driven pass over every rule write path"
+    )]
     fn cached_rules_match_fresh_after_every_rule_write() {
         use plank_data::game_rules::GameRuleValue;
         use plank_data::{GameVersion, game_data};
