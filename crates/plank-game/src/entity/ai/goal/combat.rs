@@ -277,20 +277,21 @@ impl MeleeAttackGoal {
     /// test reads `getTarget()`, which already filters such players out (vanilla's dead
     /// branch, kept); not aggressive; the navigation stops.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let target = cx.mob.target();
-        let creative_or_spectator = target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| facts.is_player && (facts.creative || facts.spectator));
-        if creative_or_spectator {
-            cx.mob.set_target(None, TargetReason::Unknown);
-        }
+        drop_phase_exempt_quarry(cx);
         set_aggressive(cx.mob, false);
         cx.nav.stop();
-        if matches!(self.kind, MeleeKind::Zombie | MeleeKind::Skeleton) {
-            set_aggressive(cx.mob, false);
-        }
-        if self.kind == MeleeKind::PolarBear {
-            crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
+        self.clear_kind_traces(cx);
+    }
+
+    /// The variant's own stop steps, after the shared ones: the arm-raising
+    /// variants settle their arms again, the bear stands down.
+    fn clear_kind_traces(&self, cx: &mut AiCx<'_, '_>) {
+        match self.kind {
+            MeleeKind::Zombie | MeleeKind::Skeleton => set_aggressive(cx.mob, false),
+            MeleeKind::PolarBear => {
+                crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
+            }
+            MeleeKind::Plain | MeleeKind::Spider => {}
         }
     }
 
@@ -391,6 +392,17 @@ impl MeleeAttackGoal {
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         true
+    }
+}
+
+/// Drops the quarry when it is a creative or spectator player; the read goes
+/// through the filtered target, so this branch is normally dead.
+fn drop_phase_exempt_quarry(cx: &mut AiCx<'_, '_>) {
+    let Some(quarry_facts) = cx.mob.target().and_then(|quarry| cx.mob.living(quarry)) else {
+        return;
+    };
+    if quarry_facts.is_player && (quarry_facts.creative || quarry_facts.spectator) {
+        cx.mob.set_target(None, TargetReason::Unknown);
     }
 }
 
