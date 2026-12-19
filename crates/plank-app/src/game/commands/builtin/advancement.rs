@@ -253,6 +253,19 @@ fn run(
             )
         })
     };
+    // `grant ... everything` is silent: vanilla flushes the pending changes with toasts,
+    // grants, then flushes the mass grant with `showAdvancements` false
+    // (`AdvancementCommands.Action.perform`). `revoke ... everything` keeps the toasts.
+    let silent = action == Action::Grant && mode == Mode::Everything;
+    if silent {
+        for target in targets {
+            if let Some(player) = exec.state().players.get_mut(&target.connection)
+                && let Some(packet) = player.advancements_mut().flush(true)
+            {
+                player.send(&packet);
+            }
+        }
+    }
     let mut changed_targets: Vec<&PlayerView> = Vec::new();
     let mut total = 0;
     for target in targets {
@@ -272,6 +285,15 @@ fn run(
             changed_targets.push(target);
         }
         total += changed;
+    }
+    if silent {
+        for target in targets {
+            if let Some(player) = exec.state().players.get_mut(&target.connection)
+                && let Some(packet) = player.advancements_mut().flush(false)
+            {
+                player.send(&packet);
+            }
+        }
     }
     let message = report(action, &list, targets, &changed_targets, total)?;
     exec.success(message, true);
@@ -365,7 +387,32 @@ fn report(
 
 #[cfg(test)]
 mod tests {
-    use super::super::setblock::test_support::{args, key, server};
+    use super::super::setblock::test_support::{Server, args, key, server};
+
+    /// The `update_advancements` packets Alex received, in order.
+    fn updates(server: &Server) -> Vec<plank_protocol::packets::play::UpdateAdvancements> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode as _;
+        use plank_protocol::types::VarInt;
+
+        // The stack component reader of the protocol adapter (installed at server startup).
+        crate::install_protocol_hooks();
+        let recorded = server.alex.0.lock().unwrap();
+        recorded
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    if id != plank_protocol::ids::play::clientbound::UPDATE_ADVANCEMENTS {
+                        return None;
+                    }
+                    plank_protocol::packets::play::UpdateAdvancements::decode(&mut body).ok()
+                }
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn grants_and_revokes_a_named_advancement() {
@@ -445,6 +492,38 @@ mod tests {
         assert_eq!(
             server.only_key(),
             "commands.advancement.revoke.many.to.one.success"
+        );
+    }
+
+    /// `grant ... everything` sends its mass update with `showAdvancements` false (no
+    /// toasts), after flushing the earlier changes with them; every other command keeps them.
+    #[test]
+    fn grant_everything_flushes_without_toasts() {
+        let mut server = server();
+        server.run("advancement grant Alex everything");
+        // The command's own flush; the tick tail then has nothing left to send.
+        server.state.flush_awards();
+        let sent = updates(&server);
+        let flags: Vec<(bool, usize, usize)> = sent
+            .iter()
+            .map(|u| (u.show_advancements, u.progress.len(), u.added.len()))
+            .collect();
+        assert!(!sent.is_empty(), "the mass grant sends an update");
+        assert!(
+            sent.iter().all(|update| !update.show_advancements),
+            "grant everything hides its toasts: {flags:?}"
+        );
+        assert!(
+            sent.iter().any(|update| !update.progress.is_empty()),
+            "the mass grant's progress is in the silent update: {flags:?}"
+        );
+        // A normal grant still shows them.
+        server.run("advancement revoke Alex only minecraft:story/root");
+        server.state.flush_awards();
+        let sent = updates(&server);
+        assert!(
+            sent.iter().any(|update| update.show_advancements),
+            "a named grant keeps its toasts"
         );
     }
 }
