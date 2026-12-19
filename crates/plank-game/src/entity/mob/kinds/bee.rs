@@ -259,68 +259,44 @@ impl BeeData {
 /// `FlyingMoveControl`'s max turn of the bee.
 pub const MOVE_MAX_TURN: i32 = 20;
 
-/// `FlyingMoveControl.tick` for the bee (`maxTurn` 20, hovering in place): a wanted
-/// position turns the bee toward it, sets its speed (flying or walking on the ground) and
-/// its vertical input; the operation is consumed (`WAIT`), and while hovering the gravity
-/// stays on.
+/// The bee's flying tick (the shared flight steer, a 20-degree climb turn, hovering in
+/// place): a wanted position turns the bee toward it, sets its pace (flying or walking
+/// pace on the ground) and its vertical input; the operation is consumed and gravity
+/// goes off before the gap is measured. Idle, only the inputs clear; gravity is left
+/// exactly as it was. The bee's own tiny-distance limit keeps its widened
+/// single-precision form.
+#[allow(clippy::cast_precision_loss, reason = "a small constant")]
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut crate::entity::ai::control::MoveControl,
     _jump: &mut crate::entity::ai::control::JumpControl,
     _nav_done: bool,
 ) -> bool {
-    use crate::entity::ai::control::{MoveOperation, rotlerp};
+    use crate::entity::ai::control::MoveOperation;
+    use crate::entity::ai::goal::flying::{
+        HorizontalSpan, apply_flight_plan, clear_flight_inputs, plan_flight_steer,
+    };
+
     if !matches!(cx.mob().species, Species::Bee(_)) {
         return false;
     }
     if moves.operation != MoveOperation::MoveTo {
-        let body = &mut cx.mob_mut().mob.body;
-        body.yya = 0.0;
-        body.zza = 0.0;
+        clear_flight_inputs(cx);
         return true;
     }
     moves.operation = MoveOperation::Wait;
     cx.base_mut().no_gravity = true;
-    let pos = cx.base().pos;
-    let (xd, yd, zd) = (
-        moves.wanted.x - pos.x,
-        moves.wanted.y - pos.y,
-        moves.wanted.z - pos.z,
+    let plan = plan_flight_steer(
+        cx,
+        moves,
+        MOVE_MAX_TURN as f32,
+        f64::from(std::f32::consts::PI),
+        f64::from(2.500_000_3e-7_f32),
+        HorizontalSpan::RootOfSquares,
     );
-    let dd = xd * xd + yd * yd + zd * zd;
-    // `MoveControl.MIN_SPEED_SQR`.
-    if dd < f64::from(2.500_000_3e-7_f32) {
-        let body = &mut cx.mob_mut().mob.body;
-        body.yya = 0.0;
-        body.zza = 0.0;
-        return true;
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-    let yaw_d =
-        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
-    let yaw = rotlerp(cx.base().yaw, yaw_d, 90.0);
-    cx.base_mut().yaw = yaw;
-    let on_ground = cx.base().on_ground;
-    let attribute = if on_ground {
-        cx.attribute(crate::attribute::definitions::names::MOVEMENT_SPEED)
-    } else {
-        cx.attribute("minecraft:flying_speed")
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-    let speed = (moves.speed_modifier * attribute) as f32;
-    // `Mob.setSpeed`: the speed and the forward impulse.
-    cx.mob_mut().mob.body.speed = speed;
-    cx.mob_mut().mob.body.zza = speed;
-    let sd = (xd * xd + zd * zd).sqrt();
-    if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-        let pitch_d =
-            (-(crate::util::mth::atan2(yd, sd) * 180.0 / f64::from(std::f32::consts::PI))) as f32;
-        #[allow(clippy::cast_precision_loss, reason = "a small constant")]
-        let pitch = rotlerp(cx.base().pitch, pitch_d, MOVE_MAX_TURN as f32);
-        cx.base_mut().pitch = pitch;
-        let yya = if yd > 0.0 { speed } else { -speed };
-        cx.mob_mut().mob.body.yya = yya;
+    match plan {
+        Some(plan) => apply_flight_plan(cx, &plan, true),
+        None => clear_flight_inputs(cx),
     }
     true
 }

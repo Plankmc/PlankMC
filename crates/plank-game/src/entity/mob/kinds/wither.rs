@@ -984,58 +984,42 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     launch_skull_at(cx, 0, target);
 }
 
-/// `FlyingMoveControl(maxTurn 10, hoversInPlace false)`.
+/// The wither's flying tick (the shared flight steer, a 10-degree climb turn, not
+/// hovering): the operation is consumed and gravity is switched (with its synched
+/// flag) before the gap is measured, the heading is turned before the pace is chosen
+/// by ground contact, and only the pace is written - never the forward input. Idle,
+/// gravity comes back (synched) and the inputs stop. This control keeps its own pinned
+/// forms: the double pi divisor, the widened single-precision tiny limit and the
+/// hypotenuse span.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
     jump: &mut JumpControl,
     nav_done: bool,
 ) -> bool {
+    use crate::entity::ai::goal::flying::{
+        HorizontalSpan, apply_flight_plan, clear_flight_inputs, plan_flight_steer,
+    };
+
     let _ = (jump, nav_done);
     if moves.operation != MoveOperation::MoveTo {
-        // `hoversInPlace` false: gravity comes back, and the inputs stop.
         set_no_gravity(cx.world, cx.id, false);
-        let body = &mut cx.mob_mut().mob.body;
-        body.yya = 0.0;
-        body.zza = 0.0;
+        clear_flight_inputs(cx);
         return true;
     }
     moves.operation = MoveOperation::Wait;
     set_no_gravity(cx.world, cx.id, true);
-    let pos = cx.base().pos;
-    let wanted = moves.wanted;
-    let (xd, yd, zd) = (wanted.x - pos.x, wanted.y - pos.y, wanted.z - pos.z);
-    let distance_sqr = xd * xd + yd * yd + zd * zd;
-    if distance_sqr < f64::from(2.500_000_3e-7_f32) {
-        let body = &mut cx.mob_mut().mob.body;
-        body.yya = 0.0;
-        body.zza = 0.0;
-        return true;
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let yaw_toward = (crate::util::mth::atan2(zd, xd) * 180.0 / std::f64::consts::PI) as f32 - 90.0;
-    let yaw = crate::entity::ai::control::rotlerp(cx.base().yaw, yaw_toward, 90.0);
-    cx.base_mut().yaw = yaw;
-    let on_ground = cx.base().on_ground;
-    let speed = if on_ground {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let speed = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
-        speed
-    } else {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let speed = (moves.speed_modifier * cx.attribute("minecraft:flying_speed")) as f32;
-        speed
-    };
-    cx.mob_mut().mob.body.speed = speed;
-    let horizontal = xd.hypot(zd);
-    if yd.abs() > 1.0e-5 || horizontal > 1.0e-5 {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let pitch_toward =
-            (-(crate::util::mth::atan2(yd, horizontal) * 180.0 / std::f64::consts::PI)) as f32;
-        let pitch = crate::entity::ai::control::rotlerp(cx.base().pitch, pitch_toward, 10.0);
-        cx.base_mut().pitch = pitch;
-        let yya = if yd > 0.0 { speed } else { -speed };
-        cx.mob_mut().mob.body.yya = yya;
+    let plan = plan_flight_steer(
+        cx,
+        moves,
+        10.0,
+        std::f64::consts::PI,
+        f64::from(2.500_000_3e-7_f32),
+        HorizontalSpan::Hypotenuse,
+    );
+    match plan {
+        Some(plan) => apply_flight_plan(cx, &plan, false),
+        None => clear_flight_inputs(cx),
     }
     true
 }
