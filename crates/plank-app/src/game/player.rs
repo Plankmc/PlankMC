@@ -709,17 +709,23 @@ impl Player {
         // `seenCredits`.
         let raw = self.living_save_raw().map(|raw| {
             let mut doc = Arc::unwrap_or_clone(raw);
-            // `Entity`'s tags (`Tags`): written on every save.
-            doc.insert(
-                "Tags",
-                plank_nbt::Tag::List(
-                    self.tags
-                        .iter()
-                        .cloned()
-                        .map(plank_nbt::Tag::String)
-                        .collect(),
-                ),
-            );
+            // `Entity.saveWithoutId`: `Tags` only when the set is not empty (both
+            // official trees). The loaded document may still hold the list it was
+            // saved with, so an empty set removes the key instead of writing `[]`.
+            if self.tags.is_empty() {
+                doc.remove("Tags");
+            } else {
+                doc.insert(
+                    "Tags",
+                    plank_nbt::Tag::List(
+                        self.tags
+                            .iter()
+                            .cloned()
+                            .map(plank_nbt::Tag::String)
+                            .collect(),
+                    ),
+                );
+            }
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
             self.write_sleeping(&mut doc);

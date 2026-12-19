@@ -907,6 +907,74 @@ fn the_save_hands_back_the_stored_document_and_owned_values() {
     assert_eq!(saved.world_uuid, Some(Uuid::from_u128(77)));
 }
 
+/// A stored player document whose raw NBT carries `Tags`, as the official server writes it
+/// for a player with tags.
+fn loaded_with_tags(tags: &[&str]) -> PlayerLoadResult {
+    let mut raw = plank_nbt::Compound::new();
+    raw.insert(
+        "Tags",
+        plank_nbt::Tag::List(
+            tags.iter()
+                .map(|tag| plank_nbt::Tag::String((*tag).to_owned()))
+                .collect(),
+        ),
+    );
+    PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+        stored: stored_player(),
+        raw: Arc::new(raw),
+    }))
+}
+
+/// The `Tags` list of the joined player's next save document, as strings (`None`: no key).
+fn saved_tags(state: &ServerState) -> Option<Vec<String>> {
+    let raw = state.players[&1].save_request(None).unwrap().raw?;
+    raw.list("Tags").map(|tags| {
+        tags.iter()
+            .map(|tag| match tag {
+                plank_nbt::Tag::String(tag) => tag.clone(),
+                other => panic!("Tags holds {other:?}, not a string"),
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn player_tag_save_writes_no_tags_key_without_tags() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    // `Entity.saveWithoutId` stores Tags only when the set is not empty: a player without
+    // tags has no key, not an empty list.
+    assert_eq!(saved_tags(&state), None);
+}
+
+#[test]
+fn player_tag_save_writes_the_tags_list() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .tags_mut()
+        .extend(["a".to_owned(), "b".to_owned()]);
+    assert_eq!(
+        saved_tags(&state),
+        Some(vec!["a".to_owned(), "b".to_owned()])
+    );
+}
+
+#[test]
+fn player_tag_save_drops_a_loaded_tags_key_when_all_tags_are_removed() {
+    let (mut state, storage, rx) = state(2);
+    storage.script_player(uuid_of("Alex"), loaded_with_tags(&["a", "b"]));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(state.players[&1].tags().len(), 2);
+    // `/tag Alex remove a` then `remove b`: the document the player loaded with still
+    // carries the old list, and the save must not keep it once the set is empty.
+    state.players.get_mut(&1).unwrap().tags_mut().clear();
+    assert_eq!(saved_tags(&state), None);
+}
+
 #[test]
 fn a_duplicate_login_kicks_the_old_session_and_saves_it_first() {
     let (mut state, storage, rx) = state(2);
