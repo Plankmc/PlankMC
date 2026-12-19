@@ -913,6 +913,7 @@ impl ServerState {
             uuid: player.uuid().as_u128(),
         };
         let player_id = player.entity_id();
+        let creative = player.game_mode() == GameMode::Creative;
         let scope = self.hook_scope();
         let cancelled = self
             .block_changes
@@ -980,9 +981,10 @@ impl ServerState {
                         EntityKind::Mob(mob) => plank_game::entity::mob::saddle::is_saddled(mob),
                         _ => false,
                     });
-            // The first shearable worn slot before the interaction: after it, an empty slot
-            // there with shears in hand means the generic path sheared the item off (the
-            // shears take one damage, `hurtAndBreak`).
+            // The slot a shear would take before the interaction (a binding-cursed
+            // stack only for a creative player): after it, an empty slot there with
+            // shears in hand means the generic path sheared the item off (the shears
+            // take one damage, `hurtAndBreak`).
             let shearable_before = self
                 .block_changes
                 .context
@@ -990,7 +992,9 @@ impl ServerState {
                 .get(id)
                 .and_then(|entity| match &entity.kind {
                     EntityKind::Mob(mob) => {
-                        plank_game::entity::mob::equipment_shear::first_shearable_slot(mob)
+                        plank_game::entity::mob::equipment_shear::first_shearable_slot(
+                            mob, creative,
+                        )
                     }
                     _ => None,
                 });
