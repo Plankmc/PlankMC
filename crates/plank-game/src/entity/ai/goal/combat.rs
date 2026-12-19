@@ -598,6 +598,15 @@ fn ticks_using(mob: &MobCtx<'_>) -> i32 {
     crate::interaction::item_use::use_duration(&state.item).unwrap_or(0) - state.remaining
 }
 
+/// One tick's sighting of the quarry for the bow goal: whether it was seen and
+/// the squared gap between the feet.
+struct BowSighting {
+    /// Whether the quarry was in sight this tick.
+    visible: bool,
+    /// The squared feet gap to the quarry.
+    gap_sqr: f64,
+}
+
 /// `RangedBowAttackGoal`: strafes around the target and shoots fully drawn arrows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangedBowAttackGoal {
@@ -686,32 +695,57 @@ impl RangedBowAttackGoal {
     /// `tick`: the sight counter, approach or strafe (two `E.nextFloat() < 0.3` flips every
     /// 20 strafing ticks), the look, then drawing and shooting.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = cx.mob.target() else {
+        let Some(quarry) = cx.mob.target() else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-        let sees = cx.sensing.has_line_of_sight(cx.mob, target);
-        let saw = self.see_time > 0;
-        if sees != saw {
+        let sighting = self.advance_sight_counter(cx, quarry, quarry_facts.pos);
+        self.steer_around_quarry(cx, quarry, &sighting);
+        self.handle_bow_draw(cx, quarry, sighting.visible);
+    }
+
+    /// The sight phase: how far the quarry is and whether it is seen this tick,
+    /// with the sight streak restarted through zero whenever seeing flips.
+    fn advance_sight_counter(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        quarry: EntityRef,
+        quarry_ground: Vec3,
+    ) -> BowSighting {
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_ground);
+        let visible = cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if visible != (self.see_time > 0) {
             self.see_time = 0;
         }
-        if sees {
+        if visible {
             self.see_time += 1;
         } else {
             self.see_time -= 1;
         }
-        let radius = f64::from(self.attack_radius_sqr);
-        if dist <= radius && self.see_time >= 20 {
+        BowSighting { visible, gap_sqr }
+    }
+
+    /// The steering phase: close in while the quarry is unseen or out of the
+    /// shooting radius, otherwise circle it, flipping the circling senses on two
+    /// chances every twenty circling ticks.
+    fn steer_around_quarry(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        quarry: EntityRef,
+        sighting: &BowSighting,
+    ) {
+        let in_shooting_radius = sighting.gap_sqr <= f64::from(self.attack_radius_sqr);
+        if let (true, true) = (in_shooting_radius, self.see_time >= 20) {
             cx.nav.stop();
             self.strafing_time += 1;
         } else {
-            cx.nav.move_to_entity(cx.mob, target, self.speed);
+            cx.nav.move_to_entity(cx.mob, quarry, self.speed);
             self.strafing_time = -1;
         }
         if self.strafing_time >= 20 {
+            // Draw order matters: the clockwise chance first, then backwards.
             if cx.mob.e().next_float() < 0.3 {
                 self.strafing_clockwise = !self.strafing_clockwise;
             }
@@ -721,39 +755,61 @@ impl RangedBowAttackGoal {
             self.strafing_time = 0;
         }
         if self.strafing_time > -1 {
-            if dist > f64::from(self.attack_radius_sqr * 0.75) {
+            self.circle_and_watch(cx, quarry, sighting.gap_sqr);
+        } else {
+            cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
+        }
+    }
+
+    /// The circling itself: back off past three quarters of the radius, press in
+    /// inside a quarter, sidle around the quarry watching it the while.
+    fn circle_and_watch(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef, gap_sqr: f64) {
+        match gap_sqr {
+            gap if gap > f64::from(self.attack_radius_sqr * 0.75) => {
                 self.strafing_backwards = false;
-            } else if dist < f64::from(self.attack_radius_sqr * 0.25) {
+            }
+            gap if gap < f64::from(self.attack_radius_sqr * 0.25) => {
                 self.strafing_backwards = true;
             }
-            let forward = if self.strafing_backwards { -0.5 } else { 0.5 };
-            let right = if self.strafing_clockwise { 0.5 } else { -0.5 };
-            cx.moves.strafe(forward, right);
-            mob_look_at(cx.mob, target, 30.0, 30.0);
-        } else {
-            cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+            _ => {}
         }
+        let (forward_step, sideways_step) = match (self.strafing_backwards, self.strafing_clockwise)
+        {
+            (false, false) => (0.5, -0.5),
+            (false, true) => (0.5, 0.5),
+            (true, false) => (-0.5, -0.5),
+            (true, true) => (-0.5, 0.5),
+        };
+        cx.moves.strafe(forward_step, sideways_step);
+        mob_look_at(cx.mob, quarry, 30.0, 30.0);
+    }
+
+    /// The draw phase, after the look: a drawn bow held on an unseen quarry for
+    /// over sixty ticks is lowered; a seen quarry is shot once the draw is full,
+    /// the bow lowered before the shot goes out. While not drawing, the attack
+    /// pause counts down and the bow is raised again in time.
+    fn handle_bow_draw(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef, visible: bool) {
         if cx.mob.mob().living.use_state.is_using() {
-            if !sees && self.see_time < -60 {
+            if !visible && self.see_time < -60 {
                 stop_using(cx.mob);
-            } else if sees {
-                let pull = ticks_using(cx.mob);
-                if pull >= 20 {
+            } else if visible {
+                let draw_ticks = ticks_using(cx.mob);
+                if draw_ticks >= 20 {
                     stop_using(cx.mob);
-                    let power = crate::interaction::shoot::power_for_time(pull);
-                    crate::entity::mob::kinds::perform_ranged_attack(cx, target, power);
+                    let launch_power = crate::interaction::shoot::power_for_time(draw_ticks);
+                    crate::entity::mob::kinds::perform_ranged_attack(cx, quarry, launch_power);
                     self.attack_time = self.attack_interval_min;
                 }
             }
         } else {
             self.attack_time -= 1;
             if self.attack_time <= 0 && self.see_time >= -60 {
-                let hand = if cx.mob.mob().item_id(EquipmentSlot::Mainhand) == bow() {
+                let draw_hand = if cx.mob.mob().item_id(EquipmentSlot::Mainhand) == bow() {
                     Hand::Main
                 } else {
                     Hand::Off
                 };
-                start_using(cx.mob, hand);
+                start_using(cx.mob, draw_hand);
             }
         }
     }
