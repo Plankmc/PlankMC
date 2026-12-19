@@ -34,7 +34,9 @@ use plank_game::menu::merchant::{
     self as merchant_menu, CompletedTrade, MerchantData, PendingTrade,
 };
 use plank_game::village::offers::{ItemCost, MerchantOffers, Offer};
-use plank_game::village::trade_tables::{MerchantInfo, add_offers_from_trade_set, trade_data};
+use plank_game::village::trade_tables::{
+    MerchantInfo, add_offers_from_trade_set, trade_data, trade_set_random,
+};
 use plank_game::world::events::SoundSource;
 use plank_items::ItemStack;
 use plank_items::wire::{Wire, Writer};
@@ -280,11 +282,6 @@ fn add_trade_set_with(
     };
     let hooks = Arc::clone(&state.block_changes.context.hooks);
     let scope = state.hook_scope();
-    // `LootContext.Builder.create(tradeSet.randomSequence())`: the set's own sequence, or the
-    // level random when the set names none.
-    let sequence = trade_data()
-        .trade_set(set)
-        .and_then(|trade_set| trade_set.random_sequence.clone());
     let generator = Arc::clone(&state.world.generator);
     let dimension = crate::game::map::dimension_name(state.world.level);
     let seam = crate::game::map::MapSeam::new(
@@ -293,13 +290,14 @@ fn add_trade_set_with(
         &mut state.map_index,
         dimension,
     );
-    let offers = if let Some(sequence) = sequence {
-        let random = state.block_changes.context.loot_sequences.get(&sequence);
-        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam)
-    } else {
-        let random = &mut state.block_changes.context.random;
-        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam)
-    };
+    // `LootContext.Builder.create(tradeSet.randomSequence())` through the one selection
+    // the brain's generation shares: the set's own sequence, or the level random.
+    let random = trade_set_random(
+        set,
+        &mut state.block_changes.context.loot_sequences,
+        &mut state.block_changes.context.random,
+    );
+    let offers = add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam);
     if offers.is_empty() {
         return;
     }

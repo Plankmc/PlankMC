@@ -1229,6 +1229,92 @@ fn m11e_bj_new_day_catches_up_two_missed_restocks() {
     });
 }
 
+/// The generated offers of the villager in `h`, as comparable tuples.
+fn generated_offer_tuples(h: &Harness) -> Vec<(String, i32, String, i32, i32, i32)> {
+    let own = h.id;
+    let entity = h.world.context_ref().entities.get(own).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    villager::state(mob)
+        .unwrap()
+        .offers
+        .as_ref()
+        .unwrap()
+        .offers()
+        .map(|offer| {
+            (
+                offer.base_cost_a.item.name().to_owned(),
+                offer.base_cost_a.count,
+                offer.result.item().name().to_owned(),
+                offer.result.count(),
+                offer.max_uses,
+                offer.xp,
+            )
+        })
+        .collect()
+}
+
+/// T2: offers built by the brain draw from the trade set's random sequence, like the
+/// application path — never from the shared entity random. Two villagers with different
+/// entity-random seeds but the same sequence seed build the same offers, and the entity
+/// random advances only by the work sound's voice pitch.
+#[test]
+fn m11e_bj_work_at_poi_offers_draw_from_the_trade_sequence() {
+    let run = |entity_seed| {
+        let mut h = harness();
+        h.world.seed_randoms(entity_seed, L_SEED, G_SEED);
+        h.world.context().loot_sequences = crate::loot::random::RandomSequences::new(4242);
+        let job = pos(0, 64, 0);
+        let (mut kind, mut memories) = work_setup(&mut h, job);
+        let e_before = h.world.context_ref().entity_random.clone();
+        h.world.set_game_time(400);
+        h.run(|cx| kind.start(cx, &mut memories, 400));
+        // Only the work sound's two pitch floats came from the entity random.
+        let mut expected_e = e_before;
+        let _ = expected_e.next_float();
+        let _ = expected_e.next_float();
+        let mut actual_e = h.world.context_ref().entity_random.clone();
+        assert_eq!(
+            actual_e.next_int(1000),
+            expected_e.next_int(1000),
+            "offer generation must not draw from the entity random"
+        );
+        generated_offer_tuples(&h)
+    };
+    let first = run(11);
+    let second = run(777);
+    assert!(!first.is_empty(), "the farmer trade set generated offers");
+    assert_eq!(
+        first, second,
+        "same sequence seed, same offers, any entity seed"
+    );
+}
+
+/// T2 (lazy part): `getOffers` inside `needsToRestock` only runs when restocking is
+/// allowed — a villager at two restocks inside the cooldown keeps no offer list at work.
+#[test]
+fn m11e_bj_work_at_poi_does_not_generate_offers_when_restock_not_allowed() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = None;
+        state.restocks_today = 2;
+        state.last_restock = 5000;
+    });
+    h.world.set_game_time(5000);
+    h.run(|cx| kind.start(cx, &mut memories, 5000));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        assert!(
+            state.offers.is_none(),
+            "no generation while allowedToRestock is false"
+        );
+    });
+}
+
 #[test]
 fn m11e_bj_work_at_poi_no_sound_for_nitwit() {
     let mut h = harness();
