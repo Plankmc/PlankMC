@@ -637,6 +637,7 @@ impl Player {
             && !self.abilities.may_fly
             && !self.has_effect("minecraft:levitation")
             && !self.living.fall_flying
+            && self.living.spin_attack_ticks <= 0
             && chunks.get(feet_chunk(target)).is_some()
             && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.

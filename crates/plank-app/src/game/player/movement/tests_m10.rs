@@ -1297,3 +1297,20 @@ fn a_floating_vehicle_kicks_after_the_maximum_ticks() {
     assert!(rig.kicked_for_flying(), "the floating vehicle is kicked");
 }
 
+/// #4: a Riptide spin (`isAutoSpinAttack`) never counts as floating.
+#[test]
+fn a_riptide_spin_is_not_floating() {
+    let mut rig = Rig::new();
+    rig.tick();
+    rig.player().living.spin_attack_ticks = 20;
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(
+        !rig.player().movement.client_is_floating,
+        "the spin clears it"
+    );
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(!rig.player().movement.client_is_floating);
+    rig.ticks(100);
+    assert!(rig.online(), "a spinning player is never kicked for flying");
+}
+
