@@ -215,6 +215,7 @@ mod tests {
     const SWORD_SPEED: f64 = 4.0 + (-2.4_f32) as f64;
 
     fn stack(name: &str) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), 1)
     }
 

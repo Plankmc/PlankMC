@@ -92,6 +92,7 @@ impl Engine {
     }
 
     fn start(temp: TempDir, dir: PathBuf, plant: impl FnOnce(&Path)) -> Self {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut options = AnvilOptions::new(
             dir.clone(),
             "world".into(),

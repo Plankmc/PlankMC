@@ -19,6 +19,7 @@ fn id(name: &str) -> ItemId {
 }
 
 fn item(name: &str, count: i32) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(id(name), count)
 }
 

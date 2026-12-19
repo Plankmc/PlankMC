@@ -80,6 +80,7 @@ fn m11d_ct_cat_nbt_round_trips_the_vanilla_keys() {
 
 #[test]
 fn m11d_ct_cat_nbt_keeps_unknown_variants_and_defaults() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let nbt = Compound::new()
         .with("variant", "minecraft:no_such_cat")
         .with("sound_variant", "minecraft:no_such_sound");

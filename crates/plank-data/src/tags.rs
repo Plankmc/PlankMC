@@ -73,33 +73,36 @@ pub fn network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
 
 /// Whether the canonical tag tables of `version` can be built correctly now: the canonical
 /// version needs no translation, every other version needs the synchronized translations
-/// computed from both jars. Tables built before then (the early slots below) drop the
-/// synchronized registries' tag ids and are only served until the install, so a build made
-/// before the install never freezes into the ready slot.
+/// computed from both jars.
 fn canonical_ready(version: crate::GameVersion) -> bool {
     version == crate::translation::canonical_version()
         || crate::translation::dynamic_translations().is_some()
 }
 
 /// The tags of `version`, with ids translated to the canonical id space (the engine's ids).
+///
+/// # Panics
+/// Panics for a non-canonical `version` when the synchronized translations computed from
+/// both official server jars have not been installed yet: the table would silently drop
+/// the synchronized registries' tag ids.
 pub fn canonical_network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
     static BUILT: [std::sync::OnceLock<&'static [RegistryTags]>; 2] =
-        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    static EARLY_BUILT: [std::sync::OnceLock<&'static [RegistryTags]>; 2] =
         [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     let canonical = crate::translation::canonical_version();
     if version == canonical {
         return NETWORK_TAGS;
     }
-    let (ready, early) = match version {
-        crate::GameVersion::V26_3 => (&BUILT[0], &EARLY_BUILT[0]),
-        crate::GameVersion::V26_4 => (&BUILT[1], &EARLY_BUILT[1]),
-    };
-    if canonical_ready(version) {
-        ready.get_or_init(|| Box::leak(build_canonical_tags(version).into_boxed_slice()))
-    } else {
-        early.get_or_init(|| Box::leak(build_canonical_tags(version).into_boxed_slice()))
+    if !canonical_ready(version) {
+        crate::registry::panic_not_installed(&format!(
+            "the canonical network tags of {}",
+            version.name()
+        ));
     }
+    let ready = match version {
+        crate::GameVersion::V26_3 => &BUILT[0],
+        crate::GameVersion::V26_4 => &BUILT[1],
+    };
+    ready.get_or_init(|| Box::leak(build_canonical_tags(version).into_boxed_slice()))
 }
 
 fn build_canonical_tags(version: crate::GameVersion) -> Vec<RegistryTags> {
@@ -197,22 +200,13 @@ pub fn canonical_tag_contains(
     u32::try_from(id).is_ok_and(|id| tag.contains(id))
 }
 
-fn find_canonical_tag(
-    version: crate::GameVersion,
-    registry: &str,
-    tag: &str,
-) -> Option<&'static Tag> {
-    let registry_tags = canonical_network_tags(version)
-        .iter()
-        .find(|r| r.registry == registry)?;
-    let tags = registry_tags.tags;
-    tags.binary_search_by(|t| t.name.cmp(tag))
-        .ok()
-        .map(|index| &tags[index])
-}
-
 /// Looks up a tag of a registry, e.g. `registry_tag("minecraft:block", "minecraft:leaves")`.
 /// Names are full identifiers without `#`. Only tags sent to clients exist here.
+///
+/// The one registry asked for is translated on demand (and cached), so a built-in
+/// registry is answered from the compiled-in tables alone, while a synchronized
+/// registry's tag needs the translations computed from both official server jars and
+/// panics until both releases are installed.
 pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
     thread_local! {
         /// The tags found so far, by version, registry and name: the rules ask for the same
@@ -221,10 +215,6 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
             RefCell::default();
     }
     let version = crate::game_data::current();
-    if !canonical_ready(version) {
-        // Nothing is cached before the translations exist (see `canonical_ready`).
-        return find_canonical_tag(version, registry, tag);
-    }
     let version_key = match version {
         crate::GameVersion::V26_3 => 0,
         crate::GameVersion::V26_4 => 1,
@@ -238,14 +228,32 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
                 return Some(*hit);
             }
         }
-        let registry_tags = canonical_network_tags(version)
+        let registry_tags = network_tags(version)
             .iter()
             .find(|r| r.registry == registry)?;
-        let tags = registry_tags.tags;
-        let hit = tags
+        let version_tag = registry_tags
+            .tags
             .binary_search_by(|t| t.name.cmp(tag))
             .ok()
-            .map(|index| &tags[index])?;
+            .map(|index| &registry_tags.tags[index])?;
+        let canonical = crate::translation::canonical_version();
+        let hit: &'static Tag = if version == canonical {
+            version_tag
+        } else {
+            let ids: Vec<u32> = version_tag
+                .ids
+                .iter()
+                .filter_map(|&id| {
+                    let id = i32::try_from(id).ok()?;
+                    let mapped = crate::translation::map_id(registry, id, version, canonical)?;
+                    u32::try_from(mapped).ok()
+                })
+                .collect();
+            Box::leak(Box::new(Tag {
+                name: version_tag.name,
+                ids: Box::leak(ids.into_boxed_slice()),
+            }))
+        };
         found
             .borrow_mut()
             .insert((version_key, registry_tags.registry, hit.name), hit);
@@ -264,9 +272,6 @@ pub fn static_tag(registry: &'static str, tag: &'static str) -> Option<&'static 
         static SLOTS: [Slot; 64] = const { [const { std::cell::Cell::new(None) }; 64] };
     }
     let version = crate::game_data::current();
-    if !canonical_ready(version) {
-        return registry_tag(registry, tag);
-    }
     let version_key = match version {
         crate::GameVersion::V26_3 => 0usize,
         crate::GameVersion::V26_4 => 1usize,

@@ -39,6 +39,7 @@ fn v(x: f64, y: f64, z: f64) -> Vec3 {
 }
 
 fn stack(name: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 

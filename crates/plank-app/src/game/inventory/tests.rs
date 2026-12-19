@@ -29,6 +29,7 @@ use crate::game::{Inbound, ServerState};
 const ALEX: u64 = 1;
 
 fn world() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

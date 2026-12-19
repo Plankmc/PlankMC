@@ -32,6 +32,8 @@ fn server_dir() -> tempfile::TempDir {
 
 /// Creates a real flat world with Plank's own opener (and releases its lock).
 fn create_world(dir: &Path) {
+    // The classic flat preset reads the overworld dimension type from the jar.
+    plank_mojang::testing::install_registries().expect("official server jar");
     let options = AnvilOptions::new(
         dir.join("world"),
         "world".to_owned(),

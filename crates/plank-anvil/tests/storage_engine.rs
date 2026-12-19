@@ -354,6 +354,7 @@ fn start(
     sink: &Arc<Sink>,
     plant: impl FnOnce(&Path),
 ) -> AnvilStorage {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut options = AnvilOptions::new(dir.to_path_buf(), "world".into(), new_world_options());
     options.io_threads = threads;
     options.fault_hook = Some(Arc::clone(hook) as Arc<dyn FaultHook>);
@@ -1881,6 +1882,7 @@ fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
     use plank_data::GameVersion;
     use plank_data::game_data::{install, with_version};
 
+    plank_mojang::testing::install_registries().expect("official server jar");
     install(GameVersion::V26_4);
     let a = key(2, 2);
     let temp = tempfile::tempdir().unwrap();

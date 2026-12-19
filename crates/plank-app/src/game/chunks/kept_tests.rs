@@ -224,6 +224,7 @@ fn open(dir: &Path) -> plank_anvil::OpenedWorld {
 
 /// [`open`] with injected storage failures.
 fn open_with(dir: &Path, fault_hook: Option<Arc<dyn FaultHook>>) -> plank_anvil::OpenedWorld {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut options = AnvilOptions::new(
         dir.to_path_buf(),
         "world".into(),

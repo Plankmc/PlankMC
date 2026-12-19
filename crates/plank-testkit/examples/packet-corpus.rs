@@ -1793,6 +1793,9 @@ mod corpus {
 fn main() -> anyhow::Result<()> {
     // Only what the server installs: a packet it would drop must be dropped here too.
     plank_app::install_protocol_hooks();
+    // The corpus is built packet by packet from the synchronized registries' entry
+    // lists, which are read from the official server jars.
+    plank_mojang::testing::install_registries()?;
     corpus::run()
 }
 

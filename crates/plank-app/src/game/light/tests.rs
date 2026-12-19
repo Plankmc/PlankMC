@@ -359,6 +359,7 @@ fn light_update_carries_only_the_flagged_sections() {
 // ---------------------------------------------------------------------------------------------
 
 fn info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

@@ -24,6 +24,7 @@ use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports
 use super::super::super::{Inbound, ServerState};
 
 fn world_info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,
@@ -1575,6 +1576,7 @@ mod hooks {
 /// limit shows the `build.tooHigh` message for them too; 26.3 does not.
 #[test]
 fn fire_lighters_are_placements_only_in_26_4() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for (version, expected) in [
         (plank_data::GameVersion::V26_3, false),
         (plank_data::GameVersion::V26_4, true),

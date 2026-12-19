@@ -34,6 +34,8 @@ struct Game {
 }
 
 fn game(view_distance: u8) -> Game {
+    // The transient world below reads the synchronized world clocks from the jar.
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = WorldInfo::transient(
         "world",
         5,
@@ -351,6 +353,7 @@ fn fresh_pairing(entity_id: i32, uuid: Uuid, pos: Vec3) -> (Vec<(i32, Vec<u8>)>,
 /// The attributes of an `update_attributes` body, sorted by attribute id (the suites compare
 /// each packet as a set, D21).
 fn attribute_set(body: &[u8]) -> Vec<AttributeSnapshot> {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut update: UpdateAttributes = plank_protocol::decode_exact(body).unwrap();
     update.attributes.sort_by_key(|a| a.attribute.0);
     update.attributes

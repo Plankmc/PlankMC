@@ -229,6 +229,7 @@ fn normalise_drops_default_values() {
 #[test]
 fn creative_validation() {
     use plank_items::creative::validate_creative_stack;
+    plank_mojang::testing::install_registries().expect("official server jar");
     let stone = i32::from(item("stone").raw());
     let ok = validate_creative_stack(&DelimitedStackRef {
         count: 64,
@@ -347,6 +348,7 @@ fn hashed_stacks_match_their_own_hashes() {
 
 #[test]
 fn slot_lists_keep_undecodable_entries() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let good = Compound::new()
         .with("Slot", Tag::Byte(0))
         .with("id", "minecraft:stone")
@@ -458,6 +460,7 @@ fn silent_sound_stack_nbt() -> Compound {
 
 #[test]
 fn a_26_3_nbt_stack_with_the_silent_sound_is_unchanged() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
         let compound = silent_sound_stack_nbt();
         let stack = ItemStack::from_nbt(&compound).unwrap_or_else(|e| panic!("load: {e}"));
@@ -473,6 +476,7 @@ fn a_26_3_client_hashes_the_silent_sound_inside_nested_components() {
     use plank_items::components::records::SoundEventDirect;
     use plank_items::registry::{Holder, SoundEvents};
     use plank_types::Identifier;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
         let silence = plank_data::translation::SILENT_SOUND;

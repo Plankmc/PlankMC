@@ -2107,6 +2107,7 @@ mod tests {
 
     #[test]
     fn inventory_conditions_match_items_and_tags() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
         let predicate = serde_json::json!({"items": "#minecraft:logs"});
         assert!(match_item_predicate(&predicate, &log));

@@ -429,6 +429,7 @@ fn m11e_tr_acquire_hook_cancels_without_extra_draws() {
 
 #[test]
 fn m11e_tr_restock_hook() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
     let result = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1);
     let mut offers = MerchantOffers::new();
@@ -494,6 +495,7 @@ fn m11e_tr_wandering_trader_sets_generate() {
 
 #[test]
 fn m11e_tr_empty_pool_and_failed_offers() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // A small synthetic document: an empty pool and a pool whose only trade is discarded.
     let json = r##"{
         "tags": {
@@ -558,11 +560,13 @@ fn m11e_tr_unknown_tag_resolves_empty() {
 }
 
 fn item(name: &str) -> ItemId {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemId::from_name(name).unwrap()
 }
 
 #[test]
 fn m11e_tr_allow_duplicates_draws_one_index_per_round() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let json = r##"{
         "tags": {"minecraft:synthetic/dup": ["minecraft:synthetic/trade_one"]},
         "trade_sets": {"minecraft:synthetic/dup": {"amount": 3, "trades": "#minecraft:synthetic/dup", "allow_duplicates": true}},
@@ -659,6 +663,7 @@ fn m11e_tr_exploration_map_asks_the_seam() {
         }
     }
 
+    plank_mojang::testing::install_registries().expect("official server jar");
     let json = r##"{
         "tags": {"minecraft:synthetic/maps": ["minecraft:synthetic/trade_map"]},
         "trade_sets": {"minecraft:synthetic/maps": {"amount": 1, "trades": "#minecraft:synthetic/maps"}},

@@ -712,6 +712,7 @@ mod experience_tests {
 
     #[test]
     fn furnace_break_pays() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let pos = BlockPos::new(2, -60, 2);
         let kind = plank_items::registry::id_of("minecraft:block_entity_type", "minecraft:furnace")
             .unwrap();

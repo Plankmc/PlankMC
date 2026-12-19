@@ -10,6 +10,7 @@ use crate::menu::{MenuOutput, MenuPacket, PlayerMenus, PlayerState};
 use plank_items::hash::HashedStackRef;
 
 fn stack(name: &str, count: i32) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), count)
 }
 
@@ -23,6 +24,7 @@ fn player() -> PlayerState {
 }
 
 fn offer(buy: (&str, i32), sell: (&str, i32), max_uses: i32, xp: i32) -> Offer {
+    plank_mojang::testing::install_registries().expect("official server jar");
     Offer::new(
         crate::village::offers::ItemCost::simple(ItemId::from_name(buy.0).unwrap(), buy.1),
         None,

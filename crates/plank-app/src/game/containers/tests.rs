@@ -39,6 +39,7 @@ const ALEX: ConnectionId = 1;
 const BOB: ConnectionId = 2;
 
 fn world() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

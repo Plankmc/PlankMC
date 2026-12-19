@@ -41,6 +41,7 @@ const FLAGS: u8 = 0;
 const POSE: u8 = 6;
 
 fn world_info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,
@@ -201,6 +202,7 @@ fn join(
 }
 
 fn stack(name: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 

@@ -356,6 +356,7 @@ mod tests {
     const AT: Vec3 = Vec3::new(64.5, 64.0, 64.5);
 
     fn item(name: &str) -> ItemId {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemId::from_name(name).unwrap_or_else(|| panic!("no item {name}"))
     }
 

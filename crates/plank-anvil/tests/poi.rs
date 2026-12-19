@@ -84,6 +84,7 @@ impl Engine {
     }
 
     fn with_hook(plant: impl FnOnce(&Path), hook: Option<Arc<dyn FaultHook>>) -> Self {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("world");
         let mut options = AnvilOptions::new(

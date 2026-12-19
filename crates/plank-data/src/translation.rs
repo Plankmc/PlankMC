@@ -308,9 +308,9 @@ use generated::REGISTRIES as STATIC_REGISTRIES;
 
 /// Every registry's id translation: the built-in ones from the generated tables plus the
 /// synchronized registries' computed from the entry lists read from both official server
-/// jars ([`dynamic_translations`]), merged by registry name; the built-in ones alone until
-/// both releases are installed. Dereferences to that merged slice, so the name keeps
-/// serving every translated registry as before.
+/// jars ([`dynamic_translations`]), merged by registry name. Dereferences to that merged
+/// slice, so the name keeps serving every translated registry as before; reading the
+/// whole table before both releases are installed panics (see [`registries`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Registries;
 
@@ -344,15 +344,19 @@ impl IntoIterator for &Registries {
 pub static REGISTRIES: Registries = Registries;
 
 /// The merged translation tables: the generated built-in ones plus the synchronized
-/// registries' computed ones, sorted by registry name; the generated ones alone until both
-/// releases' entry lists are installed. The merged slice is built once, after both are in.
+/// registries' computed ones, sorted by registry name. The merged slice is built once,
+/// after both releases' entry lists are in.
+///
+/// # Panics
+/// Panics when the synchronized registries' entry lists of both releases have not been
+/// installed yet: the merged table would silently lack every synchronized registry.
 pub fn registries() -> &'static [RegistryTranslation] {
     static MERGED: std::sync::OnceLock<&'static [RegistryTranslation]> = std::sync::OnceLock::new();
     if let Some(merged) = MERGED.get() {
         return merged;
     }
     let Some(dynamic) = dynamic_translations() else {
-        return STATIC_REGISTRIES;
+        crate::registry::panic_not_installed("the registry id translations");
     };
     MERGED.get_or_init(|| {
         let mut all: Vec<RegistryTranslation> = STATIC_REGISTRIES.to_vec();
@@ -447,9 +451,25 @@ fn dynamic_translation(
     }
 }
 
-/// The translation of registry `name`, e.g. `minecraft:block`.
+/// The translation of registry `name`, e.g. `minecraft:block`. A built-in registry is
+/// answered from the compiled-in tables; a synchronized registry's translation is
+/// computed from the entry lists read from both official server jars, and reading it
+/// before both releases are installed panics. A registry with no translation table in
+/// either set has none.
 pub fn registry(name: &str) -> Option<&'static RegistryTranslation> {
-    REGISTRIES.iter().find(|registry| registry.registry == name)
+    if let Some(table) = STATIC_REGISTRIES
+        .iter()
+        .find(|registry| registry.registry == name)
+    {
+        return Some(table);
+    }
+    if crate::registry::synced_registry_names(GameVersion::V26_4).any(|synced| synced == name) {
+        let dynamic = dynamic_translations().unwrap_or_else(|| {
+            crate::registry::panic_not_installed("the registry id translations")
+        });
+        return dynamic.iter().find(|registry| registry.registry == name);
+    }
+    None
 }
 
 /// The synched data slot translation of entity type `name`, e.g. `minecraft:zombie_villager`.

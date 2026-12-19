@@ -2003,6 +2003,7 @@ mod tests {
 
     #[test]
     fn read_world_errors() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let world = temp_world("errors");
         std::fs::create_dir_all(&world).unwrap();
         assert!(read_world(&world, OVERWORLD, None, "paper").is_err());

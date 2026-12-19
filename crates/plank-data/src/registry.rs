@@ -88,8 +88,9 @@ mod static_registries_26_4;
 pub use static_registries::STATIC_REGISTRIES;
 
 /// The canonical synchronized registries, read from the official server jar at startup and
-/// installed with [`install_synced_registries`]; empty until installed. Dereferences to the
-/// installed tables, so the name keeps serving the canonical list as before.
+/// installed with [`install_synced_registries`]. Dereferences to the
+/// installed tables, so the name keeps serving the canonical list as before; reading it
+/// before the install panics (see [`synced_registries`]).
 #[derive(Debug, Clone, Copy)]
 pub struct SyncedRegistries;
 
@@ -247,28 +248,53 @@ pub fn installed_registry_data(version: crate::GameVersion) -> Option<&'static R
     installed_slot(&INSTALLED_DATA, version).get().copied()
 }
 
-/// Whether the synchronized registries of `version` have been installed from the jar.
-pub(crate) fn synced_installed(version: crate::GameVersion) -> bool {
-    installed_slot(&INSTALLED_SYNCED, version).get().is_some()
+/// Fails loudly when data read from the official server jar is read before it was
+/// installed: a forgotten install must never look like an empty registry. Server
+/// start-up installs the data before the world opens; tests install it with
+/// `plank_mojang::testing::install_registries()`.
+pub(crate) fn panic_not_installed(what: &str) -> ! {
+    panic!(
+        "{what} was read before the registry data was installed: server start-up loads it \
+         from the official server jar; tests call plank_mojang::testing::install_registries()"
+    )
 }
 
 /// The synchronized registries of `version`, entries in that version's network id order:
-/// the tables read from the official server jar, installed at startup; empty until then.
+/// the tables read from the official server jar and installed at startup.
+///
+/// # Panics
+/// Panics when `version`'s registry data has not been installed yet.
 pub fn synced_registries(version: crate::GameVersion) -> &'static [Registry] {
-    installed_synced_registries(version).unwrap_or(&[])
+    installed_synced_registries(version).unwrap_or_else(|| {
+        panic_not_installed(&format!(
+            "the synchronized registries of {}",
+            version.name()
+        ))
+    })
 }
 
 /// The version's synchronized registry data: `(registry, [(entry, JSON)])`, entries in
-/// network id order, from the official server jar; empty until installed.
+/// network id order, from the official server jar and installed at startup.
+///
+/// # Panics
+/// Panics when `version`'s registry data has not been installed yet.
 pub fn registry_data_tables(
     version: crate::GameVersion,
 ) -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
-    installed_registry_data(version).unwrap_or(&[])
+    installed_registry_data(version).unwrap_or_else(|| {
+        panic_not_installed(&format!(
+            "the synchronized registry data of {}",
+            version.name()
+        ))
+    })
 }
 
 /// The vanilla data (JSON, as written by the data generator) of every entry of a synchronized
 /// registry, in network id order, of the version this server runs. Sent to clients that do not
 /// confirm the core data pack.
+///
+/// # Panics
+/// Panics when the running version's registry data has not been installed yet.
 pub fn registry_data(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
     registry_data_tables(crate::game_data::current())
         .iter()

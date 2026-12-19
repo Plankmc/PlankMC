@@ -46,16 +46,23 @@ impl DimensionType {
 }
 
 /// The canonical dimension types, read from the official server jar at startup and
-/// installed with [`install_dimension_types`]; empty until installed. Dereferences to the
-/// installed table, so the name keeps serving the canonical types as before.
+/// installed with [`install_dimension_types`]. Dereferences to the
+/// installed table, so the name keeps serving the canonical types as before; reading it
+/// before the install panics.
 #[derive(Debug, Clone, Copy)]
 pub struct DimensionTypes;
+
+/// The installed dimension types, failing loudly when they have not been installed yet.
+fn required_dimension_types() -> &'static [DimensionType] {
+    installed_dimension_types()
+        .unwrap_or_else(|| crate::registry::panic_not_installed("the dimension types"))
+}
 
 impl std::ops::Deref for DimensionTypes {
     type Target = [DimensionType];
 
     fn deref(&self) -> &Self::Target {
-        installed_dimension_types().unwrap_or(&[])
+        required_dimension_types()
     }
 }
 
@@ -64,7 +71,7 @@ impl IntoIterator for DimensionTypes {
     type IntoIter = std::slice::Iter<'static, DimensionType>;
 
     fn into_iter(self) -> Self::IntoIter {
-        installed_dimension_types().unwrap_or(&[]).iter()
+        required_dimension_types().iter()
     }
 }
 
@@ -73,7 +80,7 @@ impl IntoIterator for &DimensionTypes {
     type IntoIter = std::slice::Iter<'static, DimensionType>;
 
     fn into_iter(self) -> Self::IntoIter {
-        installed_dimension_types().unwrap_or(&[]).iter()
+        required_dimension_types().iter()
     }
 }
 
@@ -137,6 +144,9 @@ pub fn installed_dimension_types() -> Option<&'static [DimensionType]> {
 }
 
 /// Looks up a dimension type by identifier.
+///
+/// # Panics
+/// Panics when the dimension types have not been installed yet.
 pub fn dimension_type(name: &str) -> Option<&'static DimensionType> {
     DIMENSION_TYPES.iter().find(|d| d.name == name)
 }

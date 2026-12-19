@@ -241,6 +241,8 @@ pub struct DifficultySetting {
 /// One clock per `minecraft:world_clock` registry entry, in registry order, with vanilla's
 /// `ClockState` defaults.
 fn default_clocks() -> Vec<ClockSnapshot> {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::registry::synced_registry("minecraft:world_clock").map_or_else(Vec::new, |r| {
         (0..r.len())
             .filter_map(|i| u32::try_from(i).ok().and_then(|i| r.entry(i)))

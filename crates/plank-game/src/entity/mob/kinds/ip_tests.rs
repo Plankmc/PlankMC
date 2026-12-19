@@ -267,6 +267,7 @@ fn pillager_crossbow_goal_charges_holds_then_shoots() {
 
 #[test]
 fn pillager_inventory_round_trips_and_only_banners_are_picked_up() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut data = pillager::PillagerData::default();
     let mut nbt = Compound::new();
     let arrow = ItemStack::of(

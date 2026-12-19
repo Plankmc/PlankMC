@@ -1054,6 +1054,9 @@ fn golden_m7<T: Decode + Encode + Debug>(name: &str) -> T {
 /// NBT compounds in hash order: a styled `custom_name` comes back with its keys in another
 /// order (`bold, color, text` from Paper).
 fn item_stack(stack: &EncodedStack) -> ItemStack {
+    // Translating a stack reads the registries its components reference (enchantments
+    // and the like are synchronized registries from the official server jars).
+    plank_mojang::testing::install_registries().expect("official server jar");
     // The captures are 26.3 wire: read them in that id space, then work in canonical ids.
     let translated = plank_items::translate::optional_stack(
         stack.as_bytes(),

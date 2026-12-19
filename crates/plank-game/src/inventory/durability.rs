@@ -80,6 +80,7 @@ mod tests {
     use crate::loot::random::LegacyRandom;
 
     fn pickaxe() -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name("minecraft:wooden_pickaxe").unwrap(), 1)
     }
 

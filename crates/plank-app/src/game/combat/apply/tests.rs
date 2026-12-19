@@ -39,6 +39,7 @@ const SWEEPER: ConnectionId = 4;
 const OUTSIDER: ConnectionId = 5;
 
 fn world_info() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

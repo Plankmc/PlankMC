@@ -1189,6 +1189,7 @@ mod tests {
 
     #[test]
     fn suggestions_follow_the_parser() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state_suggestions = |text: &str| {
             texts(
                 &BlockStateArgument::suggest(&SuggestionsBuilder::new(text, 0)),

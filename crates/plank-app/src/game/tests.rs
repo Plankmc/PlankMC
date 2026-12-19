@@ -132,6 +132,8 @@ fn packet_id(bytes: &Bytes) -> Option<i32> {
 }
 
 fn info() -> WorldInfo {
+    // The transient world reads the synchronized world clocks from the jar.
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,

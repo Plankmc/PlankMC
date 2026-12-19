@@ -359,6 +359,7 @@ mod tests {
     use crate::world::memory::MemoryWorld;
 
     fn arrow_compound() -> Compound {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut stored = Compound::new();
         stored.insert("id", Tag::String("minecraft:arrow".to_owned()));
         stored.insert(

@@ -3530,6 +3530,7 @@ mod tests {
         use plank_protocol::types::{EncodedStack, LpVec3};
         use plank_types::{TextComponent, Vec3};
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let ore = stacks::encode_stack(&stacks::stack("iron_ore", 2).unwrap()).unwrap();
         let beef = stacks::encode_stack(&stacks::stack("cooked_beef", 1).unwrap()).unwrap();
         let furnace = plank_items::registry::id_of("minecraft:menu", "minecraft:furnace").unwrap();

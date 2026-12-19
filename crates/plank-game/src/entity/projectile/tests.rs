@@ -39,6 +39,7 @@ fn v(x: f64, y: f64, z: f64) -> Vec3 {
 }
 
 fn stack(name: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 
@@ -1464,6 +1465,7 @@ fn decode_record(stored: &Compound) -> Box<Entity> {
 /// keys, Paper's keys kept after them.
 #[test]
 fn nbt_round_trip_every_kind() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // `minecraft:ice_ball` is 26.4-only, so the whole list decodes in a 26.4 session.
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
         nbt_round_trip_every_kind_in_26_4();
@@ -1556,6 +1558,7 @@ fn nbt_round_trip_every_kind_in_26_4() {
 /// hit-ground sound is written when none is stored.
 #[test]
 fn trident_damage_default_8() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let bare = |id: &str| {
         Compound::new().with("id", id).with(
             "Pos",
