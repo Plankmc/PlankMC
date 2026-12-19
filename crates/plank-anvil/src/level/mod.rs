@@ -17,7 +17,7 @@
 //!   lay it out, refusing to create one over orphaned world data.
 //!
 //! Every decision about which copy to trust and what never to overwrite follows the M3 design
-//! rules R51-R56; vanilla and Paper behaviour is ported, not copied (ADR 0006).
+//! rules R51-R56; vanilla and Paper behaviour is followed, not copied (ADR 0006).
 
 mod import;
 mod level_dat;

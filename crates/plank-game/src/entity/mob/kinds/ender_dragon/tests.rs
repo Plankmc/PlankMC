@@ -158,6 +158,39 @@ fn m11c2_de_flight_graph_and_closest_node() {
     assert!(!path.nodes.is_empty());
 }
 
+/// On the unbuilt line graph (node `i` at `(i, 73, 0)`), slot 0 is outside the scan
+/// range from 12, so the search falls back to the closest reached slot (12): the path
+/// ends there, or at the extra final node when one was asked for.
+#[test]
+fn m11c2_de_route_falls_back_to_the_closest_reached_slot() {
+    let coords = |path: &flight::DragonPath| {
+        path.nodes
+            .iter()
+            .map(|node| (node.x, node.y, node.z))
+            .collect::<Vec<_>>()
+    };
+    let mut nodes = flight::DragonNodes::default();
+    let path = nodes
+        .find_path(13, 0, None, 12)
+        .expect("the closest reached slot still gives a path");
+    assert_eq!(coords(&path), [(13, 73, 0), (12, 73, 0)]);
+    assert_eq!(path.target, (12, 73, 0));
+    let extra = flight::DragonNode::new(99, 80, 99);
+    let path = nodes
+        .find_path(13, 0, Some(extra.clone()), 12)
+        .expect("the fallback carries the final node");
+    assert_eq!(coords(&path), [(13, 73, 0), (12, 73, 0), (99, 80, 99)]);
+    assert_eq!(path.target, (99, 80, 99));
+    // On success the final node also hangs after the reached slot.
+    let path = nodes
+        .find_path(13, 12, Some(extra), 12)
+        .expect("a direct neighbour is reached at once");
+    assert_eq!(coords(&path), [(13, 73, 0), (12, 73, 0), (99, 80, 99)]);
+    assert_eq!(path.target, (99, 80, 99));
+    // With the scan range empty nothing is reached past the start.
+    assert!(nodes.find_path(13, 12, None, 24).is_none());
+}
+
 /// The history ring: the first record fills every sample, then it rotates.
 #[test]
 fn m11c2_de_flight_history_ring() {
@@ -212,6 +245,159 @@ fn m11c2_de_holding_sets_a_target() {
     assert!(target.y >= 73.0 && target.y < 93.0);
     let path = holding.path.as_ref().expect("a path");
     assert!(!path.nodes.is_empty());
+}
+
+/// One holding-pattern gate run on a finished path, with two live crystals and a player
+/// standing on the podium column (the scaled gap to that player floors to a bound of 2).
+/// Returns the outcome, the direction after, the path target and length counter, the
+/// steering target, the second path node, the node coordinates, the closest slot and the
+/// stream state.
+#[allow(clippy::type_complexity)]
+fn holding_gate_run(
+    seed: i64,
+    clockwise_in: bool,
+) -> (
+    phases::PhaseOutcome,
+    bool,
+    Option<(i32, i32, i32)>,
+    Option<usize>,
+    Option<Vec3>,
+    Option<(i32, i32, i32)>,
+    Vec<(i32, i32, i32)>,
+    usize,
+    i64,
+) {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), fixture::state("stone"));
+    world.add_player(crate::world::PlayerFacts::standing(
+        7,
+        Vec3::new(0.5, 1.5, 0.5),
+    ));
+    world.context().entity_random.set_seed(seed);
+    let mut nodes = flight::DragonNodes::default();
+    nodes.build(&world);
+    let coords = nodes
+        .nodes
+        .iter()
+        .map(|node| (node.x, node.y, node.z))
+        .collect::<Vec<_>>();
+    let mut body = body_at(Vec3::new(76.5, 70.0, 76.5));
+    let closest = nodes.find_closest(76.5, 70.0, 76.5, 0);
+    let history = flight::DragonFlightHistory::default();
+    let mut holding = phases::holding::HoldingPhase {
+        path: Some(flight::DragonPath {
+            nodes: vec![flight::DragonNode::new(0, 73, 0)],
+            next: 1,
+            target: (0, 73, 0),
+        }),
+        target: None,
+        clockwise: clockwise_in,
+    };
+    let outcome = {
+        let mut cx = phases::PhaseCx {
+            world: &mut world,
+            id: 0,
+            body: &mut body,
+            history: &history,
+            nodes: &mut nodes,
+            fight: Some(phases::DragonFightLink {
+                alive_crystals: 2,
+                previously_killed: false,
+            }),
+            fight_origin: (0, 0, 0),
+        };
+        holding.tick(&mut cx)
+    };
+    let second = holding
+        .path
+        .as_ref()
+        .and_then(|path| path.nodes.get(1))
+        .map(|node| (node.x, node.y, node.z));
+    (
+        outcome,
+        holding.clockwise,
+        holding.path.as_ref().map(|path| path.target),
+        holding.path.as_ref().map(|path| path.next),
+        holding.target,
+        second,
+        coords,
+        closest,
+        world.context().entity_random.state(),
+    )
+}
+
+/// The holding gates draw in a fixed order with short circuit: the landing gate over the
+/// crystal count, then (only with a player near the podium) the gap gate and the crystal
+/// gate. The direction draw flips before the step, and the path advances before steering.
+#[test]
+fn m11c2_de_holding_gates_draw_in_order_and_flip_first() {
+    let seed_landing = (0_i64..100_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(5) == 0)
+        .expect("a landing seed");
+    let (outcome, _, _, _, _, _, _, _, state) = holding_gate_run(seed_landing, false);
+    assert_eq!(
+        outcome,
+        phases::PhaseOutcome::to(phases::DragonPhase::LandingApproach)
+    );
+    let mut sim = JavaRandom::new(seed_landing);
+    assert_eq!(sim.next_int(5), 0);
+    assert_eq!(state, sim.state());
+
+    let seed_strafe_first = (0_i64..100_000)
+        .find(|seed| {
+            let mut sim = JavaRandom::new(*seed);
+            sim.next_int(5) != 0 && sim.next_int(2) == 0
+        })
+        .expect("a first-gate strafe seed");
+    let (outcome, _, _, _, _, _, _, _, state) = holding_gate_run(seed_strafe_first, false);
+    assert_eq!(outcome.set, Some(phases::DragonPhase::StrafePlayer));
+    assert_eq!(outcome.strafe_target, Some(EntityRef::Player(7)));
+    let mut sim = JavaRandom::new(seed_strafe_first);
+    let _ = sim.next_int(5);
+    let _ = sim.next_int(2);
+    assert_eq!(state, sim.state());
+
+    let seed_strafe_second = (0_i64..100_000)
+        .find(|seed| {
+            let mut sim = JavaRandom::new(*seed);
+            sim.next_int(5) != 0 && sim.next_int(2) != 0 && sim.next_int(4) == 0
+        })
+        .expect("a second-gate strafe seed");
+    let (outcome, _, _, _, _, _, _, _, state) = holding_gate_run(seed_strafe_second, false);
+    assert_eq!(outcome.set, Some(phases::DragonPhase::StrafePlayer));
+    assert_eq!(outcome.strafe_target, Some(EntityRef::Player(7)));
+    let mut sim = JavaRandom::new(seed_strafe_second);
+    let _ = sim.next_int(5);
+    let _ = sim.next_int(2);
+    let _ = sim.next_int(4);
+    assert_eq!(state, sim.state());
+
+    let seed_flip = (0_i64..100_000)
+        .find(|seed| {
+            let mut sim = JavaRandom::new(*seed);
+            sim.next_int(5) != 0
+                && sim.next_int(2) != 0
+                && sim.next_int(4) != 0
+                && sim.next_int(8) == 0
+        })
+        .expect("a direction-flip seed");
+    let (_outcome, clockwise, path_target, path_next, steer_target, second, coords, closest, _) =
+        holding_gate_run(seed_flip, false);
+    assert!(clockwise, "the direction draw flips before the step");
+    let mut berth = i32::try_from(closest).unwrap();
+    berth = berth.wrapping_add(6).wrapping_add(1);
+    berth %= 12;
+    if berth < 0 {
+        berth += 12;
+    }
+    assert_eq!(path_target, Some(coords[usize::try_from(berth).unwrap()]));
+    // Advanced once after the path was built and again when steering took its node.
+    assert_eq!(path_next, Some(2));
+    let second = second.expect("the steered node");
+    let steer_target = steer_target.expect("a steering target");
+    assert_eq!(steer_target.x, f64::from(second.0));
+    assert_eq!(steer_target.z, f64::from(second.2));
+    assert!(steer_target.y >= f64::from(second.1) && steer_target.y < f64::from(second.1) + 20.0);
 }
 
 /// The constructor draws nothing from `E` (the parts take entity ids, not randoms).
@@ -754,6 +940,43 @@ fn mv_c_sitting_refuses_a_trident_in_26_3() {
     );
 }
 
+/// MV-C: 26.3's sitting rule checks `instanceof WindCharge`, the player's charge; the breeze's
+/// is a sibling class (`BreezeWindCharge extends AbstractWindCharge`), so it neither burns nor
+/// refuses. 26.4 refuses by damage type, and both charges deal `minecraft:wind_charge`, so
+/// there both burn.
+#[test]
+fn mv_c_sitting_breeze_charge_only_burns_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |type_name: &str| {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+        record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+        let charge = stored_projectile(&mut world, type_name, Vec3::new(2.0, 64.0, 0.5));
+        let mut source = crate::living::damage::DamageSource::of("minecraft:wind_charge");
+        source.direct = Some(EntityRef::Stored(charge));
+        let before = mob(&world, id).living.health;
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+        let after = mob(&world, id).living.health;
+        let fire = world
+            .context_ref()
+            .entities
+            .get(charge)
+            .unwrap()
+            .base
+            .remaining_fire_ticks;
+        (outcome.hurt, before - after, fire)
+    };
+    // 26.3: the player's charge burns and is refused; the breeze's is neither.
+    assert_eq!(run("minecraft:wind_charge"), (false, 0.0, 20));
+    assert_eq!(run("minecraft:breeze_wind_charge"), (false, 0.0, 0));
+    game_data::with_version(GameVersion::V26_4, || {
+        // 26.4: `minecraft:wind_charge` is in `#cannot_hurt_perching_ender_dragon`.
+        assert_eq!(run("minecraft:wind_charge"), (false, 0.0, 20));
+        assert_eq!(run("minecraft:breeze_wind_charge"), (false, 0.0, 20));
+    });
+}
+
 /// `igniteForSeconds` only raises the fire timer (and clears freezing): a sitting dragon's
 /// refused hit leaves a longer-running projectile burning its full time; Paper's combust
 /// event may cancel the ignite or change its duration.
@@ -859,6 +1082,74 @@ fn m11c2_de_crystal_search_links_the_nearest() {
     world.context().entity_random.set_seed(seed);
     world.step(1);
     assert_eq!(record::of(&world, id).unwrap().nearest_crystal, Some(near));
+}
+
+/// Two crystals at exactly the same squared distance: the strict comparison keeps the
+/// first one the scan meets (the lower id, in query order).
+#[test]
+fn m11c2_de_crystal_search_keeps_the_first_on_a_tie() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let first = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    let _second = static_crystal(&mut world, Vec3::new(0.5, 64.0, 5.5));
+    let seed = (0_i64..100_000)
+        .find(|seed| {
+            let mut random = JavaRandom::new(*seed);
+            random.next_int(1000);
+            random.next_int(10) == 0
+        })
+        .unwrap();
+    world.context().entity_random.set_seed(seed);
+    world.step(1);
+    assert_eq!(record::of(&world, id).unwrap().nearest_crystal, Some(first));
+}
+
+/// The death climb: the first tick rings the death sound, the particle window draws
+/// exactly three floats a tick, the body climbs, and the last tick removes the dragon
+/// after the fight notification.
+#[test]
+fn m11c2_de_death_climb_sound_draws_and_removal() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
+    assert_eq!(tick_death(&mut world, id), Some(false));
+    assert_eq!(record::of(&world, id).unwrap().death_time, 1);
+    assert!(
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| matches!(
+                event,
+                crate::entity::events::EntityEvent::LevelEvent { event: 1028, pos, data: 0 }
+                    if *pos == BlockPos::new(0, 64, 0)
+            )),
+        "the death sound rings on the first tick"
+    );
+    let climbed = world.context_ref().entities.get(id).unwrap().base.pos.y;
+    assert_eq!(climbed, 64.0 + 0.1);
+    // Inside the particle window but off the five-tick award beat: three float draws.
+    record::of_mut(&mut world, id).unwrap().death_time = 180;
+    world.context().entity_random.set_seed(12345);
+    assert_eq!(tick_death(&mut world, id), Some(false));
+    assert_eq!(record::of(&world, id).unwrap().death_time, 181);
+    let mut sim = JavaRandom::new(12345);
+    for _ in 0..3 {
+        let _ = sim.next_float();
+    }
+    assert_eq!(world.context().entity_random.state(), sim.state());
+    // The last tick removes the dragon and tells the fight.
+    record::of_mut(&mut world, id).unwrap().death_time = 199;
+    assert_eq!(tick_death(&mut world, id), Some(true));
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert!(
+        world
+            .context_ref()
+            .end_fight_events
+            .contains(&crate::world::EndFightEvent::DragonKilled { id, uuid })
+    );
 }
 
 // =============================================================================================
@@ -975,6 +1266,54 @@ fn m11c2_de_phase_change_discards_the_breath_cloud() {
         h.world.context_ref().entities.get(cloud).is_none(),
         "the old phase's breath cloud is discarded"
     );
+}
+
+/// One scanning tick against a player at `feet`, on a body at the origin block facing
+/// yaw 0. Returns the outcome, the clock, the yaw and the head-turn velocity after.
+fn scanning_run(feet: Vec3) -> (phases::PhaseOutcome, i32, f32, f32) {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(3, feet));
+    let mut nodes = flight::DragonNodes::default();
+    let history = flight::DragonFlightHistory::default();
+    let mut body = body_at(Vec3::new(0.5, 64.0, 0.5));
+    let mut scanning = phases::sitting::ScanningPhase::default();
+    let outcome = {
+        let mut cx = phases::PhaseCx {
+            world: &mut world,
+            id: 0,
+            body: &mut body,
+            history: &history,
+            nodes: &mut nodes,
+            fight: None,
+            fight_origin: (0, 0, 0),
+        };
+        scanning.tick(&mut cx)
+    };
+    (outcome, scanning.scanning_time, body.yaw, body.y_rot_a)
+}
+
+/// A player off to the side turns the scanning head by the pinned grouping: the turn
+/// velocity decays by 0.8, then gains the clamped bearing error scaled by
+/// `0.7 / dist / dist` (each division rounded separately), and the yaw gains it whole.
+/// A player straight ahead of the facing counts as seen and nothing moves.
+#[test]
+fn m11c2_de_scanning_turns_the_head_with_pinned_grouping() {
+    let (outcome, clock, yaw, turn) = scanning_run(Vec3::new(10.5, 64.0, 0.5));
+    assert_eq!(outcome, phases::PhaseOutcome::NONE);
+    assert_eq!(clock, 1);
+    let bearing_delta = crate::entity::mob::kinds::ender_dragon::movement::wrap_degrees_f64(
+        180.0
+            - crate::util::mth::atan2(10.0, 0.0) * 180.0 / f64::from(std::f32::consts::PI)
+            - f64::from(0.0_f32),
+    )
+    .clamp(-100.0, 100.0) as f32;
+    let expected_turn = 0.0_f32 * 0.8 + bearing_delta * (0.7 / 11.0 / 11.0);
+    assert_eq!(turn, expected_turn);
+    assert_eq!(yaw, expected_turn);
+    let (outcome, clock, yaw, turn) = scanning_run(Vec3::new(0.5, 64.0, -9.5));
+    assert_eq!(outcome, phases::PhaseOutcome::NONE);
+    assert_eq!(clock, 1);
+    assert_eq!((yaw, turn), (0.0, 0.0));
 }
 
 /// The scanning phase leaves for takeoff after 100 ticks with no player.
@@ -1189,7 +1528,7 @@ fn m11c2_de_strafe_path_ends_at_the_player() {
 }
 
 /// The strafe ends: the dragon dives at the player, lines up and goes back to the holding
-/// pattern (the fireball entity itself is not simulated).
+/// pattern (one dragon fireball is spawned by the shot).
 #[test]
 fn m11c2_de_strafe_returns_to_holding() {
     let (mut world, id) = strafe_world();

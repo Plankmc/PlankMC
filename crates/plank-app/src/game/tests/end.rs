@@ -187,7 +187,8 @@ fn run_until_scanned(
     panic!("the fight never scanned");
 }
 
-/// An independent port of `java.util.Random` and `Util.shuffle`, for the expected gateways.
+/// An independent implementation of `java.util.Random` and `Util.shuffle`, for the expected
+/// gateways.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,

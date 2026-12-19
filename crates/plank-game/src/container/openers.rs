@@ -186,7 +186,7 @@ impl ShulkerLid {
     }
 
     /// `stopOpen`: the count goes down; the caller queues the lid event. `now` is not read
-    /// (the ticker moves the lid since M9b; the parameter stays for M9's callers).
+    /// (the ticker moves the lid since M9b).
     pub fn stop_open(&mut self, now: i64) -> OpenerChange {
         let _ = now;
         let previous = self.open_count;

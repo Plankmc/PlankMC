@@ -87,8 +87,7 @@ mod worldborder;
 /// Registers every built-in command. Keep vanilla's registration order: it is the order of
 /// the root's children in the `commands` packet and in `help`.
 pub fn register_all(registry: &mut CommandRegistry) {
-    // M10 (design D43): the entity and living commands' stubs register nothing until their
-    // owners fill them; their calls already sit in vanilla's order.
+    // The entity and living commands register in vanilla's order (M10 design D43).
     advancement::register(registry);
     attribute::register(registry);
     execute::register(registry);

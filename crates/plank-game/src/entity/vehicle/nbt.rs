@@ -291,7 +291,7 @@ struct CommonBaseline {
     pos: Vec3,
     /// `Motion`, clamped like the loader.
     motion: Vec3,
-    /// `Rotation`: finite yaw, pitch wrapped and clamped to ±90.
+    /// `Rotation`: yaw wrapped by `% 360` as `Entity.load`'s `setRot` does, pitch wrapped and clamped to ±90.
     rotation: (f32, f32),
     /// `fall_distance`, 0 when absent.
     fall_distance: f64,
@@ -347,7 +347,7 @@ fn stored_rotation(stored: &Compound) -> Option<(f32, f32)> {
         [yaw, pitch] => {
             let (yaw, pitch) = (*yaw as f32, *pitch as f32);
             Some((
-                if yaw.is_finite() { yaw } else { 0.0 },
+                if yaw.is_finite() { yaw % 360.0 } else { 0.0 },
                 if pitch.is_finite() {
                     (pitch % 360.0).clamp(-90.0, 90.0)
                 } else {

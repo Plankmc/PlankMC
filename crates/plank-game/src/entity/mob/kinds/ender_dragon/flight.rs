@@ -248,13 +248,8 @@ impl DragonNodes {
         closest_index
     }
 
-    /// `findPath(startIndex, endIndex, finalNode)`: the vanilla A* over the adjacency, with
-    /// the open set's tie rules. `None` when no node is reachable.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        reason = "vanilla's float costs"
-    )]
+    /// Route over the adjacency graph from one slot to another, with the open set's
+    /// tie rules. `None` when no slot beyond the start is reachable.
     pub fn find_path(
         &mut self,
         start: usize,
@@ -262,65 +257,104 @@ impl DragonNodes {
         final_node: Option<DragonNode>,
         minimum: usize,
     ) -> Option<DragonPath> {
-        for node in &mut self.nodes {
-            node.closed = false;
-            node.f = 0.0;
-            node.g = 0.0;
-            node.h = 0.0;
-            node.came_from = None;
-            node.heap_idx = -1;
+        self.trace_route(start, end, final_node, minimum)
+    }
+
+    /// The search loop: settle slots from the frontier until the destination settles,
+    /// else fall back to the closest slot reached (with the extra node after it).
+    fn trace_route(
+        &mut self,
+        origin_slot: usize,
+        destination_slot: usize,
+        trinket: Option<DragonNode>,
+        lowest_slot: usize,
+    ) -> Option<DragonPath> {
+        let mut frontier = self.seed_route_search(origin_slot, destination_slot);
+        let mut nearest_seen = origin_slot;
+        let mut pending_trinket = trinket;
+        loop {
+            if frontier.is_empty() {
+                break;
+            }
+            let settled_slot = frontier.pop(&mut self.nodes);
+            if settled_slot == destination_slot {
+                return Some(self.reconstruct_through_closest(
+                    origin_slot,
+                    settled_slot,
+                    pending_trinket.take(),
+                ));
+            }
+            self.relax_open_neighbors(
+                &mut frontier,
+                settled_slot,
+                destination_slot,
+                lowest_slot,
+                &mut nearest_seen,
+            );
         }
-        let mut heap = NodeHeap::default();
-        let mut final_node = final_node;
-        self.nodes[start].g = 0.0;
-        self.nodes[start].h = self.nodes[start].distance_to(&self.nodes[end]);
-        self.nodes[start].f = self.nodes[start].h;
-        heap.insert(&mut self.nodes, start);
-        let mut closest = start;
-        while !heap.is_empty() {
-            let open = heap.pop(&mut self.nodes);
-            if open == end {
-                if let Some(final_node) = final_node.take() {
-                    // The final node hangs after the graph node, as a path entry of its own;
-                    // the path's target is the final node's position.
-                    let mut path = self.reconstruct(start, open);
-                    path.target = (final_node.x, final_node.y, final_node.z);
-                    path.nodes.push(final_node);
-                    return Some(path);
-                }
-                return Some(self.reconstruct(start, open));
-            }
-            if self.nodes[open].distance_to(&self.nodes[end])
-                < self.nodes[closest].distance_to(&self.nodes[end])
-            {
-                closest = open;
-            }
-            self.nodes[open].closed = true;
-            let adjacency = NODE_ADJACENCY[open];
-            for i in minimum..NODE_COUNT {
-                if adjacency & (1 << i) == 0 || self.nodes[i].closed {
-                    continue;
-                }
-                let tentative = self.nodes[open].g + self.nodes[open].distance_to(&self.nodes[i]);
-                if self.nodes[i].heap_idx < 0 || tentative < self.nodes[i].g {
-                    self.nodes[i].came_from = Some(open);
-                    self.nodes[i].g = tentative;
-                    self.nodes[i].h = self.nodes[i].distance_to(&self.nodes[end]);
-                    if self.nodes[i].heap_idx >= 0 {
-                        let cost = self.nodes[i].g + self.nodes[i].h;
-                        heap.change_cost(&mut self.nodes, i, cost);
-                    } else {
-                        self.nodes[i].f = self.nodes[i].g + self.nodes[i].h;
-                        heap.insert(&mut self.nodes, i);
-                    }
-                }
-            }
-        }
-        // No path to the end: the closest node reached (with the final node after it).
-        if closest == start {
+        if nearest_seen == origin_slot {
             return None;
         }
-        Some(self.reconstruct_through_closest(start, closest, final_node))
+        Some(self.reconstruct_through_closest(origin_slot, nearest_seen, pending_trinket))
+    }
+
+    /// Clear every slot's bookkeeping first, then seed the origin with its heuristic.
+    /// The reset before seeding matters: stale costs must not survive into the search.
+    fn seed_route_search(&mut self, origin_slot: usize, destination_slot: usize) -> NodeHeap {
+        for slot in &mut self.nodes {
+            slot.closed = false;
+            slot.f = 0.0;
+            slot.g = 0.0;
+            slot.h = 0.0;
+            slot.came_from = None;
+            slot.heap_idx = -1;
+        }
+        let mut frontier = NodeHeap::default();
+        self.nodes[origin_slot].g = 0.0;
+        self.nodes[origin_slot].h =
+            self.nodes[origin_slot].distance_to(&self.nodes[destination_slot]);
+        self.nodes[origin_slot].f = self.nodes[origin_slot].h;
+        frontier.insert(&mut self.nodes, origin_slot);
+        frontier
+    }
+
+    /// Settle one slot: note it as closest-seen before closing it, then scan its links
+    /// from the lowest slot up, accepting only a strictly cheaper trial cost.
+    fn relax_open_neighbors(
+        &mut self,
+        frontier: &mut NodeHeap,
+        settled_slot: usize,
+        destination_slot: usize,
+        lowest_slot: usize,
+        nearest_seen: &mut usize,
+    ) {
+        if self.nodes[settled_slot].distance_to(&self.nodes[destination_slot])
+            < self.nodes[*nearest_seen].distance_to(&self.nodes[destination_slot])
+        {
+            *nearest_seen = settled_slot;
+        }
+        self.nodes[settled_slot].closed = true;
+        let links = NODE_ADJACENCY[settled_slot];
+        for candidate in lowest_slot..NODE_COUNT {
+            if links & (1 << candidate) == 0 || self.nodes[candidate].closed {
+                continue;
+            }
+            let trial_cost = self.nodes[settled_slot].g
+                + self.nodes[settled_slot].distance_to(&self.nodes[candidate]);
+            if self.nodes[candidate].heap_idx < 0 || trial_cost < self.nodes[candidate].g {
+                self.nodes[candidate].came_from = Some(settled_slot);
+                self.nodes[candidate].g = trial_cost;
+                self.nodes[candidate].h =
+                    self.nodes[candidate].distance_to(&self.nodes[destination_slot]);
+                if self.nodes[candidate].heap_idx >= 0 {
+                    let combined = self.nodes[candidate].g + self.nodes[candidate].h;
+                    frontier.change_cost(&mut self.nodes, candidate, combined);
+                } else {
+                    self.nodes[candidate].f = self.nodes[candidate].g + self.nodes[candidate].h;
+                    frontier.insert(&mut self.nodes, candidate);
+                }
+            }
+        }
     }
 
     /// `reconstructPath(from, to)`.

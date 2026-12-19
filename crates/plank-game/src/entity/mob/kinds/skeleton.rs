@@ -16,8 +16,7 @@
 //! [`AiNote::Equipped`] and reassessed when the AI is back, in the same tick.
 //!
 //! **The stray tracker**: 140 ticks in powder snow (the inside pass's flag for any touched
-//! block), then 300; the stray is
-//! not simulated yet, so the conversion draws and spawns nothing (design D11).
+//! block), then 300, then the conversion into a stray.
 //!
 //! **The shot** ([`perform_ranged_attack`]): [`crate::entity::projectile::mob_shot`].
 //!
@@ -48,8 +47,7 @@ use crate::entity::data::{DataValue, index};
 use crate::entity::projectile::mob_shot::ArrowExtra;
 use crate::hooks::TransformReason;
 
-/// The skeleton's freezing tracker: 140 ticks in powder snow, then 300, into a stray (not
-/// simulated yet: the conversion draws and spawns nothing, design D11).
+/// The skeleton's freezing tracker: 140 ticks in powder snow, then 300, into a stray.
 pub const FREEZING: TrackerSpec = TrackerSpec {
     data_slot: "DATA_STRAY_CONVERSION_ID",
     total_affliction: 140,

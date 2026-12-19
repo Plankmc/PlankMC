@@ -408,8 +408,11 @@ pub(super) fn send_event(
             let Some(at) = at else {
                 return;
             };
+            let Some(sound) = SoundEventRef::registry(sound) else {
+                return;
+            };
             let Some(packet) = encode(&SoundEntity {
-                sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+                sound,
                 source: VarInt(source as i32),
                 entity_id: VarInt(entity),
                 volume,

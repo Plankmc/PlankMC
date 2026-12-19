@@ -2,7 +2,7 @@
 //! and the same method set as a `GoalKind` entry, so wiring it into the shared selector is
 //! one wrapper variant.
 //!
-//! Ported here: `TurtlePanicGoal`, `TurtleBreedGoal`, `TurtleLayEggGoal` and
+//! Implemented here: `TurtlePanicGoal`, `TurtleBreedGoal`, `TurtleLayEggGoal` and
 //! `TurtleGoToWaterGoal` (both `MoveToBlockGoal`s through [`MoveToBlock`]),
 //! `TurtleGoHomeGoal`, `TurtleTravelGoal` and `TurtleRandomStrollGoal`.
 //!

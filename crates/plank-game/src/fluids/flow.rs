@@ -26,7 +26,7 @@
 //! the dimension has `gameplay/fast_lava` (D22, [`super::lava::params`]).
 //!
 //! M10 (design D11) adds the flow vector entities are pushed along ([`flow_vector`],
-//! vanilla's `FlowingFluid.getFlow`; the W0 stub answers no flow, CF fills it in W2).
+//! vanilla's `FlowingFluid.getFlow`).
 
 use plank_types::{BlockPos, Vec3};
 

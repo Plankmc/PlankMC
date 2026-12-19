@@ -8,10 +8,6 @@
 //! [`LivingEvents`] outbox. The application owns the players' [`state::LivingState`] (M11's
 //! mobs keep theirs in the entity store).
 //!
-//! W0: the types and the entry points exist with stub bodies; each owner of the M10 design
-//! §3 fills its module. The stub codecs keep their keys as loaded ([`RawKeys`]) so a player
-//! file round-trips until each owner writes its real codec.
-//!
 //! M10b (design B9, B16, B29, B32, W1a seams) adds the stuck arrows' decay ([`arrows`]), the
 //! impulse context ([`impulse`]), the shooter's facts and the inventory to [`LivingCtx`]
 //! (pitch, eyes, known movement, UUID, inventory slots: the weapons of B33–B36 read and use
@@ -37,7 +33,6 @@ pub mod waypoint_icon;
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_nbt::{Compound, Tag};
 use plank_types::{GameMode, TextComponent, Vec3};
 
 pub use state::LivingState;
@@ -425,32 +420,5 @@ impl LivingEvents {
     /// Removes and returns every event, in order.
     pub fn take(&mut self) -> Vec<LivingEvent> {
         std::mem::take(&mut self.events)
-    }
-}
-
-/// The W0 stub codec: a component's own keys exactly as loaded, written back unchanged.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RawKeys(Vec<(String, Tag)>);
-
-impl RawKeys {
-    /// The values of `keys` present in `nbt`, in `keys` order.
-    pub fn read(nbt: &Compound, keys: &[&str]) -> Self {
-        Self(
-            keys.iter()
-                .filter_map(|key| nbt.get(key).map(|tag| ((*key).to_owned(), tag.clone())))
-                .collect(),
-        )
-    }
-
-    /// Writes the kept values into `out`.
-    pub fn write(&self, out: &mut Compound) {
-        for (key, tag) in &self.0 {
-            out.insert(key.clone(), tag.clone());
-        }
-    }
-
-    /// Whether nothing was kept.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }

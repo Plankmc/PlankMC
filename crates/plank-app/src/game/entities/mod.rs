@@ -1583,9 +1583,12 @@ impl ServerState {
         pitch: f32,
         except: Option<i32>,
     ) {
+        let Some(sound) = SoundEventRef::registry(sound) else {
+            return;
+        };
         let seed = self.block_changes.next_seed();
         let Some(packet) = encode(&Sound {
-            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            sound,
             source: VarInt(source as i32),
             x: sound_coord(pos.x),
             y: sound_coord(pos.y),
