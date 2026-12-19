@@ -552,6 +552,33 @@ fn breath_of_the_nautilus_keeps_a_players_air_underwater() {
     assert_eq!(rig.state.air, 100);
 }
 
+/// Water Breathing and Conduit Power refill the player's air by 4 per tick underwater
+/// (`shouldEffectsRefillAirsupply` in both versions), Breath of the Nautilus with one
+/// of them included.
+#[test]
+fn water_breathing_and_conduit_power_refill_air_underwater() {
+    for names in [
+        &["minecraft:water_breathing"][..],
+        &["minecraft:conduit_power"][..],
+        &[
+            "minecraft:breath_of_the_nautilus",
+            "minecraft:water_breathing",
+        ][..],
+    ] {
+        let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+        flood(&mut rig, true);
+        rig.state.air = 100;
+        for name in names {
+            let effect = effect_id(name).unwrap();
+            rig.state
+                .effects
+                .add(MobEffectInstance::new(effect, 600, 0));
+        }
+        rig.tick();
+        assert_eq!(rig.state.air, 104, "{names:?} refills");
+    }
+}
+
 #[test]
 fn set_health_sentinels_and_changes() {
     let mut sync = HealthSync::new();

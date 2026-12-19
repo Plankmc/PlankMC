@@ -702,6 +702,10 @@ fn tick_air(
                 ctx.events().push(LivingEvent::EntityEvent(67));
                 hurt(state, ctx, report, "minecraft:drown", 2.0);
             }
+        } else if state.air < MAX_AIR
+            && super::effects::behaviour::should_refill_air_supply(&state.effects)
+        {
+            state.air = (state.air + 4).min(MAX_AIR);
         }
     } else if state.air < MAX_AIR {
         state.air = (state.air + 4).min(MAX_AIR);
