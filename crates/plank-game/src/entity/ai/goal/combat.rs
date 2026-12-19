@@ -883,6 +883,15 @@ impl SpearUseState {
     }
 }
 
+/// Where the opening phase of a spear tick leaves the charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApproachOutcome {
+    /// Still outside the approach distance: the tick ends after closing in.
+    StillClosing,
+    /// Engaging (or already engaged): the rest of the tick runs.
+    Engaging,
+}
+
 /// `SpearUseGoal`: charges the target with a kinetic weapon, then backs off.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpearUseGoal {
@@ -993,67 +1002,113 @@ impl SpearUseGoal {
     }
 
     fn tick_state(&self, cx: &mut AiCx<'_, '_>, state: &mut SpearUseState) {
-        let Some(target) = cx.mob.target() else {
+        let Some(quarry) = cx.mob.target() else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-        let speed = 1.0;
-        let mount_distance = 0.0;
-        mob_look_at(cx.mob, target, 30.0, 30.0);
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
-        if state.engage_time < 0 {
-            if dist > f64::from(self.approach_distance_sqr) {
-                cx.nav
-                    .move_to_entity(cx.mob, target, speed * self.repositioning_speed);
-                return;
-            }
-            state.engage_time = Self::use_duration(cx);
-            start_using(cx.mob, Hand::Main);
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_facts.pos);
+        mob_look_at(cx.mob, quarry, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
+        if self.begin_approach_or_charge(cx, state, quarry, gap_sqr)
+            == ApproachOutcome::StillClosing
+        {
+            return;
         }
-        if state.tick_and_check_engagement() {
-            stop_using(cx.mob);
-            let distance = dist.sqrt();
-            state.away_pos = land_pos_away(
-                cx,
-                (9.0 + mount_distance - distance).max(0.0),
-                (11.0 + mount_distance - distance).max(1.0),
-                7,
-                facts.pos,
-            );
-            state.fleeing_time = 1;
-        }
+        Self::finish_engagement(cx, state, quarry_facts.pos, gap_sqr);
         if state.tick_and_check_fleeing() {
             return;
         }
-        if let Some(away) = state.away_pos {
+        self.reposition_or_charge(cx, state, quarry, quarry_facts.pos, gap_sqr);
+    }
+
+    /// The opening phase: still outside the approach distance, keep closing in
+    /// at the repositioning pace; inside it, start the engage count and raise
+    /// the spear in the main hand.
+    fn begin_approach_or_charge(
+        &self,
+        cx: &mut AiCx<'_, '_>,
+        state: &mut SpearUseState,
+        quarry: EntityRef,
+        gap_sqr: f64,
+    ) -> ApproachOutcome {
+        if state.engage_time >= 0 {
+            return ApproachOutcome::Engaging;
+        }
+        if gap_sqr > f64::from(self.approach_distance_sqr) {
+            cx.nav
+                .move_to_entity(cx.mob, quarry, 1.0 * self.repositioning_speed);
+            return ApproachOutcome::StillClosing;
+        }
+        state.engage_time = Self::use_duration(cx);
+        start_using(cx.mob, Hand::Main);
+        ApproachOutcome::Engaging
+    }
+
+    /// The engagement finish: when the count runs out, the spear is lowered
+    /// before the escape spot is picked out, and the fleeing count starts.
+    fn finish_engagement(
+        cx: &mut AiCx<'_, '_>,
+        state: &mut SpearUseState,
+        quarry_ground: Vec3,
+        gap_sqr: f64,
+    ) {
+        if !state.tick_and_check_engagement() {
+            return;
+        }
+        stop_using(cx.mob);
+        let gap_len = gap_sqr.sqrt();
+        let mounted_reach = 0.0;
+        state.away_pos = land_pos_away(
+            cx,
+            (9.0 + mounted_reach - gap_len).max(0.0),
+            (11.0 + mounted_reach - gap_len).max(1.0),
+            7,
+            quarry_ground,
+        );
+        state.fleeing_time = 1;
+    }
+
+    /// The closing phase: reposition to the escape spot while fleeing (done
+    /// once there with the fleeing count running, ready again once it spent),
+    /// otherwise charge the quarry, and once in range or arrived pick the next
+    /// escape spot.
+    fn reposition_or_charge(
+        &self,
+        cx: &mut AiCx<'_, '_>,
+        state: &mut SpearUseState,
+        quarry: EntityRef,
+        quarry_ground: Vec3,
+        gap_sqr: f64,
+    ) {
+        let mounted_reach = 0.0;
+        if let Some(escape_spot) = state.away_pos {
             cx.nav.move_to_pos(
                 cx.mob,
-                away.x,
-                away.y,
-                away.z,
-                speed * self.repositioning_speed,
+                escape_spot.x,
+                escape_spot.y,
+                escape_spot.z,
+                1.0 * self.repositioning_speed,
             );
             if cx.nav.is_done() {
                 if state.fleeing_time > 0 {
                     state.done = true;
-                    return;
+                } else {
+                    state.away_pos = None;
                 }
-                state.away_pos = None;
             }
         } else {
             cx.nav
-                .move_to_entity(cx.mob, target, speed * self.charging_speed);
-            if dist < f64::from(self.target_in_range_sqr) || cx.nav.is_done() {
-                let distance = dist.sqrt();
+                .move_to_entity(cx.mob, quarry, 1.0 * self.charging_speed);
+            if gap_sqr < f64::from(self.target_in_range_sqr) || cx.nav.is_done() {
+                let gap_len = gap_sqr.sqrt();
                 state.away_pos = land_pos_away(
                     cx,
-                    6.0 + mount_distance - distance,
-                    7.0 + mount_distance - distance,
+                    6.0 + mounted_reach - gap_len,
+                    7.0 + mounted_reach - gap_len,
                     7,
-                    facts.pos,
+                    quarry_ground,
                 );
             }
         }
