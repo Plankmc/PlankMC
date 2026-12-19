@@ -2058,19 +2058,26 @@ impl Session {
         signal: &mut dyn FnMut(&Captured) -> bool,
     ) -> Result<bool> {
         let deadline = tokio::time::Instant::now() + max;
+        let mut last_signal: Option<(i32, String)> = None;
         loop {
             let now = tokio::time::Instant::now();
             if now >= deadline {
+                eprintln!("settle timed out; last signal packet: {last_signal:?}");
                 return Ok(false);
             }
             let window = quiet.min(deadline - now);
             // Only the packets added since the last check are looked at.
             let mut checked = self.mark();
+            let version = self.trace.version;
             let busy = self
                 .pump_until(window, &mut |t| {
                     let new = t.packets.get(checked..).unwrap_or_default();
                     checked = t.packets.len();
-                    new.iter().any(&mut *signal)
+                    let hit = new.iter().find(|p| signal(p));
+                    if let Some(p) = hit {
+                        last_signal = Some((p.id, p.name_for(version).to_owned()));
+                    }
+                    hit.is_some()
                 })
                 .await?;
             if !busy {
