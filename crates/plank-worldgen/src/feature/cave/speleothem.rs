@@ -186,20 +186,20 @@ fn profile_curve_terms(normalised_reach: f64) -> (f64, f64, f64) {
 /// (cosine offset before sine offset at each step), stopping at the first
 /// open cell.
 #[allow(clippy::cast_possible_truncation, reason = "the ring offsets truncate")]
-fn ring_sits_in_stone(level: &FeatureLevel<'_>, centre: BlockPos, ring_radius: i32) -> bool {
-    if is_empty_or_water_or_lava(level.block(centre)) {
+fn ring_sits_in_stone(world: &FeatureLevel<'_>, centre: BlockPos, ring_radius: i32) -> bool {
+    if is_empty_or_water_or_lava(world.block(centre)) {
         return false;
     }
     #[allow(clippy::cast_precision_loss, reason = "small radius")]
-    let radius = ring_radius as f32;
-    let angle_step = 6.0f32 / radius;
+    let ring_span = ring_radius as f32;
+    let angle_step = 6.0f32 / ring_span;
     let full_turn = (std::f64::consts::PI * 2.0) as f32;
     std::iter::successors(Some(0.0f32), |angle| Some(angle + angle_step))
         .take_while(|angle| *angle < full_turn)
         .all(|angle| {
-            let east = (mth_cos(f64::from(angle)) * radius) as i32;
-            let north = (mth_sin(f64::from(angle)) * radius) as i32;
-            !is_empty_or_water_or_lava(level.block(offset(centre, east, 0, north)))
+            let east = (mth_cos(f64::from(angle)) * ring_span) as i32;
+            let north = (mth_sin(f64::from(angle)) * ring_span) as i32;
+            !is_empty_or_water_or_lava(world.block(offset(centre, east, 0, north)))
         })
 }
 
