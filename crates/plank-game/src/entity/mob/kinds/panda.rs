@@ -400,7 +400,9 @@ fn offer_hand_item(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionR
         return InteractionResult::Pass;
     };
     if is_scared(cx) {
-        return InteractionResult::Pass;
+        // `Panda.mobInteract` returns `PASS` without its super: the no-super pass
+        // keeps the dispatcher's breeding fallback out of it.
+        return InteractionResult::PassNoSuper;
     }
     if panda_data(cx).is_some_and(|posture| posture.is_on_back()) {
         update(cx, |posture| posture.set_on_back(false));
