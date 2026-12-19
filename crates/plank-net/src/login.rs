@@ -714,6 +714,7 @@ mod tests {
     fn authenticated_profile(id: u128) -> AuthOutcome {
         AuthOutcome::Profile(AuthenticatedProfile {
             id: Uuid::from_u128(id),
+            name: None,
             properties: vec![ProfileProperty {
                 name: "textures".to_owned(),
                 value: "dGV4dHVyZXM=".to_owned(),

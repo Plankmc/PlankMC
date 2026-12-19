@@ -419,6 +419,7 @@ fn profile_from_body(body: &[u8]) -> AuthOutcome {
     }
     AuthOutcome::Profile(AuthenticatedProfile {
         id,
+        name: document.name.filter(|name| !name.is_empty()),
         properties: accepted,
     })
 }
@@ -435,6 +436,8 @@ fn parse_profile_id(value: &str) -> Option<Uuid> {
 #[derive(Deserialize)]
 struct SessionProfile {
     id: Option<String>,
+    /// The account name as the session server spells it.
+    name: Option<String>,
     properties: Option<Vec<SessionProperty>>,
 }
 
@@ -685,6 +688,22 @@ mod tests {
             { "name": "cape", "value": "Y2FwZQ==" }
         ]
     }"#;
+
+    /// The profile document's own `name` is kept: vanilla and Paper log in with the
+    /// `GameProfile` the session server returns, not with the client's `hello` name.
+    #[test]
+    fn the_returned_profile_name_is_kept() {
+        let AuthOutcome::Profile(profile) = profile_from_body(PROFILE.as_bytes()) else {
+            panic!("the fixture profile must verify");
+        };
+        assert_eq!(profile.name.as_deref(), Some("Notch"));
+
+        let unnamed = br#"{"id":"069a79f444e94726a5befca90e38aaf5"}"#;
+        let AuthOutcome::Profile(profile) = profile_from_body(unnamed) else {
+            panic!("a profile without a name still verifies");
+        };
+        assert_eq!(profile.name, None);
+    }
 
     fn discovery_document(verify: &str, join: &str, keys: &str) -> String {
         format!(

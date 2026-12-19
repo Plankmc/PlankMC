@@ -916,9 +916,12 @@ async fn authenticate_26_4(
 }
 
 fn profile_from_auth(authenticated: AuthenticatedProfile, name: &str) -> GameProfile {
+    // Vanilla and Paper use the `GameProfile` the session server returns (both versions);
+    // the client's `hello` name only stands in when the answer carried none.
+    let returned = authenticated.name.filter(|returned| !returned.is_empty());
     GameProfile {
         id: authenticated.id,
-        name: name.to_owned(),
+        name: returned.unwrap_or_else(|| name.to_owned()),
         properties: authenticated.properties,
     }
 }
@@ -1513,6 +1516,25 @@ mod tests {
     use super::*;
     use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
+
+    /// An authenticated profile takes the name the session server returned; the `hello`
+    /// name is only the fallback when the answer carried none.
+    #[test]
+    fn an_authenticated_profile_uses_the_returned_name() {
+        let returned = AuthenticatedProfile {
+            id: uuid::Uuid::from_u128(7),
+            name: Some("Notch".to_owned()),
+            properties: Vec::new(),
+        };
+        assert_eq!(profile_from_auth(returned, "notch").name, "Notch");
+
+        let unnamed = AuthenticatedProfile {
+            id: uuid::Uuid::from_u128(7),
+            name: None,
+            properties: Vec::new(),
+        };
+        assert_eq!(profile_from_auth(unnamed, "Alex").name, "Alex");
+    }
 
     #[test]
     fn connection_ids_filter_the_handshake_host() {
