@@ -413,18 +413,19 @@ struct Weight {
 }
 
 impl Weight {
-    /// `doPlace(depth)`.
-    const fn do_place(&self, depth: i32) -> bool {
-        let base = self.max == 0 || self.placed < self.max;
+    /// Whether this type may still be placed at `nesting`: below its cap, with the
+    /// library and portal room reserved for deeper growth.
+    const fn allowed_at_depth(&self, nesting: i32) -> bool {
+        let below_cap = self.max == 0 || self.placed < self.max;
         match self.kind {
-            Kind::Library => base && depth > 4,
-            Kind::PortalRoom => base && depth > 5,
-            _ => base,
+            Kind::Library => below_cap && nesting > 4,
+            Kind::PortalRoom => below_cap && nesting > 5,
+            _ => below_cap,
         }
     }
 
-    /// `isValid()`.
-    const fn is_valid(&self) -> bool {
+    /// Whether this type is still below its placement cap.
+    const fn still_below_cap(&self) -> bool {
         self.max == 0 || self.placed < self.max
     }
 }
@@ -473,12 +474,17 @@ impl GenState {
         }
     }
 
-    /// `updatePieceWeight()`: recomputes the total weight; whether a capped type is left.
-    fn update_piece_weight(&mut self) -> bool {
-        self.total_weight = self.weights.iter().map(|weight| weight.value).sum();
+    /// Recomputes the summed table weight and reports whether a capped type is still
+    /// below its cap.
+    fn refresh_weight_total(&mut self) -> bool {
+        let mut summed = 0;
+        for entry in &self.weights {
+            summed += entry.value;
+        }
+        self.total_weight = summed;
         self.weights
             .iter()
-            .any(|weight| weight.max > 0 && weight.placed < weight.max)
+            .any(|entry| entry.max > 0 && entry.placed < entry.max)
     }
 
     /// `addChildren` of the piece at `index` in the builder.
@@ -638,62 +644,131 @@ impl GenState {
         {
             return;
         }
-        if let Some(piece) = self.piece_from_small_door(builder, random, foot, direction, depth + 1)
+        if let Some(piece) =
+            self.draft_piece_beyond_small_door(builder, random, foot, direction, depth + 1)
         {
             builder.add(Box::new(piece));
             self.pending.push(builder.pieces.len() - 1);
         }
     }
 
-    /// `generatePieceFromSmallDoor`.
-    fn piece_from_small_door(
+    /// Drafts the piece grown through the small doorway at `doorway`: a mandated type
+    /// first, then weighted draws, then a short connecting corridor.
+    ///
+    /// Order matters: the mandated type is spent before any weighted draw, at most five
+    /// weighted attempts follow, and the connecting corridor is built only after they fail.
+    fn draft_piece_beyond_small_door(
         &mut self,
-        builder: &PiecesBuilder,
-        random: &mut Random,
-        foot: (i32, i32, i32),
-        direction: Direction,
-        depth: i32,
+        placed_pieces: &PiecesBuilder,
+        draws: &mut Random,
+        doorway: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
     ) -> Option<StrongholdPiece> {
-        if !self.update_piece_weight() {
+        if !self.refresh_weight_total() {
             return None;
         }
-        if let Some(imposed) = self.imposed.take()
-            && let Some(piece) = create_piece(imposed, builder, random, foot, direction, depth)
+        if let Some(mandated_piece) =
+            self.draft_mandated_piece(placed_pieces, draws, doorway, facing, nesting_depth)
         {
-            return Some(piece);
+            return Some(mandated_piece);
         }
-        for _ in 0..5 {
-            let mut selection = random.next_int_bounded(self.total_weight);
-            for index in 0..self.weights.len() {
-                let weight = self.weights[index];
-                selection -= weight.value;
-                if selection >= 0 {
-                    continue;
-                }
-                if !weight.do_place(depth) || Some(weight.kind) == self.previous {
-                    break;
-                }
-                if let Some(piece) =
-                    create_piece(weight.kind, builder, random, foot, direction, depth)
-                {
-                    self.weights[index].placed += 1;
-                    self.previous = Some(weight.kind);
-                    if !self.weights[index].is_valid() {
-                        self.weights.remove(index);
-                    }
-                    return Some(piece);
-                }
+        for _attempt in 0..5 {
+            if let Some(drafted_piece) =
+                self.draft_one_weighted_piece(placed_pieces, draws, doorway, facing, nesting_depth)
+            {
+                return Some(drafted_piece);
             }
         }
-        let bbox = filler_box(builder, foot, direction)?;
-        (bbox.min_y > 1).then(|| {
-            let steps = match direction {
-                Direction::North | Direction::South => bbox.z_span(),
-                _ => bbox.x_span(),
-            };
-            StrongholdPiece::new(Room::FillerCorridor { steps }, depth, bbox, direction)
-        })
+        filler_corridor_at_doorway(placed_pieces, doorway, facing, nesting_depth)
     }
+
+    /// Takes the mandated next type (spent whether or not its box fits) and builds its
+    /// piece at the doorway. No weight bookkeeping follows a mandated piece.
+    fn draft_mandated_piece(
+        &mut self,
+        placed_pieces: &PiecesBuilder,
+        draws: &mut Random,
+        doorway: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
+    ) -> Option<StrongholdPiece> {
+        let mandated_kind = self.imposed.take()?;
+        create_piece(
+            mandated_kind,
+            placed_pieces,
+            draws,
+            doorway,
+            facing,
+            nesting_depth,
+        )
+    }
+
+    /// One weighted attempt at the doorway: a single selection draw walks the table in
+    /// order, subtracting each weight. The first entry that lands below zero is the
+    /// selected one; if it may not be placed here or repeats the previous type, the scan
+    /// stops. A drafted piece counts, becomes the previous type, and leaves the table
+    /// when it reaches its cap.
+    fn draft_one_weighted_piece(
+        &mut self,
+        placed_pieces: &PiecesBuilder,
+        draws: &mut Random,
+        doorway: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
+    ) -> Option<StrongholdPiece> {
+        let mut remaining = draws.next_int_bounded(self.total_weight);
+        for slot in 0..self.weights.len() {
+            let entry = self.weights[slot];
+            remaining -= entry.value;
+            if remaining >= 0 {
+                continue;
+            }
+            if !entry.allowed_at_depth(nesting_depth) || Some(entry.kind) == self.previous {
+                break;
+            }
+            let Some(drafted_piece) = create_piece(
+                entry.kind,
+                placed_pieces,
+                draws,
+                doorway,
+                facing,
+                nesting_depth,
+            ) else {
+                continue;
+            };
+            self.weights[slot].placed += 1;
+            self.previous = Some(entry.kind);
+            if !self.weights[slot].still_below_cap() {
+                self.weights.remove(slot);
+            }
+            return Some(drafted_piece);
+        }
+        None
+    }
+}
+
+/// The short corridor joining a doorway to the piece ahead of it, when that box sits
+/// above the floor limit; its step count is its span along the facing axis.
+fn filler_corridor_at_doorway(
+    placed_pieces: &PiecesBuilder,
+    doorway: (i32, i32, i32),
+    facing: Direction,
+    nesting_depth: i32,
+) -> Option<StrongholdPiece> {
+    let corridor_box = filler_box(placed_pieces, doorway, facing)?;
+    (corridor_box.min_y > 1).then(|| {
+        let span_steps = match facing {
+            Direction::North | Direction::South => corridor_box.z_span(),
+            _ => corridor_box.x_span(),
+        };
+        StrongholdPiece::new(
+            Room::FillerCorridor { steps: span_steps },
+            nesting_depth,
+            corridor_box,
+            facing,
+        )
+    })
 }
 
 /// `isOkBox` and no collision with a placed piece.
@@ -1820,7 +1895,7 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(7);
         let piece = state
-            .piece_from_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 3)
+            .draft_piece_beyond_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 3)
             .expect("imposed prison hall fits the empty builder");
         assert_eq!(piece.room, Room::PrisonHall);
         assert_eq!(piece.header.gen_depth, 3);
@@ -1850,7 +1925,7 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(11);
         let piece = state
-            .piece_from_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 2)
+            .draft_piece_beyond_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 2)
             .expect("the only table entry is selected and fits");
         assert_eq!(piece.room, Room::PrisonHall);
         assert_eq!(state.previous, Some(Kind::PrisonHall));
@@ -1875,7 +1950,7 @@ mod tests {
             let builder = PiecesBuilder::new();
             let mut draws = Random::legacy(5);
             assert_eq!(
-                state.piece_from_small_door(
+                state.draft_piece_beyond_small_door(
                     &builder,
                     &mut draws,
                     (20, 64, 20),
@@ -1912,7 +1987,7 @@ mod tests {
         )));
         let mut draws = Random::legacy(5);
         let piece = state
-            .piece_from_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 2)
+            .draft_piece_beyond_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 2)
             .expect("a filler joins the door to the piece ahead");
         assert_eq!(piece.room, Room::FillerCorridor { steps: 3 });
         assert_eq!(piece.header.bbox, BoundingBox::new(19, 63, 20, 23, 67, 22));
@@ -1949,7 +2024,7 @@ mod tests {
         )));
         let mut draws = Random::legacy(seed);
         let piece = state
-            .piece_from_small_door(&builder, &mut draws, (0, 64, 0), Direction::South, 6)
+            .draft_piece_beyond_small_door(&builder, &mut draws, (0, 64, 0), Direction::South, 6)
             .expect("the second entry fits after the first collides");
         assert_eq!(piece.room, Room::PrisonHall);
         assert_eq!(piece.header.bbox, BoundingBox::new(-1, 63, 0, 7, 67, 10));
