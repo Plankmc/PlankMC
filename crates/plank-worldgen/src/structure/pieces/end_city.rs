@@ -438,31 +438,44 @@ impl City<'_> {
         parent: &EndCityPiece,
         pieces: &mut Vec<EndCityPiece>,
     ) -> bool {
-        let rotation = parent.rotation();
-        let mut last = push(
+        let heading = parent.rotation();
+        let mut tip = push(
             pieces,
-            parent.child(BlockPos::new(-3, 4, -3), "fat_tower_base", rotation, true),
+            parent.child(BlockPos::new(-3, 4, -3), "fat_tower_base", heading, true),
         );
-        let piece = pieces[last].child(BlockPos::new(0, 4, 0), "fat_tower_middle", rotation, true);
-        last = push(pieces, piece);
-        let mut i = 0;
-        while i < 2 && self.random.next_int_bounded(3) != 0 {
-            let piece =
-                pieces[last].child(BlockPos::new(0, 8, 0), "fat_tower_middle", rotation, true);
-            last = push(pieces, piece);
-            for (turn, offset) in FAT_TOWER_BRIDGES {
-                if self.random.next_boolean() {
-                    let piece = pieces[last].child(offset, "bridge_end", rotation.then(turn), true);
-                    let start = push(pieces, piece);
-                    let parent = pieces[start].clone();
-                    self.recursive_children(Section::TowerBridge, depth + 1, &parent, None, pieces);
-                }
-            }
-            i += 1;
+        let first_middle =
+            pieces[tip].child(BlockPos::new(0, 4, 0), "fat_tower_middle", heading, true);
+        tip = push(pieces, first_middle);
+        let mut added_middles = 0;
+        while added_middles < 2 && self.random.next_int_bounded(3) != 0 {
+            tip = self.stack_fat_middle_and_grow_bridges(depth, tip, heading, pieces);
+            added_middles += 1;
         }
-        let piece = pieces[last].child(BlockPos::new(-2, 8, -2), "fat_tower_top", rotation, true);
-        push(pieces, piece);
+        let top = pieces[tip].child(BlockPos::new(-2, 8, -2), "fat_tower_top", heading, true);
+        push(pieces, top);
         true
+    }
+
+    /// Stacks one more middle piece on the tip, then grows a bridge from it on each side
+    /// the per-side draw allows, in side order. Returns the new tip index.
+    fn stack_fat_middle_and_grow_bridges(
+        &mut self,
+        depth: i32,
+        tip: usize,
+        heading: Rotation,
+        pieces: &mut Vec<EndCityPiece>,
+    ) -> usize {
+        let middle = pieces[tip].child(BlockPos::new(0, 8, 0), "fat_tower_middle", heading, true);
+        let tip = push(pieces, middle);
+        for (turn, offset) in FAT_TOWER_BRIDGES {
+            if self.random.next_boolean() {
+                let bridge_end = pieces[tip].child(offset, "bridge_end", heading.then(turn), true);
+                let start = push(pieces, bridge_end);
+                let parent = pieces[start].clone();
+                self.recursive_children(Section::TowerBridge, depth + 1, &parent, None, pieces);
+            }
+        }
+        tip
     }
 }
 
