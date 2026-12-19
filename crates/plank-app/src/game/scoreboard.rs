@@ -10,8 +10,6 @@
 //! the `data` compound a save carries. Every mutation marks the board dirty, and one save
 //! writes the whole document (vanilla saves the whole `ScoreboardSaveData`).
 
-use std::collections::BTreeSet;
-
 use plank_game::scoreboard::{
     CollisionRule, Criteria, DisplaySlot, NumberFormat, Objective, RenderType, Scoreboard, Team,
     TeamColor, Visibility,
@@ -34,8 +32,6 @@ pub(crate) struct ScoreboardState {
     pub board: Scoreboard,
     /// The criteria registry (stat criteria plug in here).
     pub criteria: Criteria,
-    /// The trigger objectives players enabled for `/trigger`, as (player name, objective).
-    pub enabled_triggers: BTreeSet<(String, String)>,
     /// Whether the board changed since the last save.
     dirty: bool,
 }
@@ -45,7 +41,6 @@ impl Default for ScoreboardState {
         Self {
             board: Scoreboard::new(),
             criteria: Criteria::vanilla(),
-            enabled_triggers: BTreeSet::new(),
             dirty: false,
         }
     }

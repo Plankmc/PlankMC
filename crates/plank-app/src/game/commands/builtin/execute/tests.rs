@@ -1153,6 +1153,62 @@ fn scoreboard_players_feedback_matches_vanilla_arguments() {
 }
 
 #[test]
+fn trigger_adds_one_and_enable_unlocks_the_score() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add menu trigger");
+    levels.rcon("scoreboard objectives add points dummy");
+    let menu_score = |levels: &Levels| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("menu", "Alex")
+            .map(|score| score.value)
+    };
+    // Unprimed: no score and no unlock, so the trigger refuses.
+    levels.rcon("execute as Alex run trigger menu");
+    assert_eq!(menu_score(&levels), None);
+    // Enabling creates the (unlocked) score the trigger then consumes.
+    levels.rcon("scoreboard players enable Alex menu");
+    assert_eq!(menu_score(&levels), Some(0));
+    // The simple trigger adds 1 (and its result is the new score).
+    levels.rcon("execute store result score #ret points run execute as Alex run trigger menu");
+    assert_eq!(menu_score(&levels), Some(1));
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "#ret")
+            .map(|score| score.value),
+        Some(1)
+    );
+    // Locked again: a second trigger refuses and changes nothing.
+    levels.rcon("execute as Alex run trigger menu");
+    assert_eq!(menu_score(&levels), Some(1));
+    // `add` adds, `set` sets.
+    levels.rcon("scoreboard players enable Alex menu");
+    levels.rcon("execute as Alex run trigger menu add 4");
+    assert_eq!(menu_score(&levels), Some(5));
+    levels.rcon("scoreboard players enable Alex menu");
+    levels.rcon("execute as Alex run trigger menu set 42");
+    assert_eq!(menu_score(&levels), Some(42));
+    // Enabling an already-enabled trigger contributes nothing: the second enable of the
+    // pair reports nobody newly enabled (the store success is 0).
+    levels.rcon("scoreboard players enable Alex menu");
+    levels.rcon("execute store success score #ok points run scoreboard players enable Alex menu");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "#ok")
+            .map(|score| score.value),
+        Some(0)
+    );
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");

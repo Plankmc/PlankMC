@@ -372,14 +372,29 @@ impl CollisionRule {
 }
 
 /// A score and its optional per-score display name and number format.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Score {
     /// The value.
     pub value: i32,
+    /// Whether the score is locked (a trigger objective's score starts locked, and only an
+    /// unlock by `/scoreboard players enable` lets the holder `/trigger` it).
+    pub locked: bool,
     /// The display name shown instead of the holder's.
     pub display_name: Option<TextComponent>,
     /// The number format of this score.
     pub number_format: Option<NumberFormat>,
+}
+
+impl Default for Score {
+    /// A fresh score: 0, locked, no display name or number format (vanilla's `Score`).
+    fn default() -> Self {
+        Self {
+            value: 0,
+            locked: true,
+            display_name: None,
+            number_format: None,
+        }
+    }
 }
 
 /// A scoreboard objective.

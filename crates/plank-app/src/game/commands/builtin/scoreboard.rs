@@ -527,25 +527,42 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                                 Vec::new(),
                             ));
                         }
-                        for holder in &holders {
-                            exec.state()
-                                .scoreboard
-                                .enabled_triggers
-                                .insert((holder.name.clone(), objective.clone()));
+                        // Unlocking creates the score when missing (a fresh score is
+                        // locked), and only holders actually unlocked are tracked; nobody
+                        // newly enabled is the `enable.failed` error.
+                        let mut tracker = Tracker::new();
+                        for (index, holder) in holders.iter().enumerate() {
+                            let Some(score) = exec
+                                .state()
+                                .scoreboard_change()
+                                .score_mut(&objective, &holder.name)
+                            else {
+                                continue;
+                            };
+                            if score.locked {
+                                score.locked = false;
+                                tracker.track(index, 1);
+                            }
                         }
-                        let count = i32::try_from(holders.len()).unwrap_or(i32::MAX);
-                        let message = match holders.as_slice() {
-                            [only] => TextComponent::translatable(
+                        if tracker.display_count(false) == 0 {
+                            return Err(command_error_key_with(
+                                "commands.scoreboard.players.enable.failed",
+                                Vec::new(),
+                            ));
+                        }
+                        let formatted = formatted_objective(exec, &objective);
+                        let message = match tracker.single(false) {
+                            Some(index) => TextComponent::translatable_with(
                                 "commands.scoreboard.players.enable.success.single",
-                                vec![TextComponent::text(objective), only.display.clone()],
+                                vec![formatted.into(), holders[index].display.clone().into()],
                             ),
-                            _ => TextComponent::translatable_with(
+                            None => TextComponent::translatable_with(
                                 "commands.scoreboard.players.enable.success.multiple",
-                                vec![TextComponent::text(objective).into(), count.into()],
+                                vec![formatted.into(), tracker.display_count(false).into()],
                             ),
                         };
                         exec.success(message, true);
-                        Ok(count.into())
+                        Ok(tracker.total.into())
                     }),
             ),
     );
