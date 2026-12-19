@@ -850,19 +850,23 @@ fn update_peek_amount(cx: &mut MobCtx<'_>) -> bool {
     // Save the old amount first, so it is kept even on the settled path below.
     data.current_peek_old = data.current_peek;
     let settled = f32::from(data.peek) * 0.01;
-    // One exact comparison decides the tick: settled peeks stay put, a peek above
-    // the settled amount steps down toward it, and anything else steps up toward
-    // it — each clamped between the settled amount and its own end of the range.
-    match data.current_peek.partial_cmp(&settled) {
-        Some(std::cmp::Ordering::Equal) => false,
-        Some(std::cmp::Ordering::Greater) => {
-            data.current_peek = (data.current_peek - PEEK_PER_TICK).clamp(settled, 1.0);
+    match stepped_peek(data.current_peek, settled) {
+        Some(next) => {
+            data.current_peek = next;
             true
         }
-        _ => {
-            data.current_peek = (data.current_peek + PEEK_PER_TICK).clamp(0.0, settled);
-            true
-        }
+        None => false,
+    }
+}
+
+/// The peek amount after one tick toward `settled`: `None` when the peek is already
+/// exactly there, otherwise one tick down or up, clamped between the settled amount
+/// and the far end of the range on the side the peek started from.
+fn stepped_peek(current: f32, settled: f32) -> Option<f32> {
+    match current.partial_cmp(&settled) {
+        Some(std::cmp::Ordering::Equal) => None,
+        Some(std::cmp::Ordering::Greater) => Some((current - PEEK_PER_TICK).clamp(settled, 1.0)),
+        _ => Some((current + PEEK_PER_TICK).clamp(0.0, settled)),
     }
 }
 
