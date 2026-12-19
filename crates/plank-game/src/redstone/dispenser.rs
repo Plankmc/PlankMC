@@ -70,7 +70,8 @@
 //!   block below the target is not air); glass bottles fill from water or a full beehive;
 //!   glowstone charges a respawn anchor; honeycomb waxes copper; shears harvest a full beehive;
 //!   a water bottle turns a block of `#convertible_to_mud` into mud (its splash particles are not
-//!   sent: the outbox has no particles). Bees in a harvested beehive stay in it (M10).
+//!   sent: the outbox has no particles). A harvested beehive also releases its bees
+//!   (`releaseBeesAndResetHoneyLevel` with `BEE_RELEASED`, no player).
 //!
 //! A behaviour that gives a remainder (`consumeWithRemainder`: an emptied bucket, a filled
 //! bottle) puts it back into the dispenser (`insertItem`: the first empty slot or stack of the
@@ -1692,10 +1693,17 @@ fn full_beehive(state: u16) -> bool {
         && get_int(state, "honey_level").is_some_and(|level| level >= FULL_HONEY)
 }
 
-/// `BeehiveBlock.releaseBeesAndResetHoneyLevel`: the honey level back to 0 (flags 3). The bees
-/// stay in the hive (M10).
+/// `BeehiveBlock.releaseBeesAndResetHoneyLevel` (dispenser form, no player): the honey
+/// level back to 0 (flags 3), then every occupant released as `BEE_RELEASED`.
 fn reset_honey_level(world: &mut dyn BlockWorld, pos: BlockPos, hive: u16) {
     world.set_block_default(pos, with_int(hive, "honey_level", 0), UpdateFlags::ALL);
+    crate::block_entity::beehive::empty_all_living(
+        world,
+        pos,
+        hive,
+        None,
+        crate::block_entity::beehive::BeeReleaseStatus::BeeReleased,
+    );
 }
 
 /// `ShearsDispenseItemBehavior.tryShearBeehive`: the shear sound, three honeycomb popped from
@@ -3210,6 +3218,53 @@ mod tests {
         assert_eq!(get_int(world.state(hive), "honey_level"), Some(0));
         assert_eq!(events(&world), vec![CLICK, SMOKE]);
         assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 1);
+    }
+
+    /// Shears and glass bottles on a full hive release its bees
+    /// (`releaseBeesAndResetHoneyLevel` with `BEE_RELEASED`): the occupant leaves, the
+    /// honey level resets, and the harvest still lands.
+    #[test]
+    fn dispenser_harvest_releases_the_bees() {
+        fn bee_count(world: &MemoryWorld) -> usize {
+            let bee = crate::entity::types::type_id("minecraft:bee").unwrap();
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| entity.base.type_id == bee)
+                .count()
+        }
+
+        for item in ["shears", "glass_bottle"] {
+            let hive = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.put(hive, sw("beehive", &[("honey_level", "5")]));
+            let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+                .and_then(|r| r.id_of("minecraft:beehive"))
+                .unwrap();
+            let mut be = plank_world::BlockEntity::new_at(kind, hive.x, hive.y, hive.z).unwrap();
+            let mut data = plank_nbt::Compound::new();
+            data.insert("id", plank_nbt::Tag::String("minecraft:bee".to_owned()));
+            let live = crate::block_entity::beehive::BeehiveLive {
+                stored: vec![crate::block_entity::beehive::Occupant {
+                    entity_data: data,
+                    ticks_in_hive: 0,
+                    min_ticks_in_hive: 0,
+                }],
+                saved_flower_pos: None,
+            };
+            live.encode(&mut be.nbt);
+            world.put_block_entity(hive, be);
+            dispenser(&mut world, "north", &[(0, stack(item, 1))]);
+            fire(&mut world);
+            assert_eq!(bee_count(&world), 1, "{item}: the bee left the hive");
+            assert_eq!(get_int(world.state(hive), "honey_level"), Some(0), "{item}");
+            let stored = crate::block_entity::beehive::BeehiveLive::decode(
+                &world.block_entity(hive).unwrap().nbt,
+            )
+            .stored;
+            assert!(stored.is_empty(), "{item}: the hive is empty");
+        }
     }
 
     #[test]
