@@ -3918,6 +3918,14 @@ const KNOWN_SB: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
+        label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 answer",
+        paper: Expect::Is(""),
+        plank: Expect::Has("Set [points] for"),
+        why: "vanilla forgets the last attacker 100 ticks after the hurt; the settle \
+              between the damage step and this one straddles that boundary, so Paper's \
+              fork is empty while Plank (faster to settle) still has the husk",
+    },
+    Known {
         label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
         paper: Expect::HasOrLate("swing_animation"),
         plank: Expect::HasOrLate("swing_animation"),
