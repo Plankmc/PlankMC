@@ -918,15 +918,12 @@ impl GoToBeach {
     fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         set_searching_for_land(cx.mob, false);
         let BlockPos { x, y, z } = self.block_pos;
-        let centre_east = f64::from(x) + 0.5;
-        let top_y = f64::from(y + 1);
-        let centre_north = f64::from(z) + 0.5;
+        let above_beach = BlockPos::new(x, y + 1, z);
+        let beach_top = crate::entity::ai::brain::behaviors::bottom_center(above_beach);
         cx.nav
-            .move_to_pos(cx.mob, centre_east, top_y, centre_north, 1.0);
+            .move_to_pos(cx.mob, beach_top.x, beach_top.y, beach_top.z, 1.0);
         self.try_ticks = 0;
-        // Draw order matters: the outer draw sizes the range of the stay draw.
-        let outer_range = cx.mob.e().next_int(1200) + 1200;
-        self.max_stay_ticks = cx.mob.e().next_int(outer_range) + 1200;
+        self.max_stay_ticks = crate::entity::ai::goal::block::stay_ticks(cx.mob.e());
     }
 
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
