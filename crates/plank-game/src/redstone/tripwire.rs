@@ -592,12 +592,12 @@ mod tests {
     /// the detach branch draws its pitch random.
     #[test]
     fn emit_state_precedence_and_detach_draw() {
-        let at = p(0, 64, 0);
         fn seeded() -> MemoryWorld {
             let mut world = MemoryWorld::new();
             world.context().seed_lockstep(7);
             world
         }
+        let at = p(0, 64, 0);
         // Powering up while detaching: the power branch wins and no draw is consumed.
         let mut world = seeded();
         emit_state(&mut world, at, (false, true), (true, false));
