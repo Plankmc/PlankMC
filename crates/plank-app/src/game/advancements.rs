@@ -2126,6 +2126,10 @@ pub(crate) fn set_advancement(
     let count = advancement.criteria.len();
     let mut changed = 0;
     if grant {
+        // `Action.GRANT.perform`: an advancement already done grants nothing at all.
+        if player.advancements().is_done(a) {
+            return 0;
+        }
         for c in 0..count {
             let (did, became_done) = player.advancements_mut().grant(a, c, now_ms());
             if did {

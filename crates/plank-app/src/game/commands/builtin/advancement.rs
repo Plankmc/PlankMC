@@ -567,4 +567,21 @@ mod tests {
             "the announcement with the rule on: {keys:?}"
         );
     }
+
+    /// An advancement already done (one alternative of its requirement obtained) grants
+    /// nothing: the official `Action.GRANT.perform` returns false before awarding.
+    #[test]
+    fn granting_a_done_advancement_fails() {
+        let mut server = server();
+        server.run("advancement grant Alex only minecraft:adventure/kill_a_mob minecraft:zombie");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.grant.criterion.to.one.success"
+        );
+        server.run("advancement grant Alex only minecraft:adventure/kill_a_mob");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.grant.one.to.one.failure"
+        );
+    }
 }
