@@ -18,6 +18,8 @@ use crate::wire::{List, Opt, Reader, Same, Wire, WireAs, Writer};
 pub const MAX_CONTAINER_SLOTS: usize = 256;
 /// Maximum projectiles of `charged_projectiles`.
 pub const MAX_PROJECTILES: usize = 1024;
+/// Maximum entries of `bundle_contents` (Paper's codec limit; vanilla has none).
+pub const MAX_BUNDLE_ITEMS: usize = 256;
 
 /// `container`: the slots of a container item.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -172,11 +174,14 @@ impl Eq for BundleContents {}
 
 impl Codec for BundleContents {
     fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        check_list_size(self.items.len(), 0, MAX_BUNDLE_ITEMS)?;
         self.items.encode(ops)
     }
 
     fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
-        Ok(Self::new(Vec::decode(ops, value)?))
+        let items = Vec::decode(ops, value)?;
+        check_list_size(items.len(), 0, MAX_BUNDLE_ITEMS)?;
+        Ok(Self::new(items))
     }
 }
 
@@ -196,8 +201,8 @@ pub type ChargedProjectiles = Vec<ItemStackTemplate>;
 /// The wire codec of `charged_projectiles`.
 pub type ProjectilesWire = List<Same, MAX_PROJECTILES>;
 
-/// The wire codec of `bundle_contents`.
-pub type BundleWire = List<Same>;
+/// The wire codec of `bundle_contents` (Paper's 256-entry limit).
+pub type BundleWire = List<Same, MAX_BUNDLE_ITEMS>;
 
 // =============================================================================================
 // Strict validation
@@ -610,6 +615,26 @@ mod tests {
         let read = BundleContents::read(&mut Reader::new(&bytes)).unwrap();
         assert_eq!(read.selected(), -1);
         assert_eq!(read.items(), &[ItemStackTemplate::of(item("stone")), dirt]);
+    }
+
+    #[test]
+    fn bundle_contents_are_capped_at_256() {
+        let too_many = BundleContents::new(vec![
+            ItemStackTemplate::of(item("stone"));
+            MAX_BUNDLE_ITEMS + 1
+        ]);
+        assert!(too_many.encode(&JsonOps).is_err());
+        let mut bytes = Vec::new();
+        assert!(too_many.write(&mut Writer::new(&mut bytes)).is_err());
+        let full =
+            BundleContents::new(vec![ItemStackTemplate::of(item("stone")); MAX_BUNDLE_ITEMS]);
+        assert!(full.encode(&JsonOps).is_ok());
+        let mut bytes = Vec::new();
+        full.write(&mut Writer::new(&mut bytes)).unwrap();
+        assert_eq!(
+            BundleContents::read(&mut Reader::new(&bytes)).unwrap(),
+            full
+        );
     }
 
     #[test]

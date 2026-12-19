@@ -1189,7 +1189,8 @@ impl ServerState {
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
-                | LivingEvent::MotionToTrackers(_) => {}
+                | LivingEvent::MotionToTrackers(_)
+                | LivingEvent::DropItem { .. } => {}
                 // A shield-blocked hurt's triggers fired inside the hurt: their awards
                 // go out now, before the block sound behind this marker.
                 LivingEvent::FlushAwards => self.flush_awards(),
@@ -1265,6 +1266,11 @@ impl ServerState {
                     self.tracking
                         .send_to_player_viewers(connection, &bytes, &mut self.players);
                 }
+            }
+            // `LivingEntity.drop(stack, true, PREDICTED)`: the main hand swings for the
+            // viewers and the item spawns with the player as its thrower.
+            LivingEvent::DropItem { stack } => {
+                self.drop_from_player(connection, stack.clone(), true);
             }
             _ => return false,
         }

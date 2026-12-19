@@ -393,6 +393,12 @@ pub enum LivingEvent {
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),
+    /// A stack thrown from the hand (`LivingEntity.drop`): the application swings the main
+    /// hand for the viewers and spawns the item (a bundle's dropped entry).
+    DropItem {
+        /// The stack.
+        stack: ItemStack,
+    },
     /// The awards queued so far go out now, before the events behind this one: a player
     /// hurt that a shield blocked in full fires its hurt triggers inside the hurt (Paper's
     /// duplicate trigger point), so their advancement updates and announcements precede

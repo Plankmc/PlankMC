@@ -343,6 +343,32 @@ mod tests {
     }
 
     #[test]
+    fn overflowing_bundle_becomes_several_paper_stacks() {
+        // 20 ender pearls: weight 20/16 > 1, so `Mth.mulAndTruncate(weight, 64)` is 80 and
+        // the sanitised contents are two paper stacks, 64 and 16.
+        let mut pearls = ItemStackTemplate::of(ItemId::from_name("minecraft:ender_pearl").unwrap());
+        pearls.count = 20;
+        let mut bundle = item("minecraft:bundle", 1);
+        bundle.set(
+            ComponentType::BUNDLE_CONTENTS,
+            ComponentValue::BundleContents(Arc::new(BundleContents::new(vec![pearls]))),
+        );
+        let sent = plank_items::wire::decode_optional_stack(sanitized(&bundle).as_bytes())
+            .expect("decodes");
+        match sent.get(ComponentType::BUNDLE_CONTENTS) {
+            Some(ComponentValue::BundleContents(contents)) => {
+                let paper = ItemId::from_name("minecraft:paper").unwrap();
+                assert_eq!(contents.len(), 2);
+                assert_eq!(contents.items()[0].item, paper);
+                assert_eq!(contents.items()[0].count, 64);
+                assert_eq!(contents.items()[1].item, paper);
+                assert_eq!(contents.items()[1].count, 16);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn bundle_becomes_paper_by_fullness() {
         let mut bundle = item("minecraft:bundle", 1);
         let mut pearls = ItemStackTemplate::of(ItemId::from_name("minecraft:ender_pearl").unwrap());
