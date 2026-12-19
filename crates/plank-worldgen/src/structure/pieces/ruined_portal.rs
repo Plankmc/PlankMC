@@ -594,20 +594,22 @@ impl RuinedPortalPiece {
     /// `placeNetherrackOrMagma`.
     fn place_netherrack_or_magma(
         &self,
-        random: &mut Random,
-        level: &mut FeatureLevel<'_>,
-        pos: BlockPos,
+        draws: &mut Random,
+        ground: &mut FeatureLevel<'_>,
+        cell: BlockPos,
     ) {
-        if !self.can_replace(level.block(pos)) {
+        if !self.can_replace(ground.block(cell)) {
             return;
         }
-        let known = known();
-        let state = if !self.properties.cold && random.next_float() < 0.07 {
-            known.magma
+        // The warmth decides first and short-circuits: only a warm portal rolls for
+        // magma, and that roll is the only draw here.
+        let magma_wins = !self.properties.cold && draws.next_float() < 0.07;
+        let infill = if magma_wins {
+            known().magma
         } else {
-            known.netherrack_state
+            known().netherrack_state
         };
-        level.set_block(pos, state, UPDATE_ALL);
+        ground.set_block(cell, infill, UPDATE_ALL);
     }
 
     /// `addNetherrackDripColumn`: netherrack at `pos` and up to eight more blocks below.
