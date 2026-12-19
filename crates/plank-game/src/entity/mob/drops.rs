@@ -45,6 +45,9 @@ pub struct DeathDrops {
 #[allow(clippy::struct_excessive_bools, reason = "independent species facts")]
 struct SpeciesKind {
     monster: bool,
+    /// A vanilla `Monster` (by class, not by entity category): its `shouldDropLoot`
+    /// ignores age, every other mob's does not.
+    monster_class: bool,
     animal: bool,
     zombie: bool,
     jockey: bool,
@@ -91,6 +94,7 @@ impl Dying {
             name,
             kind: SpeciesKind {
                 monster,
+                monster_class: mob.species.is_monster(),
                 animal,
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
@@ -109,9 +113,11 @@ impl Dying {
         })
     }
 
-    /// `shouldDropLoot`: a `Monster` always, any other mob unless it is a baby.
+    /// `shouldDropLoot`: a vanilla `Monster` always, any other mob unless it is a baby.
+    /// The hoglin is an `Animal` in a monster category, so a baby hoglin drops no loot
+    /// (its experience override is separate, in [`Self::should_drop_experience`]).
     const fn should_drop_loot(&self) -> bool {
-        self.kind.monster || !self.baby
+        self.kind.monster_class || !self.baby
     }
 
     /// `shouldDropExperience`: a `Monster` always, any other mob unless it is a baby.
@@ -662,6 +668,42 @@ mod tests {
                 assert_eq!(count_of(&drops.items, "minecraft:rabbit_foot"), 0);
             }
         }
+    }
+
+    /// A baby hoglin drops no loot and does not advance the hoglin sequence (a hoglin is an
+    /// `Animal` in a monster category: `shouldDropLoot` is `!isBaby` outside the vanilla
+    /// `Monster` class), while its experience still follows the hoglin override (3 for a
+    /// baby, 5 for an adult); the next adult rolls the sequence's first draw.
+    #[test]
+    fn baby_hoglin_drops_no_loot() {
+        let mut world = world(4);
+        let baby = world.add_mob("minecraft:hoglin", AT);
+        if let Some(ageable) = &mut mob(&mut world, baby).mob.ageable {
+            ageable.age = -24000;
+        }
+        hurt_by_player(&mut world, baby);
+        assert!(
+            capture(&mut world, baby, &by_player(), None)
+                .items
+                .is_empty(),
+            "a baby hoglin drops nothing"
+        );
+        assert_eq!(
+            experience(&mut world, baby),
+            3,
+            "a baby hoglin's experience"
+        );
+
+        let adult = world.add_mob("minecraft:hoglin", AT);
+        hurt_by_player(&mut world, adult);
+        let drops = capture(&mut world, adult, &by_player(), None);
+        let expected = sequence(4, "minecraft:entities/hoglin").next_int_between(2, 4);
+        assert_eq!(
+            count_of(&drops.items, "minecraft:porkchop"),
+            expected,
+            "the baby's death drew nothing from the sequence"
+        );
+        assert_eq!(experience(&mut world, adult), 5);
     }
 
     /// An adult cow drops leather and beef; a burning one drops cooked beef (`furnace_smelt`);

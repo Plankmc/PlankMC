@@ -6,6 +6,10 @@
 //! * [`captain_bottle_differential`]: a pillager captain (patrol leader wearing the
 //!   ominous banner) killed by Alpha drops its ominous bottle; a plain pillager does not.
 //! * [`captain_bottle_differential_26_4`]: the same at 26.4.
+//! * [`hoglin_baby_differential`]: a baby hoglin killed by Alpha drops no porkchops; an
+//!   adult hoglin does (the leather count is drawn, so it stays out of the windows).
+//! * [`captain_bottle_differential_26_4`] also reads the baby hoglin's empty drops
+//!   beside an adult's porkchops at 26.4.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -35,8 +39,6 @@ fn drop_line(l: &str) -> Option<String> {
         Some("drop ominous_bottle".to_owned())
     } else if l.contains("porkchop") {
         Some("drop porkchop".to_owned())
-    } else if l.contains("leather") {
-        Some("drop leather".to_owned())
     } else {
         None
     }
@@ -95,6 +97,40 @@ fn captain_bottle_differential() {
     differential("captain_bottle", captain_body);
 }
 
+fn hoglin_body<'l, 'a>(lab: &'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>> {
+    Box::pin(hoglin_body_impl(lab))
+}
+
+async fn hoglin_body_impl(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("gamerule doMobSpawning false").await?;
+
+    // A baby hoglin (an Animal in a monster category) drops no loot.
+    let baby =
+        "{Tags:[\"m\"],Rotation:[180f,0f],PersistenceRequired:1b,NoAI:1b,Age:-24000,Health:0.5f}";
+    let (from, _) = kill_one(lab, "hoglin", baby).await?;
+    lab.window("baby hoglin drops", from, Style::QUIET, &drop_line);
+    clear_victims(lab).await?;
+    lab.steps("clear", 2).await?;
+
+    // An adult hoglin drops its porkchops.
+    let adult = "{Tags:[\"m\"],Rotation:[180f,0f],PersistenceRequired:1b,NoAI:1b,Health:0.5f}";
+    let (from, _) = kill_one(lab, "hoglin", adult).await?;
+    lab.require_lines(from, "the adult drops porkchops", |l| {
+        l.contains("porkchop")
+    })?;
+    lab.window("adult hoglin drops", from, Style::QUIET, &drop_line);
+    clear_victims(lab).await?;
+    lab.steps("clear", 2).await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hoglin_baby_differential() {
+    differential("hoglin_baby", hoglin_body);
+}
+
 /// The item ids on the ground of the server behind `rcon`.
 fn item_ids(rcon: &mut Rcon) -> BTreeSet<String> {
     let out = rcon
@@ -151,6 +187,20 @@ fn captain_bottle_differential_26_4() {
         assert!(
             !plain_drops.contains("minecraft:ominous_bottle"),
             "{label} plain pillager drops: {plain_drops:?}"
+        );
+        let baby_drops = drops_of(
+            &mut *rcon,
+            "hoglin",
+            "{NoAI:1b,PersistenceRequired:1b,Age:-24000}",
+        );
+        assert!(
+            !baby_drops.contains("minecraft:porkchop") && !baby_drops.contains("minecraft:leather"),
+            "{label} baby hoglin drops: {baby_drops:?}"
+        );
+        let adult_drops = drops_of(&mut *rcon, "hoglin", "{NoAI:1b,PersistenceRequired:1b}");
+        assert!(
+            adult_drops.contains("minecraft:porkchop"),
+            "{label} adult hoglin drops: {adult_drops:?}"
         );
     }
 }
