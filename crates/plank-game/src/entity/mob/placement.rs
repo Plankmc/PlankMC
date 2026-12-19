@@ -18,84 +18,113 @@ use crate::world::light;
 /// Vanilla's four spawn placement types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Placement {
-    /// No position restriction.
+    /// No position restriction, and the default for a type with no registration.
+    #[default]
     NoRestrictions,
     /// The candidate and its fluid must be water.
     InWater,
     /// The candidate and its fluid must be lava.
     InLava,
     /// A valid floor and two empty blocks.
-    #[default]
     OnGround,
 }
 
-/// The registered placement type of `type_id`.
+/// The registered placement type of `type_id` (`SpawnPlacements`, the same table in both
+/// versions apart from the frostbite's 26.4 registration). A type with no registration -
+/// the allay, the bee, the copper golem, the piglin brute, the sniffer, the tadpole and
+/// the zombie nautilus among mobs - reads the default `NoRestrictions`, as do the
+/// registered evoker, fox, illusioner, panda, phantom, shulker, trader llama, vex,
+/// vindicator and warden.
 pub fn placement_for(type_id: i32) -> Placement {
     match crate::entity::types::type_name(type_id) {
         Some(
-            "minecraft:squid"
-            | "minecraft:glow_squid"
+            "minecraft:axolotl"
             | "minecraft:cod"
-            | "minecraft:salmon"
-            | "minecraft:pufferfish"
-            | "minecraft:tropical_fish"
-            // M11c1 SK: the new kinds' registered placement types.
+            | "minecraft:dolphin"
             | "minecraft:drowned"
-            | "minecraft:guardian"
             | "minecraft:elder_guardian"
-            // M11d AX: the axolotl spawns in water.
-            | "minecraft:axolotl"
-            // M11d NT: the nautilus spawns in water.
+            | "minecraft:glow_squid"
+            | "minecraft:guardian"
             | "minecraft:nautilus"
-            // M11d DM: the dolphin spawns in water.
-            | "minecraft:dolphin",
+            | "minecraft:pufferfish"
+            | "minecraft:salmon"
+            | "minecraft:squid"
+            | "minecraft:tropical_fish",
         ) => Placement::InWater,
         Some("minecraft:strider") => Placement::InLava,
         Some(
-            "minecraft:evoker"
-            | "minecraft:illusioner"
-            | "minecraft:phantom"
-            | "minecraft:shulker"
-            | "minecraft:vex"
-            | "minecraft:vindicator"
-            // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
-            | "minecraft:tadpole"
-            // M11d PN: the panda's placement is NO_RESTRICTIONS.
-            | "minecraft:panda"
-            // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
-            | "minecraft:bee"
-            // M11c2 WD: NO_RESTRICTIONS.
-            | "minecraft:warden"
-            // M11d AL: the allay has no SpawnPlacements entry.
-            | "minecraft:allay"
-            // M11d SN: the sniffer registers no placement type, so the default is
-            // NO_RESTRICTIONS.
-            | "minecraft:sniffer"
-            // M11d CG: the copper golem's placement is NO_RESTRICTIONS.
-            | "minecraft:copper_golem",
-        ) => Placement::NoRestrictions,
-        _ => Placement::OnGround,
+            "minecraft:armadillo"
+            | "minecraft:bat"
+            | "minecraft:blaze"
+            | "minecraft:bogged"
+            | "minecraft:breeze"
+            | "minecraft:camel"
+            | "minecraft:camel_husk"
+            | "minecraft:cat"
+            | "minecraft:cave_spider"
+            | "minecraft:chicken"
+            | "minecraft:cow"
+            | "minecraft:creaking"
+            | "minecraft:creeper"
+            | "minecraft:donkey"
+            | "minecraft:ender_dragon"
+            | "minecraft:enderman"
+            | "minecraft:endermite"
+            | "minecraft:frog"
+            | "minecraft:frostbite"
+            | "minecraft:ghast"
+            | "minecraft:giant"
+            | "minecraft:goat"
+            | "minecraft:happy_ghast"
+            | "minecraft:hoglin"
+            | "minecraft:horse"
+            | "minecraft:husk"
+            | "minecraft:iron_golem"
+            | "minecraft:llama"
+            | "minecraft:magma_cube"
+            | "minecraft:mooshroom"
+            | "minecraft:mule"
+            | "minecraft:ocelot"
+            | "minecraft:parched"
+            | "minecraft:parrot"
+            | "minecraft:pig"
+            | "minecraft:piglin"
+            | "minecraft:pillager"
+            | "minecraft:polar_bear"
+            | "minecraft:rabbit"
+            | "minecraft:ravager"
+            | "minecraft:sheep"
+            | "minecraft:silverfish"
+            | "minecraft:skeleton"
+            | "minecraft:skeleton_horse"
+            | "minecraft:slime"
+            | "minecraft:snow_golem"
+            | "minecraft:spider"
+            | "minecraft:stray"
+            | "minecraft:sulfur_cube"
+            | "minecraft:turtle"
+            | "minecraft:villager"
+            | "minecraft:wandering_trader"
+            | "minecraft:witch"
+            | "minecraft:wither"
+            | "minecraft:wither_skeleton"
+            | "minecraft:wolf"
+            | "minecraft:zoglin"
+            | "minecraft:zombie"
+            | "minecraft:zombie_horse"
+            | "minecraft:zombie_villager"
+            | "minecraft:zombified_piglin",
+        ) => Placement::OnGround,
+        _ => Placement::NoRestrictions,
     }
 }
 
-/// The heightmap a type's natural candidates start from: `OCEAN_FLOOR` for the fish and the
-/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned, the guardians and
-/// the axolotl included, although they spawn in water).
-pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
+/// The heightmap a type's natural candidates start from: `MOTION_BLOCKING` for the two
+/// registrations that use it (the ocelot and the parrot), `MOTION_BLOCKING_NO_LEAVES` for
+/// every other type, registered or not (the water placements included).
+pub fn heightmap_for(type_id: i32, _placement: Placement) -> HeightmapKind {
     match crate::entity::types::type_name(type_id) {
-        Some(
-            "minecraft:drowned"
-            | "minecraft:guardian"
-            | "minecraft:elder_guardian"
-            | "minecraft:axolotl"
-            // M11d NT: the nautilus registration uses MOTION_BLOCKING_NO_LEAVES.
-            | "minecraft:nautilus"
-            // M11d DM: the dolphin registration uses MOTION_BLOCKING_NO_LEAVES too.
-            | "minecraft:dolphin",
-        ) => HeightmapKind::MotionBlockingNoLeaves,
-        // M11d PR: the parrot's registration uses MOTION_BLOCKING.
-        Some("minecraft:parrot") => HeightmapKind::MotionBlocking,
-        _ if placement == Placement::InWater => HeightmapKind::OceanFloor,
+        Some("minecraft:ocelot" | "minecraft:parrot") => HeightmapKind::MotionBlocking,
         _ => HeightmapKind::MotionBlockingNoLeaves,
     }
 }
@@ -345,8 +374,8 @@ pub fn check_spawn_obstruction_in_generation(world: &dyn BlockWorld, mob: &Entit
 }
 
 /// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):
-/// the first free block above the type's heightmap (`OCEAN_FLOOR` for the water placements,
-/// `MOTION_BLOCKING_NO_LEAVES` otherwise); under a ceiling, the floor of the first air pocket
+/// the first free block above the type's heightmap (`MOTION_BLOCKING` for the ocelot and
+/// the parrot, `MOTION_BLOCKING_NO_LEAVES` otherwise); under a ceiling, the floor of the first air pocket
 /// below the heightmap's top; then the placement's adjustment (on ground: one block down when
 /// the block below is passable on land, such as thin snow or a carpet).
 pub fn top_position(

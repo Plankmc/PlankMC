@@ -396,6 +396,160 @@ fn mv_b2_stray_reads_the_cold_variant_biome_only_in_26_4() {
     });
 }
 
+/// The whole registered placement table (`SpawnPlacements` of both versions): every mob
+/// type's placement type and heightmap. Unregistered types read the default
+/// `NO_RESTRICTIONS` with `MOTION_BLOCKING_NO_LEAVES`; the two `MOTION_BLOCKING`
+/// registrations are the ocelot and the parrot.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table row per registered type")]
+fn placement_table_matches_spawn_placements_for_every_mob() {
+    use plank_world::HeightmapKind;
+    let on_ground = [
+        "armadillo",
+        "bat",
+        "blaze",
+        "bogged",
+        "breeze",
+        "camel",
+        "camel_husk",
+        "cat",
+        "cave_spider",
+        "chicken",
+        "cow",
+        "creaking",
+        "creeper",
+        "donkey",
+        "ender_dragon",
+        "enderman",
+        "endermite",
+        "frog",
+        "frostbite",
+        "ghast",
+        "giant",
+        "goat",
+        "happy_ghast",
+        "hoglin",
+        "horse",
+        "husk",
+        "iron_golem",
+        "llama",
+        "magma_cube",
+        "mooshroom",
+        "mule",
+        "ocelot",
+        "parched",
+        "parrot",
+        "pig",
+        "piglin",
+        "pillager",
+        "polar_bear",
+        "rabbit",
+        "ravager",
+        "sheep",
+        "silverfish",
+        "skeleton",
+        "skeleton_horse",
+        "slime",
+        "snow_golem",
+        "spider",
+        "stray",
+        "sulfur_cube",
+        "turtle",
+        "villager",
+        "wandering_trader",
+        "witch",
+        "wither",
+        "wither_skeleton",
+        "wolf",
+        "zoglin",
+        "zombie",
+        "zombie_horse",
+        "zombie_villager",
+        "zombified_piglin",
+    ];
+    let in_water = [
+        "axolotl",
+        "cod",
+        "dolphin",
+        "drowned",
+        "elder_guardian",
+        "glow_squid",
+        "guardian",
+        "nautilus",
+        "pufferfish",
+        "salmon",
+        "squid",
+        "tropical_fish",
+    ];
+    let no_restrictions = [
+        "allay",
+        "bee",
+        "copper_golem",
+        "evoker",
+        "fox",
+        "illusioner",
+        "panda",
+        "phantom",
+        "piglin_brute",
+        "shulker",
+        "sniffer",
+        "tadpole",
+        "trader_llama",
+        "vex",
+        "vindicator",
+        "warden",
+        "zombie_nautilus",
+    ];
+    for name in on_ground {
+        let placement = placement_for(ty(name));
+        assert_eq!(placement, Placement::OnGround, "{name} placement");
+        let heightmap = if matches!(name, "ocelot" | "parrot") {
+            HeightmapKind::MotionBlocking
+        } else {
+            HeightmapKind::MotionBlockingNoLeaves
+        };
+        assert_eq!(
+            heightmap_for(ty(name), placement),
+            heightmap,
+            "{name} heightmap"
+        );
+    }
+    for name in in_water {
+        let placement = placement_for(ty(name));
+        assert_eq!(placement, Placement::InWater, "{name} placement");
+        assert_eq!(
+            heightmap_for(ty(name), placement),
+            HeightmapKind::MotionBlockingNoLeaves,
+            "{name} heightmap"
+        );
+    }
+    assert_eq!(placement_for(ty("strider")), Placement::InLava, "strider");
+    for name in no_restrictions {
+        let placement = placement_for(ty(name));
+        assert_eq!(placement, Placement::NoRestrictions, "{name} placement");
+        assert_eq!(
+            heightmap_for(ty(name), placement),
+            HeightmapKind::MotionBlockingNoLeaves,
+            "{name} heightmap"
+        );
+    }
+}
+
+/// The fox keeps the official `NO_RESTRICTIONS` position gate: a candidate under a solid
+/// overhang passes, where the on-ground test wants both blocks passable.
+#[test]
+fn fox_position_gate_has_no_restrictions() {
+    let mut world = floor_world();
+    let at = BlockPos::new(8, 0, 8);
+    world.put(BlockPos::new(8, 1, 8), state("stone"));
+    for name in ["fox", "trader_llama"] {
+        assert!(
+            check_position(&world, ty(name), placement_for(ty(name)), at),
+            "{name} under the overhang"
+        );
+    }
+}
+
 /// The official default obstruction check refuses liquid anywhere in the mob's box for
 /// every mob without an override, the panda included: its `NO_RESTRICTIONS` placement says
 /// nothing about the check. The same rule serves the generation-region check.
