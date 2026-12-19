@@ -65,6 +65,38 @@ fn layout_and_type() {
     );
 }
 
+/// Vanilla never overrides `canTakeItemForPickAll` for the anvil: a double-click elsewhere
+/// collects the result when its level cost is payable (`mayPickup`), and not when it is not.
+#[test]
+fn double_click_collects_the_result_when_the_cost_is_payable() {
+    let renamed = |h: &mut Harness| {
+        h.put(SLOT_INPUT, stack("minecraft:stone", 1));
+        assert!(h.with_logic(|core, logic, access| logic.rename_item(
+            core,
+            access,
+            "Excalibur",
+            &mut MenuOutput::default()
+        )));
+        h.local(SLOT_RESULT)
+    };
+    let mut h = harness(10);
+    let result = renamed(&mut h);
+    assert!(!result.is_empty(), "a rename result exists");
+    h.menu().core.carried = result.copy_with_count(3);
+    // Menu slot 3 is the first main-inventory slot (empty): double-click there.
+    h.click(3, 0, ClickInput::PickupAll);
+    assert_eq!(h.carried(), result.copy_with_count(4));
+    assert!(h.local(SLOT_INPUT).is_empty());
+    assert!(h.local(SLOT_RESULT).is_empty());
+
+    let mut h = harness(0);
+    let result = renamed(&mut h);
+    h.menu().core.carried = result.copy_with_count(3);
+    h.click(3, 0, ClickInput::PickupAll);
+    assert_eq!(h.carried(), result.copy_with_count(3));
+    assert_eq!(h.local(SLOT_RESULT), result);
+}
+
 #[test]
 fn increased_repair_cost_doubles_and_adds_one() {
     assert_eq!(increased_repair_cost(0), 1);
