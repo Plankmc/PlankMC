@@ -62,12 +62,9 @@ async fn ride_long(
         .filter(|l| l.contains("passenger"))
         .collect();
     let start = vehicle_pos(lab).await?;
-    let passengers = lab
-        .cmd("data get entity @e[tag=m,limit=1] Passengers")
-        .await?;
     anyhow::ensure!(
-        passengers.contains("player"),
-        "{label}: not mounted after interact: {passengers:?} (passenger lines {passenger_lines:?}, boat at {start:?})"
+        passenger_lines.iter().any(|l| l.contains("@Alpha")),
+        "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}"
     );
     let from = lab.s.records().len();
     for i in 1..=steps {
