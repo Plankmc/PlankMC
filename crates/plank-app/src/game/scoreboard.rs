@@ -716,6 +716,126 @@ impl ServerState {
         }
     }
 
+    /// Adds `amount` (wrapping, like Java's int) to `holder`'s score in every objective with
+    /// criterion `criteria`, broadcasting the new scores (`Scoreboard.forAllObjectives` with
+    /// `ScoreAccess.add`); the death and kill counts and the team-kill criteria.
+    pub(in crate::game) fn add_criteria_score(
+        &mut self,
+        criteria: &str,
+        holder: &str,
+        amount: i32,
+    ) {
+        let names: Vec<String> = self
+            .scoreboard
+            .board
+            .objective_names()
+            .filter(|name| {
+                self.scoreboard
+                    .board
+                    .objective(name)
+                    .is_some_and(|objective| objective.criteria == criteria)
+            })
+            .map(str::to_owned)
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let mut packets = Vec::new();
+        {
+            let board = self.scoreboard_change();
+            for name in names {
+                if let Some(score) = board.score_mut(&name, holder) {
+                    score.value = score.value.wrapping_add(amount);
+                    packets.push(SetScore {
+                        owner: holder.to_owned(),
+                        objective: name,
+                        value: VarInt(score.value),
+                        display_name: score.display_name.clone(),
+                        number_format: score.number_format.as_ref().map(packet_format),
+                    });
+                }
+            }
+        }
+        for packet in &packets {
+            self.broadcast_scoreboard(packet);
+        }
+    }
+
+    /// Increments `holder`'s score in every objective with criterion `criteria` by one.
+    pub(in crate::game) fn increment_criteria_score(&mut self, criteria: &str, holder: &str) {
+        self.add_criteria_score(criteria, holder, 1);
+    }
+
+    /// The per-tick criteria of one player (`ServerPlayer`'s recorded health+absorption,
+    /// food, air, armor, total experience and level, each `Mth.ceil`ed): objectives with
+    /// those criteria are set to the current values, broadcasting only changes.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "Mth.ceil narrows the float values to ints"
+    )]
+    pub(in crate::game) fn update_player_criteria(
+        &mut self,
+        connection: plank_ports::ConnectionId,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let name = player.name().to_owned();
+        let living = player.living();
+        let ceil = |value: f32| value.ceil() as i32;
+        let armor = living
+            .attributes
+            .value(plank_game::attribute::definitions::names::ARMOR) as f32;
+        let values = [
+            ("health", ceil(living.health + living.absorption)),
+            ("food", living.food.food_level),
+            ("air", living.air),
+            ("armor", ceil(armor)),
+            ("xp", living.experience.total),
+            ("level", living.experience.level),
+        ];
+        let mut updates: Vec<(String, i32)> = Vec::new();
+        {
+            let board = &self.scoreboard.board;
+            for (criteria, value) in values {
+                for objective in board
+                    .objective_names()
+                    .filter(|n| board.objective(n).is_some_and(|o| o.criteria == criteria))
+                {
+                    if board
+                        .score(objective, &name)
+                        .is_none_or(|s| s.value != value)
+                    {
+                        updates.push((objective.to_owned(), value));
+                    }
+                }
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let mut packets = Vec::new();
+        {
+            let board = self.scoreboard_change();
+            for (objective, value) in updates {
+                if let Some(score) = board.score_mut(&objective, &name) {
+                    score.value = value;
+                    packets.push(SetScore {
+                        owner: name.clone(),
+                        objective,
+                        value: VarInt(value),
+                        display_name: score.display_name.clone(),
+                        number_format: score.number_format.as_ref().map(packet_format),
+                    });
+                }
+            }
+        }
+        for packet in &packets {
+            self.broadcast_scoreboard(packet);
+        }
+    }
+
     /// Sends a scoreboard packet to every player.
     pub(in crate::game) fn broadcast_scoreboard<
         P: plank_protocol::Packet + plank_protocol::Encode,

@@ -13,6 +13,7 @@ use plank_ports::{
     ChunkGenerator, FlatSettings, JoinRequest, LevelData, LevelId, PlayerLoadResult, SpawnPoint,
     StoredGenerator, StoredPlayer, WorldInfo,
 };
+use plank_protocol::packets::play;
 use plank_protocol::packets::play::command::{CommandNodeKind, Commands};
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, Vec3};
 use plank_world::Chunk;
@@ -1206,6 +1207,65 @@ fn trigger_adds_one_and_enable_unlocks_the_score() {
             .map(|score| score.value),
         Some(0)
     );
+}
+
+#[test]
+fn builtin_criteria_update_and_read_only_objectives_refuse_writes() {
+    let mut levels = levels();
+    // Both players finish loading, so hurts apply (the join load window refuses them).
+    for connection in [1, 2] {
+        levels.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+    }
+    levels.pump();
+    let score = |levels: &Levels, objective: &str, holder: &str| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score(objective, holder)
+            .map(|score| score.value)
+    };
+    for command in [
+        "scoreboard objectives add deaths deathCount",
+        "scoreboard objectives add kills totalKillCount",
+        "scoreboard objectives add pk playerKillCount",
+        "scoreboard objectives add hp health",
+        "scoreboard objectives add lvl level",
+        "scoreboard objectives add redkills teamkill.red",
+    ] {
+        levels.rcon(command);
+    }
+    // The per-tick criteria follow the player: full health at first sight, then the hurt.
+    levels.state.tick(Instant::now());
+    assert_eq!(score(&levels, "hp", "Alex"), Some(20));
+    levels.rcon("xp add Alex 5 levels");
+    levels.state.tick(Instant::now());
+    assert_eq!(score(&levels, "lvl", "Alex"), Some(5));
+    // A read-only objective refuses player writes and keeps its value.
+    let answer = levels.rcon("scoreboard players set Alex hp 3");
+    assert!(answer.contains("read-only"), "readonly answer: {answer}");
+    assert_eq!(score(&levels, "hp", "Alex"), Some(20));
+    // A death counts for the victim; the killer's kill counts (total, player and team) follow.
+    levels.rcon("team add red");
+    levels.rcon("team modify red color red");
+    levels.rcon("team join red Alex");
+    let answer = levels.rcon("damage Alex 9999 minecraft:generic by Bravo");
+    levels.state.tick(Instant::now());
+    levels.pump();
+    assert_eq!(
+        score(&levels, "deaths", "Alex"),
+        Some(1),
+        "damage answer: {answer}"
+    );
+    assert_eq!(score(&levels, "kills", "Bravo"), Some(1));
+    assert_eq!(score(&levels, "pk", "Bravo"), Some(1));
+    assert_eq!(score(&levels, "redkills", "Bravo"), Some(1));
 }
 
 #[test]

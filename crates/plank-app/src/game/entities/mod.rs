@@ -1285,6 +1285,7 @@ impl ServerState {
                 }
                 EntityEvent::PlayerKilledEntity {
                     player,
+                    victim_uuid,
                     entity_type,
                     victim_pos,
                     source,
@@ -1293,6 +1294,7 @@ impl ServerState {
                     weapon,
                 } => self.player_killed_mob(
                     player,
+                    victim_uuid,
                     &entity_type,
                     victim_pos,
                     &source,

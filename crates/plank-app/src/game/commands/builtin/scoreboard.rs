@@ -782,7 +782,7 @@ fn score_command(
                         let holders = holders(context, exec, "targets")?;
                         let objective = context.argument::<String>("objective")?.clone();
                         let value = *context.argument::<i32>("score")?;
-                        require_objective(exec.state(), &objective)?;
+                        require_writable_objective(exec.state(), &objective)?;
                         // The tracker sums what vanilla tracks: the set value per holder for
                         // `set`, the new score per holder for `add` and `remove`; `set`
                         // dispatches on nonzero elements, the others on any.
@@ -915,7 +915,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let operation = context.argument::<String>("operation")?.clone();
     let source_targets = holders(context, exec, "source")?;
     let source_objective = context.argument::<String>("sourceObjective")?.clone();
-    require_objective(exec.state(), &objective)?;
+    require_writable_objective(exec.state(), &objective)?;
     require_objective(exec.state(), &source_objective)?;
     let Some(source_holder) = source_targets.first() else {
         return Ok(0.into());
@@ -1247,6 +1247,35 @@ fn require_objective(
     } else {
         Err(objective_not_found(name))
     }
+}
+
+/// `ObjectiveArgument.getWritableObjective`: the objective must exist and its criterion must
+/// not be read-only (the per-tick criteria and the statistic criteria), else
+/// `arguments.objective.readonly`.
+fn require_writable_objective(
+    state: &ServerState,
+    name: &str,
+) -> Result<(), plank_brigadier::CommandSyntaxError> {
+    let objective = state
+        .scoreboard
+        .board
+        .objective(name)
+        .ok_or_else(|| objective_not_found(name))?;
+    let read_only = state
+        .scoreboard
+        .criteria
+        .get(&objective.criteria)
+        .is_some_and(|criterion| criterion.read_only)
+        || plank_game::stat::StatKey::from_criteria_name(&objective.criteria).is_some();
+    if read_only {
+        return Err(command_error_key_with(
+            "arguments.objective.readonly",
+            vec![TranslationArg::Component(TextComponent::text(
+                name.to_owned(),
+            ))],
+        ));
+    }
+    Ok(())
 }
 
 /// Joins components with vanilla's list separator (`, `).

@@ -677,6 +677,8 @@ impl ServerState {
                 self.detect_equipment_updates(connection);
             }
             self.send_health(connection);
+            // `ServerPlayer`'s recorded-criteria updates ride the same per-tick pass.
+            self.update_player_criteria(connection);
             if let Some(player) = self.players.get(&connection) {
                 let data = player.living_data();
                 self.tracking.sync_living(connection, data);

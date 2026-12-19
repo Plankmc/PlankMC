@@ -249,6 +249,8 @@ impl ServerState {
         player.loaded = false;
         let scope = self.hook_scope();
         self.ports.hooks.tell(scope, || Observed::Died(who));
+        // `ServerPlayer.die`: the victim's `deathCount` criteria, before the killer's part.
+        self.increment_criteria_score("deathCount", &victim_name);
         // The victim's `entity_killed_player`, and the killer's kill credit when it is a
         // player (`awardKillScore`).
         if let Some(killer) = killer_type {
@@ -280,6 +282,38 @@ impl ServerState {
                     player
                         .stats_mut()
                         .award(StatKey::custom(custom::PLAYER_KILLS), 1);
+                }
+                // `ServerPlayer.awardKillScore`'s criteria: total and player kills for the
+                // killer, the team-kill counts by the victim's and the killer's team colors.
+                if let Some(killer_name) = self
+                    .players
+                    .get(&killer_connection)
+                    .map(|p| p.name().to_owned())
+                {
+                    self.increment_criteria_score("totalKillCount", &killer_name);
+                    self.increment_criteria_score("playerKillCount", &killer_name);
+                    if let Some(color) = self
+                        .scoreboard
+                        .board
+                        .player_team(&victim_name)
+                        .and_then(|team| team.color)
+                    {
+                        self.increment_criteria_score(
+                            &format!("teamkill.{}", color.name()),
+                            &killer_name,
+                        );
+                    }
+                    if let Some(color) = self
+                        .scoreboard
+                        .board
+                        .player_team(&killer_name)
+                        .and_then(|team| team.color)
+                    {
+                        self.increment_criteria_score(
+                            &format!("killedByTeam.{}", color.name()),
+                            &victim_name,
+                        );
+                    }
                 }
             }
         }

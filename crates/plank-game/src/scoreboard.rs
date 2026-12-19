@@ -439,31 +439,14 @@ pub struct Criteria {
 }
 
 impl Criteria {
-    /// The vanilla criteria Plank knows without statistics: `dummy` and `trigger` are
-    /// writable; the rest are read-only and wait for their reader.
+    /// The vanilla criteria Plank knows without statistics: `dummy`, `trigger`, the death
+    /// and kill counts and the per-team kill criteria are writable; `health`, `food`, `air`,
+    /// `armor`, `xp` and `level` are read-only (the server updates them from the player).
     pub fn vanilla() -> Self {
         let mut criteria = Self::default();
-        criteria.register(
-            "dummy",
-            Criterion {
-                read_only: false,
-                reader: None,
-            },
-        );
-        criteria.register(
-            "trigger",
-            Criterion {
-                read_only: false,
-                reader: None,
-            },
-        );
         for name in [
-            "health",
-            "food",
-            "air",
-            "armor",
-            "xp",
-            "level",
+            "dummy",
+            "trigger",
             "deathCount",
             "playerKillCount",
             "totalKillCount",
@@ -471,10 +454,30 @@ impl Criteria {
             criteria.register(
                 name,
                 Criterion {
+                    read_only: false,
+                    reader: None,
+                },
+            );
+        }
+        for name in ["health", "food", "air", "armor", "xp", "level"] {
+            criteria.register(
+                name,
+                Criterion {
                     read_only: true,
                     reader: None,
                 },
             );
+        }
+        for color in TeamColor::ALL {
+            for prefix in ["teamkill.", "killedByTeam."] {
+                criteria.register(
+                    &format!("{prefix}{}", color.name()),
+                    Criterion {
+                        read_only: false,
+                        reader: None,
+                    },
+                );
+            }
         }
         criteria
     }
@@ -1117,7 +1120,10 @@ mod tests {
         let criterion = criteria.get("stat.jumps").unwrap();
         assert!(criterion.read_only);
         assert!(criterion.reader.is_some());
-        assert_eq!(criteria.names().count(), 12);
+        assert!(!criteria.get("deathCount").unwrap().read_only);
+        assert!(criteria.contains("teamkill.red"));
+        assert!(criteria.contains("killedByTeam.dark_blue"));
+        assert_eq!(criteria.names().count(), 44);
     }
 
     #[test]

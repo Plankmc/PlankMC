@@ -1396,6 +1396,7 @@ impl ServerState {
     pub(in crate::game) fn player_killed_mob(
         &mut self,
         player: i32,
+        victim_uuid: u128,
         entity_type: &str,
         victim_pos: Vec3,
         source: &plank_game::living::damage::DamageSource,
@@ -1427,6 +1428,21 @@ impl ServerState {
             // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
             p.stats_mut()
                 .award(StatKey::custom(plank_game::stat::custom::MOB_KILLS), 1);
+        }
+        // The kill-count criteria (`ServerPlayer.awardKillScore`): total kills, and a
+        // team-kill when the victim's team has a color.
+        let killer_name = self.players.get(&connection).map(|p| p.name().to_owned());
+        if let Some(killer_name) = killer_name {
+            self.increment_criteria_score("totalKillCount", &killer_name);
+            let victim_holder = uuid::Uuid::from_u128(victim_uuid).to_string();
+            if let Some(color) = self
+                .scoreboard
+                .board
+                .player_team(&victim_holder)
+                .and_then(|team| team.color)
+            {
+                self.increment_criteria_score(&format!("teamkill.{}", color.name()), &killer_name);
+            }
         }
         self.trigger_now(
             connection,
@@ -4057,7 +4073,7 @@ mod tests {
             position: None,
         };
         fx.state
-            .player_killed_mob(player, "minecraft:zombie", at, &source, None, None, None);
+            .player_killed_mob(player, 0, "minecraft:zombie", at, &source, None, None, None);
         let stats = fx.state.players[&conn].stats();
         assert_eq!(
             stats.get(&plank_game::stat::StatKey::custom(
