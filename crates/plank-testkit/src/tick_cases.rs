@@ -2400,6 +2400,11 @@ impl<'a> TickScript<'a> {
         self.server.kind()
     }
 
+    /// The version the players speak.
+    pub fn version(&self) -> plank_data::GameVersion {
+        self.version
+    }
+
     /// The render options.
     pub fn options(&self) -> RenderOptions {
         self.options

@@ -497,6 +497,303 @@ fn four_crystals_start_the_respawn_and_it_summons_the_dragon() {
     assert_eq!(spikes, 10, "one spike per pillar");
 }
 
+/// `DragonRespawnStage.SUMMONING_DRAGON` at time 100: every ritual crystal explodes at its
+/// own position, even though an earlier crystal's blast destroys the later ones (the
+/// official loop reads each crystal's position and discards it after its explosion).
+#[test]
+fn all_four_ritual_crystals_explode_at_the_summoning() {
+    use plank_protocol::ids::play::clientbound as cb;
+
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+            state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(
+                        f64::from(center.x + dx) + 0.5,
+                        f64::from(center.y),
+                        f64::from(center.z + dz) + 0.5,
+                    ),
+                    None,
+                )
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let explode_packets = |alex: &Recorder| {
+        alex.packet_ids()
+            .iter()
+            .filter(|id| **id == cb::EXPLODE)
+            .count()
+    };
+    let mut before = None;
+    for _ in 0..900 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        let current = fight(&state);
+        if current.respawn_stage == Some(DragonRespawnStage::SummoningDragon)
+            && current.respawn_time >= 95
+            && before.is_none()
+        {
+            before = Some(explode_packets(&alex));
+        }
+        if before.is_some() && current.respawn_stage.is_none() && !current.dragon_killed {
+            break;
+        }
+    }
+    let before = before.expect("the summoning stage was reached");
+    run_frozen(&mut state, &storage, &rx, 2);
+    assert_eq!(
+        explode_packets(&alex) - before,
+        4,
+        "one explosion per ritual crystal"
+    );
+}
+
+/// `EnderDragonFight.tryRespawn`: a crystal counts for a side when its box intersects the
+/// unit box of the block three out from the portal centre — on the block beside the exact
+/// one, or one block lower, the ritual still starts.
+#[test]
+fn crystals_touching_the_ritual_blocks_start_the_respawn() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        // North and east one block to the side, south one block down, west exact.
+        for pos in [
+            Vec3::new(1.5, f64::from(center.y), -2.5),
+            Vec3::new(3.5, f64::from(center.y), 1.5),
+            Vec3::new(0.5, f64::from(center.y - 1), 3.5),
+            Vec3::new(-2.5, f64::from(center.y), 0.5),
+        ] {
+            state
+                .summon_entity("minecraft:end_crystal", pos, None)
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    let started = fight(&state);
+    assert_eq!(started.respawn_stage, Some(DragonRespawnStage::Start));
+    assert_eq!(started.respawn_crystals.len(), 4);
+}
+
+/// `updateCrystalCount`/`resetSpikeCrystals` use the spike's top bounding box: a crystal
+/// whose box only touches the box at the spike's edge block (centre offset radius + 0.5)
+/// still counts and is reset.
+#[test]
+fn a_spike_edge_crystal_counts_and_resets() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let spike = plank_game::world::end_spikes::end_spikes(5)
+        .into_iter()
+        .find(|spike| spike.radius >= 3)
+        .expect("a wide spike");
+    let pos = Vec3::new(
+        f64::from(spike.center_x + spike.radius) + 0.5,
+        f64::from(spike.height + 1),
+        f64::from(spike.center_z) + 0.5,
+    );
+    state
+        .in_level(LevelId::END, true, |state| {
+            let id = state
+                .summon_entity("minecraft:end_crystal", pos, None)
+                .expect("the edge crystal");
+            assert_eq!(state.spike_crystals(5), vec![id], "the edge crystal counts");
+            state
+                .block_changes
+                .context
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .invulnerable = true;
+            state.reset_spike_crystals(5);
+            let entity = state
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .expect("the crystal is still there");
+            assert!(
+                !entity.base.invulnerable,
+                "the reset made the edge crystal vulnerable"
+            );
+            id
+        })
+        .expect("the end");
+}
+
+/// Paper's invulnerable-crystal fix in the end: a generated invulnerable crystal keeps
+/// its invulnerability and beam while a respawn ritual is active, and loses both once
+/// the ritual is gone (here: aborted).
+#[test]
+fn a_generated_crystal_heals_once_the_ritual_is_gone() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    let (ritual_crystal, generated) = state
+        .in_level(LevelId::END, true, |state| {
+            let mut ritual = None;
+            for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+                let id = state
+                    .summon_entity(
+                        "minecraft:end_crystal",
+                        Vec3::new(
+                            f64::from(center.x + dx) + 0.5,
+                            f64::from(center.y),
+                            f64::from(center.z + dz) + 0.5,
+                        ),
+                        None,
+                    )
+                    .expect("the ritual crystal");
+                ritual.get_or_insert(id);
+            }
+            state.try_respawn_end_dragon();
+            let generated = state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(10.5, f64::from(FLOOR_TOP + 1), 10.5),
+                    None,
+                )
+                .expect("the generated crystal");
+            let mut world = state.level_blocks();
+            if let plank_game::entity::EntityKind::Static(stored) =
+                &mut world.context().entities.get_mut(generated).unwrap().kind
+            {
+                stored.raw.insert("Paper.GeneratedByDragonFight", true);
+            }
+            plank_game::entity::static_entity::end_crystal::set_invulnerable(
+                &mut world, generated, true,
+            );
+            plank_game::entity::static_entity::end_crystal::set_beam_target(
+                &mut world,
+                generated,
+                Some(BlockPos::new(0, 128, 0)),
+            );
+            (ritual.unwrap(), generated)
+        })
+        .expect("the end");
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let guarded = |state: &mut ServerState| {
+        state.in_level(LevelId::END, true, |state| {
+            let world = state.level_blocks();
+            let entity = world.context_ref().entities.get(generated).unwrap();
+            (
+                entity.base.invulnerable,
+                plank_game::entity::static_entity::end_crystal::beam_target(entity),
+            )
+        })
+    };
+    run_frozen(&mut state, &storage, &rx, 3);
+    assert_eq!(
+        guarded(&mut state).expect("the end"),
+        (true, Some(BlockPos::new(0, 128, 0))),
+        "during the ritual the crystal keeps its invulnerability and beam"
+    );
+    let destroyed = state
+        .in_level(LevelId::END, true, |state| {
+            state.hurt_end_crystal(ritual_crystal, None)
+        })
+        .unwrap();
+    assert!(destroyed);
+    assert_eq!(fight(&state).respawn_stage, None, "the ritual aborted");
+    run_frozen(&mut state, &storage, &rx, 3);
+    assert_eq!(
+        guarded(&mut state).expect("the end"),
+        (false, None),
+        "with no ritual left the generated crystal heals"
+    );
+}
+
+/// `SUMMONING_PILLARS`: the regeneration explosion hurts the spike's old crystal through
+/// the normal rules — an invulnerable one survives (and the feature adds a second), a
+/// vulnerable one is destroyed by the blast.
+#[test]
+fn spike_regeneration_blast_spares_an_invulnerable_crystal() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let spikes = plank_game::world::end_spikes::end_spikes(5);
+    let top = |index: usize| {
+        let spike = &spikes[index];
+        Vec3::new(
+            f64::from(spike.center_x) + 0.5,
+            f64::from(spike.height + 1),
+            f64::from(spike.center_z) + 0.5,
+        )
+    };
+    let guarded = state
+        .in_level(LevelId::END, true, |state| {
+            let guarded = state
+                .summon_entity("minecraft:end_crystal", top(0), None)
+                .expect("the guarded crystal");
+            let mut world = state.level_blocks();
+            plank_game::entity::static_entity::end_crystal::set_invulnerable(
+                &mut world, guarded, true,
+            );
+            drop(world);
+            state.regenerate_spike(5, 0);
+            guarded
+        })
+        .expect("the end");
+    let plain = state
+        .in_level(LevelId::END, true, |state| {
+            let plain = state
+                .summon_entity("minecraft:end_crystal", top(1), None)
+                .expect("the plain crystal");
+            state.regenerate_spike(5, 1);
+            plain
+        })
+        .expect("the end");
+    state.in_level(LevelId::END, true, |state| {
+        let world = state.level_blocks();
+        assert!(
+            world.context_ref().entities.get(guarded).is_some(),
+            "the invulnerable crystal survives its spike's regeneration blast"
+        );
+        assert!(
+            world.context_ref().entities.get(plain).is_none(),
+            "the vulnerable crystal dies in the blast"
+        );
+    });
+}
+
 /// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
 /// event: a ritual crystal still aborts the respawn.
 #[test]
@@ -565,6 +862,7 @@ fn a_ritual_crystal_destroyed_by_an_explosion_aborts_the_respawn() {
                 uuid,
                 pos,
                 player: None,
+                dragon_told: false,
             });
     });
     run_frozen(&mut state, &storage, &rx, 1);
