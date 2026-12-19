@@ -626,41 +626,49 @@ impl RuinedPortalPiece {
 
     /// `spreadNetherrack`: netherrack over the ground around the portal, thinning out with
     /// the distance from its centre.
-    fn spread_netherrack(&self, random: &mut Random, level: &mut FeatureLevel<'_>) {
-        let bbox = self.header.bbox;
-        let follow_ground = matches!(
+    fn spread_netherrack(&self, draws: &mut Random, ground: &mut FeatureLevel<'_>) {
+        let portal_box = self.header.bbox;
+        let tracks_surface = matches!(
             self.placement,
             VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor
         );
-        let center = bbox.center();
-        let max_distance = i32::try_from(NETHERRACK_BY_DISTANCE.len()).unwrap_or(14);
+        let portal_centre = portal_box.center();
+        let reach = i32::try_from(NETHERRACK_BY_DISTANCE.len()).unwrap_or(14);
         #[allow(clippy::manual_midpoint, reason = "vanilla's integer division")]
-        let average_width = (bbox.x_span() + bbox.z_span()) / 2;
-        let adjustment = random.next_int_bounded((8 - average_width / 2).max(1));
-        for x in center.x - max_distance..=center.x + max_distance {
-            for z in center.z - max_distance..=center.z + max_distance {
-                let distance = (x - center.x).abs() + (z - center.z).abs();
-                let adjusted = (distance + adjustment).max(0);
-                if adjusted >= max_distance {
+        let average_span = (portal_box.x_span() + portal_box.z_span()) / 2;
+        // Draw order matters: the edge adjustment is rolled once, before any cell is
+        // visited; each visited cell then rolls its own chance in x-outer, z-inner order.
+        let edge_adjustment = draws.next_int_bounded((8 - average_span / 2).max(1));
+        for offset_x in -reach..=reach {
+            for offset_z in -reach..=reach {
+                let raw_distance = offset_x.abs() + offset_z.abs();
+                let reach_index = (raw_distance + edge_adjustment).max(0);
+                let Some(chance) =
+                    NETHERRACK_BY_DISTANCE.get(usize::try_from(reach_index).unwrap_or(usize::MAX))
+                else {
                     continue;
-                }
-                let probability = NETHERRACK_BY_DISTANCE[usize::try_from(adjusted).unwrap_or(0)];
-                if random.next_double() >= f64::from(probability) {
-                    continue;
-                }
-                let surface_y = level.height_at(self.placement.heightmap(), x, z) - 1;
-                let y = if follow_ground {
-                    surface_y
-                } else {
-                    bbox.min_y.min(surface_y)
                 };
-                let pos = BlockPos::new(x, y, z);
-                if (y - bbox.min_y).abs() <= 3 && self.can_replace(level.block(pos)) {
-                    self.place_netherrack_or_magma(random, level, pos);
+                if draws.next_double() >= f64::from(*chance) {
+                    continue;
+                }
+                let cell_x = portal_centre.x + offset_x;
+                let cell_z = portal_centre.z + offset_z;
+                let ground_surface =
+                    ground.height_at(self.placement.heightmap(), cell_x, cell_z) - 1;
+                let spread_y = if tracks_surface {
+                    ground_surface
+                } else {
+                    portal_box.min_y.min(ground_surface)
+                };
+                let spread_cell = BlockPos::new(cell_x, spread_y, cell_z);
+                if (spread_y - portal_box.min_y).abs() <= 3
+                    && self.can_replace(ground.block(spread_cell))
+                {
+                    self.place_netherrack_or_magma(draws, ground, spread_cell);
                     if self.properties.overgrown {
-                        maybe_add_leaves_above(random, level, pos);
+                        maybe_add_leaves_above(draws, ground, spread_cell);
                     }
-                    self.drip_column(random, level, offset(pos, 0, -1, 0));
+                    self.drip_column(draws, ground, offset(spread_cell, 0, -1, 0));
                 }
             }
         }
