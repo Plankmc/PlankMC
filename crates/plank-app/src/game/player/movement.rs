@@ -1614,7 +1614,10 @@ impl Player {
             sneaking: crouching,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
-            on_ground: self.on_ground,
+            // Vanilla has one `onGround` field, set by client moves and by the
+            // travel's blocks alike; the facts are the server-side view (contact
+            // effects), so they read the travel's ground state between packets.
+            on_ground: self.movement.travel_on_ground.unwrap_or(self.on_ground),
             in_powder_snow: self.vitals().body.is_in_powder_snow,
             vehicle: self.vehicle(),
             // M11a: TK fills the real values.

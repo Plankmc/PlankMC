@@ -1630,10 +1630,54 @@ fn travel_landing_sets_the_ground_state() {
         !rig.player().on_ground(),
         "the echo validates not on the ground"
     );
+    assert!(
+        !rig.player().movement_facts(at).on_ground,
+        "no ground contact before the travel lands"
+    );
     rig.tick();
     assert!(
-        rig.player().on_ground(),
+        rig.player().movement_facts(at).on_ground,
         "the travel landing puts the player back on the ground"
+    );
+}
+
+/// After a teleport echo (validated not on the ground), standing on magma hurts
+/// promptly and then on the vanilla 10-tick hurt cadence (cooldown gate `> 10`).
+#[test]
+fn magma_contact_after_a_teleport_echo() {
+    let mut rig = Rig::new();
+    let feet = BlockPos::new(
+        rig.spawn.x.floor() as i32,
+        rig.spawn.y.floor() as i32 - 1,
+        rig.spawn.z.floor() as i32,
+    );
+    rig.set_block(feet, "minecraft:magma_block");
+    let spawn = rig.spawn;
+    rig.player().teleport_to(spawn, 0.0, 0.0);
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: rig.spawn.x,
+            y: rig.spawn.y,
+            z: rig.spawn.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    let mut hurts = Vec::new();
+    let mut health = rig.player().living().health;
+    for tick in 1..=35 {
+        rig.tick();
+        let now = rig.player().living().health;
+        if now < health {
+            hurts.push(tick);
+            health = now;
+        }
+    }
+    assert!(
+        hurts.len() >= 2 && hurts[0] <= 3 && hurts[1] - hurts[0] <= 11,
+        "magma hurts at {hurts:?}"
     );
 }
 
