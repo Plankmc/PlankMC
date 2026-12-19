@@ -312,17 +312,31 @@ impl MoveToBlock {
 
     /// `MoveToBlockGoal.start`: walks to the block and rolls the stay cap.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let block = self.block_pos;
+        let goal_block = self.block_pos;
+        // The walk ends at the centre of the block's top face.
+        let above_block = BlockPos::new(goal_block.x, goal_block.y + 1, goal_block.z);
+        let destination = Vec3::new(
+            f64::from(above_block.x) + 0.5,
+            f64::from(above_block.y),
+            f64::from(above_block.z) + 0.5,
+        );
         cx.nav.move_to_pos(
             cx.mob,
-            f64::from(block.x) + 0.5,
-            f64::from(block.y) + 1.0,
-            f64::from(block.z) + 0.5,
+            destination.x,
+            destination.y,
+            destination.z,
             self.speed,
         );
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200);
-        self.max_stay_ticks = cx.mob.e().next_int(inner + 1200) + 1200;
+        self.max_stay_ticks = Self::roll_stay_cap(cx);
+    }
+
+    /// The stay cap roll: a first draw within 1200 widens the bound of the second,
+    /// and the result is raised by 1200. Draw order matters.
+    fn roll_stay_cap(cx: &mut AiCx<'_, '_>) -> i32 {
+        let first_roll = cx.mob.e().next_int(1200);
+        let widened_bound = first_roll + 1200;
+        cx.mob.e().next_int(widened_bound) + 1200
     }
 
     /// `MoveToBlockGoal.tick`: the walk and the reached-target bookkeeping.
