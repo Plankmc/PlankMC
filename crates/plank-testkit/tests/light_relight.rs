@@ -129,6 +129,7 @@ fn relight_in_flat_world(targets: Vec<Chunk>) -> HashMap<ChunkPos, Chunk> {
 
 #[test]
 fn relight_fixture_chunks_byte_identical() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // (fixtures relit together, at their slots)
     // (`compression/lz4.full.0.0` holds the same flat chunk; the independent record reader
     // does not read LZ4.)
@@ -169,6 +170,7 @@ fn relight_fixture_chunks_byte_identical() {
 
 #[test]
 fn write_trusted_round_trip() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = overworld();
     // The probe pair relit by Plank: light sources and partial blocks near a chunk border.
     let mut world = relight_in_flat_world(vec![

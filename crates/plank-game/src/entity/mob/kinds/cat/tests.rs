@@ -54,6 +54,7 @@ fn edit(h: &mut Harness, f: impl FnOnce(&mut CatData)) {
 
 #[test]
 fn m11d_ct_cat_nbt_round_trips_the_vanilla_keys() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let nbt = Compound::new()
         .with("Owner", Tag::IntArray(vec![1, 2, 3, 4]))
         .with("Sitting", true)
@@ -79,6 +80,7 @@ fn m11d_ct_cat_nbt_round_trips_the_vanilla_keys() {
 
 #[test]
 fn m11d_ct_cat_nbt_keeps_unknown_variants_and_defaults() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let nbt = Compound::new()
         .with("variant", "minecraft:no_such_cat")
         .with("sound_variant", "minecraft:no_such_sound");
@@ -754,6 +756,7 @@ fn m11d_ct_cat_breed_fields_match_the_oracle() {
     use crate::entity::mob::breeding;
     use crate::entity::players::NoPlayers;
     use crate::world::memory::MemoryWorld;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let registry = plank_data::registry::synced_registry("minecraft:cat_variant").unwrap();
     for (seed, variant, collar, tame, expected_lr) in CAT_BREED {

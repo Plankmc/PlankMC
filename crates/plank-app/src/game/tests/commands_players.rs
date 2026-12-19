@@ -1015,6 +1015,7 @@ fn tick(state: &mut ServerState, storage: &plank_ports::testing::MemoryStorage, 
 
 #[test]
 fn viewers_see_a_command_teleport() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = plank_ports::WorldInfo::transient(
         "world",
         5,

@@ -26,3 +26,8 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Tests read the synchronized registry data and dimension types from the official server
+# jar (not redistributed).
+plank-mojang.workspace = true

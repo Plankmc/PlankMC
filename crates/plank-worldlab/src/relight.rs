@@ -663,6 +663,7 @@ mod tests {
 
     #[test]
     fn relight_strips_light_and_matches_its_own_engine() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let world = TestWorld::write("equal", &lit_square());
         for order in [RelightOrder::Load, RelightOrder::Fixlight] {
             let report =
@@ -680,6 +681,7 @@ mod tests {
 
     #[test]
     fn strip_light_removes_light_and_trust() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut root = lit_square().remove(&ChunkCoord::new(0, 0)).unwrap();
         assert!(root.contains_key("isLightOn"));
         strip_light(&mut root);
@@ -720,6 +722,7 @@ mod tests {
 
     #[test]
     fn one_changed_nibble_is_one_difference_in_the_interior_only() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut chunks = lit_square();
         // Paper "saved" one block light level differently: the glowstone's own level at
         // (15, -60, 15), y 4 of section -4: index 4 << 8 | 15 << 4 | 15, the high nibble.
@@ -758,6 +761,7 @@ mod tests {
 
     #[test]
     fn hidden_against_null_is_a_saved_state_difference() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut chunks = lit_square();
         // Paper "saved" a hidden block light section where Plank saves nothing.
         let root = chunks.get_mut(&ChunkCoord::new(1, 0)).unwrap();

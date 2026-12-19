@@ -379,6 +379,7 @@ mod tests {
     }
 
     fn stack(name: &str, count: i32) -> ItemSlot {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemSlot::from_stack(ItemStack::of(
             ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
             count,

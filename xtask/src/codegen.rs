@@ -1,8 +1,10 @@
 //! `cargo xtask codegen`: turn `data/<version>/*.json` into committed Rust tables.
 //!
 //! Output (all files start with an `@generated` header and are skipped by rustfmt):
-//! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static and synchronized
-//!   registries, network tags, dimension types and the English translation subset.
+//! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static registries,
+//!   network tags (their synchronized ids read from the server jar) and the version
+//!   translation of the built-in registries. The synchronized registry data, the dimension
+//!   types and their translations are read from the server jar at startup instead.
 //! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
 //! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_data,mob_effects,potions}.rs`:
@@ -74,7 +76,6 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
 
     let version = read(data, "version.json")?;
     let static_registries = read(data, "registries.json")?;
-    let dynamic = read(data, "dynamic_registries.json")?;
     let tags = read(data, "tags.json")?;
 
     let mut files = vec![
@@ -88,16 +89,8 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             gen_static_registries(&static_registries, TARGET_VERSION)?,
         ),
         (
-            data_out.join("synced.rs"),
-            gen_synced(&dynamic, TARGET_VERSION)?,
-        ),
-        (
             data_out.join("tags.rs"),
-            gen_tags(&tags, &static_registries, &dynamic, TARGET_VERSION)?,
-        ),
-        (
-            data_out.join("dimension_types.rs"),
-            gen_dimension_types(&read(data, "dimension_types.json")?)?,
+            gen_tags(&tags, &static_registries, data, TARGET_VERSION)?,
         ),
         (
             protocol_out.join("packet_ids.rs"),
@@ -142,7 +135,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
     let data_out = root.join("crates/plank-data/src/generated");
     let items_out = root.join("crates/plank-items/src/generated");
     let game_out = root.join("crates/plank-game/src/generated");
-    let dynamic = read(&data, "dynamic_registries.json")?;
     let registries = read(&data, "registries.json")?;
     let mut files = vec![
         (
@@ -150,20 +142,12 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
             gen_static_registries(&registries, version)?,
         ),
         (
-            data_out.join(format!("synced_{tag}.rs")),
-            gen_synced(&dynamic, version)?,
-        ),
-        (
             data_out.join(format!("tags_{tag}.rs")),
-            gen_tags(&read(&data, "tags.json")?, &registries, &dynamic, version)?,
+            gen_tags(&read(&data, "tags.json")?, &registries, &data, version)?,
         ),
         (
             data_out.join(format!("worldgen_{tag}.rs")),
             gen_worldgen(&data, version)?,
-        ),
-        (
-            data_out.join(format!("registry_data_{tag}.rs")),
-            gen_registry_data(&read(&data, "registry_data.json")?, &dynamic, version)?,
         ),
         (
             data_out.join(format!("context_providers_{tag}.rs")),
@@ -198,34 +182,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
 /// A data file as minified JSON with a trailing newline (decoded at startup by the crate).
 fn minified(value: &Value) -> Result<String> {
     Ok(serde_json::to_string(value)? + "\n")
-}
-
-/// Entry data (minified JSON) of every synchronized registry, in send order.
-fn gen_registry_data(data: &Value, dynamic: &Value, version: &str) -> Result<String> {
-    let mut out = header_for(version, "registry_data.json");
-    out.push_str(
-        "/// `(registry, [(entry, data as JSON)])` for every synchronized registry, in send\n\
-         /// order, with entries in network id order.\n",
-    );
-    out.push_str("pub static REGISTRY_DATA: &[(&str, &[(&str, &str)])] = &[\n");
-    for name in crate::synced_registries(version) {
-        let entries = data[name]
-            .as_object()
-            .with_context(|| format!("{name} missing from registry_data.json"))?;
-        let expected = entries_of(&dynamic[name])?;
-        let actual: Vec<&str> = entries.keys().map(String::as_str).collect();
-        if actual != expected {
-            bail!("{name}: registry_data.json entries do not match dynamic_registries.json");
-        }
-        let _ = writeln!(out, "    ({}, &[", lit(name));
-        for (entry, value) in entries {
-            let json = serde_json::to_string(value)?;
-            let _ = writeln!(out, "        ({}, {}),", lit(entry), lit(&json));
-        }
-        out.push_str("    ]),\n");
-    }
-    out.push_str("];\n");
-    Ok(out)
 }
 
 /// The context number providers and their predicates: `(id, JSON)` per entry, sorted by id.
@@ -502,43 +458,30 @@ fn gen_static_registries(registries: &Value, version: &str) -> Result<String> {
     Ok(out)
 }
 
-fn gen_synced(dynamic: &Value, version: &str) -> Result<String> {
-    let mut out = header_for(version, "dynamic_registries.json");
-    out.push_str("use crate::registry::Registry;\n\n");
-    let _ = writeln!(
-        out,
-        "/// Data-driven registries synchronized during configuration, in send order.\n\
-         /// Entries are in vanilla registry order: their index is the network id."
-    );
-    let _ = writeln!(out, "pub static SYNCED_REGISTRIES: &[Registry] = &[");
-    for name in crate::synced_registries(version) {
-        let entries = entries_of(
-            dynamic
-                .get(name)
-                .with_context(|| format!("synchronized registry {name} missing from data"))?,
-        )?;
-        let _ = writeln!(
-            out,
-            "    Registry {{ name: {}, entries: {} }},",
-            lit(name),
-            str_array(entries).replace('\n', "\n    ")
-        );
-    }
-    out.push_str("];\n");
-    Ok(out)
+/// The synchronized registries' entry lists of `version`, read from its official server jar
+/// through the same loader the server uses at startup, so the generated tag ids follow the
+/// network order the running server assigns. Downloads the jar into the test cache on first
+/// use, like the tests.
+fn synced_lists(version: &str) -> Result<Vec<(String, Vec<String>)>> {
+    let release = plank_mojang::game_version(version)
+        .with_context(|| format!("{version} is not a supported release"))?;
+    let loaded = plank_mojang::testing::assets_for(release)?.registry_data()?;
+    Ok(loaded
+        .synced
+        .into_iter()
+        .map(|(name, entries)| (name, entries.into_iter().map(|(id, _)| id).collect()))
+        .collect())
 }
 
 /// Tags sent in Update Tags: every synchronized registry plus every static registry, keeping
-/// only registries that have at least one tag. Entry names are resolved to network ids.
-fn gen_tags(
-    tags: &Value,
-    static_registries: &Value,
-    dynamic: &Value,
-    version: &str,
-) -> Result<String> {
+/// only registries that have at least one tag. Entry names are resolved to network ids (the
+/// synchronized registries' ids from the server jar, the structure registry's from the
+/// committed world generation tables).
+fn gen_tags(tags: &Value, static_registries: &Value, data: &Path, version: &str) -> Result<String> {
     let mut out = header_for(version, "tags.json");
     out.push_str("use crate::tags::{RegistryTags, Tag};\n\n");
 
+    let synced = synced_lists(version)?;
     let mut ids: IndexMap<&str, IndexMap<&str, usize>> = IndexMap::new();
     for (name, registry) in static_registries.as_object().context("registries root")? {
         let map = entries_of(&registry["entries"])?
@@ -548,11 +491,11 @@ fn gen_tags(
             .collect();
         ids.insert(name, map);
     }
-    for name in crate::synced_registries(version) {
-        let map = entries_of(&dynamic[name])?
-            .into_iter()
+    for (name, entries) in &synced {
+        let map = entries
+            .iter()
             .enumerate()
-            .map(|(i, e)| (e, i))
+            .map(|(i, e)| (e.as_str(), i))
             .collect();
         ids.insert(name, map);
     }
@@ -592,12 +535,20 @@ fn gen_tags(
     }
     out.push_str("];\n");
     // Structure tags are not sent to clients, but the exploration-map functions resolve
-    // their destinations through them.
-    if let (Some(structures), Some(structure_tags)) = (
-        dynamic.get("minecraft:worldgen/structure"),
-        tags.get("minecraft:worldgen/structure"),
-    ) {
-        let structure_ids: IndexMap<&str, usize> = entries_of(structures)?
+    // their destinations through them. The structure ids are the positions in the committed
+    // world generation structure table's registry order (vanilla identifier order).
+    if let Some(structure_tags) = tags.get("minecraft:worldgen/structure") {
+        let structures = read(&data.join("worldgen"), "structure.json")?;
+        let mut structure_names: Vec<&str> = structures
+            .as_object()
+            .context("structure.json root")?
+            .keys()
+            .map(String::as_str)
+            .collect();
+        structure_names.sort_by(|a, b| {
+            crate::extract::vanilla_identifier_order(&format!("{a}.json"), &format!("{b}.json"))
+        });
+        let structure_ids: IndexMap<&str, usize> = structure_names
             .into_iter()
             .enumerate()
             .map(|(index, entry)| (entry, index))
@@ -625,52 +576,6 @@ fn gen_tags(
         }
         out.push_str("];\n");
     }
-    Ok(out)
-}
-
-fn gen_dimension_types(types: &Value) -> Result<String> {
-    let mut out = header("dimension_types.json");
-    out.push_str("use crate::dimension::DimensionType;\n\n");
-    let _ = writeln!(
-        out,
-        "/// Vanilla dimension types, in registry (network id) order."
-    );
-    let _ = writeln!(out, "pub static DIMENSION_TYPES: &[DimensionType] = &[");
-    let mut entries: Vec<(&String, &Value)> = types
-        .as_object()
-        .context("dimension types root")?
-        .iter()
-        .collect();
-    entries.sort_by(|a, b| format!("{}.json", a.0).cmp(&format!("{}.json", b.0)));
-    for (name, t) in entries {
-        let int = |k: &str| t[k].as_i64().with_context(|| format!("{name}.{k}"));
-        let bool_ = |k: &str| t[k].as_bool().with_context(|| format!("{name}.{k}"));
-        // A boolean environment attribute set by the dimension type; absent means the
-        // attribute's default, `false` for both fluid attributes.
-        let attribute = |k: &str| -> Result<bool> {
-            match &t["attributes"][k] {
-                Value::Null => Ok(false),
-                Value::Bool(value) => Ok(*value),
-                other => bail!("{name}: attribute {k} is not a boolean: {other}"),
-            }
-        };
-        let _ = writeln!(
-            out,
-            "    DimensionType {{ name: {}, min_y: {}, height: {}, logical_height: {}, \
-             has_skylight: {}, has_ceiling: {}, coordinate_scale: {:?}_f64, fast_lava: {}, \
-             water_evaporates: {} }},",
-            lit(name),
-            int("min_y")?,
-            int("height")?,
-            int("logical_height")?,
-            bool_("has_skylight")?,
-            bool_("has_ceiling")?,
-            t["coordinate_scale"].as_f64().context("coordinate_scale")?,
-            attribute("minecraft:gameplay/fast_lava")?,
-            attribute("minecraft:gameplay/water_evaporates")?,
-        );
-    }
-    out.push_str("];\n");
     Ok(out)
 }
 
@@ -737,9 +642,10 @@ fn gen_packet_ids(packets: &Value, version: &str) -> Result<String> {
 // Multi-version translation (ADR 0030 amendment A1)
 // ---------------------------------------------------------------------------------------------
 
-/// Registry entries by registry name, in network id order, for one data version: every static
-/// registry plus every data-driven registry.
-fn registry_entries(data: &Path) -> Result<BTreeMap<String, Vec<String>>> {
+/// Registry entries by registry name, in network id order, for one data version: every
+/// static (built-in) registry. The synchronized registries' translations are computed at
+/// startup from the entry lists read from the server jars and are not generated here.
+fn static_registry_entries(data: &Path) -> Result<BTreeMap<String, Vec<String>>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let static_registries = read(data, "registries.json")?;
     for (name, registry) in static_registries
@@ -751,15 +657,6 @@ fn registry_entries(data: &Path) -> Result<BTreeMap<String, Vec<String>>> {
             name.clone(),
             entries.into_iter().map(str::to_owned).collect(),
         );
-    }
-    let dynamic_registries = read(data, "dynamic_registries.json")?;
-    for (name, entries) in dynamic_registries
-        .as_object()
-        .context("dynamic_registries.json root")?
-    {
-        let entries = entries_of(entries)?;
-        out.entry(name.clone())
-            .or_insert_with(|| entries.into_iter().map(str::to_owned).collect());
     }
     Ok(out)
 }
@@ -903,11 +800,12 @@ fn names_array(names: &[&str]) -> String {
     format!("&[{}]", items.join(", "))
 }
 
-/// Name-keyed id translation between the 26.4 (canonical) and 26.3 id spaces: every registry,
-/// and the block state space matched by block name and property values.
+/// Name-keyed id translation between the 26.4 (canonical) and 26.3 id spaces: every built-in
+/// registry, and the block state space matched by block name and property values. (The
+/// synchronized registries' translations are computed at startup, not generated.)
 fn gen_translations(root: &Path) -> Result<String> {
-    let newer = registry_entries(&root.join("data/26.4"))?;
-    let older = registry_entries(&root.join("data/26.3"))?;
+    let newer = static_registry_entries(&root.join("data/26.4"))?;
+    let older = static_registry_entries(&root.join("data/26.3"))?;
 
     let mut out = String::from(
         "// @generated by `cargo xtask codegen` from data/26.3 and data/26.4. Do not edit by hand.\n\n\

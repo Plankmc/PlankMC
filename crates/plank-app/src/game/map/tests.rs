@@ -134,6 +134,7 @@ impl plank_ports::ChunkGenerator for MapGenerator {
 fn an_exploration_map_is_centred_on_the_structure() {
     use plank_game::exploration::ExplorationMapRequest;
     use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     // A biome of the water outline tag, so the preview paints the map.
     let tag = plank_data::tags::registry_tag(

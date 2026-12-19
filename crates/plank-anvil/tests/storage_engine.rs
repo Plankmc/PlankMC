@@ -32,7 +32,7 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
     LevelId, LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, StorageBacklog, StorageError,
+    PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, SideFiles, StorageBacklog, StorageError,
     StorageErrorKind, StoredAbilities, WorldStorage,
 };
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
@@ -48,6 +48,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const BLOCKER: ChunkKey = ChunkKey::overworld(ChunkPos::new(-1000, -1000));
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 
@@ -353,6 +354,7 @@ fn start(
     sink: &Arc<Sink>,
     plant: impl FnOnce(&Path),
 ) -> AnvilStorage {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut options = AnvilOptions::new(dir.to_path_buf(), "world".into(), new_world_options());
     options.io_threads = threads;
     options.fault_hook = Some(Arc::clone(hook) as Arc<dyn FaultHook>);
@@ -579,6 +581,7 @@ fn repeated_saves_of_a_chunk_coalesce_into_one_record() {
 
 #[test]
 fn refused_and_corrupt_slots_are_never_overwritten() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let refused = key(0, 0);
     let corrupt = key(1, 0);
     let engine = Engine::with(1, |dir| {
@@ -625,6 +628,7 @@ fn refused_and_corrupt_slots_are_never_overwritten() {
 
 #[test]
 fn proto_slots_refuse_updates_and_accept_replace_proto() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = key(2, 2);
     let engine = Engine::with(1, |dir| {
         plant(dir, a.pos, &stored_root(a.pos, 5023, "minecraft:features"));
@@ -653,6 +657,7 @@ fn proto_slots_refuse_updates_and_accept_replace_proto() {
 
 #[test]
 fn a_pending_replace_proto_serves_loads_and_later_updates_are_written() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = key(5, 5);
     let b = key(6, 5);
     let engine = Engine::with(1, |dir| {
@@ -734,6 +739,7 @@ fn create_if_absent_only_fills_empty_slots() {
 
 #[test]
 fn an_unreadable_region_is_corrupt_and_never_written() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = key(0, 0);
     let engine = Engine::with(1, |dir| {
         fs::create_dir_all(dir.join("r.0.0.mca")).unwrap();
@@ -1113,12 +1119,19 @@ fn a_player_save_is_seen_by_the_next_load() {
         online_mode: false,
     };
     engine.storage.load_player(request.clone());
-    assert_eq!(engine.sink.player_loaded(uuid), PlayerLoadResult::NotFound);
+    assert_eq!(
+        engine.sink.player_loaded(uuid),
+        PlayerLoadResult::NotFound {
+            side_files: SideFiles::default()
+        }
+    );
 
     let fields = PlayerFields {
         dimension: LevelId::OVERWORLD,
         pos: [100.5, -60.0, 100.5],
         rotation: [45.0, -10.0],
+        motion: [0.0; 3],
+        fall_distance: 0.0,
         on_ground: true,
         game_type: 1,
         previous_game_type: None,
@@ -1162,6 +1175,8 @@ fn a_failed_player_save_is_served_and_retried() {
         dimension: LevelId::OVERWORLD,
         pos: [1.0, 2.0, 3.0],
         rotation: [0.0, 0.0],
+        motion: [0.0; 3],
+        fall_distance: 0.0,
         on_ground: false,
         game_type: 0,
         previous_game_type: None,
@@ -1309,6 +1324,7 @@ fn dropping_the_storage_pads_written_regions_and_unlocks() {
 
 #[test]
 fn a_world_that_is_only_read_stays_byte_identical() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (temp, dir) = common::copy_fixture("worlds/flat").unwrap();
     let before = snapshot(&dir);
     let engine = Engine::open(temp, dir.clone(), 2, |_| {});
@@ -1875,6 +1891,7 @@ fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
     use plank_data::GameVersion;
     use plank_data::game_data::{install, with_version};
 
+    plank_mojang::testing::install_registries().expect("official server jar");
     install(GameVersion::V26_4);
     let a = key(2, 2);
     let temp = tempfile::tempdir().unwrap();

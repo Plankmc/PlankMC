@@ -22,13 +22,13 @@ use std::sync::Arc;
 use plank_brigadier::{CommandSyntaxError, ContextChain, ParseResults, Stage, built_in, java};
 use plank_ports::ConnectionId;
 use plank_types::TextComponent;
-use plank_types::text::{ClickEvent, NamedColor, TextColor};
+use plank_types::text::{ClickEvent, NamedColor, TextColor, TranslationArg};
 use rustc_hash::FxHashMap;
 use tracing::{debug, info};
 
 use super::{
     CommandRegistry, CommandResult, CommandSource, Context, Feedback, PendingToken, RconId,
-    error_component,
+    command_error_key_with, error_component,
 };
 use crate::game::{ServerState, chat};
 
@@ -271,6 +271,19 @@ fn run_chain(
     exec: &mut Exec<'_>,
 ) -> Result<i32, CommandSyntaxError> {
     let ignore = |_: &Context, _: bool, _: i32| {};
+    // `Commands.executeCommandInContext`: one `ExecutionContext` per command, whose quota is
+    // `max(1, max_command_sequence_length)` and whose fork limit is `max_command_forks`.
+    // Every redirect stage and every executed command costs one; a stage that forks past the
+    // limit fails with `command.forkLimit`.
+    let mut quota = exec
+        .state
+        .game_rule_int("max_command_sequence_length")
+        .unwrap_or(65536)
+        .max(1);
+    let fork_limit = exec
+        .state
+        .game_rule_int("max_command_forks")
+        .unwrap_or(65536);
     let mut forked = false;
     let mut sources = vec![exec.source.clone()];
     let mut stage = chain.clone();
@@ -282,21 +295,32 @@ fn run_chain(
         let game_modifier = modifier
             .redirect_modifier()
             .and_then(|marker| registry.game_modifier(marker));
+        if modifier.redirect_modifier().is_some() {
+            if quota <= 0 {
+                return Ok(0);
+            }
+            quota -= 1;
+        }
         for source in sources {
-            match game_modifier {
+            let added = match game_modifier {
                 Some(game_modifier) => {
                     // The modifier reads the game through the stage's source.
                     exec.source = source.clone();
                     match game_modifier(&modifier.copy_for(source), exec) {
-                        Ok(more) => next.extend(more),
+                        Ok(more) => more,
                         // A forked stage drops the source it failed for.
                         Err(error) if !forked => return Err(error),
-                        Err(_) => {}
+                        Err(_) => Vec::new(),
                     }
                 }
-                None => next.extend(ContextChain::run_modifier(
-                    modifier, source, &ignore, forked,
-                )?),
+                None => ContextChain::run_modifier(modifier, source, &ignore, forked)?,
+            };
+            next.extend(added);
+            if i64::try_from(next.len()).unwrap_or(i64::MAX) >= i64::from(fork_limit) {
+                return Err(command_error_key_with(
+                    "command.forkLimit",
+                    vec![TranslationArg::Int(fork_limit)],
+                ));
             }
         }
         if next.is_empty() {
@@ -310,6 +334,10 @@ fn run_chain(
     }
     let mut result = 0i32;
     for source in sources {
+        if quota <= 0 {
+            return Ok(result);
+        }
+        quota -= 1;
         let context = stage.executable().copy_for(source.clone());
         exec.source = source;
         let registry = Arc::clone(&exec.registry);

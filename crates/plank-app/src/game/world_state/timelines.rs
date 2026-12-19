@@ -80,6 +80,8 @@ impl TimeMarker {
 /// Every known timeline, in registry order.
 pub(crate) fn timelines() -> &'static [Timeline] {
     static TIMELINES: PerVersion<Vec<Timeline>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     TIMELINES.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:timeline")
             .unwrap_or_default()
@@ -252,6 +254,7 @@ mod tests {
     /// The markers' timelines are the domain's timelines (M9b D6): same ids, clocks and periods.
     #[test]
     fn timelines_agree_with_the_domain() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let domain = plank_game::environment::timeline::timelines();
         assert_eq!(domain.len(), timelines().len());
         for (ours, theirs) in timelines().iter().zip(domain) {

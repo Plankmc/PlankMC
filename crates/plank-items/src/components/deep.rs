@@ -394,6 +394,7 @@ pub(crate) mod tests {
     pub(crate) fn round_trip<T: Codec + Wire + PartialEq + std::fmt::Debug>(
         value: &serde_json::Value,
     ) -> T {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let decoded = T::decode(&JsonOps, value);
         assert!(decoded.is_ok(), "{value}: {decoded:?}");
         let decoded = decoded.unwrap();
