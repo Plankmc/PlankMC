@@ -599,6 +599,80 @@ fn blaze_melee_within_two_blocks_hurts_every_twenty_ticks_and_walks_to_the_targe
 }
 
 #[test]
+fn blaze_attack_timer_counts_down_even_without_a_target() {
+    let mut h = Harness::new("minecraft:blaze", Vec3::new(0.5, 64.0, 0.5));
+    let mut goal = blaze::BlazeGoal::Attack(blaze::BlazeAttack {
+        attack_step: 0,
+        attack_time: 7,
+        last_seen: 3,
+    });
+    h.sensing.clear();
+    h.run(|cx| goal.tick(cx));
+    let blaze::BlazeGoal::Attack(state) = &goal else {
+        unreachable!()
+    };
+    assert_eq!(state.attack_time, 6, "the timer ticks down first");
+    assert_eq!(state.last_seen, 3, "no sighting to refresh");
+    assert_eq!(state.attack_step, 0);
+}
+
+#[test]
+fn blaze_close_without_sight_neither_hurts_nor_walks() {
+    let (mut h, target) = blaze_and_target(1.5);
+    for y in 60..70 {
+        for x in -2..4 {
+            h.world.put(BlockPos::new(x, y, 1), state("stone"));
+        }
+    }
+    let mut goal = blaze::BlazeGoal::Attack(blaze::BlazeAttack {
+        attack_step: 0,
+        attack_time: 5,
+        last_seen: 0,
+    });
+    let health = mob(&h.world, target).living.health;
+    h.sensing.clear();
+    h.run(|cx| goal.tick(cx));
+    let blaze::BlazeGoal::Attack(state) = &goal else {
+        unreachable!()
+    };
+    assert_eq!(state.attack_time, 4, "only the opening decrement ran");
+    assert_eq!(state.last_seen, 1, "the unseen tick is counted");
+    assert_eq!(
+        mob(&h.world, target).living.health,
+        health,
+        "no melee hit unseen"
+    );
+    assert!(!h.moves.has_wanted(), "no walking either");
+}
+
+#[test]
+fn blaze_watches_its_target_while_charging_at_mid_range() {
+    let (mut h, target) = blaze_and_target(10.0);
+    let mut goal = blaze::BlazeGoal::Attack(blaze::BlazeAttack::NEW);
+    h.run(|cx| goal.start(cx));
+    h.sensing.clear();
+    h.run(|cx| goal.tick(cx));
+    let target_pos = base(&h.world, target).pos;
+    assert_eq!(h.look.wanted.x, target_pos.x);
+    assert_eq!(h.look.wanted.z, target_pos.z);
+    assert!(
+        h.look.wanted.y > target_pos.y,
+        "the look point is the target's eye level"
+    );
+    assert_eq!(h.look.y_max_rot_speed, 10.0);
+    assert_eq!(h.look.x_max_rot_angle, 10.0);
+    assert_eq!(h.look.look_at_cooldown, 2);
+    let blaze::BlazeGoal::Attack(state) = &goal else {
+        unreachable!()
+    };
+    assert_eq!(
+        (state.attack_step, state.attack_time),
+        (1, 60),
+        "charging began"
+    );
+}
+
+#[test]
 fn blaze_without_sight_walks_up_to_five_ticks_then_stops() {
     let (mut h, _) = blaze_and_target(60.0);
     let mut goal = blaze::BlazeGoal::Attack(blaze::BlazeAttack::NEW);
