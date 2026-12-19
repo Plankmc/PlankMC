@@ -39,6 +39,8 @@
 //!   blocks washed away with their drops, a rail the flow stops at (rails are waterloggable),
 //!   and lava burning torches with a fizz and no drops (F7);
 //!   concrete powder hardened by the passing flow (F11).
+//! * [`fluids_wash_away_26_4`]: the same wash-away in 26.4, where both fluids destroy the
+//!   block (2001, drops, the extra air write) before the fluid write.
 //! * [`fluids_columns_sponge`]: bubble columns over soul sand and magma, extended upwards, their
 //!   drag switched and their base removed (F10); a sponge in a small pool and in spike SP2's
 //!   20×20×5 lake (70 cells, two sounds on Paper, D20), then the lake refilling (F15).
@@ -1665,6 +1667,62 @@ fn fluids_buckets() {
     let setup = TickSetup::default().with_distances(4, 4);
     let (paper, plank) = both(&setup, buckets);
     check("fluids_buckets", &paper, &plank);
+}
+
+// =============================================================================================
+// fluids_wash_away_26_4
+// =============================================================================================
+
+/// A 26.4 channel along x at y -60, rows -20 (water) and -24 (lava): the flow source will be
+/// placed at x 28, a torch at x 29 and a dandelion at x 30.
+fn wash_away_build() -> Vec<String> {
+    let mut c = Vec::new();
+    for z in [-20, -24] {
+        c.extend(channel(28, 32, z, 1));
+        c.push(set(p(29, -60, z), "torch", true));
+        c.push(set(p(30, -60, z), "dandelion", true));
+    }
+    c
+}
+
+fn wash_away(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Outcome>> + '_>> {
+    Box::pin(wash_away_script(server))
+}
+
+async fn wash_away_script(server: &TickServer) -> Result<Outcome> {
+    let mut s = start(server, &[]).await?;
+    build(&mut s, &wash_away_build()).await?;
+    // Water washes the torch (tick 5) and the flower (tick 10) away.
+    act(
+        &mut s,
+        "26.4 water source before the torch and the flower",
+        &set(p(28, -60, -20), "water", false),
+    )
+    .await?;
+    s.steps("26.4 water wash", 12).await?;
+    // Lava fizzes over the torch (tick 30) and the flower (tick 60); in 26.4 both burns
+    // destroy the block and drop it, as the water wash does.
+    act(
+        &mut s,
+        "26.4 lava source before the torch and the flower",
+        &set(p(28, -60, -24), "lava", false),
+    )
+    .await?;
+    s.steps("26.4 lava wash", 65).await?;
+    finish(s).await
+}
+
+/// 26.4 `FlowingFluid.spreadTo`: water and lava both destroy a washed-away block (the 2001
+/// level event, the drops and the extra air write) before the fluid write; the 26.3 twin is
+/// `fluids_lava_water`'s F7 rows.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper 26.4)"]
+fn fluids_wash_away_26_4() {
+    let mut setup = TickSetup::default().with_distances(4, 4);
+    setup.version = plank_data::GameVersion::V26_4;
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let (paper, plank) = both(&setup, wash_away);
+    check("fluids_wash_away_26_4", &paper, &plank);
 }
 
 // =============================================================================================
