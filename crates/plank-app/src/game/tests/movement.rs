@@ -224,6 +224,96 @@ fn eleven_blocks_in_one_tick_are_corrected() {
 }
 
 #[test]
+#[allow(clippy::cast_possible_truncation, reason = "block coordinates fit i32")]
+fn standing_in_the_air_resends_the_support_blocks() {
+    use plank_protocol::packets::play::{BlockEntityData, BlockUpdate};
+
+    fn collect<T: plank_protocol::Decode + plank_protocol::Packet>(
+        p: &Joined,
+        from: usize,
+    ) -> Vec<T> {
+        p.client
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) if packet_id(bytes) == Some(T::ID) => {
+                    let mut body: &[u8] = bytes;
+                    VarInt::decode(&mut body).ok()?;
+                    plank_protocol::decode_exact::<T>(body).ok()
+                }
+                _ => None,
+            })
+            .skip(from)
+            .collect()
+    }
+    fn count(p: &Joined, id: i32) -> usize {
+        p.client
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, Outbound::Packet(bytes) if packet_id(bytes) == Some(id)))
+            .count()
+    }
+
+    let mut p = Joined::new(ServerSettings::default());
+    // The resend is throttled to one per 200 listener ticks.
+    for _ in 0..205 {
+        p.tick();
+    }
+    // Up into the air; the next move knows nothing is below.
+    let pos = p.pos();
+    let air = Vec3::new(pos.x, pos.y + 2.0, pos.z);
+    p.move_raw(air, 0);
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    p.tick();
+    assert_eq!(p.pos(), air);
+    // A banner (which sends block entity data and does not stop a fall) where the
+    // blocks below will be looked up; one tick puts it in the chunk store and
+    // broadcasts it, which the baselines below skip.
+    let feet = p.pos();
+    let below = BlockPos::new(
+        feet.x.floor() as i32,
+        (feet.y - 0.001).floor() as i32,
+        feet.z.floor() as i32,
+    );
+    p.state.console_command(&format!(
+        "setblock {} {} {} minecraft:white_banner",
+        below.x, below.y, below.z
+    ));
+    p.tick();
+    let updates_before = count(&p, BlockUpdate::ID);
+    let data_before = count(&p, BlockEntityData::ID);
+    // Claiming ground in the air resends the blocks just below (and the banner's data).
+    p.move_raw(p.pos(), play::move_flags::ON_GROUND);
+    let updates: Vec<BlockUpdate> = collect(&p, updates_before);
+    assert!(!updates.is_empty(), "nothing was resent");
+    assert!(
+        updates.iter().all(|update| update.pos.y == below.y),
+        "resent blocks not below the feet: {updates:?}"
+    );
+    assert!(
+        updates.iter().any(|update| update.pos == below),
+        "the block below was not resent: {updates:?}"
+    );
+    let datas: Vec<BlockEntityData> = collect(&p, data_before);
+    assert!(
+        datas.iter().any(|data| data.pos == below),
+        "no block entity data for the block below: {datas:?}"
+    );
+    // An immediate repeat is throttled away.
+    let total = count(&p, BlockUpdate::ID);
+    p.move_raw(p.pos(), play::move_flags::ON_GROUND);
+    assert_eq!(
+        count(&p, BlockUpdate::ID),
+        total,
+        "the resend was not throttled"
+    );
+}
+
+#[test]
 fn a_teleport_confirmation_keeps_the_ground_state() {
     // Spike S3: digging right after a teleport goes at ground speed on Paper (its server tick
     // lands the player again); the confirmation does not take the player off the ground.

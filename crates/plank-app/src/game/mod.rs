@@ -40,6 +40,7 @@ mod map;
 mod packet_limiter;
 mod player;
 mod player_data;
+mod player_packets;
 mod portal;
 mod recipes;
 mod riding;
@@ -864,6 +865,25 @@ impl ServerState {
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
+            // The controlling rider's paddle report for its boat.
+            S::PaddleBoat(packet) => riding::on_paddle_boat(self, connection, &packet),
+            // The spectator teleport and the gamemode/difficulty switchers (each with its
+            // operator check).
+            S::TeleportToEntity(packet) => {
+                self.on_teleport_to_entity(connection, &packet);
+            }
+            S::ChangeGameMode(packet) => {
+                self.on_change_game_mode(connection, &packet);
+            }
+            S::ChangeDifficulty(packet) => {
+                self.on_change_difficulty(connection, &packet);
+            }
+            S::LockDifficulty(packet) => {
+                self.on_lock_difficulty(connection, &packet);
+            }
+            S::PingRequest(packet) => {
+                self.on_ping_request(connection, &packet);
+            }
             // Leaving a bed: the client's "Leave Bed" button.
             S::PlayerCommand(command)
                 if command.action.0 == play::player_command_action::STOP_SLEEPING =>

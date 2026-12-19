@@ -44,6 +44,7 @@ mod differential_mounts;
 mod differential_multiplayer;
 mod differential_online;
 mod differential_pets;
+mod differential_play_packets;
 mod differential_projectiles;
 mod differential_proxy;
 mod differential_raids;

@@ -422,6 +422,26 @@ mod tests {
     }
 
     #[test]
+    fn select_advancements_tab_nullable_round_trip() {
+        let some = SelectAdvancementsTab {
+            tab: Some(id("story/root")),
+        };
+        let mut bytes = Vec::new();
+        some.encode(&mut bytes).unwrap();
+        assert_eq!(bytes[0], 1);
+        assert_eq!(decode_exact::<SelectAdvancementsTab>(&bytes).unwrap(), some);
+        let none = SelectAdvancementsTab { tab: None };
+        let mut bytes = Vec::new();
+        none.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, [0]);
+        assert_eq!(decode_exact::<SelectAdvancementsTab>(&bytes).unwrap(), none);
+        assert_eq!(
+            crate::encode_packet(&some).unwrap()[0],
+            u8::try_from(cb::SELECT_ADVANCEMENTS_TAB).unwrap()
+        );
+    }
+
+    #[test]
     fn award_stats_round_trips() {
         let packet = AwardStats {
             stats: vec![
