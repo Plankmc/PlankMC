@@ -27,12 +27,22 @@ use plank_items::{ComponentType, ComponentValue, ItemStack};
 
 use super::bundle;
 use super::consume;
+use super::instrument;
 use super::place_context::Hand;
 use super::shoot;
+use crate::inventory::cooldowns;
+use crate::inventory::durability::{self, Durability};
+use crate::inventory::use_state::slot_of;
+use crate::living::LivingEvent;
 use crate::living::{LivingCtx, LivingState};
+use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// The use duration of bows, crossbows, tridents, shields and spears (ticks).
 pub const LONG_USE: i32 = 72000;
+
+/// `SpyglassItem.USE_DURATION`: how long the spyglass is used (ticks).
+pub const SPYGLASS_USE: i32 = 1200;
 
 /// What kind of use a stack has (B32).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +105,8 @@ pub fn kind(stack: &ItemStack) -> UseKind {
 }
 
 /// The use duration of `stack` in ticks (`getUseDuration`): 72000 for bows, crossbows,
-/// tridents, shields and spears, a consumable's consume time, `None` for the rest (the
-/// spyglass and the goat horn included: not started in M10b).
+/// tridents, shields and spears, the spyglass's 1200, a goat horn's instrument duration
+/// (seconds × 20), a consumable's consume time, `None` for the rest.
 pub fn use_duration(stack: &ItemStack) -> Option<i32> {
     match kind(stack) {
         UseKind::Bow | UseKind::Crossbow | UseKind::Trident | UseKind::Shield | UseKind::Spear => {
@@ -105,8 +115,21 @@ pub fn use_duration(stack: &ItemStack) -> Option<i32> {
         UseKind::Consumable => consume::use_duration(stack),
         UseKind::Brush => Some(200),
         UseKind::Bundle => Some(bundle::USE_DURATION),
-        UseKind::Spyglass | UseKind::GoatHorn | UseKind::None => None,
+        UseKind::Spyglass => Some(SPYGLASS_USE),
+        UseKind::GoatHorn => Some(instrument_ticks(stack)),
+        UseKind::None => None,
     }
+}
+
+/// `InstrumentItem.getUseDuration`: the instrument's seconds in ticks, 0 without one.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla's (int) cast of the tick count"
+)]
+fn instrument_ticks(stack: &ItemStack) -> i32 {
+    instrument::of(stack).map_or(0, |instrument| {
+        (instrument.use_duration * 20.0).floor() as i32
+    })
 }
 
 /// Whether a crossbow holds charged projectiles (`CrossbowItem.isCharged`).
@@ -154,8 +177,58 @@ pub fn start(
             loadable
         }
         UseKind::Trident => !shoot::trident_refused(ctx, stack),
-        UseKind::Shield | UseKind::Spear | UseKind::Spyglass | UseKind::Bundle => true,
-        UseKind::Consumable | UseKind::GoatHorn | UseKind::Brush | UseKind::None => {
+        UseKind::Shield | UseKind::Spear | UseKind::Bundle => true,
+        UseKind::Spyglass => {
+            play_use_sound(ctx, "minecraft:item.spyglass.use", SoundSource::Players);
+            award_used(ctx, stack);
+            true
+        }
+        UseKind::GoatHorn => {
+            let Some(instrument) = instrument::of(stack) else {
+                // `InstrumentItem.use`: a horn without an instrument fails.
+                return UseStart::Refused;
+            };
+            if let Some(sound) = instrument::sound_id(&instrument.sound) {
+                ctx.events().push(LivingEvent::SourcedSound {
+                    sound,
+                    source: SoundSource::Records,
+                    volume: instrument.range / 16.0,
+                    pitch: 1.0,
+                });
+            }
+            let id = ctx.entity_id();
+            let pos = ctx.position();
+            ctx.world().post_game_event(
+                GameEvent::INSTRUMENT_PLAY,
+                pos,
+                &GameEventContext::of(crate::entity::EntityRef::Player(id)),
+            );
+            if instrument.durability_damage > 0 {
+                let mut damaged = stack.clone();
+                let infinite = ctx.abilities().instabuild;
+                let changed = durability::hurt_and_break(
+                    &mut damaged,
+                    instrument.durability_damage,
+                    infinite,
+                    &mut ctx.world().context().entity_random,
+                );
+                if changed != Durability::Unchanged {
+                    ctx.set_equipment(slot_of(hand), damaged);
+                }
+            }
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla's (int) cast of the tick count"
+            )]
+            let ticks = (instrument.use_duration * 20.0).floor() as i32;
+            ctx.events().push(LivingEvent::ItemCooldown {
+                group: cooldowns::group_of(stack),
+                ticks,
+            });
+            award_used(ctx, stack);
+            true
+        }
+        UseKind::Consumable | UseKind::Brush | UseKind::None => {
             return UseStart::NotUsed;
         }
     };
@@ -190,7 +263,7 @@ pub fn on_use_tick(
 }
 
 /// `Item.releaseUsing` of the stack in use with `remaining` ticks left (B32): the bow shoots,
-/// the trident is thrown; the others do nothing.
+/// the trident is thrown, the spyglass plays its stop sound; the others do nothing.
 pub fn release_using(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -200,8 +273,51 @@ pub fn release_using(
     match kind(stack) {
         UseKind::Bow => shoot::release_bow(state, ctx, stack, remaining),
         UseKind::Trident => shoot::release_trident(state, ctx, stack, remaining),
+        UseKind::Spyglass => stop_spyglass(ctx),
         _ => {}
     }
+}
+
+/// `Item.finishUsingItem` of a completed use: the spyglass stops with its sound; the
+/// consumable's own finish runs after this (the others do nothing).
+pub fn finish_using(ctx: &mut dyn LivingCtx, stack: &ItemStack) {
+    if kind(stack) == UseKind::Spyglass {
+        stop_spyglass(ctx);
+    }
+}
+
+/// `SpyglassItem.stopUsing`: the stop sound.
+fn stop_spyglass(ctx: &mut dyn LivingCtx) {
+    play_use_sound(
+        ctx,
+        "minecraft:item.spyglass.stop_using",
+        SoundSource::Players,
+    );
+}
+
+/// `Entity.playSound` (a player's own sound to everyone nearby, itself included).
+fn play_use_sound(ctx: &mut dyn LivingCtx, name: &str, source: SoundSource) {
+    if ctx.is_silent() {
+        return;
+    }
+    if let Some(sound) = consume::named_sound(name) {
+        ctx.events().push(LivingEvent::SourcedSound {
+            sound,
+            source,
+            volume: 1.0,
+            pitch: 1.0,
+        });
+    }
+}
+
+/// `Player.awardStat(Stats.ITEM_USED.get(item))` of a use.
+fn award_used(ctx: &mut dyn LivingCtx, stack: &ItemStack) {
+    let player = ctx.entity_id();
+    let item = stack.item().name();
+    ctx.world()
+        .context()
+        .award
+        .award(player, crate::stat::StatKind::Used, item, 1);
 }
 
 #[cfg(test)]
@@ -224,8 +340,8 @@ mod tests {
             ("minecraft:trident", UseKind::Trident, Some(LONG_USE)),
             ("minecraft:shield", UseKind::Shield, Some(LONG_USE)),
             ("minecraft:iron_spear", UseKind::Spear, Some(LONG_USE)),
-            ("minecraft:spyglass", UseKind::Spyglass, None),
-            ("minecraft:goat_horn", UseKind::GoatHorn, None),
+            ("minecraft:spyglass", UseKind::Spyglass, Some(SPYGLASS_USE)),
+            ("minecraft:goat_horn", UseKind::GoatHorn, Some(140)),
             ("minecraft:bread", UseKind::Consumable, Some(32)),
             ("minecraft:stone", UseKind::None, None),
         ];
@@ -238,5 +354,139 @@ mod tests {
         assert!(!is_charged(&stack("minecraft:crossbow")));
         assert!(UseKind::Crossbow.use_on_release());
         assert!(!UseKind::Bow.use_on_release());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test data")]
+mod use_start_tests {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::living::{Abilities, LivingEvents};
+    use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, PlayerFacts};
+
+    const ID: i32 = 5;
+
+    struct Ctx {
+        world: MemoryWorld,
+        main: ItemStack,
+        events: LivingEvents,
+    }
+
+    impl LivingCtx for Ctx {
+        fn entity_id(&self) -> i32 {
+            ID
+        }
+
+        fn world(&mut self) -> &mut dyn BlockWorld {
+            &mut self.world
+        }
+
+        fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+            if slot == EquipmentSlot::Mainhand {
+                &self.main
+            } else {
+                crate::living::empty_stack()
+            }
+        }
+
+        fn abilities(&self) -> Abilities {
+            Abilities::default()
+        }
+
+        fn events(&mut self) -> &mut LivingEvents {
+            &mut self.events
+        }
+    }
+
+    fn stack(name: &str) -> ItemStack {
+        ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), 1)
+    }
+
+    #[test]
+    fn spyglass_and_goat_horn_start_and_sound() {
+        let awards = crate::award::RecordingAwards::default();
+        let mut world = MemoryWorld::new();
+        world.add_player(PlayerFacts::standing(ID, Vec3::new(0.5, 0.0, 0.5)));
+        world.listen(plank_types::BlockPos::new(0, 0, 0), 16);
+        world.context().award = Box::new(awards.clone());
+        let mut state = LivingState::new_player();
+        let mut ctx = Ctx {
+            world,
+            main: ItemStack::EMPTY,
+            events: LivingEvents::default(),
+        };
+        let logged = |awards: &crate::award::RecordingAwards| awards.log.lock().unwrap().clone();
+
+        // The spyglass: a 1200-tick use that starts with its sound and the item use.
+        let spyglass = stack("minecraft:spyglass");
+        ctx.main = spyglass.clone();
+        assert_eq!(
+            start(&mut state, &mut ctx, Hand::Main, &spyglass),
+            UseStart::Started
+        );
+        assert_eq!(state.use_state.remaining, SPYGLASS_USE);
+        assert!(matches!(
+            ctx.events.take().as_slice(),
+            [LivingEvent::SourcedSound {
+                source: SoundSource::Players,
+                ..
+            }]
+        ));
+        assert!(logged(&awards).contains(&"award:5:Used:minecraft:spyglass:1".to_owned()));
+        // The release and the completion both stop it with the stop sound.
+        release_using(&mut state, &mut ctx, &spyglass, 1199);
+        assert!(matches!(
+            ctx.events.take().as_slice(),
+            [LivingEvent::SourcedSound {
+                source: SoundSource::Players,
+                ..
+            }]
+        ));
+        finish_using(&mut ctx, &spyglass);
+        assert!(matches!(
+            ctx.events.take().as_slice(),
+            [LivingEvent::SourcedSound { .. }]
+        ));
+        state.use_state.release();
+
+        // The goat horn: a 140-tick use, its instrument sound at range/16, the
+        // instrument_play game event, a 140-tick cooldown and the item use.
+        let horn = stack("minecraft:goat_horn");
+        ctx.main = horn.clone();
+        assert_eq!(
+            start(&mut state, &mut ctx, Hand::Main, &horn),
+            UseStart::Started
+        );
+        assert_eq!(state.use_state.remaining, 140);
+        assert_eq!(
+            ctx.events.take(),
+            [
+                LivingEvent::SourcedSound {
+                    sound: crate::interaction::consume::named_sound(
+                        "minecraft:item.goat_horn.sound.0"
+                    )
+                    .unwrap(),
+                    source: SoundSource::Records,
+                    volume: 16.0,
+                    pitch: 1.0,
+                },
+                LivingEvent::ItemCooldown {
+                    group: "minecraft:goat_horn".to_owned(),
+                    ticks: 140,
+                },
+            ]
+        );
+        assert!(logged(&awards).contains(&"award:5:Used:minecraft:goat_horn:1".to_owned()));
+        let posts = ctx.world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::INSTRUMENT_PLAY);
+        assert_eq!(
+            posts[0].context.source,
+            Some(crate::entity::EntityRef::Player(ID))
+        );
     }
 }
