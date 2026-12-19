@@ -300,23 +300,23 @@ pub(crate) fn bounding_box_with(
     // by the images of the near and far corners alone. Start the span at the near corner's
     // image, widen it by the far corner's, then shift the whole span to its place.
     let pivot = (around.x, around.y, around.z);
-    let far_local = (extent.0 - 1, extent.1 - 1, extent.2 - 1);
-    let corners = [
+    let far_corner = (extent.0 - 1, extent.1 - 1, extent.2 - 1);
+    let corner_images = [
         transform_pos((0, 0, 0), flip, turn, pivot),
-        transform_pos(far_local, flip, turn, pivot),
+        transform_pos(far_corner, flip, turn, pivot),
     ];
-    let mut lowest = corners[0];
-    let mut highest = corners[0];
-    for corner in corners.into_iter().skip(1) {
-        lowest = (
-            lowest.0.min(corner.0),
-            lowest.1.min(corner.1),
-            lowest.2.min(corner.2),
-        );
+    let mut lowest = corner_images[0];
+    let mut highest = corner_images[0];
+    for corner in corner_images.into_iter().skip(1) {
         highest = (
             highest.0.max(corner.0),
             highest.1.max(corner.1),
             highest.2.max(corner.2),
+        );
+        lowest = (
+            lowest.0.min(corner.0),
+            lowest.1.min(corner.1),
+            lowest.2.min(corner.2),
         );
     }
     BoundingBox::new(
