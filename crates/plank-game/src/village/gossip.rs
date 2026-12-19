@@ -521,14 +521,13 @@ impl GossipContainer {
 
     /// `GossipContainer.remove(target, type)`: drops one entry from the subject's
     /// record, and the subject itself when that was its last entry.
-    pub fn remove_type(&mut self, subject: u128, gossip_type: GossipType) {
-        let drained = match self.subjects.get_mut(&subject) {
-            Some(record) => record.remove(gossip_type),
-            None => false,
-        };
-        if drained {
-            self.subjects.remove(&subject);
-        }
+    pub fn remove_type(&mut self, subject: u128, kind: GossipType) {
+        self.subjects.retain_mut(|held_subject, record| {
+            if *held_subject != subject {
+                return true;
+            }
+            !record.remove(kind)
+        });
     }
 
     /// `remove(type)`: drops that type from every subject.
