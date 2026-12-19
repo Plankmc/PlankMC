@@ -1342,6 +1342,12 @@ mod tests {
         }
     }
 
+    /// [`config`] with the EULA accepted in its server folder, for tests that start a server.
+    fn accepted_config(dir: &Path) -> LaunchConfig {
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        config(dir)
+    }
+
     /// One RCON request and its single response packet.
     fn rcon_request(stream: &mut TcpStream, id: i32, kind: i32, body: &str) -> (i32, String) {
         use std::io::{Read, Write};
@@ -1366,7 +1372,7 @@ mod tests {
                 bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 password: "pw".to_owned(),
             }),
-            ..config(dir.path())
+            ..accepted_config(dir.path())
         };
         let running = launch(config).expect("launch");
         let addr = running.rcon_addr().expect("RCON runs");
@@ -1502,7 +1508,7 @@ mod tests {
             assert_eq!(rcon.bind.ip(), expected, "rcon.ip={rcon_ip}");
             let running = launch(LaunchConfig {
                 rcon: Some(rcon),
-                ..config(dir.path())
+                ..accepted_config(dir.path())
             })
             .expect("launch");
             let addr = running.rcon_addr().expect("RCON runs");
@@ -1519,7 +1525,7 @@ mod tests {
     fn stop_closes_the_listener_before_stopping_the_game() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
-        let mut running = launch(config(dir.path())).expect("launch");
+        let mut running = launch(accepted_config(dir.path())).expect("launch");
         let addr = running.local_addr();
         assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok());
 
@@ -1545,7 +1551,7 @@ mod tests {
     fn a_cancelled_start_returns_none_and_releases_the_lock() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
-        let config = config(dir.path());
+        let config = accepted_config(dir.path());
         let world_dir = config.world.dir.clone();
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(launch_cancellable(config, cancel).unwrap().is_none());

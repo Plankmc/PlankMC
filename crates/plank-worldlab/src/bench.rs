@@ -1390,6 +1390,7 @@ pub(crate) fn start(
             }
             std::fs::write(dir.join("server.properties"), props)?;
             std::fs::write(dir.join("plank.toml"), "[levels]\nallow-end = false\n")?;
+            std::fs::write(dir.join("eula.txt"), "eula=true\n")?;
             let log = std::fs::File::create(dir.join("stdout.log"))?;
             let child = Command::new(plank_bin)
                 .arg("--dir")

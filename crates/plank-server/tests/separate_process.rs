@@ -61,6 +61,7 @@ fn a_separate_server_process_serves_a_session_with_item_components() {
     )
     .unwrap();
     fs::write(dir.path().join("ops.json"), operators_json(&["Tester"], 4)).unwrap();
+    fs::write(dir.path().join("eula.txt"), "eula=true\n").unwrap();
     // The binary reads the official jar from its server folder's cache; copy the test host's
     // verified copy so the process needs no network access.
     let _ = plank_mojang::testing::assets();

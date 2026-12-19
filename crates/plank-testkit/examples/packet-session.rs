@@ -397,6 +397,7 @@ mod session {
         ) -> Result<(Self, SocketAddr)> {
             std::fs::write(dir.join("server.properties"), PROPERTIES)?;
             std::fs::write(dir.join("ops.json"), operators_json(&[OPERATOR], 4))?;
+            std::fs::write(dir.join("eula.txt"), "eula=true\n")?;
             let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
                 .local_addr()?
                 .port();

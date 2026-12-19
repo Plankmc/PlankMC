@@ -296,6 +296,8 @@ impl Started {
 
 /// Starts Plank on `dir` (its log goes to `stdout-<boots>.log`).
 fn spawn_plank(dir: &Path, bin: &Path, boots: u32) -> Result<Child> {
+    // Every (re)start accepts the EULA, as a real server folder must.
+    std::fs::write(dir.join("eula.txt"), "eula=true\n")?;
     let log = std::fs::File::create(dir.join(format!("stdout-{boots}.log")))?;
     Command::new(bin)
         .arg("--dir")
