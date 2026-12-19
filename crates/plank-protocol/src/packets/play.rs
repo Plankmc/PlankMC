@@ -47,9 +47,10 @@ pub use advancement::{
     DisplayInfo, PositionedAdvancement, ProgressEntry, StatValue, UpdateAdvancements,
 };
 pub use block::{
-    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
-    LevelEvent, OpenBook, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
-    SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, StopSound, UseItem, UseItemOn,
+    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
+    ChunksBiomes, InteractionHand, LevelEvent, OpenBook, OpenSignEditor, PlayerAction,
+    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SignSide, SignUpdate, Sound,
+    SoundEventRef, StopSound, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
