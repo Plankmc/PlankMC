@@ -307,21 +307,11 @@ impl Placer for HugeFungus {
         // Draw order matters: height first, then the doubling draw; the wide
         // draw comes last and only for an unplanted fungus that fits.
         let mut stem_height = draw_source.next_int_between(4, 13);
-        match draw_source.next_int_bounded(12) {
-            0 => stem_height *= 2,
-            _ => {}
+        stem_height *= 1 + i32::from(draw_source.next_int_bounded(12) == 0);
+        if !self.planted && base_pos.y + stem_height + 1 >= context.heights.height {
+            return false;
         }
-        match (
-            self.planted,
-            base_pos.y + stem_height + 1 >= context.heights.height,
-        ) {
-            (false, true) => return false,
-            _ => {}
-        }
-        let wide_stem = match self.planted {
-            true => false,
-            false => draw_source.next_float() < 0.06,
-        };
+        let wide_stem = !self.planted && draw_source.next_float() < 0.06;
         feature_level.set_block(base_pos, 0, UPDATE_NONE);
         self.place_stem(feature_level, draw_source, base_pos, stem_height, wide_stem);
         self.build_cap(feature_level, draw_source, base_pos, stem_height, wide_stem);

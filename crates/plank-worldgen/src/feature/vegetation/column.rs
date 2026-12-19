@@ -74,17 +74,16 @@ impl Placer for BlockColumn {
         }
         let mut scan_pos = step(column_base, self.direction);
         for scanned_depth in 0..stack_total {
-            match self.allowed_placement.test(feature_level, scan_pos) {
-                true => scan_pos = step(scan_pos, self.direction),
-                false => {
-                    truncate(
-                        &mut layer_heights,
-                        stack_total,
-                        scanned_depth,
-                        self.prioritize_tip,
-                    );
-                    break;
-                }
+            if self.allowed_placement.test(feature_level, scan_pos) {
+                scan_pos = step(scan_pos, self.direction);
+            } else {
+                truncate(
+                    &mut layer_heights,
+                    stack_total,
+                    scanned_depth,
+                    self.prioritize_tip,
+                );
+                break;
             }
         }
         let mut build_pos = column_base;

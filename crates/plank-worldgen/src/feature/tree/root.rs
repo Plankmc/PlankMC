@@ -88,7 +88,7 @@ impl RootPlacer {
             let mut direction_roots = Vec::new();
             // A failed simulation aborts before any placement and before the
             // later directions are simulated.
-            match self.simulate(
+            let simulated = self.simulate(
                 level,
                 random,
                 neighbour_cell,
@@ -96,13 +96,12 @@ impl RootPlacer {
                 trunk_centre,
                 &mut direction_roots,
                 0,
-            ) {
-                true => {
-                    collected_roots.extend(direction_roots);
-                    collected_roots.push(neighbour_cell);
-                }
-                false => return false,
+            );
+            if !simulated {
+                return false;
             }
+            collected_roots.extend(direction_roots);
+            collected_roots.push(neighbour_cell);
         }
         // Placements (and their state draws) happen only after every
         // direction has simulated, in collected order.
@@ -159,15 +158,15 @@ impl RootPlacer {
             distance_from_trunk > width_limit - 3 && distance_from_trunk <= width_limit,
             distance_from_trunk > width_limit,
         ) {
-            (true, _) => {
+            (true, false) => {
                 if random.next_float() < self.random_skew_chance {
                     candidates.push(off(forward_cell, 0, -1, 0));
                 }
             }
             (_, true) => {}
-            _ => {
-                let skew_missed = !(random.next_float() < self.random_skew_chance);
-                if skew_missed && random.next_boolean() {
+            (false, false) => {
+                let skew_hit = random.next_float() < self.random_skew_chance;
+                if !skew_hit && random.next_boolean() {
                     candidates.clear();
                     candidates.push(forward_cell);
                 }

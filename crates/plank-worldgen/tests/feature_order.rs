@@ -241,7 +241,7 @@ fn fungus_planted_draw_and_placement_order() {
             true,
             111,
             -4_643_305_556_424_848_399,
-            907_388_878_422_253_507_1
+            9_073_888_784_222_535_071
         )
     );
     assert!(count_named(&outcome, "minecraft:crimson_stem") >= 20);

@@ -196,9 +196,8 @@ fn radial_search(
         let trial_z =
             centre_z.wrapping_add((f64::from(sweep_angle).cos() * f64::from(search_radius)) as i32);
         let trial_column = candidate(router, targets, trial_x, trial_z);
-        match trial_column.fitness.cmp(&leading_candidate.fitness) {
-            std::cmp::Ordering::Less => *leading_candidate = trial_column,
-            _ => {}
+        if trial_column.fitness.cmp(&leading_candidate.fitness) == std::cmp::Ordering::Less {
+            *leading_candidate = trial_column;
         }
         sweep_angle += ring_step / search_radius;
         if f64::from(sweep_angle) > std::f64::consts::TAU {
