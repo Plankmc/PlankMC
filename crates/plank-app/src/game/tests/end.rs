@@ -561,6 +561,43 @@ fn all_four_ritual_crystals_explode_at_the_summoning() {
     );
 }
 
+/// `EnderDragonFight.tryRespawn`: a crystal counts for a side when its box intersects the
+/// unit box of the block three out from the portal centre — on the block beside the exact
+/// one, or one block lower, the ritual still starts.
+#[test]
+fn crystals_touching_the_ritual_blocks_start_the_respawn() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        // North and east one block to the side, south one block down, west exact.
+        for pos in [
+            Vec3::new(1.5, f64::from(center.y), -2.5),
+            Vec3::new(3.5, f64::from(center.y), 1.5),
+            Vec3::new(0.5, f64::from(center.y - 1), 3.5),
+            Vec3::new(-2.5, f64::from(center.y), 0.5),
+        ] {
+            state
+                .summon_entity("minecraft:end_crystal", pos, None)
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    let started = fight(&state);
+    assert_eq!(started.respawn_stage, Some(DragonRespawnStage::Start));
+    assert_eq!(started.respawn_crystals.len(), 4);
+}
+
 /// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
 /// event: a ritual crystal still aborts the respawn.
 #[test]

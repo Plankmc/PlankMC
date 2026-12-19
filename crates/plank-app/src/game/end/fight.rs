@@ -465,7 +465,7 @@ impl ServerState {
                 let center = BlockPos::new(location.x, location.y + 1, location.z);
                 let mut crystals = Vec::new();
                 let mut complete = true;
-                for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+                for (dx, dz) in [(0, -3), (3, 0), (0, 3), (-3, 0)] {
                     let at = BlockPos::new(center.x + dx, center.y, center.z + dz);
                     let found = self.crystals_at(at);
                     if found.is_empty() {
@@ -482,17 +482,28 @@ impl ServerState {
         self.world.end_fight = Some(fight);
     }
 
-    /// The UUIDs of the end crystals whose block is `at` (`getEntitiesOfClass` of the
-    /// one-block box).
+    /// The UUIDs of the end crystals whose box intersects the unit box of `at`
+    /// (`getEntitiesOfClass(EndCrystal, new AABB(at))`, strict intersection).
     fn crystals_at(&self, at: BlockPos) -> Vec<Uuid> {
+        let block = [
+            f64::from(at.x),
+            f64::from(at.y),
+            f64::from(at.z),
+            f64::from(at.x) + 1.0,
+            f64::from(at.y) + 1.0,
+            f64::from(at.z) + 1.0,
+        ];
         self.block_changes
             .context
             .entities
             .iter()
             .filter(|entity| {
-                entity.base.is_alive()
-                    && end_crystal::is_end_crystal(entity)
-                    && entity.base.block_pos() == at
+                if !entity.base.is_alive() || !end_crystal::is_end_crystal(entity) {
+                    return false;
+                }
+                let crystal = entity.base.bounding_box();
+                (0..3)
+                    .all(|axis| crystal[axis] < block[axis + 3] && block[axis] < crystal[axis + 3])
             })
             .map(|entity| Uuid::from_u128(entity.base.uuid))
             .collect()
