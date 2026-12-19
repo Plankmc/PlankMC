@@ -217,7 +217,7 @@ impl BeeGoal {
             Self::EnterHive(goal) => goal.tick(cx),
             Self::ValidateHive(goal) => goal.tick(cx),
             Self::ValidateFlower(goal) => goal.tick(cx),
-            Self::Pollinate(goal) => goal.tick(cx),
+            Self::Pollinate(goal) => goal.tend_flower_hover(cx),
             Self::LocateHive(goal) => goal.tick(cx),
             Self::GoToHive(goal) => goal.head_for_hive(cx),
             Self::GoToKnownFlower(goal) => goal.head_for_known_flower(cx),
@@ -1071,82 +1071,109 @@ impl PollinateGoal {
         });
     }
 
-    /// `tick`: hover over the flower, periodically changing the hover position; gathers
-    /// successful ticks and plays the pollinate sound now and then.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(data) = bee_state(cx) else {
+    /// `tick`: hover over the flower. The pollinating count advances first
+    /// (past its limit the flower is forgotten); from far off the bee aims at
+    /// the flower top and stops there for this tick; close in it tends the
+    /// hover spot, now and then shifting it, gathers a successful tick and
+    /// may sound.
+    pub fn tend_flower_hover(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(state) = bee_state(cx) else {
             return;
         };
-        let Some(flower) = data.flower_pos else {
+        let Some(flower) = state.flower_pos else {
             return;
         };
-        // `Vec3.atBottomCenterOf(savedFlowerPos).add(0.0, 0.6F, 0.0)`.
-        let flower_pos = Vec3::new(
+        let flower_top = Vec3::new(
             f64::from(flower.x) + 0.5,
             f64::from(flower.y) + HOVER_HEIGHT_WITHIN_FLOWER,
             f64::from(flower.z) + 0.5,
         );
-        let pollinating_ticks = data.pollinating_ticks + 1;
-        set(cx, |data| data.pollinating_ticks = pollinating_ticks);
-        if pollinating_ticks > MAX_POLLINATING_TICKS {
-            bee::drop_flower(cx.mob);
-            set(cx, |data| {
-                data.pollinating = false;
-                data.remaining_cooldown_before_locating_new_flower =
-                    COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
-            });
+        if spend_pollinating_tick(cx, &state) || approach_flower_from_far(cx, flower_top) {
             return;
         }
-        if dist_sqr(cx.mob.base().pos, flower_pos) > 1.0 {
-            set(cx, |data| data.hover_pos = Some(flower_pos));
-            cx.moves
-                .set_wanted_position(flower_pos.x, flower_pos.y, flower_pos.z, POLLINATE_SPEED);
-            return;
-        }
-        let hover = data.hover_pos.unwrap_or(flower_pos);
-        set(cx, |data| data.hover_pos = Some(hover));
-        let arrived = dist_sqr(cx.mob.base().pos, hover) <= ARRIVAL_THRESHOLD * ARRIVAL_THRESHOLD;
-        let mut should_set_wanted = true;
-        if arrived {
-            if cx.mob.e().next_int(POSITION_CHANGE_CHANCE) == 0 {
-                let offset_x = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
-                let offset_z = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
-                let hover = Vec3::new(
-                    flower_pos.x + f64::from(offset_x),
-                    flower_pos.y,
-                    flower_pos.z + f64::from(offset_z),
-                );
-                set(cx, |data| data.hover_pos = Some(hover));
-                cx.nav.stop();
-            } else {
-                should_set_wanted = false;
-            }
-            cx.look
-                .set_look_at_default(flower_pos.x, flower_pos.y, flower_pos.z);
-        }
-        if should_set_wanted {
-            let hover = bee_state(cx)
-                .and_then(|data| data.hover_pos)
-                .unwrap_or(flower_pos);
-            cx.moves
-                .set_wanted_position(hover.x, hover.y, hover.z, POLLINATE_SPEED);
-        }
-        let successful = bee_state(cx).map_or(0, |data| data.successful_pollinating_ticks) + 1;
-        set(cx, |data| data.successful_pollinating_ticks = successful);
-        let last = bee_state(cx).map_or(0, |data| data.last_sound_played_tick);
-        if cx.mob.e().next_float() < 0.05 && successful > last + 60 {
-            set(cx, |data| data.last_sound_played_tick = successful);
-            if let Some(sound) =
-                crate::entity::mob::sounds::sound_id("minecraft:entity.bee.pollinate")
-            {
-                cx.mob.sound(sound, 1.0, 1.0);
-            }
-        }
+        tend_arrived_hover(cx, flower_top, &state);
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         true
+    }
+}
+
+/// Advance the pollinating count; past the limit forget the flower first, then clear the flag and set the long locate wait.
+fn spend_pollinating_tick(cx: &mut AiCx<'_, '_>, state: &BeeData) -> bool {
+    let spent = state.pollinating_ticks + 1;
+    set(cx, |data| data.pollinating_ticks = spent);
+    if spent <= MAX_POLLINATING_TICKS {
+        return false;
+    }
+    bee::drop_flower(cx.mob);
+    set(cx, |data| {
+        data.pollinating = false;
+        data.remaining_cooldown_before_locating_new_flower = COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
+    });
+    true
+}
+
+/// From more than a block away, aim straight at the flower top and stop for this tick.
+fn approach_flower_from_far(cx: &mut AiCx<'_, '_>, flower_top: Vec3) -> bool {
+    if dist_sqr(cx.mob.base().pos, flower_top) <= 1.0 {
+        return false;
+    }
+    set(cx, |data| data.hover_pos = Some(flower_top));
+    cx.moves
+        .set_wanted_position(flower_top.x, flower_top.y, flower_top.z, POLLINATE_SPEED);
+    true
+}
+
+/// Close in: settle the hover spot, maybe shift it, aim at the spot, then count the success.
+fn tend_arrived_hover(cx: &mut AiCx<'_, '_>, flower_top: Vec3, state: &BeeData) {
+    let hover = state.hover_pos.unwrap_or(flower_top);
+    set(cx, |data| data.hover_pos = Some(hover));
+    let arrived = dist_sqr(cx.mob.base().pos, hover) <= ARRIVAL_THRESHOLD * ARRIVAL_THRESHOLD;
+    if decide_hover_wanted(cx, flower_top, arrived) {
+        let aimed = bee_state(cx)
+            .and_then(|data| data.hover_pos)
+            .unwrap_or(flower_top);
+        cx.moves
+            .set_wanted_position(aimed.x, aimed.y, aimed.z, POLLINATE_SPEED);
+    }
+    count_pollination_success_and_sound(cx);
+}
+
+/// Only on arrival draw for a fresh hover spot (two independent offset draws, navigation stopped) and look at the flower; a hold keeps the wanted spot unset.
+fn decide_hover_wanted(cx: &mut AiCx<'_, '_>, flower_top: Vec3, arrived: bool) -> bool {
+    if !arrived {
+        return true;
+    }
+    let shifted = cx.mob.e().next_int(POSITION_CHANGE_CHANCE) == 0;
+    if shifted {
+        let offset_x = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+        let offset_z = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+        let fresh = Vec3::new(
+            flower_top.x + f64::from(offset_x),
+            flower_top.y,
+            flower_top.z + f64::from(offset_z),
+        );
+        set(cx, |data| data.hover_pos = Some(fresh));
+        cx.nav.stop();
+    }
+    cx.look
+        .set_look_at_default(flower_top.x, flower_top.y, flower_top.z);
+    shifted
+}
+
+/// Count one successful tick, then draw the sound chance: past sixty ticks since the last stamp, a passing draw stamps and sounds.
+fn count_pollination_success_and_sound(cx: &mut AiCx<'_, '_>) {
+    let successful = bee_state(cx).map_or(0, |data| data.successful_pollinating_ticks) + 1;
+    set(cx, |data| data.successful_pollinating_ticks = successful);
+    let last = bee_state(cx).map_or(0, |data| data.last_sound_played_tick);
+    if cx.mob.e().next_float() < 0.05 && successful > last + 60 {
+        set(cx, |data| data.last_sound_played_tick = successful);
+        if let Some(sound) = crate::entity::mob::sounds::sound_id("minecraft:entity.bee.pollinate")
+        {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
     }
 }
 

@@ -986,7 +986,7 @@ fn m11d_be_pollinate_give_up_waits_two_hundred_ticks() {
         });
     });
     let mut goal = goals::PollinateGoal::default();
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.tend_flower_hover(cx));
     assert_eq!(
         h.world.context_ref().entity_random.state(),
         expect_rng.state(),
@@ -1040,7 +1040,7 @@ fn m11d_be_pollinate_hover_offsets_are_two_draws() {
     expected.next_float(); // the sound chance
     assert_ne!(offset_x, offset_z, "the two draws differ");
     let mut goal = goals::PollinateGoal::default();
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.tend_flower_hover(cx));
     let hover = h
         .mob(|cx| bee_data(cx).expect("the bee").hover_pos)
         .expect("a hover position");
@@ -1486,7 +1486,7 @@ fn m11d_be_pollinate_far_return_and_sound_spacing() {
         });
     });
     let mut goal = goals::PollinateGoal::default();
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.tend_flower_hover(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(
         data.pollinating_ticks, 6,
@@ -1527,7 +1527,7 @@ fn m11d_be_pollinate_far_return_and_sound_spacing() {
             data.last_sound_played_tick = 0;
         });
     });
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.tend_flower_hover(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.successful_pollinating_ticks, 11);
     assert_eq!(
@@ -1547,7 +1547,7 @@ fn m11d_be_pollinate_far_return_and_sound_spacing() {
         });
     });
     h.world.context().entity_random.set_seed(seed);
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.tend_flower_hover(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.successful_pollinating_ticks, 101);
     assert_eq!(
