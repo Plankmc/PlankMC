@@ -851,6 +851,20 @@ fn after_a_failed_save(failure: Failure, leaves: Leaves, heals: bool) -> Outcome
     };
     edit(&mut chunks, "minecraft:stone");
     autosaves(&mut chunks, &store, &mut now);
+    if failure == Failure::Io {
+        // How many autosaves pass in a fixed window depends on how fast the host drains
+        // the disk completions (a failed save is only retried after its failure arrived):
+        // wait for the retry on the game clock instead, with a tick budget.
+        let deadline = now + 1_000;
+        run_with_entities(
+            &mut chunks,
+            &storage,
+            &sink,
+            &mut now,
+            Some(&store),
+            |_, now| now >= deadline || hook.tries.load(Ordering::SeqCst) > 2,
+        );
+    }
 
     let ids: Vec<i32> = store.iter().map(Entity::id).collect();
     assert_eq!(ids.len(), 2, "both stands are in the game");

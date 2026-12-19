@@ -55,9 +55,37 @@ fn add_pack(dir: &Path) {
     fs::write(pack.join("pack.mcmeta"), b"{}").unwrap();
 }
 
+/// The game version the binary runs: `--game-version`, else the default (26.3).
+fn game_version(args: &[&str]) -> plank_data::GameVersion {
+    args.windows(2)
+        .find(|pair| pair[0] == "--game-version")
+        .and_then(|pair| pair[1].parse().ok())
+        .unwrap_or_default()
+}
+
+/// Copies the test host's verified official server jar for `version` into the server
+/// folder's `cache/`, where the binary looks for it.
+fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
+    let cache = plank_mojang::testing::cache_dir();
+    let version = plank_mojang::version::game_version(version.name()).unwrap();
+    plank_mojang::cache::Assets::ensure(version, &cache).expect("official server jar");
+    let target = into.join("cache");
+    fs::create_dir_all(&target).unwrap();
+    for name in [
+        format!("mojang_{}.jar", version.id),
+        format!("mojang_{}.server.jar", version.id),
+    ] {
+        fs::copy(cache.join(&name), target.join(&name)).unwrap();
+    }
+}
+
 /// Runs the binary. With `stop`, a `stop` line is already waiting on stdin, so the server
 /// stops by itself (the world is still opened before the stop takes effect).
 fn run(dir: &Path, args: &[&str], stop: bool) -> Output {
+    // The binary caches the official server jar next to the server (`cache/`) and downloads
+    // it when missing (with a 30 s budget that a loaded host blows). Give it the test host's
+    // verified copy instead of one download per test.
+    copy_jar_cache(dir, game_version(args));
     let mut child = Command::new(BIN)
         .arg("--dir")
         .arg(dir)

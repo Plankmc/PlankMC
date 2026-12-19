@@ -41,6 +41,7 @@ mod packet_limiter;
 mod player;
 mod player_data;
 mod portal;
+mod query;
 mod recipes;
 mod riding;
 mod scoreboard;
@@ -807,6 +808,10 @@ impl ServerState {
             S::SelectTrade(p) => {
                 village::merchant::select_trade(self, connection, p.item.0);
             }
+            // The F3+I tag queries (answered to a gamemaster) and the game rules screen.
+            S::BlockEntityTagQuery(query) => self.block_entity_tag_query(connection, &query),
+            S::EntityTagQuery(query) => self.entity_tag_query(connection, query),
+            S::SetGameRule(packet) => self.set_game_rule_packet(connection, &packet),
             // M9 R8: the crafter menu's slot toggles.
             S::ContainerSlotStateChanged(p) => containers::slot_state_changed(
                 self,

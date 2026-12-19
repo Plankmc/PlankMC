@@ -1365,7 +1365,10 @@ impl Player {
             | S::SignUpdate(_)
             | S::EditBook(_)
             | S::UseItem(_)
-            | S::UseItemOn(_) => {
+            | S::UseItemOn(_)
+            | S::BlockEntityTagQuery(_)
+            | S::EntityTagQuery(_)
+            | S::SetGameRule(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
             // Menu buttons (the lectern's, M9b D35), the crafter's slot toggles (M9 R8) and

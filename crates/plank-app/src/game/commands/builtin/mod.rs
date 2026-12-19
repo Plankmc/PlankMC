@@ -14,7 +14,7 @@ mod bossbar;
 mod clear;
 mod clone;
 mod damage;
-mod data;
+pub(crate) mod data;
 mod defaultgamemode;
 mod deop;
 mod dialog;
