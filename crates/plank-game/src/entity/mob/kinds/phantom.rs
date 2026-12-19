@@ -904,11 +904,11 @@ impl PhantomGoal {
             Self::AttackStrategy { next_sweep_tick } => Self::tick_strategy(next_sweep_tick, cx),
             Self::SweepAttack { .. } => Self::tick_sweep(cx),
             Self::CircleAroundAnchor {
-                angle,
-                distance,
-                height,
-                clockwise,
-            } => Self::tick_circle(cx, angle, distance, height, clockwise),
+                angle: sweep,
+                distance: radius,
+                height: hover,
+                clockwise: bank,
+            } => Self::tend_orbit(cx, sweep, radius, hover, bank),
             Self::AttackPlayerTarget { .. } => {}
         }
     }
@@ -984,47 +984,78 @@ impl PhantomGoal {
         }
     }
 
-    /// `PhantomCircleAroundAnchorGoal.tick`.
-    fn tick_circle(
+    /// Tend one circling spell: season the ring, maybe reset the heading, then keep the
+    /// aim off the floor and the ceiling. Draw order matters: the hover gate first, the
+    /// radius gate second, the heading gate third, each with its float only on a hit.
+    fn tend_orbit(
         cx: &mut AiCx<'_, '_>,
-        angle: &mut f32,
-        distance: &mut f32,
-        height: &mut f32,
-        clockwise: &mut f32,
+        sweep: &mut f32,
+        radius: &mut f32,
+        hover: &mut f32,
+        bank: &mut f32,
     ) {
+        Self::season_orbit_ring(cx, hover, radius, bank);
+        Self::reset_heading_when_due(cx, sweep, *radius, *hover, *bank);
+        Self::guard_floor_and_roof(cx, sweep, *radius, hover, *bank);
+    }
+
+    /// The two ring gates: redraw the hover band, or widen the ring (wrapping back and
+    /// reversing the bank past the widest ring).
+    fn season_orbit_ring(cx: &mut AiCx<'_, '_>, hover: &mut f32, radius: &mut f32, bank: &mut f32) {
         if cx.mob.e().next_int(reduced_tick_delay(350)) == 0 {
-            *height = -4.0 + cx.mob.e().next_float() * 9.0;
+            *hover = -4.0 + cx.mob.e().next_float() * 9.0;
         }
         if cx.mob.e().next_int(reduced_tick_delay(250)) == 0 {
-            *distance += 1.0;
-            if *distance > 15.0 {
-                *distance = 5.0;
-                *clockwise = -*clockwise;
+            *radius += 1.0;
+            if *radius > 15.0 {
+                *radius = 5.0;
+                *bank = -*bank;
             }
         }
+    }
+
+    /// The heading gate, then a repick when the aim point has been reached.
+    fn reset_heading_when_due(
+        cx: &mut AiCx<'_, '_>,
+        sweep: &mut f32,
+        radius: f32,
+        hover: f32,
+        bank: f32,
+    ) {
         if cx.mob.e().next_int(reduced_tick_delay(450)) == 0 {
-            *angle = cx.mob.e().next_float() * 2.0 * PI_F;
-            select_next(cx, angle, *distance, *height, *clockwise);
+            *sweep = cx.mob.e().next_float() * 2.0 * PI_F;
+            select_next(cx, sweep, radius, hover, bank);
         }
         if touching_target(cx) {
-            select_next(cx, angle, *distance, *height, *clockwise);
+            select_next(cx, sweep, radius, hover, bank);
         }
-        let here = cx.mob.base().block_pos();
-        let y = cx.mob.base().pos.y;
-        let target_y = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
-        if target_y < y {
-            let below = BlockPos::new(here.x, here.y - 1, here.z);
-            if !is_air(cx.mob.world.state(below)) {
-                *height = height.max(1.0);
-                select_next(cx, angle, *distance, *height, *clockwise);
+    }
+
+    /// Floor first, then the ceiling, re-reading the aim between the two because a
+    /// repick may have moved it.
+    fn guard_floor_and_roof(
+        cx: &mut AiCx<'_, '_>,
+        sweep: &mut f32,
+        radius: f32,
+        hover: &mut f32,
+        bank: f32,
+    ) {
+        let perch = cx.mob.base().block_pos();
+        let own_height = cx.mob.base().pos.y;
+        let aimed = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
+        if aimed < own_height {
+            let footing = BlockPos::new(perch.x, perch.y - 1, perch.z);
+            if !is_air(cx.mob.world.state(footing)) {
+                *hover = hover.max(1.0);
+                select_next(cx, sweep, radius, *hover, bank);
             }
         }
-        let target_y = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
-        if target_y > y {
-            let above = BlockPos::new(here.x, here.y + 1, here.z);
-            if !is_air(cx.mob.world.state(above)) {
-                *height = height.min(-1.0);
-                select_next(cx, angle, *distance, *height, *clockwise);
+        let aimed = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
+        if aimed > own_height {
+            let lintel = BlockPos::new(perch.x, perch.y + 1, perch.z);
+            if !is_air(cx.mob.world.state(lintel)) {
+                *hover = hover.min(-1.0);
+                select_next(cx, sweep, radius, *hover, bank);
             }
         }
     }
