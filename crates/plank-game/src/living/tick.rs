@@ -379,7 +379,16 @@ fn base_tick(
 ) {
     let id = ctx.entity_id();
     report.steps.push(TickStep::EnchantTick);
-    if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+    let known_movement = ctx.known_movement();
+    if let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) {
         let outcomes = with_entity_random(ctx.world(), |world, random| {
             with_level_random(world, |world, level_random| {
                 run_tick_effects(world, &facts, equipment, level_random, random)
@@ -438,7 +447,16 @@ fn base_tick(
     if !state.is_dead_or_dying() && body.last_block != Some(block) {
         body.last_block = Some(block);
         report.steps.push(TickStep::LocationChanged);
-        if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+        let known_movement = ctx.known_movement();
+        if let Some(facts) = enchant_facts(
+            ctx.world(),
+            id,
+            state,
+            body,
+            input,
+            equipment,
+            known_movement,
+        ) {
             let mut location = std::mem::take(&mut body.location);
             let outcomes = with_entity_random(ctx.world(), |world, random| {
                 with_level_random(world, |world, level_random| {
@@ -1077,7 +1095,16 @@ fn detect_equipment_changes(
         return;
     }
     let id = ctx.entity_id();
-    let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) else {
+    let known_movement = ctx.known_movement();
+    let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) else {
         return;
     };
     for index in changed {
@@ -1110,7 +1137,9 @@ fn detect_equipment_changes(
     }
 }
 
-/// The enchantment facts of the player: the world's facts with the body's values.
+/// The enchantment facts of the player: the world's facts with the body's values and
+/// the known movement the context carries (`getKnownMovement`: a player's last
+/// accepted move delta, which Soul Speed's tick effects read).
 fn enchant_facts(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -1118,8 +1147,10 @@ fn enchant_facts(
     body: &PlayerBody,
     input: &TickInput,
     equipment: &[ItemStack],
+    known_movement: Vec3,
 ) -> Option<EntityFacts> {
     let mut facts = facts_from_world(world.as_dyn(), EntityRef::Player(id))?;
+    facts.known_movement = known_movement;
     facts.pos = input.feet;
     facts.on_fire = is_on_fire(state);
     facts.in_water = input.in_water;
