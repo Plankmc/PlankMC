@@ -315,7 +315,14 @@ pub fn on_crystal_destroyed(
     let player = player.or_else(|| nearest_player(world, crystal_block));
     let healing = record::of(world, id).is_some_and(|data| data.nearest_crystal == Some(crystal));
     if healing && let Some(head) = parts::head_id(world, id) {
-        let mut source = DamageSource::of("minecraft:explosion");
+        // `damageSources().explosion(crystal, player)`: `player_explosion` when a player
+        // is credited, plain `explosion` otherwise.
+        let kind = if player.is_some() {
+            "minecraft:player_explosion"
+        } else {
+            "minecraft:explosion"
+        };
+        let mut source = DamageSource::of(kind);
         source.direct = Some(EntityRef::Stored(crystal));
         source.causing = player.map(EntityRef::Player);
         // The crystal may be gone already: its position is the source's.

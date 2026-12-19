@@ -520,10 +520,25 @@ fn m11c2_de_destroyed_crystal_hurts_the_head() {
     on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), Some(7));
     assert_eq!(mob(&world, id).living.health, before - 10.0);
     let source = last_damage_source(&world, id).expect("a damage event");
-    assert_eq!(source.kind, "minecraft:explosion");
+    // `damageSources().explosion(crystal, player)`: with a player credited the type is
+    // `player_explosion`, not plain `explosion`.
+    assert_eq!(source.kind, "minecraft:player_explosion");
     assert_eq!(source.direct, Some(EntityRef::Stored(crystal)));
     assert_eq!(source.causing, Some(EntityRef::Player(7)));
     assert_eq!(source.position, Some(Vec3::new(5.5, 64.0, 0.5)));
+}
+
+/// Without any player credited (none broke the crystal, none near it) the head hit keeps
+/// the plain `explosion` type.
+#[test]
+fn m11c2_de_crystal_hurt_without_a_player_is_a_plain_explosion() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(crystal);
+    on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), None);
+    let source = last_damage_source(&world, id).expect("a damage event");
+    assert_eq!(source.kind, "minecraft:explosion");
+    assert_eq!(source.causing, None);
 }
 
 /// A destroyed crystal that is not the one the dragon heals from does not hurt it.
