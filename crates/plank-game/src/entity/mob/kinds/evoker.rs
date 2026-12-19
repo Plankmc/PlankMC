@@ -697,39 +697,84 @@ fn create_fangs(
     }
 }
 
-/// `EvokerSummonSpellGoal.performSpellCasting` (see the module documentation).
+/// Three vex attendants bound to this caster, when the vex kind is known: one
+/// fully settled before the next is drawn.
 pub fn cast_summon(cx: &mut AiCx<'_, '_>) {
-    let Some(vex_type) = crate::entity::types::type_id("minecraft:vex") else {
+    let Some(vex_kind) = crate::entity::types::type_id("minecraft:vex") else {
         return;
     };
-    let owner = cx.mob.base().uuid;
+    let caster_uuid = cx.mob.base().uuid;
     for _ in 0..3 {
-        let block = cx.mob.base().block_pos();
-        let dx = -2 + cx.mob.e().next_int(5);
-        let dz = -2 + cx.mob.e().next_int(5);
-        let pos = BlockPos::new(block.x + dx, block.y + 1, block.z + dz);
-        let at = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y),
-            f64::from(pos.z) + 0.5,
-        );
-        let mut vex = super::super::spawn::create(&mut *cx.mob.world, vex_type, at);
-        vex.base.yaw = 0.0;
-        vex.base.pitch = 0.0;
-        super::super::spawn::finalize_spawn(
-            &mut *cx.mob.world,
-            &mut vex,
-            crate::hooks::SpawnReason::Spell,
-            &mut SpawnGroupData::default(),
-        );
-        let life = 20 * (30 + cx.mob.e().next_int(90));
-        if let EntityKind::Mob(mob) = &mut vex.kind
-            && let Species::Vex(data) = &mut mob.species
-        {
-            data.owner = Some(owner);
-            data.bound_origin = Some(pos);
-            data.limited_life = Some(life);
-        }
-        super::super::spawn::add_mob(&mut *cx.mob.world, vex, crate::hooks::SpawnReason::Spell);
+        usher_one_attendant(cx, vex_kind, caster_uuid);
     }
+}
+
+/// Where one attendant arrives: the block it will be bound to and the point in
+/// the middle of that block's top face.
+struct VexArrival {
+    bound_block: BlockPos,
+    arrival_point: Vec3,
+}
+
+/// Draw an arrival around the caster: the across offset first, then the along
+/// offset, a block up from the caster's own block.
+fn arrival_spot_around_caster(cx: &mut AiCx<'_, '_>) -> VexArrival {
+    let home_block = cx.mob.base().block_pos();
+    let across = -2 + cx.mob.e().next_int(5);
+    let along = -2 + cx.mob.e().next_int(5);
+    let bound_block = BlockPos::new(
+        home_block.x + across,
+        home_block.y + 1,
+        home_block.z + along,
+    );
+    let arrival_point = Vec3::new(
+        f64::from(bound_block.x) + 0.5,
+        f64::from(bound_block.y),
+        f64::from(bound_block.z) + 0.5,
+    );
+    VexArrival {
+        bound_block,
+        arrival_point,
+    }
+}
+
+/// Build one attendant at its arrival point, face level, and finalise it as a
+/// spell-summoned creature.
+fn materialise_attendant(
+    cx: &mut AiCx<'_, '_>,
+    vex_kind: i32,
+    arrival: &VexArrival,
+) -> crate::entity::Entity {
+    let mut attendant =
+        super::super::spawn::create(&mut *cx.mob.world, vex_kind, arrival.arrival_point);
+    attendant.base.yaw = 0.0;
+    attendant.base.pitch = 0.0;
+    super::super::spawn::finalize_spawn(
+        &mut *cx.mob.world,
+        &mut attendant,
+        crate::hooks::SpawnReason::Spell,
+        &mut SpawnGroupData::default(),
+    );
+    attendant
+}
+
+/// One attendant end to end. The life is drawn only after the creature exists
+/// and has been finalised, and the binding to caster, bound block and life span
+/// is written before it joins the world.
+fn usher_one_attendant(cx: &mut AiCx<'_, '_>, vex_kind: i32, caster_uuid: u128) {
+    let arrival = arrival_spot_around_caster(cx);
+    let mut attendant = materialise_attendant(cx, vex_kind, &arrival);
+    let life_ticks = 20 * (30 + cx.mob.e().next_int(90));
+    if let EntityKind::Mob(mob) = &mut attendant.kind
+        && let Species::Vex(data) = &mut mob.species
+    {
+        data.owner = Some(caster_uuid);
+        data.bound_origin = Some(arrival.bound_block);
+        data.limited_life = Some(life_ticks);
+    }
+    super::super::spawn::add_mob(
+        &mut *cx.mob.world,
+        attendant,
+        crate::hooks::SpawnReason::Spell,
+    );
 }
