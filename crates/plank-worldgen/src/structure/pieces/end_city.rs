@@ -348,59 +348,86 @@ impl City<'_> {
         parent: &EndCityPiece,
         pieces: &mut Vec<EndCityPiece>,
     ) -> bool {
-        let rotation = parent.rotation();
-        let length = self.random.next_int_bounded(4) + 1;
-        let mut last = push(
+        let heading = parent.rotation();
+        let run_length = self.random.next_int_bounded(4) + 1;
+        let mut tip = push(
             pieces,
-            parent.child(BlockPos::new(0, 0, -4), "bridge_piece", rotation, true),
+            parent.child(BlockPos::new(0, 0, -4), "bridge_piece", heading, true),
         );
-        pieces[last].header.gen_depth = -1;
-        let mut next_y = 0;
-        for _ in 0..length {
-            let (offset, name) = if self.random.next_boolean() {
-                let step = (BlockPos::new(0, next_y, -4), "bridge_piece");
-                next_y = 0;
-                step
-            } else {
-                let step = if self.random.next_boolean() {
-                    (BlockPos::new(0, next_y, -4), "bridge_steep_stairs")
-                } else {
-                    (BlockPos::new(0, next_y, -8), "bridge_gentle_stairs")
-                };
-                next_y = 4;
-                step
-            };
-            let piece = pieces[last].child(offset, name, rotation, true);
-            last = push(pieces, piece);
+        pieces[tip].header.gen_depth = -1;
+        let mut next_rise = 0;
+        for _ in 0..run_length {
+            let (step, piece_name) = self.next_bridge_step(&mut next_rise);
+            let piece = pieces[tip].child(step, piece_name, heading, true);
+            tip = push(pieces, piece);
         }
-        if !self.ship_created && self.random.next_int_bounded(10 - depth) == 0 {
-            let x = -8 + self.random.next_int_bounded(8);
-            let z = -70 + self.random.next_int_bounded(10);
-            let piece = pieces[last].child(BlockPos::new(x, next_y, z), "ship", rotation, true);
-            push(pieces, piece);
-            self.ship_created = true;
+        if !self.close_bridge_run(depth, tip, next_rise, pieces) {
+            return false;
+        }
+        let closing = pieces[tip].child(
+            BlockPos::new(4, next_rise, 0),
+            "bridge_end",
+            heading.then(Rotation::Clockwise180),
+            true,
+        );
+        tip = push(pieces, closing);
+        pieces[tip].header.gen_depth = -1;
+        true
+    }
+
+    /// The next piece of a bridge run: flat pieces keep the run level, while a steep or
+    /// gentle stair piece drops the following pieces by the stair's rise. Draw order
+    /// matters: the flat-or-stairs draw first, then the steep-or-gentle draw on stairs.
+    fn next_bridge_step(&mut self, next_rise: &mut i32) -> (BlockPos, &'static str) {
+        if self.random.next_boolean() {
+            let step = (BlockPos::new(0, *next_rise, -4), "bridge_piece");
+            *next_rise = 0;
+            step
         } else {
-            let parent = pieces[last].clone();
-            let offset = BlockPos::new(-3, next_y + 1, -11);
-            if !self.recursive_children(
+            let step = if self.random.next_boolean() {
+                (BlockPos::new(0, *next_rise, -4), "bridge_steep_stairs")
+            } else {
+                (BlockPos::new(0, *next_rise, -8), "bridge_gentle_stairs")
+            };
+            *next_rise = 4;
+            step
+        }
+    }
+
+    /// Ends a bridge run at its tip: the city's one ship when the depth-weighted draw
+    /// allows it (its sideways and length draws follow, in that order), otherwise a house
+    /// tower anchored ahead of the tip. False only when that house tower is refused.
+    fn close_bridge_run(
+        &mut self,
+        depth: i32,
+        tip: usize,
+        next_rise: i32,
+        pieces: &mut Vec<EndCityPiece>,
+    ) -> bool {
+        if !self.ship_created && self.random.next_int_bounded(10 - depth) == 0 {
+            let ship_sideways = -8 + self.random.next_int_bounded(8);
+            let ship_ahead = -70 + self.random.next_int_bounded(10);
+            let heading = pieces[tip].rotation();
+            let ship = pieces[tip].child(
+                BlockPos::new(ship_sideways, next_rise, ship_ahead),
+                "ship",
+                heading,
+                true,
+            );
+            push(pieces, ship);
+            self.ship_created = true;
+            true
+        } else {
+            let parent = pieces[tip].clone();
+            let anchor = BlockPos::new(-3, next_rise + 1, -11);
+            self.recursive_children(
                 Section::HouseTower,
                 depth + 1,
                 &parent,
-                Some(offset),
+                Some(anchor),
                 pieces,
-            ) {
-                return false;
-            }
+            )
         }
-        let piece = pieces[last].child(
-            BlockPos::new(4, next_y, 0),
-            "bridge_end",
-            rotation.then(Rotation::Clockwise180),
-            true,
-        );
-        last = push(pieces, piece);
-        pieces[last].header.gen_depth = -1;
-        true
     }
 
     /// `FAT_TOWER_GENERATOR`: a base, a middle piece, up to two more middle pieces each with
