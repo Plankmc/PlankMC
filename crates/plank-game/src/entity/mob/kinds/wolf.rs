@@ -231,18 +231,22 @@ impl super::d1::Hooks for Hooks {
     }
 
     fn ai_step(&self, cx: &mut MobCtx<'_>) {
-        // `Wolf.aiStep`: the persistent anger update on the server.
+        // `Wolf.aiStep`: the persistent anger update runs first on the server
+        // (it may draw), then the wet shake gets its start.
         anger::update_persistent_anger(cx, true);
-        // Then the wet shake's start (`isPathFinding` is not reachable from this hook).
-        if wolf_data(cx).is_some_and(|wolf| wolf.is_wet && !wolf.is_shaking) && cx.base().on_ground
-        {
-            set_wolf_fields(cx, |wolf| {
-                wolf.is_shaking = true;
-                wolf.shake_anim = 0.0;
-                wolf.shake_anim_o = 0.0;
-            });
-            cx.entity_event(8);
+        // Only a wet, not-yet-shaking wolf standing on the ground starts to shake.
+        let Some(wolf) = wolf_data(cx) else {
+            return;
+        };
+        if !(wolf.is_wet && !wolf.is_shaking) || !cx.base().on_ground {
+            return;
         }
+        set_wolf_fields(cx, |wolf| {
+            wolf.is_shaking = true;
+            wolf.shake_anim = 0.0;
+            wolf.shake_anim_o = 0.0;
+        });
+        cx.entity_event(8);
     }
 
     fn post_tick(&self, cx: &mut MobCtx<'_>) {
