@@ -756,72 +756,148 @@ fn calculate_jump_vector_for_angle(
     angle: i32,
     check_collision: bool,
 ) -> Option<Vec3> {
-    let mob_pos = cx.mob.base().pos;
-    let plane = scale(
-        normalize(Vec3::new(
-            target_pos.x - mob_pos.x,
-            0.0,
-            target_pos.z - mob_pos.z,
-        )),
-        0.5,
-    );
-    let target_position = sub(target_pos, plane);
-    let direction = sub(target_position, mob_pos);
-    #[allow(clippy::cast_precision_loss, reason = "an int degree")]
-    let angle_rad = (angle as f32) * std::f32::consts::PI / 180.0;
-    let xz_angle = direction.z.atan2(direction.x);
-    let r2 = length_sqr(Vec3::new(direction.x, 0.0, direction.z));
-    let r = r2.sqrt();
-    let y = direction.y;
+    let start = cx.mob.base().pos;
+    let shot = measure_shot(start, target_pos);
     let gravity = if cx.mob.base().no_gravity {
         0.0
     } else {
         cx.mob.attribute("minecraft:gravity")
     };
-    let sin_2_angle = f64::from(2.0 * angle_rad).sin();
-    let cos_angle_sqr = f64::from(angle_rad.cos()).powi(2);
-    let sin_angle = f64::from(angle_rad.sin());
-    let cos_angle = f64::from(angle_rad.cos());
-    let sin_xz = xz_angle.sin();
-    let cos_xz = xz_angle.cos();
-    let v0_sqr = r2 * gravity / (r * sin_2_angle - 2.0 * y * cos_angle_sqr);
-    if v0_sqr < 0.0 || v0_sqr.is_nan() {
+    let arc = launch_arc(&shot, angle, gravity, max_jump_velocity)?;
+    if check_collision && !arc_stays_clear(cx, start, &shot, &arc, gravity) {
         return None;
     }
-    let v0 = v0_sqr.sqrt();
-    if v0 > f64::from(max_jump_velocity) {
+    Some(scale(
+        Vec3::new(
+            arc.along * shot.heading_cosine,
+            arc.up,
+            arc.along * shot.heading_sine,
+        ),
+        0.95,
+    ))
+}
+
+/// The shape of one shot: the ground reach and rise to a point half a unit short
+/// of the goal (aiming short of the landing centre), and the ground heading.
+struct ShotGeometry {
+    /// The shortened ground reach, squared.
+    reach_sqr: f64,
+    /// The shortened ground reach.
+    reach: f64,
+    /// The height gain to the shortened goal.
+    rise: f64,
+    /// Sine of the ground heading.
+    heading_sine: f64,
+    /// Cosine of the ground heading.
+    heading_cosine: f64,
+}
+
+/// Measures the shot from `start` to `goal`, aiming at a point half a unit short
+/// of the goal along the ground plane.
+fn measure_shot(start: Vec3, goal: Vec3) -> ShotGeometry {
+    let groundward = Vec3::new(goal.x - start.x, 0.0, goal.z - start.z);
+    let shortened_goal = sub(goal, scale(normalize(groundward), 0.5));
+    let offset = sub(shortened_goal, start);
+    let reach_sqr = length_sqr(Vec3::new(offset.x, 0.0, offset.z));
+    let heading = offset.z.atan2(offset.x);
+    ShotGeometry {
+        reach_sqr,
+        reach: reach_sqr.sqrt(),
+        rise: offset.y,
+        heading_sine: heading.sin(),
+        heading_cosine: heading.cos(),
+    }
+}
+
+/// One launch: the speed it needs, split into the ground and rising parts, with
+/// the launch sines the arc walk later reuses.
+struct LaunchArc {
+    /// The needed speed, squared.
+    speed_sqr: f64,
+    /// The ground part of the needed speed.
+    along: f64,
+    /// The rising part of the needed speed.
+    up: f64,
+    /// Sine of the launch angle.
+    sine: f64,
+    /// Cosine of the launch angle.
+    cosine: f64,
+}
+
+/// The speed a shot over `shot` at `angle_degrees` needs, split ground/rise, or
+/// `None` when it is impossible or over `speed_cap`. The grouping of both
+/// formulas is float behaviour: keep them exactly as written.
+fn launch_arc(
+    shot: &ShotGeometry,
+    angle_degrees: i32,
+    gravity: f64,
+    speed_cap: f32,
+) -> Option<LaunchArc> {
+    #[allow(clippy::cast_precision_loss, reason = "an int degree")]
+    let radians = (angle_degrees as f32) * std::f32::consts::PI / 180.0;
+    let sine = f64::from(radians.sin());
+    let cosine = f64::from(radians.cos());
+    let double_sine = f64::from(2.0 * radians).sin();
+    let speed_sqr =
+        shot.reach_sqr * gravity / (shot.reach * double_sine - 2.0 * shot.rise * cosine.powi(2));
+    if speed_sqr < 0.0 || speed_sqr.is_nan() {
         return None;
     }
-    let v0r = v0 * cos_angle;
-    let v0y = v0 * sin_angle;
-    if check_collision && v0r > 0.0 {
-        #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
-        let samples = (r / v0r).ceil() as i32 * 2;
-        let mut ri = 0.0;
-        let mut previous: Option<Vec3> = None;
-        let mob = cx.mob.mob();
-        let (width, height, _) = crate::entity::mob::scaled_dimensions(
-            cx.mob.type_id(),
-            &mob.species,
-            mob.is_baby(),
-            crate::entity::mob::scale_of(mob),
+    let speed = speed_sqr.sqrt();
+    if speed > f64::from(speed_cap) {
+        return None;
+    }
+    Some(LaunchArc {
+        speed_sqr,
+        along: speed * cosine,
+        up: speed * sine,
+        sine,
+        cosine,
+    })
+}
+
+/// Whether the arc of `arc` from `start` over `shot` stays clear. The radius
+/// advances by accumulated steps (not recomputed per sample) and the height
+/// formula keeps its grouping; the first blocked stretch ends the walk.
+fn arc_stays_clear(
+    cx: &mut AiCx<'_, '_>,
+    start: Vec3,
+    shot: &ShotGeometry,
+    arc: &LaunchArc,
+    gravity: f64,
+) -> bool {
+    if arc.along <= 0.0 {
+        return true;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
+    let sample_count = (shot.reach / arc.along).ceil() as i32 * 2;
+    let radius_step = shot.reach / f64::from(sample_count);
+    let mob = cx.mob.mob();
+    let (width, height, _) = crate::entity::mob::scaled_dimensions(
+        cx.mob.type_id(),
+        &mob.species,
+        mob.is_baby(),
+        crate::entity::mob::scale_of(mob),
+    );
+    let mut advanced = 0.0;
+    let mut previous: Option<Vec3> = None;
+    for _ in 0..sample_count - 1 {
+        advanced += radius_step;
+        let height_gain = arc.sine / arc.cosine * advanced
+            - advanced.powi(2) * gravity / (2.0 * arc.speed_sqr * arc.cosine.powi(2));
+        let point = Vec3::new(
+            start.x + advanced * shot.heading_cosine,
+            start.y + height_gain,
+            start.z + advanced * shot.heading_sine,
         );
-        for _i in 0..samples - 1 {
-            ri += r / f64::from(samples);
-            let yi = sin_angle / cos_angle * ri
-                - ri.powi(2) * gravity / (2.0 * v0_sqr * cos_angle.powi(2));
-            let xi = ri * cos_xz;
-            let zi = ri * sin_xz;
-            let sample = Vec3::new(mob_pos.x + xi, mob_pos.y + yi, mob_pos.z + zi);
-            if let Some(previous) = previous
-                && !is_clear_transition(cx, width, height, previous, sample)
-            {
-                return None;
-            }
-            previous = Some(sample);
+        if let Some(previous) = previous
+            && !is_clear_transition(cx, width, height, previous, point)
+        {
+            return false;
         }
+        previous = Some(point);
     }
-    Some(scale(Vec3::new(v0r * cos_xz, v0y, v0r * sin_xz), 0.95))
+    true
 }
 
 /// `LongJumpUtil.isClearTransition`: no block collision along the segment, sampled every
