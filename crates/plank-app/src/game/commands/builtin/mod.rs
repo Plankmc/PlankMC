@@ -25,6 +25,7 @@ mod execute;
 mod experience;
 mod fetchprofile;
 mod fill;
+mod fillbiome;
 mod forceload;
 mod gamemode;
 mod gamerule;
@@ -103,6 +104,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     me::register(registry);
     experience::register(registry);
     fill::register(registry);
+    fillbiome::register(registry);
     forceload::register(registry);
     gamemode::register(registry);
     gamerule::register(registry);

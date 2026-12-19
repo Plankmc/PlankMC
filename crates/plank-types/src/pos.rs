@@ -83,6 +83,20 @@ impl ChunkPos {
         (self.x as u32 as i64) | ((self.z as u32 as i64) << 32)
     }
 
+    /// Unpacks [`Self::pack`] (`ChunkPos.unpack`).
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        clippy::cast_possible_truncation,
+        reason = "bit reinterpretation is intended"
+    )]
+    pub const fn unpack(packed: i64) -> Self {
+        Self {
+            x: packed as u32 as i32,
+            z: (packed >> 32) as u32 as i32,
+        }
+    }
+
     /// Chebyshev (square) distance between two chunks, as used for view distance checks.
     pub const fn chebyshev_distance(self, other: Self) -> u32 {
         let dx = self.x.abs_diff(other.x);

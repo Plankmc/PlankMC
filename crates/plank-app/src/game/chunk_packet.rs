@@ -63,6 +63,16 @@ pub fn encode_chunk(chunk: &Chunk) -> Result<LevelChunkWithLight, EncodeError> {
     })
 }
 
+/// The biome containers of `chunk`, bottom section first, as the `chunks_biomes` packet
+/// carries them (each section's biome container written exactly as in the chunk packet).
+pub fn encode_chunk_biomes(chunk: &Chunk) -> Result<Vec<u8>, EncodeError> {
+    let mut out = Vec::new();
+    for section in chunk.sections() {
+        write_container(section.biomes(), &mut out)?;
+    }
+    Ok(out)
+}
+
 /// The block entities of the packet (R42): live ones only, in `(y, z, x)` order (Paper sends
 /// its hash-map order; clients key them by position, so the order carries no meaning).
 /// Pending entities (`keepPacked` or an unknown type, R17) are never sent.
