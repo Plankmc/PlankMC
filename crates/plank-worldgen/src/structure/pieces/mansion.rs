@@ -497,7 +497,7 @@ impl MansionGrid {
     }
 }
 
-/// `recursiveCorridor`: lays a corridor cell, tries up to eight random turns to continue,
+/// Lays a corridor cell, tries up to eight random turns to continue the run,
 /// and marks the clear cells around it as rooms.
 fn recursive_corridor(
     random: &mut Random,
@@ -505,35 +505,70 @@ fn recursive_corridor(
     x: i32,
     y: i32,
     heading: Direction,
-    depth: i32,
+    budget: i32,
 ) {
-    if depth <= 0 {
+    if budget <= 0 {
         return;
     }
-    let (hx, hy) = (step_x(heading), step_z(heading));
+    let ahead = (step_x(heading), step_z(heading));
     grid.set(x, y, CORRIDOR);
-    grid.set_if(x + hx, y + hy, CLEAR, CORRIDOR);
-    for _ in 0..8 {
-        let next = from_data_2d(random.next_int_bounded(4));
-        if next != heading.opposite() && (next != Direction::East || !random.next_boolean()) {
-            let (nx, ny) = (x + hx, y + hy);
-            let (sx, sy) = (step_x(next), step_z(next));
-            if grid.get(nx + sx, ny + sy) == CLEAR && grid.get(nx + sx * 2, ny + sy * 2) == CLEAR {
-                recursive_corridor(random, grid, nx + sx, ny + sy, next, depth - 1);
-                break;
-            }
+    grid.set_if(x + ahead.0, y + ahead.1, CLEAR, CORRIDOR);
+    extend_corridor(random, grid, x, y, heading, budget);
+    mark_room_cells(grid, x, y, heading);
+}
+
+/// Tries up to eight drawn directions to carry the corridor on from the cell
+/// ahead; the first direction whose landing cells are both clear recurses once
+/// and stops the tries.
+fn extend_corridor(
+    random: &mut Random,
+    grid: &mut SimpleGrid,
+    x: i32,
+    y: i32,
+    heading: Direction,
+    budget: i32,
+) {
+    let ahead = (x + step_x(heading), y + step_z(heading));
+    for _try in 0..8 {
+        let drawn = from_data_2d(random.next_int_bounded(4));
+        // Draw consumption is pinned here: reversing is refused outright, and
+        // the extra boolean is spent only on an eastward draw that is not a
+        // reversal. Reformulated as the refusal condition; the draws happen in
+        // exactly the same cases.
+        if drawn == heading.opposite() || (drawn == Direction::East && random.next_boolean()) {
+            continue;
+        }
+        let step = (step_x(drawn), step_z(drawn));
+        let landing = (ahead.0 + step.0, ahead.1 + step.1);
+        let beyond = (ahead.0 + step.0 * 2, ahead.1 + step.1 * 2);
+        if grid.get(landing.0, landing.1) == CLEAR && grid.get(beyond.0, beyond.1) == CLEAR {
+            recursive_corridor(random, grid, landing.0, landing.1, drawn, budget - 1);
+            return;
         }
     }
-    let (cw, ccw) = (clockwise(heading), counter_clockwise(heading));
-    let (cx, cy) = (step_x(cw), step_z(cw));
-    let (ax, ay) = (step_x(ccw), step_z(ccw));
-    grid.set_if(x + cx, y + cy, CLEAR, ROOM);
-    grid.set_if(x + ax, y + ay, CLEAR, ROOM);
-    grid.set_if(x + hx + cx, y + hy + cy, CLEAR, ROOM);
-    grid.set_if(x + hx + ax, y + hy + ay, CLEAR, ROOM);
-    grid.set_if(x + hx * 2, y + hy * 2, CLEAR, ROOM);
-    grid.set_if(x + cx * 2, y + cy * 2, CLEAR, ROOM);
-    grid.set_if(x + ax * 2, y + ay * 2, CLEAR, ROOM);
+}
+
+/// Marks the clear cells beside and beyond the corridor cell as rooms, in the
+/// order: clockwise side, counter-clockwise side, the two cells diagonally
+/// ahead-side, then two steps ahead and two steps to each side.
+fn mark_room_cells(grid: &mut SimpleGrid, x: i32, y: i32, heading: Direction) {
+    let fwd = (step_x(heading), step_z(heading));
+    let cw = clockwise(heading);
+    let ccw = counter_clockwise(heading);
+    let right = (step_x(cw), step_z(cw));
+    let left = (step_x(ccw), step_z(ccw));
+    let spots = [
+        right,
+        left,
+        (fwd.0 + right.0, fwd.1 + right.1),
+        (fwd.0 + left.0, fwd.1 + left.1),
+        (fwd.0 * 2, fwd.1 * 2),
+        (right.0 * 2, right.1 * 2),
+        (left.0 * 2, left.1 * 2),
+    ];
+    for (dx, dy) in spots {
+        grid.set_if(x + dx, y + dy, CLEAR, ROOM);
+    }
 }
 
 const SIDE_DIRS: [Direction; 4] = [
