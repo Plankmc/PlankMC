@@ -699,44 +699,65 @@ pub fn constructor_draws(
     }
 }
 
-/// `customServerAiStep`: the underwater ticks and drowning, the sting's death countdown, the
-/// no-nectar counter and the persistent anger update.
+/// `customServerAiStep`: count the underwater ticks (drowning past twenty), run
+/// the sting's death countdown, then the no-nectar counter and the persistent
+/// anger update, in that order.
 pub fn custom_server_ai_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-    let Some(data) = bee_data(cx.mob) else {
+    let Some(state) = bee_data(cx.mob) else {
         return;
     };
-    let in_water = cx.mob.base().physics.in_water;
-    set_bee_fields(cx.mob, |data| {
+    if submerged_tick_count(cx.mob, &state) > 20 {
+        let me = crate::entity::EntityRef::Stored(cx.mob.id);
+        let source = crate::living::damage::DamageSource::of("minecraft:drown");
+        let _ = cx.mob.hurt(me, &source, 1.0);
+    }
+    run_sting_countdown(cx, &state);
+    tend_nectar_clock_and_anger(cx, &state);
+}
+
+/// Advance the underwater counter for this tick (reset when dry) and report the
+/// submerged count, written before the caller tests it against the limit.
+fn submerged_tick_count(mob: &mut MobCtx<'_>, state: &BeeData) -> i32 {
+    let in_water = mob.base().physics.in_water;
+    set_bee_fields(mob, |data| {
         if in_water {
             data.under_water_ticks += 1;
         } else {
             data.under_water_ticks = 0;
         }
     });
-    let under_water = if in_water {
-        data.under_water_ticks + 1
+    if in_water {
+        state.under_water_ticks + 1
     } else {
         0
-    };
-    if under_water > 20 {
+    }
+}
+
+/// Advance the sting counter (unstung bees skip it); every fifth tick draws
+/// against the shrinking remaining countdown, and a hit hurts for the bee's
+/// whole remaining health.
+fn run_sting_countdown(cx: &mut crate::entity::ai::AiCx<'_, '_>, state: &BeeData) {
+    if !state.has_stung {
+        return;
+    }
+    let since = state.time_since_sting + 1;
+    set_bee_fields(cx.mob, |data| data.time_since_sting = since);
+    if since % 5 != 0 {
+        return;
+    }
+    let bound = (STING_DEATH_COUNTDOWN - since).clamp(1, STING_DEATH_COUNTDOWN);
+    if cx.mob.e().next_int(bound) == 0 {
+        let health = cx.mob.mob().living.health;
         let me = crate::entity::EntityRef::Stored(cx.mob.id);
-        let source = crate::living::damage::DamageSource::of("minecraft:drown");
-        let _ = cx.mob.hurt(me, &source, 1.0);
+        let source = crate::living::damage::DamageSource::of("minecraft:generic");
+        let _ = cx.mob.hurt(me, &source, health);
     }
-    if data.has_stung {
-        let since = data.time_since_sting + 1;
-        set_bee_fields(cx.mob, |data| data.time_since_sting = since);
-        if since % 5 == 0 {
-            let bound = (STING_DEATH_COUNTDOWN - since).clamp(1, STING_DEATH_COUNTDOWN);
-            if cx.mob.e().next_int(bound) == 0 {
-                let health = cx.mob.mob().living.health;
-                let me = crate::entity::EntityRef::Stored(cx.mob.id);
-                let source = crate::living::damage::DamageSource::of("minecraft:generic");
-                let _ = cx.mob.hurt(me, &source, health);
-            }
-        }
-    }
-    if !data.has_nectar {
+}
+
+/// Advance the no-nectar counter when the bee carries none, then run the
+/// persistent anger update.
+fn tend_nectar_clock_and_anger(cx: &mut crate::entity::ai::AiCx<'_, '_>, state: &BeeData) {
+    if !state.has_nectar {
         set_bee_fields(cx.mob, |data| {
             data.ticks_without_nectar_since_exiting_hive += 1;
         });
