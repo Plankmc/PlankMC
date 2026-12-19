@@ -677,6 +677,8 @@ pub struct MemoryPlayer {
     pub vehicle: Option<i32>,
     /// The last player-input keys (M11d SK-R: the rider input of a ridden mob).
     pub ride_input: crate::entity::riding::RideInput,
+    /// `boardingCooldown`: ticks left before the player may board again.
+    pub boarding_cooldown: i32,
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
     pub jump_power: f32,
     /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
@@ -727,6 +729,7 @@ impl MemoryPlayers {
                 fall_flying: false,
                 vehicle: None,
                 ride_input: crate::entity::riding::RideInput::default(),
+                boarding_cooldown: 0,
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
                 shoulder_time: 0,
@@ -1001,6 +1004,18 @@ impl PlayerPort for MemoryPlayers {
     fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
         if let Some(target) = self.players.get_mut(&player) {
             target.ride_input = input;
+        }
+    }
+
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        self.players
+            .get(&player)
+            .map_or(0, |player| player.boarding_cooldown)
+    }
+
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.boarding_cooldown = ticks;
         }
     }
 

@@ -134,8 +134,8 @@ pub fn link(passenger: &mut Entity, vehicle: &mut Entity) {
 /// vehicle's own vehicle chain, the vehicle's capacity (`can_add_passenger`), and the
 /// player leaving its old vehicle first (the old vehicle-side entry is dropped only after
 /// the new link is written). Vanilla's `addPassenger` order is kept too: a player goes
-/// first unless the first passenger is already a player. The `canRide` gate (sneaking,
-/// boarding cooldown), the mount events and every packet are later slices.
+/// first unless the first passenger is already a player. The `canRide` gate applies
+/// without force: a sneaking player, or one on its boarding cooldown, does not board.
 ///
 /// A port that cannot persist the player side (the default no-op, or a failed write) makes
 /// this return `false`: the new vehicle-side entry is rolled back and the previous link is
@@ -182,6 +182,11 @@ fn mount_player_impl(
         || players.vehicle(player) == Some(vehicle)
         || ridden.base.passenger_ids.contains(&player)
     {
+        return false;
+    }
+    // `canRide`: a sneaking player, or one still on its boarding cooldown
+    // after leaving a vehicle, does not board without force.
+    if !force && (players.ride_input(player).sneak || players.boarding_cooldown(player) > 0) {
         return false;
     }
     if !could_accept_passenger(ridden) || !type_serializable(ridden) {
@@ -234,6 +239,10 @@ fn mount_player_impl(
         && previous != vehicle
     {
         drop_passenger(world, previous, player);
+        // `startRiding` leaves the old vehicle through `removePassenger` too
+        // (60, then Paper's player reset to 0, as in `unlink_player`).
+        players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
+        players.set_boarding_cooldown(player, 0);
     }
     // `ServerPlayer.startRiding`: the rider is placed at the vehicle's attachment point and
     // its client is teleported there (rotation relative).
@@ -616,6 +625,13 @@ fn unlink_player(
         return false;
     }
     drop_passenger(world, vehicle, player);
+    // `removePassenger` sets the rider's boarding cooldown to 60, players
+    // included — and Paper's `Player.removeVehicle` clears it again right
+    // after, so a dismounted player boards again at once where vanilla
+    // makes them wait. Paper wins where it differs: set, then cleared (a
+    // stored rider keeps the 60; see `dismount_with`).
+    players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
+    players.set_boarding_cooldown(player, 0);
     true
 }
 

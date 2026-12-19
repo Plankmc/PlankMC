@@ -524,6 +524,14 @@ impl PlayerPort for RidingPlayers {
         self.inner.set_ride_input(player, input);
     }
 
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        self.inner.boarding_cooldown(player)
+    }
+
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        self.inner.set_boarding_cooldown(player, ticks);
+    }
+
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         self.inner.move_rider(player, pos);
     }
@@ -564,6 +572,47 @@ fn a_player_mounts_and_dismounts_both_sides() {
     assert_eq!(players.vehicle(PLAYER), None);
     assert!(passengers(entity(&world, chicken)).is_empty());
     assert!(!dismount_player(&mut world, &mut players, PLAYER));
+}
+
+/// `Entity.canRide` for players: holding shift refuses boarding outright,
+/// and a forced mount (`/ride`) skips the gate. The boarding cooldown works
+/// the other way round on Paper: vanilla sets 60 ticks on every dismounted
+/// passenger, but Paper's `Player.removeVehicle` clears a player's cooldown
+/// again at once, so a dismounted player boards again immediately (Paper
+/// wins where it differs; a stored rider keeps the 60).
+#[test]
+fn a_sneaking_player_does_not_board_and_paper_clears_the_cooldown() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    let pig = world.add_mob("minecraft:pig", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    assert_eq!(
+        players.boarding_cooldown(PLAYER),
+        0,
+        "Paper clears a player's boarding cooldown on dismount"
+    );
+    assert!(
+        mount_player(&mut world, &mut players, PLAYER, pig),
+        "boarded again at once"
+    );
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    // The second player holds shift: `canRide` refuses before any cooldown.
+    players.set_ride_input(
+        OTHER,
+        crate::entity::riding::RideInput {
+            sneak: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        !mount_player(&mut world, &mut players, OTHER, chicken),
+        "a sneaking rider cannot board"
+    );
+    assert!(
+        super::mount_player_force(&mut world, &mut players, OTHER, chicken),
+        "force skips the shift check"
+    );
 }
 
 #[test]
