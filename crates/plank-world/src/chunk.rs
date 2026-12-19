@@ -6,12 +6,12 @@ use plank_data::GameVersion;
 use plank_data::dimension::DimensionType;
 use plank_types::ChunkPos;
 
-use crate::block_flags::{FLUID, NOT_AIR, RANDOM_TICKS};
+use crate::block_flags::{FLUID, NOT_AIR, RANDOM_TICKS, flags_table};
 use crate::heightmap::{self, HeightmapKind, Heightmaps};
 use crate::scheduled_ticks::ScheduledTicks;
 use crate::{
     BitStorage, BlockEntities, CarriedData, ChunkLight, ContainerKind, LightLayer, LightNibble,
-    LightOrigin, Palette, PalettedContainer, PostProcessing, ProtoCarry, block_flags,
+    LightOrigin, Palette, PalettedContainer, PostProcessing, ProtoCarry,
 };
 
 /// What [`Chunk::set_block_state`] changed, for the caller's light and update bookkeeping.
@@ -50,9 +50,10 @@ fn different_light_properties(old: u16, new: u16) -> bool {
         || shape(new)
 }
 
-/// Flags of a container value (container values are block state ids).
-fn flags_of(value: u32) -> u8 {
-    u16::try_from(value).map_or(0, block_flags)
+/// Flags of a container value (container values are block state ids) in a table resolved
+/// once for the whole operation.
+fn flags_of(table: &[u8; plank_data::blocks::STATE_SLOTS], value: u32) -> u8 {
+    u16::try_from(value).map_or(0, |state| table[usize::from(state)])
 }
 
 /// A 16×16×16 section: block states, biomes, cached counts and the list of its randomly
@@ -88,7 +89,8 @@ impl Eq for Section {}
 
 /// The container indices whose block state randomly ticks, in index order.
 fn random_tick_positions(blocks: &PalettedContainer) -> Vec<u16> {
-    let ticks = |value: u32| flags_of(value) & RANDOM_TICKS != 0;
+    let table = flags_table();
+    let ticks = |value: u32| flags_of(table, value) & RANDOM_TICKS != 0;
     let indices = |matches: &dyn Fn(u32) -> bool| -> Vec<u16> {
         (0u16..)
             .zip(blocks.storage().iter())
@@ -147,8 +149,10 @@ impl Section {
     /// The random-tick list is rebuilt too, in container index order (Moonrise rebuilds it with
     /// the counts).
     pub fn from_containers(blocks: PalettedContainer, biomes: PalettedContainer) -> Self {
-        let non_air = blocks.count_matching(|s| flags_of(s) & NOT_AIR != 0);
-        let fluids = blocks.count_matching(|s| flags_of(s) & (NOT_AIR | FLUID) == NOT_AIR | FLUID);
+        let table = flags_table();
+        let non_air = blocks.count_matching(|s| flags_of(table, s) & NOT_AIR != 0);
+        let fluids =
+            blocks.count_matching(|s| flags_of(table, s) & (NOT_AIR | FLUID) == NOT_AIR | FLUID);
         let random_ticks = random_tick_positions(&blocks);
         Self {
             blocks,
@@ -213,21 +217,14 @@ impl Section {
 
     /// Replaces the biome container with a 26.4 block-grid one holding `biomes`, one id per
     /// block in the container's index order (`(y << 8) | (z << 4) | x`). The palette ends up
-    /// in first-occurrence order, and an empty iterator leaves the section unchanged.
-    pub fn set_block_biomes(&mut self, biomes: impl IntoIterator<Item = u32>) {
-        let mut values = biomes.into_iter();
-        let Some(first) = values.next() else {
+    /// in first-occurrence order, packed directly (see
+    /// [`PalettedContainer::from_values`]); a section of one biome stays a single-valued
+    /// container with no storage at all. An empty slice leaves the section unchanged.
+    pub fn set_block_biomes(&mut self, biomes: &[u32]) {
+        if biomes.is_empty() {
             return;
-        };
-        // A section of one biome stays a single-valued container (no storage at all):
-        // only a value other than the first has to be written.
-        let mut container = PalettedContainer::filled(ContainerKind::BlockBiomes, first);
-        for (index, biome) in values.enumerate() {
-            if biome != first {
-                container.set(index + 1, biome);
-            }
         }
-        self.biomes = container;
+        self.biomes = PalettedContainer::from_values(ContainerKind::BlockBiomes, biomes);
     }
 
     /// Number of non-air blocks.
@@ -277,20 +274,21 @@ impl Section {
     /// so they read a section once instead of resolving one block at a time.
     pub fn column_flags(&self, x: usize, z: usize, out: &mut [u8; 16]) {
         let kind = ContainerKind::BlockStates;
+        let table = flags_table();
         match self.blocks.palette() {
-            Palette::Single(value) => out.fill(flags_of(*value)),
+            Palette::Single(value) => out.fill(flags_of(table, *value)),
             Palette::Indirect(ids) => {
                 let mut index = kind.index(x, 0, z);
                 for flags in out.iter_mut() {
                     let raw = self.blocks.storage().get(index);
-                    *flags = ids.get(raw as usize).map_or(0, |&id| flags_of(id));
+                    *flags = ids.get(raw as usize).map_or(0, |&id| flags_of(table, id));
                     index += 256;
                 }
             }
             Palette::Global => {
                 let mut index = kind.index(x, 0, z);
                 for flags in out.iter_mut() {
-                    *flags = flags_of(self.blocks.storage().get(index));
+                    *flags = flags_of(table, self.blocks.storage().get(index));
                     index += 256;
                 }
             }
@@ -301,12 +299,26 @@ impl Section {
     ///
     /// The counts and the random-tick list follow the write.
     pub fn set_block(&mut self, x: usize, y: usize, z: usize, state: u16) -> u16 {
+        self.set_block_with_table(flags_table(), x, y, z, state)
+    }
+
+    /// [`Section::set_block`] with the flags table already resolved for the caller's
+    /// whole operation.
+    fn set_block_with_table(
+        &mut self,
+        table: &[u8; plank_data::blocks::STATE_SLOTS],
+        x: usize,
+        y: usize,
+        z: usize,
+        state: u16,
+    ) -> u16 {
         let index = ContainerKind::BlockStates.index(x, y, z);
         let old = u16::try_from(self.blocks.set(index, u32::from(state))).unwrap_or_default();
         if old != state {
-            // One flag lookup per state, shared by the counts and the random-tick check.
-            let old_flags = block_flags(old);
-            let state_flags = block_flags(state);
+            // One table resolution for both states, shared by the counts and the
+            // random-tick check.
+            let old_flags = table[usize::from(old)];
+            let state_flags = table[usize::from(state)];
             self.adjust_counts(old_flags, -1);
             self.adjust_counts(state_flags, 1);
             let was_ticking = old_flags & RANDOM_TICKS != 0;
@@ -344,14 +356,16 @@ impl Section {
             ..
         } = self;
         let mut changed = false;
+        // One table resolution for the whole batch of writes, not one per block.
+        let table = flags_table();
         blocks.set_many(
             writes.map(|(index, state)| (usize::from(index), u32::from(state))),
             |index, old, new| {
                 changed = true;
                 let old = u16::try_from(old).unwrap_or_default();
                 let new = u16::try_from(new).unwrap_or_default();
-                let old_flags = block_flags(old);
-                let new_flags = block_flags(new);
+                let old_flags = table[usize::from(old)];
+                let new_flags = table[usize::from(new)];
                 apply_count_delta(non_air, fluids, old_flags, -1);
                 apply_count_delta(non_air, fluids, new_flags, 1);
                 let was_ticking = old_flags & RANDOM_TICKS != 0;
@@ -543,11 +557,7 @@ impl Chunk {
     /// Replaces the biome container of section `index` with 26.4 block biomes, one per block
     /// in the container's index order. Biomes touch neither the heightmaps nor the light; the
     /// chunk becomes unsaved. Returns whether the section exists.
-    pub fn set_section_block_biomes(
-        &mut self,
-        index: usize,
-        biomes: impl IntoIterator<Item = u32>,
-    ) -> bool {
+    pub fn set_section_block_biomes(&mut self, index: usize, biomes: &[u32]) -> bool {
         let Some(section) = self.sections.get_mut(index) else {
             return false;
         };
@@ -753,7 +763,7 @@ impl Chunk {
     /// untouched), the chunk becomes unsaved and its light origin becomes
     /// [`LightOrigin::Computed`] (R35). Light levels themselves are not recomputed.
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: u16) {
-        if self.store_block(x, y, z, state) {
+        if self.store_block(x, y, z, state, flags_table()) {
             self.touched();
         }
     }
@@ -788,8 +798,16 @@ impl Chunk {
     }
 
     /// The section write and the heightmap update of [`Chunk::set_block`], without the unsaved
-    /// flag and the light origin; whether the state changed.
-    fn store_block(&mut self, x: usize, y: i32, z: usize, state: u16) -> bool {
+    /// flag and the light origin; whether the state changed. `table` is the flags table
+    /// resolved once for the caller's operation.
+    fn store_block(
+        &mut self,
+        x: usize,
+        y: i32,
+        z: usize,
+        state: u16,
+        table: &[u8; plank_data::blocks::STATE_SLOTS],
+    ) -> bool {
         if x >= 16 || z >= 16 {
             return false;
         }
@@ -797,12 +815,13 @@ impl Chunk {
             return false;
         };
         let changed = if let Some(section) = Arc::get_mut(&mut self.sections[index]) {
-            section.set_block(x, local_y, z, state) != state
+            section.set_block_with_table(table, x, local_y, z, state) != state
         } else {
             if self.sections[index].block(x, local_y, z) == state {
                 return false;
             }
-            Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
+            Arc::make_mut(&mut self.sections[index])
+                .set_block_with_table(table, x, local_y, z, state);
             true
         };
         if !changed {
@@ -811,7 +830,7 @@ impl Chunk {
         let sections = &self.sections;
         let column = (x, index * 16 + local_y, z);
         // One flag lookup for all four FINAL kinds (each used to repeat it).
-        let flags = block_flags(state);
+        let flags = table[usize::from(state)];
         for kind in HeightmapKind::FINAL {
             if let Some(storage) = self.heightmaps.get_mut(kind) {
                 heightmap::update(storage, kind, sections, column, flags);
@@ -844,14 +863,17 @@ impl Chunk {
         }
         let (index, local_y) = self.section_at(y)?;
         let was_empty = self.sections[index].is_empty();
-        if was_empty && block_flags(state) & NOT_AIR == 0 {
+        // One table resolution serves the emptiness check, the section write and the
+        // heightmap update of this write.
+        let table = flags_table();
+        if was_empty && table[usize::from(state)] & NOT_AIR == 0 {
             return None;
         }
         let old = self.sections[index].block(x, local_y, z);
         if old == state {
             return None;
         }
-        self.store_block(x, y, z, state);
+        self.store_block(x, y, z, state, table);
         let is_empty = self.sections[index].is_empty();
         let write = BlockWrite {
             old,
@@ -1312,6 +1334,7 @@ impl BlockWriteBatch {
 mod tests {
     use super::*;
     use crate::block_entity::{BlockEntity, LocalPos};
+    use crate::block_flags::block_flags;
     use plank_data::blocks;
     use plank_data::dimension::dimension_type;
     use plank_nbt::{Compound, Tag};
@@ -1679,8 +1702,9 @@ mod tests {
 
     /// The container indices whose state randomly ticks, by scanning every block.
     fn scan_random_ticks(section: &Section) -> Vec<u16> {
+        let table = flags_table();
         (0u16..4096)
-            .filter(|&i| flags_of(section.blocks().get(usize::from(i))) & RANDOM_TICKS != 0)
+            .filter(|&i| flags_of(table, section.blocks().get(usize::from(i))) & RANDOM_TICKS != 0)
             .collect()
     }
 
@@ -2852,7 +2876,7 @@ mod tests {
     fn block_biomes_are_stored_in_index_order() {
         let mut section = Section::filled_for(GameVersion::V26_4, 0, 0);
         let values: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 5).unwrap()).collect();
-        section.set_block_biomes(values.iter().copied());
+        section.set_block_biomes(&values);
         for (index, &value) in values.iter().enumerate() {
             assert_eq!(section.biomes().get(index), value, "index {index}");
         }

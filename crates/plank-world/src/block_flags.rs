@@ -38,11 +38,13 @@ static V26_4: OnceLock<Box<[u8; plank_data::blocks::STATE_SLOTS]>> = OnceLock::n
 /// The flags of block state `state` (a combination of the constants in this module). Unknown
 /// state ids have no flags.
 pub fn block_flags(state: u16) -> u8 {
-    table()[usize::from(state)]
+    flags_table()[usize::from(state)]
 }
 
-/// The running version's table (built once per version).
-fn table() -> &'static [u8; plank_data::blocks::STATE_SLOTS] {
+/// The running version's whole table, resolved once (built once per version): a caller that
+/// reads the flags of many states in one operation takes this and indexes it, instead of
+/// re-resolving the version's table for every block.
+pub(crate) fn flags_table() -> &'static [u8; plank_data::blocks::STATE_SLOTS] {
     match plank_data::game_data::current() {
         plank_data::GameVersion::V26_3 => V26_3.get_or_init(build),
         plank_data::GameVersion::V26_4 => V26_4.get_or_init(build),
@@ -136,6 +138,28 @@ mod tests {
         for _ in 0..2 {
             check(GameVersion::V26_4, &new);
             check(GameVersion::V26_3, &old);
+        }
+    }
+
+    /// The table resolved once answers exactly the per-state lookups, in both versions.
+    #[test]
+    fn flags_table_matches_block_flags_in_both_versions() {
+        use plank_data::GameVersion;
+        use plank_data::game_data::with_version;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            with_version(version, || {
+                let table = flags_table();
+                let count = u16::try_from(plank_data::blocks::STATE_COUNT).unwrap();
+                for state in 0..=count {
+                    assert_eq!(
+                        table[usize::from(state)],
+                        block_flags(state),
+                        "{version}: {state}"
+                    );
+                }
+                assert_eq!(table[usize::from(u16::MAX)], 0, "{version}");
+            });
         }
     }
 
