@@ -194,33 +194,50 @@ impl City<'_> {
     /// hits a piece there whose depth differs from the parent's.
     fn recursive_children(
         &mut self,
-        section: Section,
-        depth: i32,
-        parent: &EndCityPiece,
-        offset: Option<BlockPos>,
-        pieces: &mut Vec<EndCityPiece>,
+        kind: Section,
+        generation_depth: i32,
+        parent_piece: &EndCityPiece,
+        anchor_offset: Option<BlockPos>,
+        city_pieces: &mut Vec<EndCityPiece>,
     ) -> bool {
-        if depth > MAX_GEN_DEPTH {
+        if generation_depth > MAX_GEN_DEPTH {
             return false;
         }
-        let mut children = Vec::new();
-        if !self.generate(section, depth, parent, offset, &mut children) {
+        // Draw order matters: the section's own generation draws come before the tag
+        // draw below, and every fresh piece carries the tag before the collision scan.
+        let Some(mut fresh_pieces) =
+            self.build_section(kind, generation_depth, parent_piece, anchor_offset)
+        else {
+            return false;
+        };
+        let shared_tag = self.random.next_int();
+        for fresh in &mut fresh_pieces {
+            fresh.header.gen_depth = shared_tag;
+        }
+        if hits_earlier_section(parent_piece.header.gen_depth, city_pieces, &fresh_pieces) {
             return false;
         }
-        let tag = self.random.next_int();
-        for child in &mut children {
-            child.header.gen_depth = tag;
-            let bbox = child.header.bbox;
-            if let Some(hit) = pieces
-                .iter()
-                .find(|piece| piece.header.bbox.intersects(&bbox))
-                && hit.header.gen_depth != parent.header.gen_depth
-            {
-                return false;
-            }
-        }
-        pieces.append(&mut children);
+        city_pieces.append(&mut fresh_pieces);
         true
+    }
+
+    /// Builds one section into its own list, or `None` when the section refuses.
+    fn build_section(
+        &mut self,
+        kind: Section,
+        generation_depth: i32,
+        parent_piece: &EndCityPiece,
+        anchor_offset: Option<BlockPos>,
+    ) -> Option<Vec<EndCityPiece>> {
+        let mut built = Vec::new();
+        self.generate(
+            kind,
+            generation_depth,
+            parent_piece,
+            anchor_offset,
+            &mut built,
+        )
+        .then_some(built)
     }
 
     fn generate(
@@ -420,6 +437,18 @@ impl City<'_> {
         push(pieces, piece);
         true
     }
+}
+
+/// Whether a fresh piece collides with the earlier city: for each fresh piece, the
+/// first earlier piece it box-hits counts, and the section is refused when that piece's
+/// tag differs from the parent's.
+fn hits_earlier_section(parent_tag: i32, earlier: &[EndCityPiece], fresh: &[EndCityPiece]) -> bool {
+    fresh.iter().any(|candidate| {
+        earlier
+            .iter()
+            .find(|existing| existing.header.bbox.intersects(&candidate.header.bbox))
+            .is_some_and(|first_hit| first_hit.header.gen_depth != parent_tag)
+    })
 }
 
 /// `makeSettings(overwrite, rotation)`: entities ignored, structure blocks (and air unless
