@@ -850,19 +850,20 @@ fn update_peek_amount(cx: &mut MobCtx<'_>) -> bool {
     // Save the old amount first, so it is kept even on the settled path below.
     data.current_peek_old = data.current_peek;
     let settled = f32::from(data.peek) * 0.01;
-    #[allow(clippy::float_cmp, reason = "vanilla's exact compare")]
-    if data.current_peek == settled {
-        return false;
+    // One exact comparison decides the tick: settled peeks stay put, a peek above
+    // the settled amount steps down toward it, and anything else steps up toward
+    // it — each clamped between the settled amount and its own end of the range.
+    match data.current_peek.partial_cmp(&settled) {
+        Some(std::cmp::Ordering::Equal) => false,
+        Some(std::cmp::Ordering::Greater) => {
+            data.current_peek = (data.current_peek - PEEK_PER_TICK).clamp(settled, 1.0);
+            true
+        }
+        _ => {
+            data.current_peek = (data.current_peek + PEEK_PER_TICK).clamp(0.0, settled);
+            true
+        }
     }
-    // One tick toward the settled amount: the raw step lands between the settled
-    // amount and the far end of the range on the side the peek started from.
-    let (raw_step, low, high) = if data.current_peek > settled {
-        (data.current_peek - PEEK_PER_TICK, settled, 1.0)
-    } else {
-        (data.current_peek + PEEK_PER_TICK, 0.0, settled)
-    };
-    data.current_peek = raw_step.clamp(low, high);
-    true
 }
 
 /// `onPeekAmountChange()`: the box on the floor follows the physical peek, and the shell's

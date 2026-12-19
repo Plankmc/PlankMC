@@ -360,16 +360,14 @@ pub fn maybe_retaliate(
     attacker: EntityRef,
     avoiding: bool,
 ) {
-    if avoiding {
-        return;
-    }
-    if !attackable_ignoring_sight(cx, mem, attacker) {
-        return;
-    }
-    // Snapshot the body and the current target together, then run the distance test:
-    // no anger target is set for an attacker much further away than the current one.
+    // The strike-back tests short-circuit in order: while avoiding, or against an
+    // attacker it may not attack, the distance test never runs; and no anger target
+    // is set for an attacker much further away than the current target.
     let (body, current_target) = (cx.base().pos, mem.entity(MemoryId::AttackTarget));
-    if other_target_much_further_away(cx, body, current_target, attacker, 4.0) {
+    let strike_back = !avoiding
+        && attackable_ignoring_sight(cx, mem, attacker)
+        && !other_target_much_further_away(cx, body, current_target, attacker, 4.0);
+    if !strike_back {
         return;
     }
     let route = if matches!(attacker, EntityRef::Player(_)) && cx.rules().universal_anger {
@@ -378,15 +376,23 @@ pub fn maybe_retaliate(
         RetaliationRoute::Direct
     };
     match route {
-        RetaliationRoute::Universal => {
-            set_anger_target_to_nearest_player(cx, mem, attacker);
-            broadcast_universal_anger(cx, mem);
-        }
-        RetaliationRoute::Direct => {
-            set_anger_target(cx, mem, attacker);
-            broadcast_anger_target(cx, mem, attacker);
-        }
+        RetaliationRoute::Universal => raise_universal_anger(cx, mem, attacker),
+        RetaliationRoute::Direct => raise_direct_anger(cx, mem, attacker),
     }
+}
+
+/// Universal retaliation: the nearest targetable player takes the anger, and that
+/// anger is then broadcast to every piglin.
+fn raise_universal_anger(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, attacker: EntityRef) {
+    set_anger_target_to_nearest_player(cx, mem, attacker);
+    broadcast_universal_anger(cx, mem);
+}
+
+/// Direct retaliation: the attacker itself takes the anger, and its anger target is
+/// then broadcast to the neighbouring piglins.
+fn raise_direct_anger(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, attacker: EntityRef) {
+    set_anger_target(cx, mem, attacker);
+    broadcast_anger_target(cx, mem, attacker);
 }
 
 // =============================================================================================

@@ -436,12 +436,14 @@ impl StriderGoToLava {
             GO_TO_LAVA_SPEED,
         );
         self.try_ticks = 0;
-        // Draw order matters: the first draw widens the bound of the second, and the
-        // second result is raised again to give the stay limit.
-        self.max_stay_ticks = {
-            let widened_bound = cx.mob.e().next_int(1200) + 1200;
-            cx.mob.e().next_int(widened_bound) + 1200
-        };
+        self.max_stay_ticks = self.draw_stay_limit(cx);
+    }
+
+    /// Draws the stay limit for the lava goal: the first draw widens the bound of
+    /// the second, and the second result is raised again.
+    fn draw_stay_limit(&self, cx: &mut AiCx<'_, '_>) -> i32 {
+        let widened_bound = cx.mob.e().next_int(1200) + 1200;
+        cx.mob.e().next_int(widened_bound) + 1200
     }
 
     /// `MoveToBlockGoal.tick` with the lava block itself as the target

@@ -600,14 +600,12 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
     if !is_tearing_down(world.as_dyn(), id) {
         return false;
     }
-    let Some(elapsed) = advance_death_counter(world, id) else {
-        return false;
-    };
-    if elapsed > TWITCH_DEATH_DURATION {
-        tear_down(world, id);
-        true
-    } else {
-        false
+    match advance_death_counter(world, id) {
+        Some(elapsed) if elapsed > TWITCH_DEATH_DURATION => {
+            tear_down(world, id);
+            true
+        }
+        _ => false,
     }
 }
 
