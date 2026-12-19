@@ -73,6 +73,7 @@ async fn ride_long(
         start = vehicle_pos(lab).await?;
     }
     let from = lab.s.records().len();
+    let mut first_pos: Option<[f64; 3]> = None;
     for i in 1..=steps {
         move_vehicle(
             lab,
@@ -81,6 +82,9 @@ async fn ride_long(
             on_ground,
         )
         .await?;
+        if i == 1 {
+            first_pos = Some(vehicle_pos(lab).await?);
+        }
         lab.steps(&format!("ride tick {i}"), 1).await?;
     }
     let end = vehicle_pos(lab).await?;
@@ -94,7 +98,7 @@ async fn ride_long(
     );
     anyhow::ensure!(
         end[0] - start[0] > 30.0,
-        "{label}: travelled {} blocks, not 30+ (start {start:?}, end {end:?}, {corrections} corrections)",
+        "{label}: travelled {} blocks, not 30+ (start {start:?}, after packet 1 {first_pos:?}, end {end:?}, {corrections} corrections)",
         end[0] - start[0]
     );
     lab.window(
