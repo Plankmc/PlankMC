@@ -269,24 +269,50 @@ pub trait PieceExt: Piece {
         chunk_box: &BoundingBox,
         random: &mut Random,
         probability: f32,
-        (x0, y0, z0): (i32, i32, i32),
-        (x1, y1, z1): (i32, i32, i32),
+        (near_x, near_y, near_z): (i32, i32, i32),
+        (far_x, far_y, far_z): (i32, i32, i32),
         edge: u16,
         fill: u16,
         skip_air: bool,
         has_to_be_inside: bool,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    if random.next_float() > probability
-                        || (skip_air && is_air(self.get_block(level, x, y, z, chunk_box)))
-                        || (has_to_be_inside && !self.is_interior(level, x, y, z, chunk_box))
-                    {
-                        continue;
-                    }
-                    let inner = y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1;
-                    self.place_block(level, if inner { fill } else { edge }, x, y, z, chunk_box);
+        // One cursor walks the inclusive box, z fastest, then x, then y: exactly the
+        // cell order the loops below replace, so the draws fall on the same cells.
+        // Draw order matters: the float for a cell is drawn first, for every cell,
+        // before the probability comparison and before either world test.
+        let low_corner = BlockPos::new(near_x, near_y, near_z);
+        let high_corner = BlockPos::new(far_x, far_y, far_z);
+        let mut cursor = low_corner;
+        while cursor.y <= high_corner.y && cursor.x <= high_corner.x && cursor.z <= high_corner.z {
+            let draw = random.next_float();
+            let skipped = draw > probability
+                || (skip_air
+                    && is_air(self.get_block(level, cursor.x, cursor.y, cursor.z, chunk_box)))
+                || (has_to_be_inside
+                    && !self.is_interior(level, cursor.x, cursor.y, cursor.z, chunk_box));
+            if !skipped {
+                let buried = cursor.x > near_x
+                    && cursor.x < far_x
+                    && cursor.y > near_y
+                    && cursor.y < far_y
+                    && cursor.z > near_z
+                    && cursor.z < far_z;
+                self.place_block(
+                    level,
+                    if buried { fill } else { edge },
+                    cursor.x,
+                    cursor.y,
+                    cursor.z,
+                    chunk_box,
+                );
+            }
+            cursor = step(cursor, Direction::South);
+            if cursor.z > high_corner.z {
+                cursor = BlockPos::new(cursor.x, cursor.y, low_corner.z);
+                cursor = step(cursor, Direction::East);
+                if cursor.x > high_corner.x {
+                    cursor = BlockPos::new(low_corner.x, cursor.y, cursor.z);
+                    cursor = step(cursor, Direction::Up);
                 }
             }
         }
