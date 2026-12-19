@@ -238,7 +238,7 @@ impl super::d1::Hooks for Hooks {
         let Some(wolf) = wolf_data(cx) else {
             return;
         };
-        if !(wolf.is_wet && !wolf.is_shaking) || !cx.base().on_ground {
+        if !(wolf.is_wet && !wolf.is_shaking && cx.base().on_ground) {
             return;
         }
         set_wolf_fields(cx, |wolf| {
