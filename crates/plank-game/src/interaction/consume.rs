@@ -389,9 +389,21 @@ fn drink_potion(state: &mut LivingState, ctx: &mut dyn LivingCtx, contents: &Pot
     for custom in &contents.custom_effects {
         instances.push(instance_of(custom.effect.id(), &custom.details));
     }
+    // `PotionContents.applyToLivingEntity` passes the drinking player as source and
+    // owner (a mob drinker has neither): an instant harm is theirs, pvp and team
+    // gates, killer and death message included.
+    let me = ctx.is_player().then(|| EntityRef::Player(ctx.entity_id()));
+    let harm = me.map(|me| crate::entity::potion_targets::indirect_magic(me, Some(me)));
     for instance in instances {
         if behaviour::is_instantaneous(instance.effect) {
-            behaviour::apply_instant(state, ctx, instance.effect, instance.amplifier, 1.0);
+            behaviour::apply_instant_from(
+                state,
+                ctx,
+                instance.effect,
+                instance.amplifier,
+                1.0,
+                harm.as_ref(),
+            );
         } else {
             effects::add_effect(state, ctx, instance);
         }
