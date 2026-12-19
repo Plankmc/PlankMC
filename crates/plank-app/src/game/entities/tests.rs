@@ -1404,3 +1404,46 @@ fn admin_broadcast_follows_command_block_output() {
     assert_eq!(state_at(&mut state, marker), stone_state(), "it ran again");
     assert_eq!(admin_chats(&recorder), 0, "nobody heard it");
 }
+
+/// The block runs at gamemaster level (2, Paper's default command-block permission
+/// level): an admin-level command is not usable from the block, a gamemaster one is.
+#[test]
+fn a_command_block_runs_at_gamemaster_level() {
+    plank_mojang::testing::install_lang().expect("official server jar");
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let admins = BlockPos::new(0, -60, 10);
+    put_command_block(
+        &mut state,
+        admins,
+        "command_block",
+        false,
+        "whitelist add NobodyHere",
+        None,
+    );
+    power(&mut state, admins);
+    state.tick(Instant::now());
+    let got = cb_fields(&mut state, admins);
+    assert_eq!(got.success_count, 0, "level 3 is beyond the block");
+    assert!(
+        rendered_output(&mut state, admins).contains("Unknown or incomplete command"),
+        "not usable: {}",
+        rendered_output(&mut state, admins)
+    );
+
+    let games = BlockPos::new(0, -60, 30);
+    put_command_block(
+        &mut state,
+        games,
+        "command_block",
+        false,
+        "gamerule command_blocks_work",
+        None,
+    );
+    power(&mut state, games);
+    state.tick(Instant::now());
+    assert_eq!(
+        cb_fields(&mut state, games).success_count,
+        1,
+        "level 2 runs"
+    );
+}

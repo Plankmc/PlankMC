@@ -14,6 +14,11 @@
 //! dispatcher, so an execution is queued as
 //! [`EntityEvent::CommandBlockRun`](crate::entity::events::EntityEvent::CommandBlockRun)
 //! and the application performs the block's command and its chain.
+//!
+//! Whether command blocks run is the `command_blocks_work` game rule (the official
+//! `isCommandBlockEnabled`); neither the official server nor Paper has an
+//! `enable-command-block` server property. The source permission level is gamemaster
+//! (level 2, Paper's default command-block permission level).
 
 use plank_items::components::text::{decode_component, encode_component};
 use plank_items::ops::NbtOps;
