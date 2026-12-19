@@ -663,19 +663,18 @@ impl PerchAndSearchGoal {
         set(cx.mob, |data| data.set_sitting(false));
     }
 
-    /// Count the current gaze down; when it runs out, spend one of the remaining
-    /// looks and pick the next direction and duration.
-    fn advance_gaze_timer(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.look_time -= 1;
-        if self.look_time <= 0 {
-            self.looks_remaining -= 1;
-            self.reset_look(cx);
+    /// Run the gaze timer by its value: time still in hand just counts down, a
+    /// spent timer spends one of the remaining looks and draws the next direction
+    /// and duration. The gaze then follows the direction, fresh-drawn or kept, at
+    /// eye height within the head limits, yaw limit read before the pitch limit.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self.look_time {
+            left if left > 1 => self.look_time = left - 1,
+            _ => {
+                self.looks_remaining -= 1;
+                self.reset_look(cx);
+            }
         }
-    }
-
-    /// Turn the head towards the relative direction, at eye height, within the
-    /// fox's head limits.
-    fn direct_gaze_at_relative(&self, cx: &mut AiCx<'_, '_>) {
         let base = cx.mob.base().pos;
         let eyes = cx.mob.eye_pos();
         let y_max = crate::entity::mob::kinds::max_head_yaw(cx.mob.mob());
@@ -687,13 +686,6 @@ impl PerchAndSearchGoal {
             y_max,
             x_max,
         );
-    }
-
-    /// Let the timer run first — a fresh direction must be drawn before the gaze
-    /// follows it — then turn the head.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.advance_gaze_timer(cx);
-        self.direct_gaze_at_relative(cx);
     }
 
     /// `resetLook`: a random direction and 40 to 49 ticks of looking.
