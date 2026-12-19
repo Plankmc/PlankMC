@@ -439,18 +439,24 @@ pub trait PieceExt: Piece {
         level: &mut FeatureLevel<'_>,
         chunk_box: &BoundingBox,
         random: &mut Random,
-        (x, y, z): (i32, i32, i32),
+        (cell_x, cell_y, cell_z): (i32, i32, i32),
         facing: Direction,
         loot_table: &str,
     ) -> bool {
-        let pos = self.header().world_pos(x, y, z);
-        let known = known();
-        if !chunk_box.is_inside(pos) || block_of(level.block(pos)) == known.dispenser_block {
+        let target = self.header().world_pos(cell_x, cell_y, cell_z);
+        let parts = known();
+        // The inside test short-circuits the existing-dispenser test.
+        let seat_taken =
+            !chunk_box.is_inside(target) || block_of(level.block(target)) == parts.dispenser_block;
+        if seat_taken {
             return false;
         }
-        let state = with_property(known.dispenser, "facing", direction_name(facing));
-        self.place_block(level, state, x, y, z, chunk_box);
-        set_loot_table(level, pos, loot_table, random.next_long());
+        let facing_state = with_property(parts.dispenser, "facing", direction_name(facing));
+        self.place_block(level, facing_state, cell_x, cell_y, cell_z, chunk_box);
+        // Draw order matters: the loot seed is drawn only after the dispenser stands,
+        // and only on this accepted path.
+        let loot_seed = random.next_long();
+        set_loot_table(level, target, loot_table, loot_seed);
         true
     }
 }
