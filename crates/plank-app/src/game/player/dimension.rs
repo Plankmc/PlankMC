@@ -380,7 +380,7 @@ impl ServerState {
         let ignored = self
             .players
             .get(&connection)
-            .is_some_and(|player| player.is_spectator())
+            .is_some_and(super::Player::is_spectator)
             && !self
                 .world
                 .level_state

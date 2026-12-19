@@ -451,6 +451,7 @@ fn the_fork_limit_stops_a_stage_that_reaches_it() {
 /// `max_command_sequence_length` (`ExecutionContext.commandLimit`): each stage and each
 /// command costs one, and execution stops once the quota is used up.
 #[test]
+#[allow(clippy::float_cmp)] // positions are copied, not computed
 fn the_command_sequence_length_limits_executed_commands() {
     let mut levels = levels();
     let moved = |levels: &mut Levels| {

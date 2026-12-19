@@ -399,10 +399,10 @@ fn broadcast_global_level_event(
             data,
             global: true,
         };
-        if let Some(bytes) = encode(&packet) {
-            if let Some(player) = players.get_mut(&id) {
-                player.send_bytes(&bytes);
-            }
+        if let Some(bytes) = encode(&packet)
+            && let Some(player) = players.get_mut(&id)
+        {
+            player.send_bytes(&bytes);
         }
     }
 }
