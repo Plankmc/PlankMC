@@ -946,6 +946,13 @@ impl Player {
         self.travel_once(chunks, true)
     }
 
+    /// The ground state the player facts carry: the server travel's result between
+    /// packets (vanilla's one `onGround` field, set by travel collisions alike),
+    /// else the client flag.
+    pub(in crate::game) fn facts_on_ground(&self) -> bool {
+        self.movement.travel_on_ground.unwrap_or(self.on_ground)
+    }
+
     /// Runs the travel of the ticks that have not run it yet (at most
     /// [`MAX_TRAVEL_CATCH_UP`]), from the current position.
     fn catch_up_travel(&mut self, chunks: &ChunkManager) {
@@ -1614,10 +1621,7 @@ impl Player {
             sneaking: crouching,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
-            // Vanilla has one `onGround` field, set by client moves and by the
-            // travel's blocks alike; the facts are the server-side view (contact
-            // effects), so they read the travel's ground state between packets.
-            on_ground: self.movement.travel_on_ground.unwrap_or(self.on_ground),
+            on_ground: self.facts_on_ground(),
             in_powder_snow: self.vitals().body.is_in_powder_snow,
             vehicle: self.vehicle(),
             // M11a: TK fills the real values.
