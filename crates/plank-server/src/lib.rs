@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod eula;
 pub mod logging;
 pub mod world_copy;
 
@@ -627,6 +628,10 @@ pub fn launch_cancellable(
 
     let inbox = GameInbox::new();
     load_game_assets(&config)?;
+    // The official server's EULA gate, before any world is opened.
+    if !eula::check(server_dir(&config)) {
+        return Err(anyhow::Error::new(eula::EulaNotAccepted));
+    }
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
         return Ok(None);
     };
@@ -1545,6 +1550,17 @@ mod tests {
         // The world was created (and is valid), and nothing holds its lock any more.
         assert!(world_dir.join("level.dat").is_file());
         drop(plank_anvil::SessionLock::acquire(&world_dir).expect("lock released"));
+    }
+
+    #[test]
+    fn a_start_without_an_accepted_eula_opens_no_world() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let error = launch(config(dir.path()))
+            .err()
+            .expect("the server must not start");
+        assert!(eula::not_accepted(&error), "{error:#}");
+        assert!(!dir.path().join("world").exists(), "the world was opened");
     }
 
     #[test]
