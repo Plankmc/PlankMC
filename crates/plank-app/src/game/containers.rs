@@ -173,6 +173,9 @@ struct DataView {
     /// A furnace menu's result-slot awards (D26): the player's recipe book and the furnace's
     /// `RecipesUsed` ids, refreshed with the data slots.
     awards: Option<FurnaceAwards>,
+    /// A jukebox menu's source (26.4): the jukebox below the chest and the generation of
+    /// its live entry, whose playlist position the one data slot shows.
+    jukebox: Option<(BlockPos, u64)>,
 }
 
 /// The mount whose screen a player has open (M11d HA): the menu's id, the mount and its
@@ -742,6 +745,18 @@ fn refresh_data(state: &ServerState, connection: ConnectionId, viewing: &Viewing
     else {
         return;
     };
+    // A jukebox menu's data slot reads the jukebox below its chest (26.4), not the chest.
+    if let Some((jukebox_pos, generation)) = view.jukebox {
+        let store = &state.block_changes.context.block_entities;
+        if let Some(LiveState::Jukebox(keys)) = store
+            .get(jukebox_pos)
+            .filter(|live| live.generation == generation)
+            .map(|live| &live.state)
+        {
+            view.data.set(&[keys.playlist_position.unwrap_or(-1)]);
+        }
+        return;
+    }
     let Some(pos) = viewing.target.positions().next() else {
         return;
     };
@@ -839,6 +854,7 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
             container_id,
             data,
             awards: None,
+            jukebox: None,
         },
     );
     let mut out = MenuOutput::default();
@@ -1211,6 +1227,8 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let mut crafter_keys = None;
     // A furnace's or brewing stand's data slots (M9b D30).
     let mut data_values = None;
+    // A jukebox menu's source below its chest (26.4): position and live generation.
+    let mut jukebox_source = None;
     let entity = request.target.entity();
     if let Some(id) = entity
         && state.block_changes.context.entities.get(id).is_none()
@@ -1238,6 +1256,25 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
                     .and_then(Live::contents)
                     .map_or_else(Vec::new, |contents| contents.slots().to_vec());
                 crafter_keys = keys.map(|keys| (keys, grid));
+            }
+        }
+        // A jukebox menu (26.4): the playlist position of the jukebox below the chest.
+        if request.menu == MenuKind::Jukebox
+            && let Some(chest_pos) = request.target.positions().next()
+        {
+            let below = BlockPos::new(chest_pos.x, chest_pos.y - 1, chest_pos.z);
+            if let Some(generation) = block_entity::ensure(&mut world, below) {
+                let position = match world
+                    .context_ref()
+                    .block_entities
+                    .get(below)
+                    .map(|live| &live.state)
+                {
+                    Some(LiveState::Jukebox(keys)) => keys.playlist_position.unwrap_or(-1),
+                    _ => -1,
+                };
+                data_values = Some([position, 0, 0, 0]);
+                jukebox_source = Some((below, generation));
             }
         }
     }
@@ -1290,7 +1327,14 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             );
             crafter_menu::new_menu(container_id, data, &grid)
         }
-        None => data_menu(state, connection, container_id, request.menu, data_values),
+        None => data_menu(
+            state,
+            connection,
+            container_id,
+            request.menu,
+            data_values,
+            jukebox_source,
+        ),
     };
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     if counted {
@@ -1527,10 +1571,16 @@ fn data_menu(
     container_id: i32,
     kind: MenuKind,
     values: Option<[i32; 4]>,
+    jukebox: Option<(BlockPos, u64)>,
 ) -> Menu {
     match values.filter(|_| kind.has_data()) {
         Some(values) => {
-            let data = SharedData::new(&values);
+            // A jukebox menu has one data slot; the furnaces' four values stay whole.
+            let data = if kind == MenuKind::Jukebox {
+                SharedData::new(&values[..1])
+            } else {
+                SharedData::new(&values)
+            };
             let furnace = furnace_menu_type(kind).zip(
                 state
                     .players
@@ -1552,6 +1602,7 @@ fn data_menu(
                     container_id,
                     data,
                     awards: furnace.map(|(_, awards)| awards),
+                    jukebox,
                 },
             );
             menu
