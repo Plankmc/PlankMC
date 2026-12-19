@@ -416,6 +416,39 @@ impl PlacementOptions {
     }
 }
 
+/// The surveyed ends of one cluster column: the ground and roof cells of the
+/// open run after placement filtering, the raw scan behind them (the later
+/// build caps run heights by the scanned run), and which build's rules apply.
+#[derive(Debug, Clone, Copy)]
+struct ClusterColumnEnds {
+    ground: Option<i32>,
+    roof: Option<i32>,
+    scanned: Column,
+    refined: bool,
+}
+
+/// Splits two run heights that cross inside the column at a drawn meeting
+/// level. The meeting draw runs only where the runs actually cross.
+fn split_overlapping_heights(
+    roof: Option<i32>,
+    ground: Option<i32>,
+    hanging: i32,
+    rising: i32,
+    random: &mut Random,
+) -> (i32, i32) {
+    let (Some(roof_y), Some(ground_y)) = (roof, ground) else {
+        return (hanging, rising);
+    };
+    if roof_y - hanging > ground_y + rising {
+        return (hanging, rising);
+    }
+    let lowest_meeting = (roof_y - hanging).max(ground_y + 1);
+    let highest_meeting = (ground_y + rising).min(roof_y - 1);
+    let meeting =
+        random.next_int_bounded(highest_meeting + 1 - lowest_meeting + 1) + lowest_meeting;
+    (roof_y - meeting, meeting - 1 - ground_y)
+}
+
 impl SpeleothemCluster {
     pub(super) fn decode(object: &Object) -> Result<Self, FeatureError> {
         Ok(Self {
@@ -565,269 +598,355 @@ impl SpeleothemCluster {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "vanilla's placeColumn"
-    )]
-    fn place_column(
+    /// Surveys one cluster column: the open run between the first solid cells
+    /// above and below, under this build's placement rules. The later build
+    /// reads cells by its water option and drops the side its placement mode
+    /// excludes; the raw scan is kept because its height caps later runs.
+    fn survey_cluster_column(
+        &self,
+        level: &FeatureLevel<'_>,
+        pos: BlockPos,
+    ) -> Option<ClusterColumnEnds> {
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            let open_cell = |block: u16| {
+                if self.placement.allow_water {
+                    is_empty_or_water(block)
+                } else {
+                    is_air(block)
+                }
+            };
+            let scanned = Column::scan(
+                level,
+                pos,
+                self.floor_to_ceiling_search_range,
+                open_cell,
+                is_neither_empty_nor_water,
+            )?;
+            let placed = self.filter_placement_column(scanned);
+            Some(ClusterColumnEnds {
+                ground: placed.floor,
+                roof: placed.ceiling,
+                scanned,
+                refined: true,
+            })
+        } else {
+            let scanned = Column::scan(
+                level,
+                pos,
+                self.floor_to_ceiling_search_range,
+                is_empty_or_water,
+                is_neither_empty_nor_water,
+            )?;
+            Some(ClusterColumnEnds {
+                ground: scanned.floor,
+                roof: scanned.ceiling,
+                scanned,
+                refined: false,
+            })
+        }
+    }
+
+    /// Fills the ground cell with water when the wetness draw and the pool
+    /// test both pass, returning the lowered ground. Draw order matters: the
+    /// wetness draw runs before the pool test, even with no ground.
+    fn fill_pool_if_wet(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         pos: BlockPos,
-        dx: i32,
-        dz: i32,
-        chance_of_water: f32,
-        chance: f64,
-        cluster_height: i32,
+        ground: Option<i32>,
+        wetness_chance: f32,
+    ) -> Option<i32> {
+        let wet_draw = random.next_float() < wetness_chance;
+        let ground_y = ground?;
+        if wet_draw && self.can_place_pool(level, BlockPos::new(pos.x, ground_y, pos.z)) {
+            level.set_block(
+                BlockPos::new(pos.x, ground_y, pos.z),
+                known().water_state,
+                2,
+            );
+            Some(ground_y - 1)
+        } else {
+            None
+        }
+    }
+
+    /// The hanging run's height from the roof: zero unless the growth draw,
+    /// a roof and a non-lava roof cell all pass. Draw order matters: the
+    /// growth draw first, then the thickness sample and the base bedding,
+    /// then the biased height draw.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one column's worth of placement inputs"
+    )]
+    fn hanging_height(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+        ends: &ClusterColumnEnds,
+        ground: Option<i32>,
+        east: i32,
+        north: i32,
+        growth_chance: f64,
         density: f32,
-    ) {
-        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
-            self.place_column_26_4(
-                level,
-                random,
-                pos,
-                dx,
-                dz,
-                chance_of_water,
-                chance,
-                cluster_height,
-                density,
-            );
-            return;
+        tallest: i32,
+    ) -> i32 {
+        let growth_draw = random.next_double() < growth_chance;
+        let Some(roof_y) = ends.roof else {
+            return 0;
+        };
+        if !growth_draw
+            || is_block(
+                level.block(BlockPos::new(pos.x, roof_y, pos.z)),
+                known().lava,
+            )
+        {
+            return 0;
         }
-        let Some(base_column) = Column::scan(
+        let bedding = self.layer_thickness.sample(random);
+        self.replace_with_base(
             level,
-            pos,
-            self.floor_to_ceiling_search_range,
-            is_empty_or_water,
-            is_neither_empty_nor_water,
-        ) else {
-            return;
-        };
-        let ceiling = base_column.ceiling;
-        let base_floor = base_column.floor;
-        if ceiling.is_none() && base_floor.is_none() {
-            return;
-        }
-        let at = |y: i32| BlockPos::new(pos.x, y, pos.z);
-        let want_pool = random.next_float() < chance_of_water;
-        let column = match base_floor {
-            Some(floor_y) if want_pool && self.can_place_pool(level, at(floor_y)) => {
-                level.set_block(at(floor_y), known().water_state, 2);
-                Column {
-                    floor: Some(floor_y - 1),
-                    ceiling,
-                }
-            }
-            _ => base_column,
-        };
-        let floor = column.floor;
-        let lava = known().lava;
-        let want_stalactite = random.next_double() < chance;
-        let stalactite_height = match ceiling {
-            Some(ceiling_y) if want_stalactite && !is_block(level.block(at(ceiling_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(ceiling_y), thickness, Direction::Up);
-                let max_height = match floor {
-                    Some(floor_y) => cluster_height.min(ceiling_y - floor_y),
-                    None => cluster_height,
-                };
-                self.sampled_column_height(random, dx, dz, density, max_height)
-            }
-            _ => 0,
-        };
-        let want_stalagmite = random.next_double() < chance;
-        let stalagmite_height = match floor {
-            Some(floor_y) if want_stalagmite && !is_block(level.block(at(floor_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(floor_y), thickness, Direction::Down);
-                if ceiling.is_some() {
-                    let diff = self.max_stalagmite_stalactite_height_diff;
-                    0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
-                } else {
-                    self.sampled_column_height(random, dx, dz, density, cluster_height)
-                }
-            }
-            _ => 0,
-        };
-        let (actual_stalactite, actual_stalagmite) = match (ceiling, floor) {
-            (Some(ceiling_y), Some(floor_y))
-                if ceiling_y - stalactite_height <= floor_y + stalagmite_height =>
+            BlockPos::new(pos.x, roof_y, pos.z),
+            bedding,
+            Direction::Up,
+        );
+        let cap = if ends.refined {
+            let mut cap = self.max_height_for_column(ends.scanned, tallest);
+            if self.placement.mode == PlacementMode::FloorAndCeiling
+                && let Some(ground_y) = ground
             {
-                let lowest_bottom = (ceiling_y - stalactite_height).max(floor_y + 1);
-                let highest_top = (floor_y + stalagmite_height).min(ceiling_y - 1);
-                let bottom =
-                    random.next_int_bounded(highest_top + 1 - lowest_bottom + 1) + lowest_bottom;
-                (ceiling_y - bottom, bottom - 1 - floor_y)
+                cap = tallest.min(roof_y - ground_y);
             }
-            _ => (stalactite_height, stalagmite_height),
+            cap
+        } else {
+            match ground {
+                Some(ground_y) => tallest.min(roof_y - ground_y),
+                None => tallest,
+            }
         };
-        let merge_tips = random.next_boolean()
-            && actual_stalactite > 0
-            && actual_stalagmite > 0
-            && column.height() == Some(actual_stalactite + actual_stalagmite);
-        if let Some(ceiling_y) = ceiling {
+        self.sampled_column_height(random, east, north, density, cap)
+    }
+
+    /// The rising run's height from the ground: zero unless the growth draw,
+    /// a ground and a non-lava ground cell all pass. Draw order matters: the
+    /// growth draw first, then the thickness sample and the base bedding,
+    /// then either the height-difference draw (only with a roof) or the
+    /// biased height draw.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one column's worth of placement inputs"
+    )]
+    fn rising_height(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+        ends: &ClusterColumnEnds,
+        ground: Option<i32>,
+        hanging: i32,
+        east: i32,
+        north: i32,
+        growth_chance: f64,
+        density: f32,
+        tallest: i32,
+    ) -> i32 {
+        let growth_draw = random.next_double() < growth_chance;
+        let Some(ground_y) = ground else {
+            return 0;
+        };
+        if !growth_draw
+            || is_block(
+                level.block(BlockPos::new(pos.x, ground_y, pos.z)),
+                known().lava,
+            )
+        {
+            return 0;
+        }
+        let bedding = self.layer_thickness.sample(random);
+        self.replace_with_base(
+            level,
+            BlockPos::new(pos.x, ground_y, pos.z),
+            bedding,
+            Direction::Down,
+        );
+        if ends.roof.is_some() {
+            let allowance = self.max_stalagmite_stalactite_height_diff;
+            0.max(hanging + random.next_int_bounded(2 * allowance + 1) - allowance)
+        } else {
+            let cap = if ends.refined {
+                self.max_height_for_column(ends.scanned, tallest)
+            } else {
+                tallest
+            };
+            self.sampled_column_height(random, east, north, density, cap)
+        }
+    }
+
+    /// Fits both run heights to the open cells actually available in the
+    /// later build; the earlier build keeps its heights as drawn.
+    fn fit_to_available_space(
+        &self,
+        level: &FeatureLevel<'_>,
+        pos: BlockPos,
+        ends: &ClusterColumnEnds,
+        ground: Option<i32>,
+        hanging: i32,
+        rising: i32,
+    ) -> (i32, i32) {
+        if !ends.refined {
+            return (hanging, rising);
+        }
+        let open_cell = |block: u16| {
+            if self.placement.allow_water {
+                is_empty_or_water(block)
+            } else {
+                is_air(block)
+            }
+        };
+        let hanging = match ends.roof {
+            Some(roof_y) => available_speleothem_height(
+                level,
+                BlockPos::new(pos.x, roof_y - 1, pos.z),
+                Direction::Down,
+                hanging,
+                open_cell,
+            ),
+            None => hanging,
+        };
+        let rising = match ground {
+            Some(ground_y) => available_speleothem_height(
+                level,
+                BlockPos::new(pos.x, ground_y + 1, pos.z),
+                Direction::Up,
+                rising,
+                open_cell,
+            ),
+            None => rising,
+        };
+        (hanging, rising)
+    }
+
+    /// Grows both pointed runs of the column, ceiling run before floor run.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one column's worth of placement inputs"
+    )]
+    fn grow_both_ends(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        pos: BlockPos,
+        roof: Option<i32>,
+        ground: Option<i32>,
+        hanging: i32,
+        rising: i32,
+        tips_merged: bool,
+        transformer: BaseBlockTransformer,
+    ) {
+        if let Some(roof_y) = roof {
             self.blocks.grow(
                 level,
-                at(ceiling_y - 1),
+                BlockPos::new(pos.x, roof_y - 1, pos.z),
                 Direction::Down,
-                actual_stalactite,
-                merge_tips,
-                BaseBlockTransformer::None,
+                hanging,
+                tips_merged,
+                transformer,
             );
         }
-        if let Some(floor_y) = floor {
+        if let Some(ground_y) = ground {
             self.blocks.grow(
                 level,
-                at(floor_y + 1),
+                BlockPos::new(pos.x, ground_y + 1, pos.z),
                 Direction::Up,
-                actual_stalagmite,
-                merge_tips,
-                BaseBlockTransformer::None,
+                rising,
+                tips_merged,
+                transformer,
             );
         }
     }
 
-    /// `placeColumn` with the 26.4 placement options, available-height clamp and height
-    /// limits. The 26.3 path above stays verbatim.
+    /// Builds the pointed runs of one cluster column. Draw order matters
+    /// throughout: pool chance, then each run's growth chance before its
+    /// thickness and height draws, the overlap draw only where the runs
+    /// cross, and the merge draw before growth.
     #[allow(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "vanilla's placeColumn"
+        reason = "one column's worth of placement inputs"
     )]
-    fn place_column_26_4(
+    fn grow_cluster_column(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         pos: BlockPos,
-        dx: i32,
-        dz: i32,
-        chance_of_water: f32,
-        chance: f64,
-        cluster_height: i32,
+        east: i32,
+        north: i32,
+        wetness_chance: f32,
+        growth_chance: f64,
+        tallest: i32,
         density: f32,
     ) {
-        let can_place = |state: u16| {
-            if self.placement.allow_water {
-                is_empty_or_water(state)
-            } else {
-                is_air(state)
-            }
+        let Some(ends) = self.survey_cluster_column(level, pos) else {
+            return;
         };
-        let Some(scanned) = Column::scan(
+        if ends.roof.is_none() && ends.ground.is_none() {
+            return;
+        }
+        let ground = self
+            .fill_pool_if_wet(level, random, pos, ends.ground, wetness_chance)
+            .or(ends.ground);
+        let hanging = self.hanging_height(
+            level,
+            random,
+            pos,
+            &ends,
+            ground,
+            east,
+            north,
+            growth_chance,
+            density,
+            tallest,
+        );
+        let rising = self.rising_height(
+            level,
+            random,
+            pos,
+            &ends,
+            ground,
+            hanging,
+            east,
+            north,
+            growth_chance,
+            density,
+            tallest,
+        );
+        let (hanging, rising) =
+            split_overlapping_heights(ends.roof, ground, hanging, rising, random);
+        let (hanging, rising) =
+            self.fit_to_available_space(level, pos, &ends, ground, hanging, rising);
+        let tips_merged = random.next_boolean()
+            && hanging > 0
+            && rising > 0
+            && Column {
+                floor: ground,
+                ceiling: ends.roof,
+            }
+            .height()
+                == Some(hanging + rising);
+        let transformer = if ends.refined {
+            self.placement.transformer
+        } else {
+            BaseBlockTransformer::None
+        };
+        self.grow_both_ends(
             level,
             pos,
-            self.floor_to_ceiling_search_range,
-            can_place,
-            is_neither_empty_nor_water,
-        ) else {
-            return;
-        };
-        let placement = self.filter_placement_column(scanned);
-        if placement.ceiling.is_none() && placement.floor.is_none() {
-            return;
-        }
-        let at = |y: i32| BlockPos::new(pos.x, y, pos.z);
-        let want_pool = random.next_float() < chance_of_water;
-        let column = match placement.floor {
-            Some(floor_y) if want_pool && self.can_place_pool(level, at(floor_y)) => {
-                level.set_block(at(floor_y), known().water_state, 2);
-                Column {
-                    floor: Some(floor_y - 1),
-                    ceiling: placement.ceiling,
-                }
-            }
-            _ => placement,
-        };
-        let floor = column.floor;
-        let lava = known().lava;
-        let want_stalactite = random.next_double() < chance;
-        let stalactite_height = match column.ceiling {
-            Some(ceiling_y) if want_stalactite && !is_block(level.block(at(ceiling_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(ceiling_y), thickness, Direction::Up);
-                let mut max_height = self.max_height_for_column(scanned, cluster_height);
-                if self.placement.mode == PlacementMode::FloorAndCeiling
-                    && let Some(floor_y) = floor
-                {
-                    max_height = cluster_height.min(ceiling_y - floor_y);
-                }
-                self.sampled_column_height(random, dx, dz, density, max_height)
-            }
-            _ => 0,
-        };
-        let want_stalagmite = random.next_double() < chance;
-        let stalagmite_height = match floor {
-            Some(floor_y) if want_stalagmite && !is_block(level.block(at(floor_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(floor_y), thickness, Direction::Down);
-                if column.ceiling.is_some() {
-                    let diff = self.max_stalagmite_stalactite_height_diff;
-                    0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
-                } else {
-                    let max_height = self.max_height_for_column(scanned, cluster_height);
-                    self.sampled_column_height(random, dx, dz, density, max_height)
-                }
-            }
-            _ => 0,
-        };
-        let (actual_stalactite, actual_stalagmite) = match (column.ceiling, floor) {
-            (Some(ceiling_y), Some(floor_y))
-                if ceiling_y - stalactite_height <= floor_y + stalagmite_height =>
-            {
-                let lowest_bottom = (ceiling_y - stalactite_height).max(floor_y + 1);
-                let highest_top = (floor_y + stalagmite_height).min(ceiling_y - 1);
-                let bottom =
-                    random.next_int_bounded(highest_top + 1 - lowest_bottom + 1) + lowest_bottom;
-                (ceiling_y - bottom, bottom - 1 - floor_y)
-            }
-            _ => (stalactite_height, stalagmite_height),
-        };
-        let actual_stalactite = match column.ceiling {
-            Some(ceiling_y) => available_speleothem_height(
-                level,
-                at(ceiling_y - 1),
-                Direction::Down,
-                actual_stalactite,
-                can_place,
-            ),
-            None => actual_stalactite,
-        };
-        let actual_stalagmite = match floor {
-            Some(floor_y) => available_speleothem_height(
-                level,
-                at(floor_y + 1),
-                Direction::Up,
-                actual_stalagmite,
-                can_place,
-            ),
-            None => actual_stalagmite,
-        };
-        let merge_tips = random.next_boolean()
-            && actual_stalactite > 0
-            && actual_stalagmite > 0
-            && column.height() == Some(actual_stalactite + actual_stalagmite);
-        if let Some(ceiling_y) = column.ceiling {
-            self.blocks.grow(
-                level,
-                at(ceiling_y - 1),
-                Direction::Down,
-                actual_stalactite,
-                merge_tips,
-                self.placement.transformer,
-            );
-        }
-        if let Some(floor_y) = floor {
-            self.blocks.grow(
-                level,
-                at(floor_y + 1),
-                Direction::Up,
-                actual_stalagmite,
-                merge_tips,
-                self.placement.transformer,
-            );
-        }
+            ends.roof,
+            ground,
+            hanging,
+            rising,
+            tips_merged,
+            transformer,
+        );
     }
 
     /// `filterPlacementColumn`.
@@ -897,7 +1016,7 @@ impl Placer for SpeleothemCluster {
             for north in -sweep.north_reach..=sweep.north_reach {
                 let growth_chance = self.chance(sweep.east_reach, sweep.north_reach, east, north);
                 let column_pos = offset(origin, east, 0, north);
-                self.place_column(
+                self.grow_cluster_column(
                     level,
                     random,
                     column_pos,
@@ -1594,7 +1713,7 @@ mod tests {
                 fill_box(&mut level, 0..=15, 0..=24, 0..=15, state("minecraft:stone"));
                 fill_box(&mut level, 3..=13, 8..=15, 3..=13, state("minecraft:air"));
                 let mut random = Random::legacy(seed);
-                cluster.place_column(
+                cluster.grow_cluster_column(
                     &mut level,
                     &mut random,
                     BlockPos::new(8, 11, 8),
