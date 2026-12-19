@@ -128,6 +128,31 @@ fn taking_the_result_notes_the_crafted_count() {
     assert!(book.lock().book.take_pending_results().is_empty());
 }
 
+/// Paper sends the full menu content after a click on the smithing result while a result
+/// exists (`SmithItemEvent`, like crafting's), and not when there is none.
+#[test]
+fn clicking_the_result_sends_everything() {
+    let mut h = harness();
+    netherite_inputs(&mut h);
+    let out = h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
+    assert!(
+        out.packets
+            .iter()
+            .any(|p| matches!(p, crate::menu::MenuPacket::SetContent { .. })),
+        "{:?}",
+        out.packets
+    );
+    let mut h = harness();
+    let out = h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
+    assert!(
+        !out.packets
+            .iter()
+            .any(|p| matches!(p, crate::menu::MenuPacket::SetContent { .. })),
+        "{:?}",
+        out.packets
+    );
+}
+
 #[test]
 fn taking_uses_one_of_each_and_plays_the_event() {
     let mut h = harness();
