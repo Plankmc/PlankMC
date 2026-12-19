@@ -380,46 +380,52 @@ pub fn sinks_while_swimming(mob: &Mob, pos: Vec3) -> bool {
     mob.mob.target.is_none() && (!data.going_home || !closer(data.home_pos, pos, 20.0))
 }
 
+/// Stops the turtle's own pace and forward push.
+fn halt(cx: &mut MobCtx<'_>) {
+    let body = &mut cx.mob_mut().mob.body;
+    body.speed = 0.0;
+    body.zza = 0.0;
+}
+
 /// `TurtleMoveControl`: the speed updates, then the `MOVE_TO` turn while the navigation is
 /// running.
 pub fn move_control(cx: &mut MobCtx<'_>, moves: &mut MoveControl, nav_done: bool) {
     update_speed(cx);
-    if moves.operation == MoveOperation::MoveTo && !nav_done {
-        let wanted = moves.wanted;
-        let pos = cx.base().pos;
-        let xd = wanted.x - pos.x;
-        let yd = wanted.y - pos.y;
-        let zd = wanted.z - pos.z;
-        let dd = (xd * xd + yd * yd + zd * zd).sqrt();
-        if dd < 1.0e-5 {
-            let body = &mut cx.mob_mut().mob.body;
-            body.speed = 0.0;
-            body.zza = 0.0;
-        } else {
-            let yd = yd / dd;
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-            let yaw_delta = (crate::util::mth::atan2(zd, xd) * 180.0
-                / f64::from(std::f32::consts::PI)) as f32
-                - 90.0;
-            let yaw = rotlerp(cx.base().yaw, yaw_delta, 90.0);
-            cx.base_mut().yaw = yaw;
-            let speed_modifier = moves.speed_modifier;
-            let movement_speed = cx.attribute("minecraft:movement_speed");
-            let body = &mut cx.mob_mut().mob.body;
-            body.body_yaw = yaw;
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-            let target_speed = (speed_modifier * movement_speed) as f32;
-            let speed = body.speed + 0.125 * (target_speed - body.speed);
-            body.speed = speed;
-            body.zza = speed;
-            let lift = f64::from(speed) * yd * 0.1;
-            cx.base_mut().motion.y += lift;
-        }
-    } else {
-        let body = &mut cx.mob_mut().mob.body;
-        body.speed = 0.0;
-        body.zza = 0.0;
+    // Not steering to a wanted point: the turn stops here.
+    if moves.operation != MoveOperation::MoveTo || nav_done {
+        halt(cx);
+        return;
     }
+    let wanted = moves.wanted;
+    let pos = cx.base().pos;
+    let eastward = wanted.x - pos.x;
+    let upward = wanted.y - pos.y;
+    let northward = wanted.z - pos.z;
+    let span = (eastward * eastward + upward * upward + northward * northward).sqrt();
+    if span < 1.0e-5 {
+        halt(cx);
+        return;
+    }
+    // Float order stays: the rise is normalised before the yaw cast, the turn,
+    // the speed cast with its easing, and the lift.
+    let rise_share = upward / span;
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let wanted_yaw = (crate::util::mth::atan2(northward, eastward) * 180.0
+        / f64::from(std::f32::consts::PI)) as f32
+        - 90.0;
+    let yaw = rotlerp(cx.base().yaw, wanted_yaw, 90.0);
+    cx.base_mut().yaw = yaw;
+    let speed_modifier = moves.speed_modifier;
+    let movement_speed = cx.attribute("minecraft:movement_speed");
+    let body = &mut cx.mob_mut().mob.body;
+    body.body_yaw = yaw;
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let paced_speed = (speed_modifier * movement_speed) as f32;
+    let speed = body.speed + 0.125 * (paced_speed - body.speed);
+    body.speed = speed;
+    body.zza = speed;
+    let lift = f64::from(speed) * rise_share * 0.1;
+    cx.base_mut().motion.y += lift;
 }
 
 /// `TurtleMoveControl.updateSpeed`: in water the motion lifts by 0.005, the speed halves
