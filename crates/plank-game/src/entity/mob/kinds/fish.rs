@@ -365,21 +365,29 @@ impl FishSwimGoal {
         if !can_random_swim(cx.mob) {
             return false;
         }
-        if !self.force_trigger {
-            if cx.mob.mob().mob.body.no_action_time >= 100 {
-                return false;
-            }
-            if cx.mob.e().next_int(reduced_tick_delay(Self::INTERVAL)) != 0 {
-                return false;
-            }
+        // A forced stroll skips the timing gate entirely.
+        if !self.force_trigger && !stroll_timing_open(cx) {
+            return false;
         }
-        let Some(pos) = swimmable_pos(cx.mob, &*cx.nav, 10, 7) else {
+        let Some(destination) = swimmable_pos(cx.mob, &*cx.nav, 10, 7) else {
             return false;
         };
-        self.wanted = pos;
+        self.wanted = destination;
         self.force_trigger = false;
         true
     }
+}
+
+/// The stroll timing gate: the idle time is judged first, and the interval draw
+/// (a single `E` draw) is spent only by a fish idle for less than 100 ticks.
+fn stroll_timing_open(cx: &mut AiCx<'_, '_>) -> bool {
+    if cx.mob.mob().mob.body.no_action_time >= 100 {
+        return false;
+    }
+    cx.mob
+        .e()
+        .next_int(reduced_tick_delay(FishSwimGoal::INTERVAL))
+        == 0
 }
 
 /// `BehaviorUtils.getRandomSwimmablePos(mob, h, v)`: a default random position, drawn again
