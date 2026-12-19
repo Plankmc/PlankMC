@@ -1677,7 +1677,8 @@ mod tests {
     }
 
     /// The cached game-rule snapshot equals a freshly built one after every kind of rule
-    /// write: loading stored values, `/gamerule` through `set_game_rule`, a direct write
+    /// write: loading stored values, `/gamerule` through `set_game_rule`, the game rules
+    /// screen through `apply_game_rule` (including an unchanged value), a direct write
     /// to the rule store, and a level switch, for every rule and both data versions.
     #[test]
     fn cached_rules_match_fresh_after_every_rule_write() {
@@ -1692,6 +1693,7 @@ mod tests {
 
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
+                plank_mojang::testing::install_registries().expect("official server jar");
                 let info = WorldInfo::transient(
                     "world",
                     5,
@@ -1761,6 +1763,23 @@ mod tests {
                         expected,
                         "direct store write {name}, {version:?}"
                     );
+                    // The game rules screen path, including writing the value the
+                    // rule already has (the screen re-applies side effects).
+                    assert!(state.apply_game_rule(name, other), "apply {name}");
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "apply_game_rule {name}, {version:?}"
+                    );
+                    assert!(state.apply_game_rule(name, other), "re-apply {name}");
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "apply_game_rule unchanged {name}, {version:?}"
+                    );
+                    state.set_game_rule(name, original).unwrap();
                 }
                 // A level switch (the level state and the snapshot move together) keeps
                 // the snapshot equal to a fresh build.
