@@ -78,12 +78,12 @@ fn a_dropped_chunk_read_by_a_later_decoration_still_comes_back_whole() {
 
 /// Chunks on region corners and edges (the lines lit pregeneration asks twice: a margin
 /// chunk of one region is an interior or margin chunk of the next) come back whole in both
-/// versions and at both cache sizes: a chunk asked again is rebuilt the way a fresh
-/// generator builds it. Each chunk is asked first on its own generator, as in the tests
-/// above: a chunk first decorated through a neighbour's window is decorated in that
-/// neighbour's order, which a rebuild does not repeat.
+/// versions, whether their finished copy was retained or had to be rebuilt: the retained
+/// chunk is the chunk a rebuild produces. Each chunk is asked first on its own generator,
+/// as in the tests above: a chunk first decorated through a neighbour's window is
+/// decorated in that neighbour's order, which a rebuild does not repeat.
 #[test]
-fn region_border_chunks_come_back_the_same_when_asked_again() {
+fn region_border_chunks_come_back_the_same_retained_or_rebuilt() {
     plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = overworld();
     // The corners and edges of the 32x32 regions around the origin.
@@ -100,11 +100,11 @@ fn region_border_chunks_come_back_the_same_when_asked_again() {
     ] {
         plank_data::game_data::with_version(version, || {
             for pos in positions {
-                // Kept: a cache holding every chunk asked below.
+                // Retained: a cache holding the chunk answers the re-ask.
                 let retained = OverworldGenerator::new(SEED)
                     .unwrap()
                     .with_finished_cache(64);
-                // Dropped: a cache of two drops the chunk before its re-ask.
+                // Rebuilt: a cache of two drops the chunk before its re-ask.
                 let rebuilt = OverworldGenerator::new(SEED)
                     .unwrap()
                     .with_finished_cache(2);
@@ -122,7 +122,7 @@ fn region_border_chunks_come_back_the_same_when_asked_again() {
                 assert_eq!(
                     chunk_block_hash(&retained.generate(pos, dimension)),
                     first,
-                    "{pos:?} came back differently from a kept cache in {version:?}"
+                    "{pos:?} retained differently in {version:?}"
                 );
                 assert_eq!(
                     chunk_block_hash(&rebuilt.generate(pos, dimension)),
