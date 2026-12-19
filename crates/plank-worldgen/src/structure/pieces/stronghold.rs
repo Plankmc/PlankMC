@@ -626,30 +626,53 @@ impl GenState {
             ),
             _ => return,
         };
-        self.generate_and_add_piece(builder, random, (foot_x, foot_y, foot_z), direction, depth);
+        self.grow_next_piece_from_small_door(
+            builder,
+            random,
+            (foot_x, foot_y, foot_z),
+            direction,
+            depth,
+        );
     }
 
-    /// `generateAndAddPiece`.
-    fn generate_and_add_piece(
+    /// Grows the next piece beyond a small doorway and, when one is drafted, inserts it
+    /// and records it for later expansion.
+    ///
+    /// Order matters: the depth and reach guards run before any creation draw, and the
+    /// pending record follows insertion (its index is the inserted slot).
+    fn grow_next_piece_from_small_door(
         &mut self,
-        builder: &mut PiecesBuilder,
-        random: &mut Random,
-        foot: (i32, i32, i32),
-        direction: Direction,
-        depth: i32,
+        placed_pieces: &mut PiecesBuilder,
+        draws: &mut Random,
+        doorway: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
     ) {
-        if depth > MAX_DEPTH
-            || (foot.0 - self.start_box.min_x).abs() > MAX_REACH
-            || (foot.2 - self.start_box.min_z).abs() > MAX_REACH
-        {
+        if doorway_beyond_limits(&self.start_box, doorway, nesting_depth) {
             return;
         }
-        if let Some(piece) =
-            self.draft_piece_beyond_small_door(builder, random, foot, direction, depth + 1)
-        {
-            builder.add(Box::new(piece));
-            self.pending.push(builder.pieces.len() - 1);
+        let drafted_piece = self.draft_piece_beyond_small_door(
+            placed_pieces,
+            draws,
+            doorway,
+            facing,
+            nesting_depth + 1,
+        );
+        if let Some(fresh_piece) = drafted_piece {
+            self.record_inserted_piece(placed_pieces, fresh_piece);
         }
+    }
+
+    /// Inserts a drafted piece among the placed pieces, then records its slot as pending
+    /// so it is expanded later. Nothing is recorded for a missing piece.
+    fn record_inserted_piece(
+        &mut self,
+        placed_pieces: &mut PiecesBuilder,
+        drafted_piece: StrongholdPiece,
+    ) {
+        placed_pieces.add(Box::new(drafted_piece));
+        let inserted_slot = placed_pieces.pieces.len() - 1;
+        self.pending.push(inserted_slot);
     }
 
     /// Drafts the piece grown through the small doorway at `doorway`: a mandated type
@@ -769,6 +792,18 @@ fn filler_corridor_at_doorway(
             facing,
         )
     })
+}
+
+/// Whether a doorway at `nesting_depth` lies beyond the growth limits: deeper than the
+/// cap, or more than the reach from the start corner on either horizontal axis.
+fn doorway_beyond_limits(
+    start_corner: &BoundingBox,
+    doorway: (i32, i32, i32),
+    nesting_depth: i32,
+) -> bool {
+    let sideways_gap = (doorway.0 - start_corner.min_x).abs();
+    let along_gap = (doorway.2 - start_corner.min_z).abs();
+    nesting_depth > MAX_DEPTH || sideways_gap > MAX_REACH || along_gap > MAX_REACH
 }
 
 /// `isOkBox` and no collision with a placed piece.
@@ -2059,7 +2094,13 @@ mod tests {
             state.imposed = Some(Kind::Straight);
             let mut builder = PiecesBuilder::new();
             let mut draws = Random::legacy(3);
-            state.generate_and_add_piece(&mut builder, &mut draws, foot, Direction::South, depth);
+            state.grow_next_piece_from_small_door(
+                &mut builder,
+                &mut draws,
+                foot,
+                Direction::South,
+                depth,
+            );
             assert!(builder.pieces.is_empty());
             assert!(state.pending.is_empty());
             assert_eq!(state.imposed, Some(Kind::Straight));
@@ -2071,7 +2112,13 @@ mod tests {
         state.weights = vec![single_weight(Kind::PrisonHall, 10, 5, 0)];
         let mut builder = PiecesBuilder::new();
         let mut draws = Random::legacy(3);
-        state.generate_and_add_piece(&mut builder, &mut draws, (112, 64, 0), Direction::South, 0);
+        state.grow_next_piece_from_small_door(
+            &mut builder,
+            &mut draws,
+            (112, 64, 0),
+            Direction::South,
+            0,
+        );
         assert_eq!(builder.pieces.len(), 1);
         assert_eq!(state.pending, vec![0]);
         let grown = builder.pieces[0].downcast_ref::<StrongholdPiece>().unwrap();
@@ -2090,7 +2137,13 @@ mod tests {
         state.previous = Some(Kind::PrisonHall);
         let mut builder = PiecesBuilder::new();
         let mut draws = Random::legacy(3);
-        state.generate_and_add_piece(&mut builder, &mut draws, (20, 64, 20), Direction::South, 0);
+        state.grow_next_piece_from_small_door(
+            &mut builder,
+            &mut draws,
+            (20, 64, 20),
+            Direction::South,
+            0,
+        );
         assert!(builder.pieces.is_empty());
         assert!(state.pending.is_empty());
         let mut probe = Random::legacy(3);
