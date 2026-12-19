@@ -285,7 +285,8 @@ impl ServerState {
     /// (`before`, as it was before the use) on a mob of type `mob_type`; the game side only
     /// answers, the player port cannot change a hand:
     ///
-    /// * a cow milked with a bucket: `ItemUtils.createFilledResult` with a milk bucket;
+    /// * a cow or goat milked with a bucket: `ItemUtils.createFilledResult` with a milk
+    ///   bucket;
     /// * an armadillo brushed: the brush takes 16 damage (`hurtAndBreak`, the hand's break
     ///   event when it breaks);
     /// * a creeper ignited (M11b): an item without durability (a fire charge) is used up, even
@@ -328,7 +329,9 @@ impl ServerState {
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
         let bucket_caught = caught.is_some();
-        let filled = if type_name == "minecraft:cow" && name == "minecraft:bucket" {
+        let filled = if matches!(type_name, "minecraft:cow" | "minecraft:goat")
+            && name == "minecraft:bucket"
+        {
             plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
         } else if name == "minecraft:water_bucket"
             || (name == "minecraft:bucket" && type_name == "minecraft:sulfur_cube")

@@ -514,6 +514,41 @@ fn sitting_toggle_with_food_keeps_the_hand_item() {
     );
 }
 
+/// A survival player's bucket on a goat becomes a milk bucket, as on a cow.
+#[test]
+fn goat_milking_fills_the_bucket() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let goat = summon(
+        &mut state,
+        "minecraft:goat",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::of(
+                ItemId::from_name("minecraft:bucket").unwrap(),
+                1
+            ))
+    );
+    state.handle_interact(1, goat, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().item().name(),
+        "minecraft:milk_bucket",
+        "the goat filled the bucket"
+    );
+}
+
 /// A survival player's parrot seeds and cookie are used up by the parrot's interaction
 /// (`usePlayerItem` on both paths); a tame parrot's sitting toggle keeps its seeds.
 #[test]
