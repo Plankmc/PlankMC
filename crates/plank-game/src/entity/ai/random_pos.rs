@@ -476,15 +476,22 @@ pub fn land_pos_away(
     v: i32,
     away: Vec3,
 ) -> Option<Vec3> {
-    let pos = cx.base().pos;
-    let (mut dx, dy, mut dz) = (pos.x - away.x, pos.y - away.y, pos.z - away.z);
-    if (dx * dx + dy * dy + dz * dz).sqrt() == 0.0 {
-        let e = cx.e();
-        dx = e.next_double() - 0.5;
-        dz = e.next_double() - 0.5;
-    }
+    let direction = away_direction(cx, away);
     let restrict = mob_restricted(cx, max_h);
-    land_pos_in_direction(cx, nav, (min_h, max_h), v, (dx, dz), restrict)
+    land_pos_in_direction(cx, nav, (min_h, max_h), v, direction, restrict)
+}
+
+/// The horizontal direction away from a point, drawn fresh when standing on it.
+fn away_direction(cx: &mut MobCtx<'_>, away: Vec3) -> (f64, f64) {
+    let here = cx.base().pos;
+    if here.distance_squared(away) == 0.0 {
+        // Draw order matters: the eastward draw comes before the northward one.
+        let draws = cx.e();
+        let eastward = draws.next_double() - 0.5;
+        let northward = draws.next_double() - 0.5;
+        return (eastward, northward);
+    }
+    (here.x - away.x, here.z - away.z)
 }
 
 #[cfg(test)]
