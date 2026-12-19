@@ -30,7 +30,7 @@ use std::sync::LazyLock;
 use plank_types::ChunkPos;
 
 use super::bbox::BoundingBox;
-use super::types::{JigsawJunction, Projection, StructureStart, TerrainAdaptation};
+use super::types::{JigsawJunction, Piece, Projection, StructureStart, TerrainAdaptation};
 
 /// `BEARD_KERNEL_RADIUS`: how far, in blocks, a piece reaches into the chunk's terrain.
 pub const KERNEL_RADIUS: i32 = 12;
@@ -76,6 +76,94 @@ pub struct Beardifier {
     affected: Option<BoundingBox>,
 }
 
+/// Collects, for one terrain chunk, the rigids and junctions its beardifier keeps,
+/// in visit order: a piece's rigid entry (when it has one) lands before its
+/// junctions, and every collected box is folded into the covered region at the
+/// same point.
+struct StartCollector {
+    chunk: ChunkPos,
+    rigids: Vec<Rigid>,
+    junctions: Vec<JigsawJunction>,
+    covered: Option<BoundingBox>,
+}
+
+impl StartCollector {
+    fn new(chunk: ChunkPos) -> Self {
+        Self {
+            chunk,
+            rigids: Vec::new(),
+            junctions: Vec::new(),
+            covered: None,
+        }
+    }
+
+    fn cover(&mut self, bbox: &BoundingBox) {
+        match self.covered.as_mut() {
+            Some(covered) => covered.encapsulate(bbox),
+            None => self.covered = Some(*bbox),
+        }
+    }
+
+    fn collect_piece(&mut self, piece: &dyn Piece, adaptation: TerrainAdaptation) {
+        if !piece.header().is_close_to_chunk(self.chunk, KERNEL_RADIUS) {
+            return;
+        }
+        let bbox = piece.bbox();
+        let Some(view) = piece.jigsaw() else {
+            self.rigids.push(Rigid {
+                bbox,
+                adaptation,
+                ground_level_delta: 0,
+            });
+            self.cover(&bbox);
+            return;
+        };
+        if view.projection == Projection::Rigid {
+            self.rigids.push(Rigid {
+                bbox,
+                adaptation,
+                ground_level_delta: view.ground_level_delta,
+            });
+            self.cover(&bbox);
+        }
+        for junction in view.junctions {
+            self.collect_junction(junction);
+        }
+    }
+
+    fn collect_junction(&mut self, junction: &JigsawJunction) {
+        let (min_x, min_z) = (self.chunk.x * 16, self.chunk.z * 16);
+        let (source_x, source_z) = (junction.source_x, junction.source_z);
+        // The bounds are strict: a source exactly this far out is not collected.
+        if source_x > min_x - KERNEL_RADIUS
+            && source_z > min_z - KERNEL_RADIUS
+            && source_x < min_x + 15 + KERNEL_RADIUS
+            && source_z < min_z + 15 + KERNEL_RADIUS
+        {
+            self.junctions.push(*junction);
+            self.cover(&BoundingBox::new(
+                source_x,
+                junction.source_ground_y,
+                source_z,
+                source_x,
+                junction.source_ground_y,
+                source_z,
+            ));
+        }
+    }
+
+    fn finish(self) -> Beardifier {
+        match self.covered {
+            Some(covered) => Beardifier::new(
+                self.rigids,
+                self.junctions,
+                Some(covered.inflated_by(AFFECTED_INFLATION)),
+            ),
+            None => Beardifier::EMPTY,
+        }
+    }
+}
+
 impl Beardifier {
     /// `Beardifier.EMPTY`: no contribution anywhere.
     pub const EMPTY: Self = Self {
@@ -106,15 +194,7 @@ impl Beardifier {
         chunk: ChunkPos,
         starts: impl IntoIterator<Item = &'s StructureStart>,
     ) -> Self {
-        let min_x = chunk.x * 16;
-        let min_z = chunk.z * 16;
-        let mut rigids = Vec::new();
-        let mut junctions = Vec::new();
-        let mut covered: Option<BoundingBox> = None;
-        let mut include = |bbox: &BoundingBox| match covered.as_mut() {
-            Some(covered) => covered.encapsulate(bbox),
-            None => covered = Some(*bbox),
-        };
+        let mut collector = StartCollector::new(chunk);
         for start in starts {
             let Some(structure) = start.structure.as_ref() else {
                 continue;
@@ -124,55 +204,10 @@ impl Beardifier {
                 continue;
             }
             for piece in &start.pieces {
-                if !piece.header().is_close_to_chunk(chunk, KERNEL_RADIUS) {
-                    continue;
-                }
-                let bbox = piece.bbox();
-                let Some(view) = piece.jigsaw() else {
-                    rigids.push(Rigid {
-                        bbox,
-                        adaptation,
-                        ground_level_delta: 0,
-                    });
-                    include(&bbox);
-                    continue;
-                };
-                if view.projection == Projection::Rigid {
-                    rigids.push(Rigid {
-                        bbox,
-                        adaptation,
-                        ground_level_delta: view.ground_level_delta,
-                    });
-                    include(&bbox);
-                }
-                for junction in view.junctions {
-                    let (x, z) = (junction.source_x, junction.source_z);
-                    if x > min_x - KERNEL_RADIUS
-                        && z > min_z - KERNEL_RADIUS
-                        && x < min_x + 15 + KERNEL_RADIUS
-                        && z < min_z + 15 + KERNEL_RADIUS
-                    {
-                        junctions.push(*junction);
-                        include(&BoundingBox::new(
-                            x,
-                            junction.source_ground_y,
-                            z,
-                            x,
-                            junction.source_ground_y,
-                            z,
-                        ));
-                    }
-                }
+                collector.collect_piece(piece.as_ref(), adaptation);
             }
         }
-        match covered {
-            Some(covered) => Self::new(
-                rigids,
-                junctions,
-                Some(covered.inflated_by(AFFECTED_INFLATION)),
-            ),
-            None => Self::EMPTY,
-        }
+        collector.finish()
     }
 
     /// Whether this beardifier contributes nothing anywhere.
