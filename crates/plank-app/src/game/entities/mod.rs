@@ -685,6 +685,18 @@ fn name_component(entity: &Entity, type_name: &str) -> TextComponent {
 fn description(entity: &Entity, type_name: &str) -> String {
     match &entity.kind {
         EntityKind::Item(item) => item_description(item.stack().item().name()),
+        // `Villager.getTypeName`: the profession's own name, not the entity type's.
+        EntityKind::Mob(mob)
+            if type_name == "minecraft:villager"
+                && let plank_game::entity::mob::species::Species::Villager(state) =
+                    &mob.species =>
+        {
+            let profession = plank_data::registry::static_registry("minecraft:villager_profession")
+                .and_then(|registry| registry.entry(state.data.profession))
+                .and_then(|name| name.strip_prefix("minecraft:"))
+                .unwrap_or("none");
+            format!("entity.minecraft.villager.{profession}")
+        }
         _ => entity_description(type_name),
     }
 }

@@ -1082,12 +1082,17 @@ fn no_such_slot(name: &str, source: bool) -> CommandSyntaxError {
     )
 }
 
-/// `commands.item.target.failed` (with the known item when there is one).
+/// `commands.item.target.failed` (with the known item when there is one; the argument is
+/// the stack's plain text form, `count` and registry id, as vanilla passes the stack).
 fn target_failed(known: Option<&ItemStack>) -> CommandSyntaxError {
     match known {
         Some(stack) => command_error_key_with(
             "commands.item.target.failed.known_item",
-            vec![TranslationArg::Component(display_name(stack))],
+            vec![TranslationArg::Component(TextComponent::text(format!(
+                "{} {}",
+                stack.count(),
+                stack.item().name()
+            )))],
         ),
         None => command_error_key("commands.item.target.failed", Vec::new()),
     }
@@ -1255,7 +1260,18 @@ fn distribute(
                 Target::Block(pos) => not_a_container(pos, false),
                 _ => no_such_slot(&slot_source.name, false),
             })?;
-        tracker.track(named.name.clone(), changed);
+        // Vanilla builds the feedback from the entity's live display name, so an item
+        // entity names its new stack, not the one it held at targeting time.
+        let name = match named.target {
+            Target::Entity(id, _) => exec
+                .state()
+                .command_entities()
+                .into_iter()
+                .find(|view| view.id == id)
+                .map_or_else(|| named.name.clone(), |view| view.display_name),
+            _ => named.name.clone(),
+        };
+        tracker.track(name, changed);
     }
     if selected == 0 {
         return Err(no_such_slot(&slot_source.name, false));

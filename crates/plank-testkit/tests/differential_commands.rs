@@ -634,6 +634,7 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
         | cb::SET_DEFAULT_SPAWN_POSITION
         | cb::SET_TITLES_ANIMATION
         | cb::CLEAR_TITLES
+        | cb::CHUNKS_BIOMES
         | cb::TRANSFER => format!("{} {}", packet.name(), hex(body)),
         // Only game mode updates (not the periodic latency updates).
         cb::PLAYER_INFO_UPDATE if body.first() == Some(&0x04) => {
@@ -2893,4 +2894,294 @@ fn commands_2_differential() {
         );
     }
     compare("commands_2_differential", &all, KNOWN_2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: the commands-3 group (`loot`, `fillbiome`, the extended `/item` slots, and
+// `/data merge` on an unreadable field) against Paper
+// ---------------------------------------------------------------------------------------------
+
+/// An inline loot table with one stone stack of three (deterministic).
+const LOOT_INLINE: &str = "{pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stone\",modifier:[{type:\"minecraft:set_count\",count:3}]}]}]}";
+
+async fn commands_3_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    s.rcon("op Alpha").await;
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.quietly("fill -32 -61 -32 32 -61 32 minecraft:stone");
+    s.quietly("summon minecraft:pig 6 -60 6 {UUID:[I;11,22,33,44],Tags:[\"lootpig\"],NoAI:1b}");
+    s.quietly(
+        "summon minecraft:pig 8 -60 6 {UUID:[I;55,66,77,88],Tags:[\"emptypig\"],NoAI:1b,DeathLootTable:\"minecraft:empty\"}",
+    );
+    s.quietly("summon minecraft:armor_stand 6 -60 8 {UUID:[I;99,111,122,133],Tags:[\"stand\"]}");
+    s.quietly("setblock 9 -60 10 minecraft:stone");
+    s.quietly(
+        "summon minecraft:item_frame 10 -60 10 {UUID:[I;144,155,166,177],Tags:[\"frame\"],Facing:5b}",
+    );
+    s.quietly(
+        "summon minecraft:chest_minecart 12 -60 6 {UUID:[I;188,199,211,222],Tags:[\"cart\"]}",
+    );
+    s.quietly(
+        "summon minecraft:oak_chest_boat 14 -60 6 {UUID:[I;233,244,255,266],Tags:[\"boat\"]}",
+    );
+    s.quietly(
+        "summon minecraft:donkey 16 -60 6 {UUID:[I;277,288,299,311],Tags:[\"donkey\"],NoAI:1b,ChestedHorse:1b}",
+    );
+    s.quietly(
+        "summon minecraft:horse 18 -60 6 {UUID:[I;322,333,344,355],Tags:[\"horse\"],NoAI:1b}",
+    );
+    s.quietly(
+        "summon minecraft:villager 20 -60 6 {UUID:[I;366,377,388,399],Tags:[\"vil\"],NoAI:1b}",
+    );
+    s.quietly(
+        "summon minecraft:item 22 -60 6 {Tags:[\"dropitem\"],PickupDelay:32767,Item:{id:\"minecraft:apple\",count:2}}",
+    );
+    s.quietly("setblock 0 -60 10 minecraft:chest");
+    s.quietly("setblock 3 -60 10 minecraft:barrel");
+    s.quietly("setblock 0 -60 13 minecraft:stone");
+    s.quietly("setblock 3 -60 13 minecraft:bedrock");
+    s.quietly("scoreboard objectives add points dummy");
+    s.settle().await;
+
+    // `/loot`: give, its errors, and the result through `execute store`.
+    s.run("Alpha", &format!("loot give @s loot {LOOT_INLINE}"))
+        .await;
+    s.run("Alpha", "loot give @s loot minecraft:empty").await;
+    s.run("Alpha", "loot give @s loot minecraft:nope").await;
+    s.run("Alpha", "loot give @s loot {pools:\"x\"}").await;
+    s.run("Alpha", &format!("loot give @a loot {LOOT_INLINE}"))
+        .await;
+    s.run(
+        "Alpha",
+        &format!("loot give @e[type=minecraft:armor_stand,tag=stand] loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("execute store success score Alpha points run loot give @s loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run("Alpha", "scoreboard players get Alpha points").await;
+    s.run("Bravo", &format!("loot give @s loot {LOOT_INLINE}"))
+        .await;
+
+    // `/loot`: spawn, insert and both replaces.
+    s.run(
+        "Alpha",
+        &format!("loot spawn 0.5 -59 0.5 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run("Alpha", &format!("loot insert 0 -60 10 loot {LOOT_INLINE}"))
+        .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace block 0 -60 10 container.0 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace block 0 -60 10 container.0 3 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace block 3 -60 10 container.27 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run("Alpha", &format!("loot insert 5 -60 10 loot {LOOT_INLINE}"))
+        .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace entity @e[tag=lootpig,limit=1] weapon.mainhand loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace entity @e[tag=cart,limit=1] container.0 loot {LOOT_INLINE}"),
+    )
+    .await;
+    s.run(
+        "Alpha",
+        &format!("loot replace entity @s weapon.* loot {LOOT_INLINE}"),
+    )
+    .await;
+
+    // `/loot`: the kill, mine and fish sources.
+    s.run("Alpha", "loot give @s kill @e[tag=emptypig,limit=1]")
+        .await;
+    s.run("Alpha", "loot give @s kill @e[tag=frame,limit=1]")
+        .await;
+    s.run_masked("Alpha", "loot give @s kill @e[tag=lootpig,limit=1]", true)
+        .await;
+    s.run("Alpha", "loot give @s mine 0 -60 13").await;
+    s.run("Alpha", "loot give @s mine 3 -60 13").await;
+    s.run(
+        "Alpha",
+        "loot give @s fish minecraft:gameplay/fishing 0 -60 0 minecraft:fishing_rod",
+    )
+    .await;
+    s.rcon("loot give @s fish minecraft:gameplay/fishing 0 -60 0 mainhand")
+        .await;
+
+    // `/item` on the entities it used not to reach.
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=stand,limit=1] weapon.mainhand with minecraft:diamond_sword",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=stand,limit=1] armor.chest with minecraft:stone",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=stand,limit=1] armor.chest with minecraft:iron_chestplate",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=frame,limit=1] contents with minecraft:apple 3",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=dropitem,limit=1] contents with minecraft:stick 5",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=boat,limit=1] container.0 with minecraft:apple 2",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=vil,limit=1] mob.inventory.0 with minecraft:bread 3",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=donkey,limit=1] horse.0 with minecraft:stick 7",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=horse,limit=1] horse.0 with minecraft:stick",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "item replace entity @e[tag=donkey,limit=1] horse.chest with minecraft:stone",
+    )
+    .await;
+
+    // `/data merge` on an unreadable field: dropped, not refused.
+    s.run(
+        "Alpha",
+        "data merge entity @e[tag=lootpig,limit=1] {Health:\"bad\"}",
+    )
+    .await;
+
+    // `/fillbiome` with its resend and readbacks.
+    s.run("Alpha", "fillbiome 0 -60 0 3 -57 3 minecraft:desert")
+        .await;
+    s.run(
+        "Alpha",
+        "execute if biome 0 -60 0 minecraft:desert run say cell-desert",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute unless biome 0 -60 0 minecraft:desert run say not-desert",
+    )
+    .await;
+    s.run("Alpha", "fillbiome 0 -60 0 3 -57 3 minecraft:desert")
+        .await;
+    s.run(
+        "Alpha",
+        "fillbiome 0 -60 0 3 -57 3 minecraft:jungle replace minecraft:desert",
+    )
+    .await;
+    s.run("Alpha", "fillbiome 0 -64 0 31 0 31 minecraft:desert")
+        .await;
+    s.run(
+        "Alpha",
+        "fillbiome 1000 -60 1000 1003 -57 1003 minecraft:desert",
+    )
+    .await;
+    s.run("Alpha", "fillbiome 0 -60 0 3 -57 3 minecraft:nope")
+        .await;
+    s.run("Bravo", "fillbiome 0 -60 0 3 -57 3 minecraft:desert")
+        .await;
+
+    // Suggestions: the loot tables, the single slots, the biomes.
+    s.suggest("Alpha", "/loot give @s loot minecraft:chests/simple_")
+        .await;
+    s.suggest("Alpha", "/loot replace entity @s ").await;
+    s.suggest("Alpha", "/fillbiome 0 -60 0 3 -57 3 minecraft:des")
+        .await;
+    s.finish().await
+}
+
+/// Paper and Plank differences of [`commands_3_differential`].
+const KNOWN_3: &[Known] = &[
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+              Plank sends the event and the tree together, before the broadcast (the same \
+              pre-existing ordering as in the commands-1 group)",
+    },
+    Known {
+        label: "Alpha: /loot give @s loot {pools:\"x\"} @Alpha",
+        paper: Expect::Has("argument.resource_or_id.failed_to_parse"),
+        plank: Expect::Has("argument.resource_or_id.failed_to_parse"),
+        why: "the codec error text behind the key differs (Paper's datafixer message, \
+              Plank's decoder message); the key matches",
+    },
+    Known {
+        label: "Alpha: /loot give @s fish minecraft:gameplay/fishing 0 -60 0 minecraft:fishing_rod @Alpha",
+        paper: Expect::Has("commands.drop.success.single"),
+        plank: Expect::Has("commands.drop.success.single"),
+        why: "the fished item is a random draw on both servers; the single-drop \
+              feedback form agrees",
+    },
+    Known {
+        label: "Alpha: /scoreboard players get Alpha points @Alpha",
+        paper: Expect::Has("commands.scoreboard.players.get.success"),
+        plank: Expect::Has("commands.scoreboard.players.get.success"),
+        why: "the stored result agrees (1); the holder hover differs (Paper's \
+              show_text form, Plank's show_entity form), a pre-existing scoreboard \
+              rendering difference outside this package",
+    },
+    Known {
+        label: "Alpha: /item replace entity @e[tag=dropitem,limit=1] contents with minecraft:stick 5 @Alpha",
+        paper: Expect::Has("commands.item.entity.replace.success.single.known_item"),
+        plank: Expect::Has("commands.item.entity.replace.success.single.known_item"),
+        why: "both name the entity by its new stack; the hover carries the summoned \
+              item entity's own random uuid, which differs per server",
+    },
+];
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_3_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(commands_3_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_3_differential", &all, KNOWN_3);
 }

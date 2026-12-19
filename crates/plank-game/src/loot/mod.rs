@@ -62,20 +62,11 @@ impl BlockTables {
     }
 }
 
-/// The empty loot table (`minecraft:empty`): no pools, no drops.
-static EMPTY_TABLE: LootTable = LootTable {
-    pools: Vec::new(),
-    modifier: Vec::new(),
-    random_sequence: None,
-};
-
 /// The loot table `id` (`minecraft:loot_table` registry): an entity, gift, fishing or
-/// container table, a trial chamber table, a block table (`minecraft:blocks/<name>`), or the
-/// empty table. `None` for an id Plank does not ship.
+/// container table, a trial chamber table, or a block table (`minecraft:blocks/<name>`).
+/// `None` for an id Plank does not ship (including `minecraft:empty`, which is no registered
+/// table: a `DeathLootTable` naming it rolls nothing through the load path instead).
 pub fn table_by_id(id: &str) -> Option<&'static LootTable> {
-    if id == "minecraft:empty" {
-        return Some(&EMPTY_TABLE);
-    }
     if let Some(table) = entity::entity_tables().get(id) {
         return Some(table);
     }
@@ -91,7 +82,6 @@ pub fn table_by_id(id: &str) -> Option<&'static LootTable> {
 /// Every loot table id Plank ships, sorted (the `/loot` argument's suggestions).
 pub fn table_ids() -> Vec<String> {
     let mut out = entity::entity_tables().ids();
-    out.push("minecraft:empty".to_owned());
     out.extend(trial_chamber::ids());
     let blocks = plank_data::registry::static_registry("minecraft:block");
     for block in block_tables().blocks() {

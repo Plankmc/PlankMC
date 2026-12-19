@@ -75,7 +75,7 @@ pub fn slot_range_names() -> Vec<String> {
         names.push((*name).to_owned());
     }
     for index in 0..CRAFTING.2 {
-        names.push(format!("{}.{index}", CRAFTING.0));
+        names.push(format!("{}{index}", CRAFTING.0));
     }
     names.push(format!("{}*", CRAFTING.0));
     names
