@@ -284,9 +284,11 @@ pub(crate) fn update(
             storage.set(column, u32::try_from(offset + 1).unwrap_or_default());
         }
     } else if first_available - 1 == y {
+        // One table resolution for the whole downward scan, not one per block looked at.
+        let table = crate::block_flags::flags_table();
         let below = (0..offset)
             .rev()
-            .find(|&below| kind.matches(block_at(sections, x, below, z)));
+            .find(|&below| kind.matches_flags(table[usize::from(block_at(sections, x, below, z))]));
         let value = below.map_or(0, |below| u32::try_from(below + 1).unwrap_or_default());
         storage.set(column, value);
     }

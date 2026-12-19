@@ -124,7 +124,7 @@ impl ServerState {
                 outcome.radius,
                 outcome.block_count(),
                 knockback,
-                particle,
+                particle.clone(),
             );
             packet.play_sound = !outcome.silent;
             if let Some(sound) = &sound {
@@ -150,6 +150,18 @@ impl ServerState {
             let Some(player) = self.players.get_mut(&connection) else {
                 continue;
             };
+            // `ServerPlayer.onExplosionHit`: the impact position (and a wind charge
+            // as the cause) for the fall-after-explosion trigger.
+            {
+                let living = player.living_mut();
+                living.current_explosion_impact_pos = Some(pos);
+                living.current_explosion_cause =
+                    outcome.sets_impulse.then(|| plank_game::award::EntityFact {
+                        entity_type: "minecraft:wind_charge".to_owned(),
+                        position: Some(outcome.center),
+                        ..plank_game::award::EntityFact::default()
+                    });
+            }
             let impulse = &mut player.living_mut().impulse;
             if outcome.sets_impulse {
                 let grace = impulse.grace.max(IMPACT_GRACE);

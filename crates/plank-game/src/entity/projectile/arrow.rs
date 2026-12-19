@@ -1018,15 +1018,19 @@ pub(super) fn post_attack_effects(
         return;
     }
     let facts = facts_of(world.as_dyn(), victim);
-    let mut random = world.context_ref().entity_random.clone();
+    // The requirements draw from the level random, the effects from the entity random.
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let mut level_random = world.context_ref().random.clone();
     let effects = crate::enchant::post_attack_for(
         weapon.unwrap_or(&ItemStack::EMPTY),
         &victim_equipment,
         Some(&facts),
         source,
-        &mut random,
+        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut entity_random,
     );
-    world.context().entity_random = random;
+    world.context().random = level_random;
+    world.context().entity_random = entity_random;
     let resolve = |who: PostAttackTarget| match who {
         PostAttackTarget::Victim => Some(victim),
         PostAttackTarget::Attacker => source.causing,
@@ -1076,8 +1080,53 @@ pub(super) fn post_attack_effects(
                     damage_equipment(world, players, entity, slot, amount);
                 }
             }
+            PostAttackEffect::MobEffect {
+                target,
+                effect,
+                duration,
+                amplifier,
+            } => {
+                if let Some(entity) = resolve(target) {
+                    apply_mob_effect(
+                        world,
+                        players,
+                        entity,
+                        source.causing,
+                        MobEffectInstance::new(effect, duration, amplifier),
+                    );
+                }
+            }
             // Wind Burst's burst belongs to the melee smash, never to a projectile.
             PostAttackEffect::Explode { .. } => {}
+        }
+    }
+}
+
+/// `apply_mob_effect` of a projectile hit's post-attack effects on `entity`: a player's
+/// through the port (the causing entity as the effect's source), a stored mob's through
+/// `add_effect`.
+fn apply_mob_effect(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    entity: EntityRef,
+    source: Option<EntityRef>,
+    instance: MobEffectInstance,
+) {
+    match entity {
+        EntityRef::Player(player) => {
+            players.apply(
+                world,
+                player,
+                PlayerChange::AddEffect {
+                    effect: instance,
+                    source,
+                },
+            );
+        }
+        EntityRef::Stored(record) => {
+            crate::entity::mob::living::with_living(world, record, |state, ctx| {
+                crate::living::effects::add_effect(state, ctx, instance);
+            });
         }
     }
 }
@@ -1134,7 +1183,46 @@ fn damage_equipment(
     }
 }
 
+/// Whether `target` died of the hurt just applied (`!entity.isAlive()`).
+fn target_died(
+    world: &dyn BlockWorld,
+    players: &dyn crate::entity::players::PlayerPort,
+    target: EntityRef,
+) -> bool {
+    match target {
+        EntityRef::Stored(id) => {
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => mob.living.is_dead_or_dying(),
+                    _ => false,
+                })
+        }
+        EntityRef::Player(id) => players.living(id).is_some_and(|living| !living.alive),
+    }
+}
+
+/// The type name of `target` (`minecraft:player` for a player).
+fn victim_type_name(world: &dyn BlockWorld, target: EntityRef) -> String {
+    match target {
+        EntityRef::Player(_) => "minecraft:player".to_owned(),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .and_then(|entity| crate::entity::types::type_name(entity.base.type_id))
+            .unwrap_or("minecraft:unknown")
+            .to_owned(),
+    }
+}
+
 /// `AbstractArrow.onHitEntity` (B16): see the module documentation.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one hit resolution in vanilla order, with the kill trigger at its place"
+)]
 fn on_hit_entity(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -1214,6 +1302,56 @@ fn on_hit_entity(
                         event: ARROW_HIT_PLAYER_EVENT,
                         value: 0.0,
                     });
+            }
+        }
+        // `CriteriaTriggers.KILLED_BY_ARROW`: a player owner's arrow that killed a
+        // living victim, accumulated over a piercing arrow's hits.
+        if let Some(EntityRef::Player(owner)) = resolved {
+            let died = target_died(world.as_dyn(), &*players, target);
+            let mut victims: Vec<crate::award::EntityFact> = Vec::new();
+            let mut fire = false;
+            if pierce > 0 {
+                if died {
+                    let victim_type = victim_type_name(world.as_dyn(), target);
+                    if let Some((_, arrow_state)) = parts_mut(world, id) {
+                        arrow_state.killed_victims.push((target.id(), victim_type));
+                    }
+                }
+                if let Some((_, _, arrow_state)) = parts(world.as_dyn(), id) {
+                    victims = arrow_state
+                        .killed_victims
+                        .iter()
+                        .map(|(_, entity_type)| crate::award::EntityFact::of(entity_type))
+                        .collect();
+                }
+                fire = true;
+            } else if died {
+                victims.push(crate::award::EntityFact::of(&victim_type_name(
+                    world.as_dyn(),
+                    target,
+                )));
+                fire = true;
+            }
+            if fire {
+                let mut unique_types: Vec<&str> = victims
+                    .iter()
+                    .map(|victim| victim.entity_type.as_str())
+                    .collect();
+                unique_types.sort_unstable();
+                unique_types.dedup();
+                #[allow(clippy::cast_possible_truncation)]
+                let unique = i32::try_from(unique_types.len()).unwrap_or(i32::MAX);
+                world.context().award.trigger_facts(
+                    owner,
+                    crate::award::trigger::KILLED_BY_ARROW,
+                    crate::award::TriggerFacts {
+                        item: weapon.clone(),
+                        tool: weapon.clone(),
+                        victims,
+                        unique_entity_types: Some(unique),
+                        ..crate::award::TriggerFacts::default()
+                    },
+                );
             }
         }
         let sound = hit_sound(world.as_dyn(), id);

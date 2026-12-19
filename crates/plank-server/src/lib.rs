@@ -43,7 +43,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
-use plank_anvil::level::{parse_world_gen_settings, world_gen_settings_for_preset};
+use plank_anvil::level::{
+    parse_flat_settings_json, parse_world_gen_settings, world_gen_settings_for_preset,
+};
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, WorldPreset, open_world};
 use plank_app::admin::AdminSetup;
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate_with_light};
@@ -62,8 +64,9 @@ use plank_net::{
 use plank_ports::{
     AdminListStore, AdminLists, Authenticator, ChunkGenerator, IoCompletionSink, LevelId,
     LevelSave, NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver,
-    ProfileKeyAuthority, ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore,
-    SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
+    ProfileKeyAuthority, ProfileLookup, ProfileResolver, ProxyForwarding, RconGateway,
+    ServerPropertiesStore, SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo,
+    WorldStorage,
 };
 use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
@@ -110,6 +113,12 @@ pub struct WorldConfig {
     /// `amplified`, `large_biomes`, `single_biome_surface` or `debug_all_block_states`), and an
     /// unknown value creates a `normal` world with a warning (R55).
     pub level_type: String,
+    /// `generator-settings` as configured (the JSON text). Only read when a world is created
+    /// and `level-type` resolves to the `flat` preset: its flat settings are stored in the
+    /// new world, and a value the flat codec cannot read keeps the preset's classic
+    /// settings (logged). An existing world, `flat_all_dimensions` and the noise presets
+    /// ignore it.
+    pub generator_settings: String,
     /// `generate-structures` as configured. Only read when a world is created (any preset): the
     /// world stores it as `generate_structures`, and the stored flag decides from then on.
     pub generate_structures: bool,
@@ -147,6 +156,7 @@ impl WorldConfig {
             dir,
             level_name: "world".to_owned(),
             level_type: "minecraft:normal".to_owned(),
+            generator_settings: String::new(),
             generate_structures: true,
             compression: RegionCompression::default(),
             io_threads: default_io_threads(),
@@ -235,6 +245,7 @@ impl LaunchConfig {
             broadcast_console_to_ops: props.broadcast_console_to_ops,
             broadcast_rcon_to_ops: props.broadcast_rcon_to_ops,
             spawn_protection: props.spawn_protection,
+            player_idle_timeout: props.player_idle_timeout,
             max_chained_neighbor_updates: props.max_chained_neighbor_updates,
             light: light_settings(&plank),
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
@@ -271,6 +282,7 @@ impl LaunchConfig {
         let world = WorldConfig {
             level_name: props.level_name.clone(),
             level_type: props.level_type.clone(),
+            generator_settings: props.generator_settings.clone(),
             generate_structures: props.generate_structures,
             // An invalid value warns and falls back to deflate, as in vanilla (R6).
             compression: RegionCompression::from_property_or_default(
@@ -333,7 +345,8 @@ pub struct ParsedLevelType {
 /// Vanilla also has the legacy names `default` and `largebiomes`, but looks them up only
 /// when the value is not a valid identifier, which they always are, so in practice they are
 /// unknown values: `default` and `largebiomes` both fall back to `normal` (with a warning).
-/// `flat` always resolves to the classic superflat; `generator-settings` is not read yet.
+/// `flat` resolves to the classic superflat here; world creation then replaces its settings
+/// with the ones `generator-settings` decodes to, as vanilla does.
 pub fn parse_level_type(level_type: &str) -> ParsedLevelType {
     let lower = level_type.trim().to_ascii_lowercase();
     match WorldPreset::from_id(&lower) {
@@ -553,6 +566,7 @@ fn light_settings(plank: &PlankConfig) -> LightSettings {
 fn auth_settings(plank: &PlankConfig) -> AuthSettings {
     AuthSettings {
         discovery_url: plank.auth.discovery_url.clone(),
+        profile_lookup_url: None,
     }
 }
 
@@ -587,12 +601,14 @@ pub fn launch(config: LaunchConfig) -> Result<RunningServer> {
 fn app_ports(
     profile_keys: Arc<dyn ProfileKeyAuthority>,
     user_cache: Arc<dyn UserCache>,
+    profile_resolver: Arc<dyn ProfileLookup>,
 ) -> AppPorts {
     AppPorts {
         profile_keys,
         user_cache,
         hooks: Arc::new(plank_game::hooks::NoHooks),
         plugins: Arc::new(plank_ports::NoPlugins),
+        profile_resolver,
     }
 }
 
@@ -661,8 +677,12 @@ pub fn launch_cancellable(
     let profile_keys: Arc<dyn ProfileKeyAuthority> =
         ServicesKeys::start(auth_settings(&config.plank));
     let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
-    let authenticator: Arc<dyn Authenticator> =
-        Arc::new(AuthClient::new(auth_settings(&config.plank)));
+    let auth_client = Arc::new(
+        AuthClient::new(auth_settings(&config.plank))
+            .with_offline_fallback(!config.settings.online_mode),
+    );
+    let authenticator: Arc<dyn Authenticator> = auth_client.clone();
+    let profile_resolver: Arc<dyn ProfileLookup> = auth_client;
     let forwarding: Arc<dyn ProxyForwarding> =
         Arc::new(ProxyForwarder::new(proxy_settings(&config.plank)));
     let (server, game) = Server::with_admin(
@@ -670,7 +690,7 @@ pub fn launch_cancellable(
         world,
         admin,
         inbox,
-        app_ports(profile_keys, user_cache),
+        app_ports(profile_keys, user_cache, profile_resolver),
     );
     let frontend = Arc::new(server.frontend());
     let rcon_gateway: Arc<dyn RconGateway> = frontend.clone();
@@ -857,15 +877,37 @@ fn prepare_world(
     })
 }
 
-/// [`parse_level_type`], logging vanilla's warning for an unrecognised value when the world is
-/// about to be created (an existing world keeps its stored generator).
-fn parse_level_type_for(level_type: &str, created: bool) -> ParsedLevelType {
-    let parsed = parse_level_type(level_type);
+/// [`parse_level_type`] for the world about to be opened, logging vanilla's warning for an
+/// unrecognised value when the world is about to be created. A created `flat` world also
+/// takes its settings from `generator-settings` (decoded by
+/// [`parse_flat_settings_json`]): a value the flat codec cannot read is logged and keeps
+/// the preset's classic settings. An existing world keeps its stored generator, whatever
+/// the property now says.
+fn parse_level_type_for(
+    level_type: &str,
+    generator_settings: &str,
+    created: bool,
+) -> ParsedLevelType {
+    let mut parsed = parse_level_type(level_type);
     if created && !parsed.recognized {
         warn!(
             "Failed to parse level-type {level_type}, defaulting to {}",
             WorldPreset::Normal.id()
         );
+    }
+    if created && matches!(parsed.preset, WorldPreset::Flat(_)) {
+        let preset = parsed.preset.clone();
+        parsed.preset = match parse_flat_settings_json(generator_settings) {
+            Ok(settings) => WorldPreset::Flat(settings),
+            Err(why) => {
+                error!(
+                    "Failed to parse generator-settings for level-type {level_type}: {why}, \
+                     defaulting to {}",
+                    preset.id()
+                );
+                preset
+            }
+        };
     }
     parsed
 }
@@ -881,7 +923,7 @@ fn open_and_pregenerate(
         .context("the generated data lacks the overworld dimension type")?;
     let settings = &config.settings;
     let created = !world.dir.join("level.dat").exists();
-    let parsed = parse_level_type_for(&world.level_type, created);
+    let parsed = parse_level_type_for(&world.level_type, &world.generator_settings, created);
     // A placeholder for a new world: the surface at (0, 0). The spawn search below replaces it
     // once the generator exists (generators that serve empty chunks keep it).
     let spawn_y = if created {
@@ -1511,12 +1553,14 @@ mod tests {
         let mut props = Properties::default();
         props.set("level-name", "my world");
         props.set("level-type", "minecraft:flat");
+        props.set("generator-settings", r#"{"layers":[]}"#);
         props.set("region-file-compression", "lz4");
         let parsed = ServerProperties::from_properties(&props).unwrap();
         let config = LaunchConfig::from_properties(&parsed, None, server_dir);
         assert_eq!(config.world.dir, server_dir.join("my world"));
         assert_eq!(config.world.level_name, "my world");
         assert_eq!(config.world.level_type, "minecraft:flat");
+        assert_eq!(config.world.generator_settings, r#"{"layers":[]}"#);
         assert_eq!(config.world.compression, RegionCompression::Lz4);
         // Vanilla prepares no spawn chunks: pregeneration is off unless asked for.
         assert_eq!(config.world.pregen_radius, 0);
@@ -2012,6 +2056,93 @@ max-fluid-ticks = 2
     }
 
     #[test]
+    fn generator_settings_apply_only_to_a_new_flat_world() {
+        let custom =
+            r#"{"layers":[{"block":"minecraft:stone","height":7}],"biome":"minecraft:desert"}"#;
+        let parsed = parse_level_type_for("minecraft:flat", custom, true);
+        assert!(parsed.recognized);
+        assert_eq!(
+            parsed.preset,
+            WorldPreset::Flat(FlatSettings {
+                layers: vec![FlatLayerSpec::new("minecraft:stone", 7)],
+                biome: "minecraft:desert".to_owned(),
+                features: false,
+                lakes: false,
+                structure_overrides: None,
+                generate_structures: false,
+            })
+        );
+        // A value with no partial settings keeps the preset's classic settings.
+        for invalid in ["{}", r#"{"layers":"stone"}"#] {
+            let parsed = parse_level_type_for("minecraft:flat", invalid, true);
+            assert_eq!(
+                parsed.preset,
+                WorldPreset::Flat(FlatSettings::classic()),
+                "{invalid}"
+            );
+        }
+        // A partial codec result is used as written (measured on Paper 26.3 and 26.4): the
+        // one bad layer drops out, leaving a void world.
+        let parsed = parse_level_type_for(
+            "minecraft:flat",
+            r#"{"layers":[{"block":"minecraft:nope","height":1}]}"#,
+            true,
+        );
+        assert_eq!(
+            parsed.preset,
+            WorldPreset::Flat(FlatSettings {
+                layers: Vec::new(),
+                biome: "minecraft:plains".to_owned(),
+                features: false,
+                lakes: false,
+                structure_overrides: None,
+                generate_structures: false,
+            })
+        );
+        // An existing world keeps its stored generator, whatever the property now says.
+        let parsed = parse_level_type_for("minecraft:flat", custom, false);
+        assert_eq!(parsed.preset, WorldPreset::Flat(FlatSettings::classic()));
+        // Only the flat preset reads the property: `flat_all_dimensions` keeps its own
+        // superflat levels, and the noise presets ignore it entirely.
+        let parsed = parse_level_type_for("minecraft:flat_all_dimensions", custom, true);
+        assert_eq!(parsed.preset, WorldPreset::FlatAllDimensions);
+        let parsed = parse_level_type_for("minecraft:normal", custom, true);
+        assert_eq!(parsed.preset, WorldPreset::Normal);
+    }
+
+    #[test]
+    fn a_new_flat_world_stores_generator_settings_and_reopening_keeps_them() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.settings.seed = 42;
+        config.world.generate_structures = false;
+        config.world.generator_settings = r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":10}],"biome":"minecraft:desert","structure_overrides":[]}"#.to_owned();
+        let created = open_world_info(&config);
+        assert!(created.created);
+        let custom = FlatSettings {
+            layers: vec![
+                FlatLayerSpec::new("minecraft:bedrock", 1),
+                FlatLayerSpec::new("minecraft:stone", 10),
+            ],
+            biome: "minecraft:desert".to_owned(),
+            features: false,
+            lakes: false,
+            structure_overrides: Some(Vec::new()),
+            generate_structures: false,
+        };
+        assert_eq!(created.generator(), &StoredGenerator::Flat(custom.clone()));
+        // Bedrock at -64 under ten stone: the surface is -54, the spawn above it.
+        assert_eq!(created.spawn.pos, BlockPos::new(0, -53, 0));
+
+        config.world.generator_settings = r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:plains"}"#.to_owned();
+        let reopened = open_world_info(&config);
+        assert!(!reopened.created);
+        assert_eq!(reopened.generator(), &StoredGenerator::Flat(custom));
+        assert_eq!(reopened.spawn.pos, BlockPos::new(0, -53, 0));
+    }
+
+    #[test]
     fn new_world_spawn_heights_follow_the_preset() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
@@ -2059,6 +2190,7 @@ max-fluid-ticks = 2
             auth_settings(&plank),
             AuthSettings {
                 discovery_url: Some("https://example.invalid/discovery".to_owned()),
+                profile_lookup_url: None,
             }
         );
         let proxy = proxy_settings(&plank);

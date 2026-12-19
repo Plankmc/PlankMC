@@ -42,12 +42,19 @@ services:
       MAX_PLAYERS: "20"
       ENABLE_RCON: "TRUE"
       RCON_PASSWORD: "plank-reference"
+      # config/bukkit.yml (connection-throttle: -1) is copied into /data at every start:
+      # the references are shared by several differential tests, and Paper's default
+      # throttle (4 s per address) kicks a quick reconnect. The destination bukkit.yml is
+      # rewritten by Paper at startup, so it is always newer; still let config/ win.
+      COPY_CONFIG_DEST: "/data"
+      SYNC_SKIP_NEWER_IN_DESTINATION: "false"
       # Captures disable compression (-1) so golden fixtures are raw frames.
       CUSTOM_SERVER_PROPERTIES: |
         network-compression-threshold=${PAPER_COMPRESSION_THRESHOLD:-256}
       TZ: "UTC"
     volumes:
       - paper-data:/data
+      - ./config:/config
     healthcheck:
       test: ["CMD", "mc-health"]
       interval: 5s
@@ -88,11 +95,15 @@ services:
       MAX_PLAYERS: "20"
       ENABLE_RCON: "TRUE"
       RCON_PASSWORD: "plank-reference"
+      # As for the main reference: no connection throttle (config/bukkit.yml).
+      COPY_CONFIG_DEST: "/data"
+      SYNC_SKIP_NEWER_IN_DESTINATION: "false"
       CUSTOM_SERVER_PROPERTIES: |
         network-compression-threshold=256
       TZ: "UTC"
     volumes:
       - paper-terrain-data:/data
+      - ./config:/config
     healthcheck:
       test: ["CMD", "mc-health"]
       interval: 5s

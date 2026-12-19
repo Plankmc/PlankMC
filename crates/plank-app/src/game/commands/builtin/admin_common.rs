@@ -28,6 +28,7 @@ use crate::game::commands::arguments::{
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{CommandSource, Context, Exec};
+use crate::game::entities::EntityTargetView;
 
 /// What custom suggestion providers may read: the online players (name and UUID, in join
 /// order), the admin lists and the time for ban expiry checks.
@@ -46,6 +47,16 @@ pub(crate) struct SuggestionData {
     pub bossbars: Vec<String>,
     /// The command storage identifiers, sorted.
     pub storages: Vec<String>,
+    /// The stopwatch identifiers, sorted.
+    pub stopwatches: Vec<String>,
+    /// The online players as selector views (with their tags), in join order.
+    pub player_views: Vec<PlayerView>,
+    /// The stored entities of every loaded level as selector views (with their tags).
+    pub entity_views: Vec<EntityTargetView>,
+    /// The loaded levels with their dimension identifiers, overworld first.
+    pub level_ids: Vec<(plank_types::Identifier, plank_ports::LevelId)>,
+    /// The ids of the random sequences created so far, sorted.
+    pub random_sequences: Vec<String>,
 }
 
 thread_local! {
@@ -54,7 +65,11 @@ thread_local! {
 
 /// Runs `compute` (suggestion computation) with a snapshot of `state` available to the
 /// providers made by [`suggest_from`].
-pub(crate) fn with_suggestion_data<R>(state: &ServerState, compute: impl FnOnce() -> R) -> R {
+pub(crate) fn with_suggestion_data<R>(
+    state: &ServerState,
+    entity_views: Vec<EntityTargetView>,
+    compute: impl FnOnce() -> R,
+) -> R {
     struct Restore(Option<Rc<SuggestionData>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -91,10 +106,52 @@ pub(crate) fn with_suggestion_data<R>(state: &ServerState, compute: impl FnOnce(
             .into_iter()
             .map(|id| id.to_string())
             .collect(),
+        stopwatches: state.stopwatches.ids(),
+        player_views: StateWorld::new(state).players(),
+        entity_views,
+        level_ids: state
+            .level_ids()
+            .into_iter()
+            .filter_map(|level| Some((plank_types::Identifier::parse(level.name()?).ok()?, level)))
+            .collect(),
+        random_sequences: {
+            let mut ids = state.block_changes.context.loot_sequences.ids();
+            ids.sort();
+            ids
+        },
     });
     let previous = SUGGESTION_DATA.with(|slot| slot.borrow_mut().replace(data));
     let _restore = Restore(previous);
     compute()
+}
+
+/// The current suggestion snapshot (nothing outside [`with_suggestion_data`]): what
+/// providers that need the world (the `/tag remove` name suggestions) read.
+pub(crate) fn suggestion_snapshot() -> Option<Rc<SuggestionData>> {
+    SUGGESTION_DATA.with(|slot| slot.borrow().clone())
+}
+
+/// A [`CommandWorld`] over a snapshot's players and levels, for providers that evaluate
+/// selectors (the `/tag remove` name suggestions). Random picks always take the first.
+pub(crate) struct SnapshotWorld {
+    /// The snapshot's players.
+    pub players: Vec<PlayerView>,
+    /// The snapshot's levels.
+    pub levels: Vec<(plank_types::Identifier, plank_ports::LevelId)>,
+}
+
+impl CommandWorld for SnapshotWorld {
+    fn players(&self) -> Vec<PlayerView> {
+        self.players.clone()
+    }
+
+    fn random_below(&self, _bound: usize) -> usize {
+        0
+    }
+
+    fn levels(&self) -> Vec<(plank_types::Identifier, plank_ports::LevelId)> {
+        self.levels.clone()
+    }
 }
 
 /// A suggestion provider offering `names(snapshot)` like `SharedSuggestionProvider.suggest`
@@ -127,6 +184,16 @@ pub(crate) fn level_names() -> Vec<String> {
         slot.borrow()
             .as_ref()
             .map_or_else(Vec::new, |data| data.levels.clone())
+    })
+}
+
+/// The random sequence ids of the current suggestion snapshot (none outside
+/// [`with_suggestion_data`]): what `/random` sequence arguments suggest.
+pub(crate) fn random_sequence_names() -> Vec<String> {
+    SUGGESTION_DATA.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |data| data.random_sequences.clone())
     })
 }
 

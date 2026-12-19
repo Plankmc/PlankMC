@@ -834,12 +834,15 @@ mod tests {
     /// Recorded awards: `(player, "kind:value", amount)` in call order.
     type AwardRows = Arc<Mutex<Vec<(i32, String, i32)>>>;
 
+    /// An award sink recording the statistics the cauldron rules award and ignoring
+    /// every trigger method on purpose, written out one by one (the sink trait has no
+    /// defaults).
     #[derive(Debug, Default)]
-    struct Recorder {
+    struct RecordingStatsIgnoringTriggers {
         rows: AwardRows,
     }
 
-    impl crate::award::AwardSink for Recorder {
+    impl crate::award::AwardSink for RecordingStatsIgnoringTriggers {
         fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
             self.rows
                 .lock()
@@ -852,6 +855,50 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((player, format!("{}:{value}", kind.name()), amount));
+        }
+
+        fn trigger(&mut self, _player: i32, _trigger: &'static str) {}
+
+        fn placed_block(&mut self, _player: i32, _pos: BlockPos, _state: u16) {}
+
+        fn item_used_on_block(
+            &mut self,
+            _player: i32,
+            _pos: BlockPos,
+            _state: u16,
+            _item: &ItemStack,
+        ) {
+        }
+
+        fn consume_item(&mut self, _player: i32, _item: &ItemStack) {}
+
+        fn trigger_item(&mut self, _player: i32, _trigger: &'static str, _item: &ItemStack) {}
+
+        fn trigger_entity(&mut self, _player: i32, _trigger: &'static str, _entity_type: &str) {}
+
+        fn trigger_loot(&mut self, _player: i32, _loot_table: &str) {}
+
+        fn trigger_beacon(&mut self, _player: i32, _level: i32) {}
+
+        fn bred_animals(
+            &mut self,
+            _player: i32,
+            _child: Option<&str>,
+            _parent: &str,
+            _partner: &str,
+        ) {
+        }
+
+        fn tamed_animal(&mut self, _player: i32, _animal: &crate::award::EntityFact) {}
+
+        fn villager_trade(&mut self, _player: i32) {}
+
+        fn trigger_facts(
+            &mut self,
+            _player: i32,
+            _trigger: &'static str,
+            _facts: crate::award::TriggerFacts,
+        ) {
         }
     }
 
@@ -880,7 +927,7 @@ mod tests {
     fn hand_world(state: u16, above: Option<u16>) -> (MemoryWorld, AwardRows) {
         let mut world = MemoryWorld::new();
         let rows: AwardRows = Arc::new(Mutex::new(Vec::new()));
-        world.context().award = Box::new(Recorder {
+        world.context().award = Box::new(RecordingStatsIgnoringTriggers {
             rows: Arc::clone(&rows),
         });
         world.put(C, state);

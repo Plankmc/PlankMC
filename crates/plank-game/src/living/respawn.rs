@@ -644,15 +644,19 @@ pub(crate) fn can_dismount_to(world: &dyn BlockWorld, feet: Vec3, width: f64, he
 /// `getBlockFloorHeight` over the non-climbable collision shapes of the block and the one
 /// below; `None` when it is not a valid floor (`isBlockFloorValid`). `pub(crate)`: M11d
 /// SK-R's dismount search reuses it.
+/// The top of a state's non-climbable collision shape (`getBlockFloorHeight`
+/// of one block: `None` for an empty shape).
+pub(crate) fn shape_top(state: u16) -> Option<f64> {
+    non_climbable_shape(state)
+        .iter()
+        .map(|b| b[4])
+        .fold(None, |max: Option<f64>, y| {
+            Some(max.map_or(y, |m| m.max(y)))
+        })
+}
+
 pub(crate) fn floor_height(here: u16, below: u16) -> Option<f64> {
-    let top = |state: u16| {
-        non_climbable_shape(state)
-            .iter()
-            .map(|b| b[4])
-            .fold(None, |max: Option<f64>, y| {
-                Some(max.map_or(y, |m| m.max(y)))
-            })
-    };
+    let top = shape_top;
     let height = match top(here) {
         Some(height) => height,
         None => match top(below) {

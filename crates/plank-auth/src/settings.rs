@@ -10,6 +10,10 @@ pub struct AuthSettings {
     /// A full discovery document URL, or `None`/empty for
     /// [`PRODUCTION_DISCOVERY`](crate::PRODUCTION_DISCOVERY).
     pub discovery_url: Option<String>,
+    /// The profile name-lookup endpoint template (with a `{name}` placeholder),
+    /// or `None` for the production services endpoint. The resolver's only
+    /// endpoint the discovery document does not list.
+    pub profile_lookup_url: Option<String>,
 }
 
 /// Proxy forwarding policy for both supported proxies.

@@ -304,12 +304,23 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if item.name() != "minecraft:shears" || !has_pumpkin(cx.mob()) {
         return InteractionResult::Pass;
     }
-    shear(cx);
+    shear(cx, crate::world::events::SoundSource::Players);
     InteractionResult::Success(SwingSource::Server)
 }
 
-/// `SnowGolem.shear`: the shear sound, the pumpkin off and dropped at the eye height.
-pub fn shear(cx: &mut MobCtx<'_>) {
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the
+/// pumpkin comes off. Whether it was ready.
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if !has_pumpkin(cx.mob()) {
+        return false;
+    }
+    shear(cx, crate::world::events::SoundSource::Blocks);
+    true
+}
+
+/// `SnowGolem.shear(level, source, tool)`: the shear sound, the pumpkin off and
+/// dropped at the eye height.
+pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.snow_golem.shear") {
         let entity = cx.id;
         cx.world
@@ -318,7 +329,7 @@ pub fn shear(cx: &mut MobCtx<'_>) {
             .entities
             .push(crate::entity::events::EntityEvent::SoundEntity {
                 sound,
-                source: crate::world::events::SoundSource::Players,
+                source,
                 entity,
                 volume: 1.0,
                 pitch: 1.0,

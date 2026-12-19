@@ -1005,3 +1005,118 @@ fn mv_b2_a_stored_living_landing_sends_landing_dust() {
         )]
     );
 }
+
+/// A landing on a block whose sound set has no fall event plays no block fall sound: the
+/// packet would carry no valid sound id (the official plays it `ifPresent`).
+#[test]
+fn a_landing_on_a_block_without_a_fall_sound_plays_none() {
+    let mut world = floor_world();
+    world.put(
+        BlockPos::new(0, 63, 0),
+        plank_data::blocks::default_state("minecraft:red_shrub").unwrap(),
+    );
+    let zombie = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    land_from(&mut world, zombie, 10.0);
+    // The mob's own sounds stay; the block's absent one is skipped.
+    let sounds = queued_sounds(&world);
+    assert!(
+        sounds
+            .iter()
+            .all(|(sound, ..)| *sound != plank_data::sound::NO_SOUND),
+        "a sound set without a fall event plays no sound: {sounds:?}"
+    );
+}
+
+/// A mob's equipment runs the living enchantment effects in its tick: Frost Walker boots
+/// freeze the water around the mob's feet (the location-changed run of
+/// `LivingEntity.baseTick`), exactly as for a player.
+#[test]
+fn mob_with_frost_walker_boots_freezes_water() {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(BlockPos::new(x, 63, z), water);
+        }
+    }
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("frost_walker", 2)]);
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+        m.mob.equipment.set(EquipmentSlot::Feet, boots.clone());
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    world.step(1);
+    let frosted = plank_data::blocks::default_state("minecraft:frosted_ice").unwrap();
+    let mut count = 0;
+    for x in -6..=6 {
+        for z in -6..=6 {
+            let at = BlockPos::new(x, 63, z);
+            let dx = f64::from(x) + 0.5 - 0.5;
+            let dz = f64::from(z) + 0.5 - 0.5;
+            let inside = dx * dx + dz * dz < 16.0;
+            assert_eq!(world.state(at) == frosted, inside, "{at:?}");
+            count += usize::from(world.state(at) == frosted);
+        }
+    }
+    assert_eq!(count, 45);
+}
+
+/// Soul Speed on a mob: the location-changed run adds the speed modifier, and the tick
+/// run sends the soul particles while it moves over soul sand.
+#[test]
+fn mob_with_soul_speed_boots_gets_the_modifier_and_particles() {
+    let mut world = MemoryWorld::new();
+    let sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), sand);
+        }
+    }
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+        m.mob.equipment.set(EquipmentSlot::Feet, boots.clone());
+    });
+    let base = &mut world.context().entities.get_mut(cow).unwrap().base;
+    base.on_ground = true;
+    base.motion = Vec3::new(0.1, 0.0, 0.0);
+    world.context().events.drain().for_each(drop);
+    for _ in 0..5 {
+        let base = &mut world.context().entities.get_mut(cow).unwrap().base;
+        base.motion = Vec3::new(0.1, 0.0, 0.0);
+        world.step(1);
+    }
+    assert!(
+        mob(&world, cow).living.attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet"
+        ),
+        "the transient speed modifier is active"
+    );
+    let soul = crate::world::events::Particle::Simple(
+        plank_items::registry::id_of("minecraft:particle_type", "minecraft:soul").unwrap(),
+    );
+    let bursts = world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::world::events::WorldEvent::Particles {
+                    particle,
+                    count: 0,
+                    ..
+                } if *particle == soul
+            )
+        })
+        .count();
+    assert_eq!(bursts, 1, "one soul burst on the periodic tick");
+}

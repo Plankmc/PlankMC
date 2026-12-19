@@ -244,7 +244,8 @@ impl ServerState {
         };
         // Custom suggestion providers (e.g. `/op` suggests online non-ops) read the online
         // players and the admin lists from this snapshot.
-        let answer = super::builtin::admin_common::with_suggestion_data(self, || {
+        let entity_views = self.command_entities();
+        let answer = super::builtin::admin_common::with_suggestion_data(self, entity_views, || {
             suggest(self.commands.dispatcher(), source, id, command)
         });
         let Some(answer) = answer else {
@@ -319,7 +320,7 @@ mod tests {
         assert_eq!((answer.id.0, answer.start.0, answer.length.0), (5, 1, 0));
         let answer = suggest(dispatcher, source(4), 6, "/st").unwrap();
         let texts: Vec<&str> = answer.suggestions.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["stop", "stopsound"]);
+        assert_eq!(texts, ["stop", "stopsound", "stopwatch"]);
         assert_eq!((answer.start.0, answer.length.0), (1, 2));
         assert!(
             suggest(dispatcher, source(0), 7, "/st").is_none(),

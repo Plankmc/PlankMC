@@ -51,7 +51,8 @@ pub use admin::{
     ProfileResolver, ServerPropertiesStore, WhitelistEntry,
 };
 pub use auth::{
-    AuthOutcome, AuthenticatedProfile, Authenticator, ProfileKeyAuthority, SessionQuery, UserCache,
+    AuthOutcome, AuthenticatedProfile, Authenticator, NoNetworkProfileLookup, ProfileKeyAuthority,
+    ProfileLookup, ResolvedProfile, SessionQuery, UserCache,
 };
 pub use entities::{EntityLoadResult, EntitySave, StoredEntities};
 pub use player_data::{
@@ -352,6 +353,21 @@ pub trait ChunkGenerator: Send + Sync {
     ) -> Option<(BlockPos, Identifier)> {
         let _ = (structures, origin, radius);
         None
+    }
+
+    /// `StructureManager.getStructureWithPieceAt` (the structures location predicate):
+    /// whether `pos` lies inside a piece of a start of one of `structures` (registry
+    /// ids) that the chunk at `pos` references. `chunk_at` answers the level's loaded
+    /// chunks, whose saved starts and references the manager reads. The default knows no
+    /// structures.
+    fn structure_has_piece_at<'a>(
+        &self,
+        pos: BlockPos,
+        structures: &[Identifier],
+        chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    ) -> bool {
+        let _ = (pos, structures, chunk_at);
+        false
     }
 
     /// `/locate biome`: the first position in vanilla's spiral around `origin` whose biome is

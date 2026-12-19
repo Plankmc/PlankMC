@@ -79,11 +79,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
   made and an explicitly given default stays in its saved data;
-  dispensers do not equip mobs or
-  players; projectiles do not handle sleeping owners. Sleeping and the night skip
+  projectiles do not handle sleeping owners. Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
-  `/data merge` and equipment changes, item frame maps (the marker goes with the
+  `/data merge`, equipment changes and `/attribute`, item frame maps (the marker goes with the
   frame on every removal and chunk unload), `entity_data` on frames and paintings,
   the `sleep_in_bed` statistic, the effect factor on dig speed and the saved world
   border work; archaeology brushing, chiseled bookshelves and decorated pots by hand
@@ -95,8 +94,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
 - Server administration: statistics and advancements exist (per-player persistence, the packets,
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
-  trigger call sites and `/advancement`); predicates that need NBT, structures, light or
-  player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
+  trigger call sites and `/advancement`); every data trigger but `impossible` has a firing
+  call site, guarded by firing tests in both game versions; light/can-see-sky/NBT
+  predicates (unused by today's data) still refuse; the structures location
+  predicate reads the saved starts and references of the loaded chunks and the
+  effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
   in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` and `stopwatch` are not there yet, and predicate registry

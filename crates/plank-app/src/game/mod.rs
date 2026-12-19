@@ -48,6 +48,7 @@ mod secure_chat;
 mod spawn_prep;
 mod spawning;
 mod stats;
+mod stopwatches;
 mod tick_history;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
@@ -195,6 +196,7 @@ impl GameLoop {
         ports: AppPorts,
     ) -> Self {
         let mut state = ServerState::with_admin(settings, shared, world, admin, ports);
+        state.io_sink = Some(Arc::clone(io_sink));
         // ADR 0004: slow generators run on workers whose results come back through the inbox.
         state.offload_generation(io_sink);
         Self { state, inbox }
@@ -390,6 +392,9 @@ pub(crate) struct ServerState {
     storage: Arc<dyn WorldStorage>,
     /// The auth adapters (profile-key set and name cache) and the plugin host's hooks.
     ports: AppPorts,
+    /// Where off-thread completions go (the game loop's inbox sink), for the
+    /// commands that ask a worker: `/fetchprofile`'s lookups. Set by the loop.
+    io_sink: Option<Arc<dyn IoCompletionSink>>,
     players: FxHashMap<ConnectionId, Player>,
     /// Joins waiting for their player data, by UUID (at most one per UUID).
     pending: FxHashMap<Uuid, PendingJoin>,
@@ -421,6 +426,8 @@ pub(crate) struct ServerState {
     admin: AdminState,
     /// `/tick`: rate, freeze, step and sprint (M6 D16).
     tick_rate: TickRateManager,
+    /// The player idle timeout in minutes (`player-idle-timeout`, `/setidletimeout`).
+    player_idle_timeout: i32,
     /// The last 100 tick durations for `/tick query`.
     tick_samples: TickSamples,
     /// The tick history for `/plank tps`.
@@ -443,6 +450,8 @@ pub(crate) struct ServerState {
     awards: advancements::SharedAwards,
     /// Objectives, scores, display slots and teams (v1 scoreboard).
     scoreboard: scoreboard::ScoreboardState,
+    /// The server's stopwatches (`/stopwatch`, `execute if stopwatch`).
+    stopwatches: stopwatches::Stopwatches,
     /// The command storage (`/data ... storage`).
     command_storage: command_storage::CommandStorage,
     /// Custom boss bars (`/bossbar`), keyed by identifier.
@@ -491,9 +500,12 @@ impl ServerState {
         // The root `scoreboard.dat` is global, not per level: read it before the world moves
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
+        // The stopwatches are global too: timers re-anchor at this start.
+        let stopwatches = stopwatches::Stopwatches::from_saved(info.stopwatches.as_ref(), now_ms());
         let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
         let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
+        let player_idle_timeout = settings.player_idle_timeout;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
         world.chunks.set_light_settings(settings.light);
@@ -520,6 +532,7 @@ impl ServerState {
             settings,
             shared,
             ports,
+            io_sink: None,
             players: FxHashMap::default(),
             pending: FxHashMap::default(),
             pending_by_conn: FxHashMap::default(),
@@ -535,6 +548,7 @@ impl ServerState {
             pending_commands: commands::dispatch::PendingCommands::default(),
             admin,
             tick_rate: TickRateManager::default(),
+            player_idle_timeout,
             tick_samples: TickSamples::default(),
             tick_history: tick_history::TickHistory::default(),
             // Vanilla seeds the level's randoms from the clock (M9 D12).
@@ -556,6 +570,7 @@ impl ServerState {
             channels,
             awards,
             scoreboard,
+            stopwatches,
             command_storage,
             custom_bossbars,
             lockstep,
@@ -595,6 +610,17 @@ impl ServerState {
             let queue = pool.queue(&world.generator);
             world.chunks.offload_generation(queue);
         }
+    }
+
+    /// The player idle timeout in minutes (`MinecraftServer.playerIdleTimeout`).
+    #[cfg(test)]
+    pub(crate) fn player_idle_timeout(&self) -> i32 {
+        self.player_idle_timeout
+    }
+
+    /// `MinecraftServer.setPlayerIdleTimeout`.
+    pub(crate) fn set_player_idle_timeout(&mut self, minutes: i32) {
+        self.player_idle_timeout = minutes;
     }
 
     fn handle(&mut self, message: Inbound, now: Instant) {
@@ -695,6 +721,31 @@ impl ServerState {
                 );
             }
             return;
+        }
+        // `ServerPlayer.resetLastActionTime`: the packet kinds vanilla counts as an
+        // action for the idle kick (movement, unsigned chat and keep-alives do not).
+        if matches!(
+            packet,
+            S::Attack(_)
+                | S::ChatCommandSigned(_)
+                | S::ClientCommand(_)
+                | S::ClientTickEnd(_)
+                | S::ContainerButtonClick(_)
+                | S::ContainerClick(_)
+                | S::Interact(_)
+                | S::PlaceRecipe(_)
+                | S::PlayerAction(_)
+                | S::PlayerCommand(_)
+                | S::PlayerInput(_)
+                | S::Punch(_)
+                | S::SetCarriedItem(_)
+                | S::SignUpdate(_)
+                | S::SpectatorAction(_)
+                | S::UseItem(_)
+                | S::UseItemOn(_)
+        ) && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.reset_last_action(now_ms());
         }
         match packet {
             S::Chat(chat) => {
@@ -838,6 +889,15 @@ impl ServerState {
             {
                 riding::on_open_inventory(self, connection);
             }
+            // Vanilla's server only logs a custom click action
+            // (`MinecraftServer.handleCustomClickAction` at debug).
+            S::CustomClickAction(action) => {
+                debug!(
+                    "Received custom click action {} with payload {:?}",
+                    action.id,
+                    action.payload.as_ref()
+                );
+            }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {
@@ -942,6 +1002,10 @@ impl ServerState {
             // M6 D18: `/save-all flush` waits for this (the flush token is its pending token).
             IoCompletion::Flushed { token } => {
                 self.complete_command(commands::PendingToken(token), Box::new(()));
+            }
+            // `/fetchprofile` by name or id: the lookup finished off-thread.
+            IoCompletion::ProfileFetched { token, result } => {
+                self.complete_command(commands::PendingToken(token), Box::new(result));
             }
             _ => {}
         }
@@ -1288,6 +1352,7 @@ impl ServerState {
         );
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
+        self.tracking.set_team_colors(&self.scoreboard.board);
         self.tracking.add_player(&mut player, &self.players);
         // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
         self.scoreboard.send_all(&mut player);
@@ -1409,6 +1474,11 @@ impl ServerState {
         inventory::before_quit_save(events, &mut player);
         // M11d SK-R3: the ridden stack goes into `RootVehicle` and leaves the level.
         riding::save_root_vehicle(self, &mut player);
+        // `PlayerList.remove`: `leave_game` is awarded before the save that persists it.
+        player.stats_mut().award(
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::LEAVE_GAME),
+            1,
+        );
         save_player(self.storage.as_ref(), self.world.uuid, &player);
         inventory::after_quit_save(&mut self.block_changes.context.events, &mut player);
         self.player_saves.left(connection);
@@ -1524,6 +1594,31 @@ impl ServerState {
         // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
         if self.latency_timer.tick() {
             chat::broadcast_latency(&mut self.players);
+        }
+
+        // 6d. Idle kicks (`ServerGamePacketListenerImpl.tick`): a player whose last
+        // counted action is older than the timeout leaves, except the one watching
+        // the end credits.
+        if self.player_idle_timeout > 0 {
+            let now = now_ms();
+            let limit = i64::from(self.player_idle_timeout) * 60_000;
+            let idle: Vec<ConnectionId> = self
+                .players
+                .iter()
+                .filter(|(_, player)| {
+                    let last = player.last_action_ms();
+                    last > 0 && now - last > limit && !player.won_game()
+                })
+                .map(|(connection, _)| *connection)
+                .collect();
+            for connection in idle {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "multiplayer.disconnect.idling",
+                        vec![],
+                    ));
+                }
+            }
         }
 
         // 7. Rolling player saves (R66), each stamped with its level's world UUID.
@@ -1661,7 +1756,10 @@ impl ServerState {
         // the chunk batches, so a chunk sent this tick can pair its players at once. The
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
-        self.tracking.tick(&mut self.players, &self.world.chunks);
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        let mob_waypoints = self.mob_waypoint_views();
+        self.tracking
+            .tick(&mut self.players, &self.world.chunks, &mob_waypoints);
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
@@ -1686,6 +1784,8 @@ impl ServerState {
             self.tick_block_entities();
             // The trial spawners' omen conversions of players, in the tick they saw them.
             self.drain_omen_updates();
+            // A dispenser's equipment onto a player, in the tick it dispensed.
+            self.drain_player_equipment_updates();
             self.drain_phase_outbox(mark);
             self.drain_entity_events();
         }
@@ -1736,6 +1836,14 @@ impl ServerState {
         }
     }
 
+    /// `/waypoint modify` on a player: every receiver's link to them is
+    /// remade with the new icon (`ServerWaypointManager.remakeConnections`
+    /// after the untrack/track of the mutate).
+    pub(crate) fn remake_player_waypoint(&mut self, connection: ConnectionId) {
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        self.tracking.remake_waypoint(connection, &mut self.players);
+    }
+
     /// Hands the level values to storage (R54); `GameType` is the server's default mode.
     ///
     /// M12: every loaded level is saved, in vanilla's order: the overworld with the server's
@@ -1744,6 +1852,8 @@ impl ServerState {
         // The root `scoreboard.dat` is global: taken before the world is borrowed and carried
         // by the overworld's save only.
         let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
+        // The root `stopwatches` saved data is global, like the scoreboard.
+        let mut stopwatches = self.stopwatches.take_changes(now_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
         // Maps are their own saved-data files, per level; the id counter is the overworld's.
         let last_map_id = self.map_index.last();
@@ -1783,6 +1893,7 @@ impl ServerState {
             // The root `scoreboard.dat` is global: only the overworld's save carries it.
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
+                save.stopwatches = stopwatches.take();
                 save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,

@@ -257,6 +257,9 @@ pub struct WorldContext {
     /// The omen changes a trial spawner asked for while it saw a player (M11): the
     /// application applies them to the players and clears them.
     pub omen_updates: Vec<OmenUpdate>,
+    /// The equipment a rule with no player port put on a player (a dispenser's equip
+    /// behaviour): the application applies them to the players and clears them.
+    pub player_equipment_updates: Vec<PlayerEquipmentUpdate>,
 }
 
 /// An omen change queued in [`WorldContext::omen_updates`] by a rule with no player port (the
@@ -269,6 +272,18 @@ pub struct OmenUpdate {
     pub remove_bad_omen: bool,
     /// Add `minecraft:trial_omen` with this duration, or 0 for none.
     pub trial_omen: i32,
+}
+
+/// One equipment stack a rule with no player port put on a player: the application writes
+/// it into the player's slot (`LivingEntity.setItemSlot`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerEquipmentUpdate {
+    /// The player's entity id.
+    pub player: i32,
+    /// The equipment slot it goes into.
+    pub slot: plank_items::components::equippable::EquipmentSlot,
+    /// The stack (one item).
+    pub stack: plank_items::ItemStack,
 }
 
 /// A darkness pulse queued in [`WorldContext::darkness_pulses`] by a rule with no player port
@@ -391,6 +406,7 @@ impl WorldContext {
             end_fight_events: Vec::new(),
             warden_tracker_updates: Vec::new(),
             omen_updates: Vec::new(),
+            player_equipment_updates: Vec::new(),
         }
     }
 

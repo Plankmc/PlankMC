@@ -1011,6 +1011,60 @@ async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 // =============================================================================================
+// Scaled summons: the `minecraft:scale` attribute on mobs
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn scaled_summons() {
+    differential("scaled_summons", |lab| Box::pin(scaled_body(lab)));
+}
+
+/// Mobs summoned with a `minecraft:scale` in their saved `Attributes` (an adult base, a
+/// baby's base plus an `add_value` modifier, a baby zombie's half scale): the scale
+/// instance is loaded and synced like any other. Then `/attribute` sets the adult pig's
+/// scale base to 3, and the tracker sends the new value.
+async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    let from = lab.s.records().len();
+    let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b";
+    let cases: [(&str, &str, String); 3] = [
+        (
+            "pig scale 2",
+            "pig",
+            "{Tags:[\"m\",\"s1\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b,Attributes:[{id:\"minecraft:scale\",base:2.0d}]}".to_owned(),
+        ),
+        (
+            "piglet scale 2",
+            "pig",
+            format!(
+                "{nbt},Age:-24000,Attributes:[{{id:\"minecraft:scale\",base:1.0d,modifiers:[{{id:\"minecraft:generic.scale_test\",amount:1.0d,operation:\"add_value\"}}]}}]}}"
+            ),
+        ),
+        (
+            "zombie baby scale half",
+            "zombie",
+            format!("{nbt},IsBaby:1b,Attributes:[{{id:\"minecraft:scale\",base:0.5d}}]}}"),
+        ),
+    ];
+    for (i, (label, kind, tag)) in cases.iter().enumerate() {
+        let x = 3.5 + 2.0 * i as f64;
+        lab.summon(label, kind, [x, -60.0, 0.5], tag).await?;
+    }
+    lab.steps("scaled ticks", 3).await?;
+    lab.cmd("attribute @e[tag=s1] minecraft:scale base set 3")
+        .await?;
+    lab.steps("scaled set", 3).await?;
+    lab.window(
+        "scaled summons and attribute set (no AI)",
+        from,
+        Style::QUIET,
+        &|l| pinned(l),
+    );
+    Ok(())
+}
+
+// =============================================================================================
 // Hit and death
 // =============================================================================================
 

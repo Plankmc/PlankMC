@@ -482,6 +482,13 @@ fn four_crystals_start_the_respawn_and_it_summons_the_dragon() {
     );
     assert!(!finished.dragon_killed, "the respawn unmarks the kill");
     assert!(dragon(&mut state).is_some(), "the ritual summoned a dragon");
+    // `setRespawnStage(END)`: the fight's players got the summoned-entity trigger.
+    let manager = plank_game::advancement::AdvancementManager::vanilla();
+    let respawn_dragon = manager.by_id("minecraft:end/respawn_dragon").unwrap();
+    assert!(
+        state.players[&1].advancements().is_done(respawn_dragon),
+        "the ritual completed the respawn-dragon advancement for its player"
+    );
     let spikes = built(&recording)
         .into_iter()
         .filter(|(id, _)| id == "minecraft:end_spike")

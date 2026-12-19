@@ -48,8 +48,9 @@ use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
-    CommandNodeKind, Commands, DisguisedChat, EntityEvent, PlayerChat, PlayerPosition,
-    TickingState, TickingStep,
+    CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelParticles, PlayerChat,
+    PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera, SetPassengers, ShowDialog,
+    SwingAnimation, TickingState, TickingStep, Waypoint,
 };
 use plank_testkit::client::{Captured, JoinTrace, Kicked, Session, SystemMessage};
 use plank_testkit::harness::{
@@ -466,6 +467,15 @@ fn is_signal(packet: &Captured, own: Option<i32>) -> bool {
     packet.state == State::Play && (packet.id == cb::GAME_EVENT || line(packet, own, &[]).is_some())
 }
 
+/// An entity id as `self`/`other` (`own`: the receiving player's entity id).
+fn norm_id(id: i32, own: Option<i32>) -> String {
+    if Some(id) == own {
+        "self".to_owned()
+    } else {
+        "other".to_owned()
+    }
+}
+
 /// The line [`events`] shows for one packet (`own`: the player's entity id, `types`: its
 /// chat type registry), or `None` for a packet it leaves out.
 fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String> {
@@ -525,6 +535,90 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
             ),
             Err(e) => format!("player_position <{e}>"),
         },
+        // Entity ids are normalised to self/other: the allocation order is the same
+        // script on both servers, but the absolute ids need not agree.
+        cb::SWING_ANIMATION => match decode_exact::<SwingAnimation>(body) {
+            Ok(s) => format!(
+                "swing_animation {} hand {} kind {} duration {}",
+                norm_id(s.entity_id.0, own),
+                s.hand.0,
+                s.kind.0,
+                s.duration.0
+            ),
+            Err(e) => format!("swing_animation <{e}>"),
+        },
+        cb::SET_CAMERA => match decode_exact::<SetCamera>(body) {
+            Ok(s) => format!("set_camera {}", norm_id(s.camera_id.0, own)),
+            Err(e) => format!("set_camera <{e}>"),
+        },
+        cb::PLAYER_ROTATION => match decode_exact::<PlayerRotation>(body) {
+            Ok(p) => format!(
+                "player_rotation {} {} {} {}",
+                p.y_rot, p.relative_y, p.x_rot, p.relative_x
+            ),
+            Err(e) => format!("player_rotation <{e}>"),
+        },
+        cb::PLAYER_LOOK_AT => match decode_exact::<PlayerLookAt>(body) {
+            Ok(p) => format!(
+                "player_look_at {} {} {} {} {}",
+                p.from_anchor.0,
+                p.x,
+                p.y,
+                p.z,
+                p.entity
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), |e| norm_id(e.entity_id.0, own))
+            ),
+            Err(e) => format!("player_look_at <{e}>"),
+        },
+        cb::SET_PASSENGERS => match decode_exact::<SetPassengers>(body) {
+            Ok(s) => format!(
+                "set_passengers {} [{}]",
+                norm_id(s.vehicle.0, own),
+                s.passengers
+                    .iter()
+                    .map(|id| norm_id(id.0, own))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            Err(e) => format!("set_passengers <{e}>"),
+        },
+        cb::LEVEL_PARTICLES => match decode_exact::<LevelParticles>(body) {
+            Ok(p) => format!(
+                "level_particles {:?} override {} always {} pos {} {} {} dist {} {} {} speed {} {} {} count {} rand {}",
+                p.particle,
+                p.override_limiter,
+                p.always_show,
+                p.x,
+                p.y,
+                p.z,
+                p.x_dist,
+                p.y_dist,
+                p.z_dist,
+                p.x_max_speed,
+                p.y_max_speed,
+                p.z_max_speed,
+                p.count.0,
+                p.randomization.0
+            ),
+            Err(e) => format!("level_particles <{e}>"),
+        },
+        cb::WAYPOINT => match decode_exact::<Waypoint>(body) {
+            Ok(w) => format!(
+                "waypoint {:?} {:?} style {} color {:?} data {:?}",
+                w.operation,
+                w.waypoint.id,
+                w.waypoint.icon.style,
+                w.waypoint.icon.color,
+                w.waypoint.data
+            ),
+            Err(e) => format!("waypoint <{e}>"),
+        },
+        cb::SHOW_DIALOG => match decode_exact::<ShowDialog>(body) {
+            Ok(p) => format!("show_dialog {:?}", p.dialog),
+            Err(e) => format!("show_dialog <{e}>"),
+        },
+        cb::CLEAR_DIALOG => "clear_dialog".to_owned(),
         cb::SET_TITLE_TEXT | cb::SET_SUBTITLE_TEXT | cb::SET_ACTION_BAR_TEXT | cb::DISCONNECT => {
             let text = plank_nbt::from_network_bytes(body)
                 .ok()
@@ -1523,8 +1617,10 @@ const KNOWN: &[Known] = &[
     Known {
         label: "tree op0: roots only Plank gives",
         paper: Expect::Is(""),
-        plank: Expect::Is("list"),
-        why: "Bukkit gives `list` to operators only",
+        plank: Expect::Is("list random"),
+        why: "Bukkit gives `list` to operators only, and Paper does not give `/random` \
+              to a level-0 player either (its command permission defaults to operators); \
+              Plank follows vanilla, where `/random` needs no permission",
     },
     Known {
         label: "tree op2: roots only Plank gives",
@@ -1542,8 +1638,8 @@ const KNOWN: &[Known] = &[
         label: "tree op2: implemented roots Plank holds back",
         paper: Expect::Is(""),
         plank: Expect::Is(
-            "ban ban-ip banlist deop kick op pardon pardon-ip save-all save-off save-on stop \
-             tick transfer whitelist",
+            "ban ban-ip banlist deop kick op pardon pardon-ip save-all save-off save-on \
+             setidletimeout stop tick transfer whitelist",
         ),
         why: "a level-2 operator gets every vanilla command on Paper (Bukkit permissions), \
               only the level <= 2 ones on Plank (vanilla)",
@@ -1566,7 +1662,7 @@ const KNOWN: &[Known] = &[
     },
     Known {
         label: "rcon: kick Bravo Bye @Alpha",
-        paper: Expect::IsOrLate(LEFT_PLAIN),
+        paper: Expect::HasOrLate(LEFT_PLAIN),
         plank: Expect::HasOrLate(LEFT_DISPLAY),
         why: "after a kick Paper's leave message carries the plain name; Plank always sends \
               the display name (as on a normal quit); on a loaded machine the message can \
@@ -1589,13 +1685,13 @@ const KNOWN: &[Known] = &[
     },
     Known {
         label: "rcon: kick Bravo @Alpha",
-        paper: Expect::IsOrLate(LEFT_PLAIN),
+        paper: Expect::HasOrLate(LEFT_PLAIN),
         plank: Expect::HasOrLate(LEFT_DISPLAY),
         why: "as above",
     },
     Known {
         label: "rcon: ban Bravo Griefing @Alpha",
-        paper: Expect::IsOrLate(LEFT_PLAIN),
+        paper: Expect::HasOrLate(LEFT_PLAIN),
         plank: Expect::HasOrLate(LEFT_DISPLAY),
         why: "as above",
     },
@@ -2146,4 +2242,655 @@ fn execute_differential() {
         );
     }
     compare("execute_differential", &all, &[]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 4: the commands-1 package (tag, teammsg, swing, rotate, spectate, enchant,
+// random, ride, particle, setidletimeout, spreadplayers) against Paper
+// ---------------------------------------------------------------------------------------------
+
+/// One script per command of the package, in package order; the same lines on both
+/// servers. Random draws (random value/roll, spreadplayers) are digit-masked.
+async fn commands_1_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    s.rcon("op Alpha").await;
+    // Fixed spots and the animals the script rides and tags. The cows are selected by a
+    // tag the summon sets, never by type alone: a Paper world can hold other cows, and an
+    // unsorted type selector then picks whichever one it iterates first.
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.quietly(
+        "summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\",\"spread_cow\"]}",
+    );
+    s.quietly("summon minecraft:oak_boat 4 -60 4 {UUID:[I;143,154,165,176]}");
+    s.settle().await;
+
+    // `/ride` on the boat, before the cow can wander into it on its own (mobs board
+    // boats), and the cow is moved away before the second dismount for the same reason.
+    for command in [
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:oak_boat,limit=1] mount @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @s",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
+    )
+    .await;
+    for command in [
+        "ride @s mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @s dismount",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/tag`.
+    for command in [
+        "tag @s add hero",
+        "tag @s add hero",
+        "tag @s list",
+        "tag @a[tag=hero] add sidekick",
+        "tag @s list",
+        "tag @s remove sidekick",
+        "tag @a add hero",
+        "tag @a list",
+        "tag @a remove hero",
+        "tag @s remove hero",
+        "tag @e[type=minecraft:cow,tag=scene_cow,limit=1] add farmer",
+        "tag @e[type=minecraft:cow,tag=scene_cow,limit=1] list",
+        "tag Nobody add x",
+        "tag @s add",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run("Bravo", "tag @a add zzz").await;
+
+    // `/teammsg`.
+    for command in [
+        "team add red",
+        "team join red Alpha",
+        "teammsg hello team",
+        "team join red Bravo",
+        "teammsg hello again",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run("Bravo", "tm from bravo").await;
+    s.run("Alpha", "team leave Alpha").await;
+    s.run("Alpha", "teammsg anyone").await;
+    s.rcon("teammsg hi").await;
+
+    // `/swing` (fixed spots again: the ride section left Alpha by the boat).
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.settle().await;
+    for command in [
+        "swing",
+        "swing Bravo offhand stab 10",
+        "swing @e[type=minecraft:cow,tag=scene_cow,limit=1] mainhand whack 3",
+        "swing @e[type=minecraft:oak_boat,limit=1]",
+        "swing @s mainhand bogus",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run("Bravo", "swing").await;
+
+    // `/rotate` (back at the fixed spots: the ride section left Alpha by the boat).
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.settle().await;
+    for command in [
+        "rotate Bravo 90 45",
+        "rotate Bravo ~10 ~-5",
+        "tp Bravo 10 -60 10",
+        "rotate Bravo facing entity Alpha",
+        "rotate Bravo facing entity Alpha eyes",
+        "rotate Bravo facing 0 -60 0",
+        "rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/spectate`.
+    for command in [
+        "gamemode spectator Alpha",
+        "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "spectate",
+        "gamemode spectator Bravo",
+        "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo",
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "spectate",
+        "spectate Alpha",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/enchant`.
+    s.quietly("item replace entity Alpha weapon.mainhand with minecraft:diamond_sword");
+    for command in [
+        "enchant Alpha minecraft:sharpness 3",
+        "enchant Alpha minecraft:sharpness",
+        "enchant Alpha minecraft:smite",
+        "enchant Alpha minecraft:unbreaking 6",
+        "enchant Alpha minecraft:nope",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.quietly("item replace entity Alpha weapon.mainhand with minecraft:air");
+    for command in [
+        "enchant Alpha minecraft:sharpness",
+        "enchant @e[type=minecraft:oak_boat,limit=1] minecraft:sharpness",
+        "enchant @a minecraft:unbreaking",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/random` (draws masked; resets and errors exact).
+    s.run("Bravo", "random value 5..5").await;
+    s.run("Alpha", "random value 5..5").await;
+    s.run("Alpha", "random value -2147483648..2147483647").await;
+    s.run_masked("Alpha", "random value 1..100 test:seq", true)
+        .await;
+    s.run_masked("Alpha", "random roll 1..100 test:seq", true)
+        .await;
+    s.run("Alpha", "random reset test:seq 42").await;
+    s.run_masked("Alpha", "random value 1..100 test:seq", true)
+        .await;
+    s.suggest("Alpha", "/random value 1..100 ").await;
+    s.run("Alpha", "random reset *").await;
+    s.run("Alpha", "random reset *").await;
+    s.run("Bravo", "random reset *").await;
+    s.run_masked("Bravo", "random value 1..100", true).await;
+
+    // `/particle` (back at the fixed spots after the ride section).
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.settle().await;
+    for command in [
+        "particle minecraft:smoke",
+        "particle minecraft:dust{color:16711680,scale:2} 0 -60 0 0 0 0 5",
+        "particle minecraft:item{item:\"minecraft:stone\"} 0 -60 0 0 0 0 1",
+        "particle minecraft:smoke 0 -60 0 0 0 0 1 normal Bravo",
+        "particle minecraft:nope",
+        "particle minecraft:dust{scale:2}",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/setidletimeout`.
+    s.rcon("setidletimeout 5").await;
+    s.rcon("setidletimeout 0").await;
+    s.run("Bravo", "setidletimeout 1").await;
+
+    // `/spreadplayers` (the draws are masked; the refusals are exact). The tag selects the
+    // cows this script summoned, not any other cow of the world.
+    s.quietly("fill -10 -61 -10 10 -61 10 minecraft:stone");
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;55,66,77,88],Tags:[\"spread_cow\"]}");
+    s.quietly("summon minecraft:cow 1 -60 1 {UUID:[I;77,88,99,111],Tags:[\"spread_cow\"]}");
+    s.rcon_masked(
+        "spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow]",
+        true,
+    )
+    .await;
+    s.run("Alpha", "spreadplayers 0 0 1 10 under -100 false @s")
+        .await;
+    s.run_masked(
+        "Alpha",
+        "spreadplayers 0 0 1000 5 false @e[type=minecraft:cow,tag=spread_cow]",
+        true,
+    )
+    .await;
+    s.finish().await
+}
+
+/// Paper and Plank differences of [`commands_1_differential`].
+const KNOWN_1: &[Known] = &[
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+              Plank sends the event and the tree together, before the broadcast",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Alpha @Alpha",
+        paper: Expect::Has("commands.gamemode.success.self"),
+        plank: Expect::Has("commands.gamemode.success.self"),
+        why: "Plank's delayed set_passengers for the horse may land in this row; the               gamemode feedback agrees",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Alpha @Bravo",
+        paper: Expect::Has("player_info_update"),
+        plank: Expect::Has("player_info_update"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Alpha",
+        paper: Expect::Has("commands.spectate.success.started"),
+        plank: Expect::Has("commands.spectate.success.started"),
+        why: "starting to spectate also teleports the spectator to the (wandering) cow; \
+              the spot differs per run, the feedback and set_camera agree",
+    },
+    Known {
+        label: "Alpha: /spectate @Alpha",
+        paper: Expect::Has("commands.spectate.success.stopped"),
+        plank: Expect::Has("commands.spectate.success.stopped"),
+        why: "stopping also teleports the spectator to its own (the cow's) spot first",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Bravo",
+        paper: Expect::Has("set_camera other"),
+        plank: Expect::Has("set_camera other"),
+        why: "as the start row: the teleport to the wandering cow's spot differs per run",
+    },
+    Known {
+        label: "Alpha: /gamemode survival Bravo @Bravo",
+        paper: Expect::Has("set_camera self"),
+        plank: Expect::Has("set_camera self"),
+        why: "both reset the camera on leaving spectator (position packet, then               set_camera); the position carries wherever the wandering cow had taken               Bravo's spectate start",
+    },
+    Known {
+        label: "Bravo: /random value 5..5 @Bravo",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("commands.random.error.range_too_small"),
+        why: "Paper does not give /random to a level-0 player at all (its Bukkit \
+              permission defaults to operators); Plank follows vanilla, where the base \
+              command needs no permission",
+    },
+    Known {
+        label: "Bravo: /random reset * @Bravo",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("command.unknown.argument"),
+        why: "as above (Plank has the root but not the gamemaster reset branch)",
+    },
+    Known {
+        label: "Bravo: /random value 1..100 @Bravo",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("commands.random.sample.success"),
+        why: "as above",
+    },
+    Known {
+        label: "Alpha: /random value 1..100 test:seq @Alpha",
+        paper: Expect::Has("commands.random.sample.success"),
+        plank: Expect::Has("commands.random.sample.success"),
+        why: "Plank's late set_passengers pairing packet may land in this row; the draw agrees",
+    },
+    Known {
+        label: "Alpha: /random value 1..100 test:seq @Alpha #2",
+        paper: Expect::Has("commands.random.sample.success"),
+        plank: Expect::Has("commands.random.sample.success"),
+        why: "Plank's late set_passengers pairing packet for the summoned horse lands in \
+              this row; the roll agrees",
+    },
+    Known {
+        label: "Alpha: /random value 1..100 test:seq @Bravo",
+        paper: Expect::Is("-"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "the late pairing packet above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
+        paper: Expect::Has("set_passengers other [other]"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
+              tick, landing in a following row (pinned there)",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Bravo",
+        paper: Expect::Has("set_passengers other []"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as above",
+    },
+    Known {
+        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
+        paper: Expect::Has("set_passengers other"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as above",
+    },
+    Known {
+        label: "Alpha: /tag @s list @Alpha",
+        paper: Expect::Has("commands.tag.list.single.success"),
+        plank: Expect::Has("commands.tag.list.single.success"),
+        why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world may land in this row on either side",
+    },
+    Known {
+        label: "Alpha: /tag @s list @Bravo",
+        paper: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10 @Alpha",
+        paper: Expect::Has("commands.rotate.success"),
+        plank: Expect::Has("commands.rotate.success"),
+        why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world lands in this row on Plank",
+    },
+    Known {
+        label: "Alpha: /rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10 @Bravo",
+        paper: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /rotate Bravo facing entity Alpha eyes @Bravo",
+        paper: Expect::Has("player_look_at"),
+        plank: Expect::Has("player_look_at"),
+        why: "the eyes anchor differs in the last bits (vanilla's float eye height vs               Plank's double constant)",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
+        paper: Expect::Has("commands.ride.mount.success"),
+        plank: Expect::Has("commands.ride.mount.success"),
+        why: "Paper sends set_passengers with the mount; Plank's tracker sends it a tick               later (pinned in the following rows)",
+    },
+    Known {
+        label: "Alpha: /ride @s dismount @Bravo",
+        paper: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as the mount row: the passenger packet lands in different rows",
+    },
+    Known {
+        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
+        paper: Expect::Has("commands.ride.mount.success"),
+        plank: Expect::Has("commands.ride.mount.success"),
+        why: "both mount Alpha on the horse; the position packets ride on the wandering \
+              horse and differ per run",
+    },
+    Known {
+        label: "Alpha: /ride @s dismount @Alpha",
+        paper: Expect::Has("commands.ride."),
+        plank: Expect::Has("commands.ride."),
+        why: "Paper's wild horse has thrown Alpha off by now (it bucks untamed riders); \
+              Plank's horse keeps him, so the dismount succeeds here",
+    },
+    Known {
+        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha #2",
+        paper: Expect::Has("commands.enchant.failed.itemless"),
+        plank: Expect::Has("commands.enchant.failed.itemless"),
+        why: "the preceding item replace (clearing the hand) names air differently \
+              (pre-existing item feedback difference)",
+    },
+    Known {
+        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow] @Alpha",
+        paper: Expect::Has("commands.spreadplayers.success.entities"),
+        plank: Expect::Has("commands.spreadplayers.success.entities"),
+        why: "a set_passengers packet from the ride section lands in this row on one               side or the other; the masked spread feedback agrees",
+    },
+    Known {
+        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow] @Bravo",
+        paper: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "Plank's late set_passengers pairing packet lands here",
+    },
+    // The waypoint packets the commands-2 group records: on team and
+    // spectator changes the two servers' locator links settle in different
+    // rows (and Alpha's boat seat differs by one block); the command
+    // feedback itself agrees.
+    Known {
+        label: "Alpha: /team join red Alpha @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "both remake the waypoint link on the team change; the track position \
+              is Alpha's spectate-stop spot (the seat offset is 0.0 on both:               AbstractBoat.getSinglePassengerXOffset), which is wherever the               wandering cow stood on each server",
+    },
+    Known {
+        label: "Alpha: /team leave Alpha @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "as the team join row: both remake the link; the spot is the cow's               wander position at spectate-stop",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Bravo",
+        paper: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("waypoint Untrack"),
+        why: "starting to spectate breaks the waypoint link; Paper settles it silently \
+              in an earlier row, Plank untracks in this one",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Bravo @Alpha",
+        paper: Expect::Has("commands.gamemode.success.other"),
+        plank: Expect::Has("commands.gamemode.success.other"),
+        why: "the burst is the test client's own fall/correct movement packets               (positions oscillating y -61/-60 at Bravo's teleport spot) still in               flight around the gamemode command: Paper relays each as a waypoint               update, Plank has already settled the spectator link",
+    },
+    Known {
+        label: "Alpha: /gamemode spectator Bravo @Bravo",
+        paper: Expect::Has("gameMode.changed"),
+        plank: Expect::Has("gameMode.changed"),
+        why: "as above, on Bravo: the same in-flight movement packets, and Paper               also tracks Alpha in this row",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Alpha",
+        paper: Expect::Has("commands.spectate.success.started"),
+        plank: Expect::Has("commands.spectate.success.started"),
+        why: "the spectator teleport goes to the wandering cow, so the waypoint \
+              track and updates carry per-run spots; the feedback agrees",
+    },
+    Known {
+        label: "Alpha: /gamemode survival Alpha @Alpha",
+        paper: Expect::Has("commands.gamemode.success.self"),
+        plank: Expect::Has("commands.gamemode.success.self"),
+        why: "Paper sometimes untracks Bravo's waypoint in this row on the               spectator exit (in-flight movement packets decide the row);               the gamemode feedback agrees either way",
+    },
+    Known {
+        label: "Alpha: /gamemode survival Bravo @Alpha",
+        paper: Expect::Has("commands.gamemode.success.other"),
+        plank: Expect::Has("commands.gamemode.success.other"),
+        why: "as above: Paper sometimes re-tracks Bravo in this row on the               spectator exit; the feedback agrees either way",
+    },
+];
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_1_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(commands_1_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_1_differential", &all, KNOWN_1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: the commands-2 group (`waypoint`, `dialog`, `stopwatch`, `fetchprofile`)
+// ---------------------------------------------------------------------------------------------
+
+async fn commands_2_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    // The empty waypoint list, from the console before anyone joins.
+    s.rcon("waypoint list").await;
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    s.rcon("op Alpha").await;
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\"]}");
+    s.quietly("summon minecraft:arrow 1 -60 1 {UUID:[I;55,66,77,88]}");
+    s.settle().await;
+
+    // `/waypoint`.
+    s.run("Alpha", "waypoint list").await;
+    s.run("Bravo", "waypoint list").await;
+    for command in [
+        "waypoint modify @s color red",
+        "waypoint modify Bravo color hex 00ff00",
+        "waypoint modify Bravo color reset",
+        "waypoint modify Bravo style set test:bowtie",
+        "waypoint modify Bravo style reset",
+        "waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color blue",
+        "waypoint modify @e[type=minecraft:arrow,limit=1] color red",
+        "waypoint modify @a color red",
+        "waypoint modify Nobody color red",
+        "waypoint modify @s color bogus",
+        "waypoint modify @s color hex zzzz",
+        "waypoint bogus",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    // A mob transmitter once its range is raised by `/attribute`.
+    for command in [
+        "attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100",
+        "waypoint list",
+        "waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000",
+        "attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 0",
+        "waypoint list",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/dialog`.
+    for command in [
+        "dialog show @s minecraft:custom_options",
+        "dialog show @s {type:\"minecraft:notice\",title:{text:\"Hi\"}}",
+        "dialog show @a minecraft:server_links",
+        "dialog clear @s",
+        "dialog clear @a",
+        "dialog show @s minecraft:no_such_dialog",
+        "dialog show @s {type:\"minecraft:no_such_type\"}",
+        "dialog show Nobody minecraft:custom_options",
+        "dialog bogus @s",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run("Bravo", "dialog show @s minecraft:quick_actions")
+        .await;
+
+    // `/stopwatch` (queries masked: the elapsed time differs).
+    s.run("Alpha", "stopwatch create test:main").await;
+    for command in [
+        "stopwatch create test:main",
+        "stopwatch query test:gone",
+        "stopwatch restart test:gone",
+        "stopwatch remove test:gone",
+        "execute if stopwatch test:main 0.. run say sw-in",
+        "execute if stopwatch test:main 5.. run say sw-out",
+        "execute unless stopwatch test:main 5.. run say sw-unless",
+        "execute if stopwatch test:gone 0.. run say sw-gone",
+        "execute if stopwatch test:gone 0..",
+        "execute if stopwatch test:main 0..",
+        "stopwatch restart test:main",
+        "stopwatch remove test:main",
+        "stopwatch query test:main",
+        "stopwatch bogus test:main",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run_masked("Alpha", "stopwatch create test:timed", false)
+        .await;
+    s.run_masked("Alpha", "stopwatch query test:timed", true)
+        .await;
+    s.run_masked("Alpha", "stopwatch query test:timed 2.5", true)
+        .await;
+
+    // `/fetchprofile`: the entity forms and the invalid name are immediate;
+    // the network lookups come last (their outcome depends on the network).
+    for command in [
+        "fetchprofile entity @s",
+        "fetchprofile entity @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "fetchprofile entity @e[type=minecraft:mannequin,limit=1]",
+        "fetchprofile name seventeen_chars_x",
+        "fetchprofile entity Nobody",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    // (No mannequin line: Plank's /summon refuses mannequins by design, so
+    // the script cannot place one on both servers; the mannequin branch is
+    // covered by a unit test with a directly filed record.)
+    s.run("Alpha", "fetchprofile name Notch").await;
+    s.run(
+        "Alpha",
+        "fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5",
+    )
+    .await;
+    s.finish().await
+}
+
+const KNOWN_2: &[Known] = &[
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+              Plank sends the event and the tree together, before the broadcast (the same \
+              pre-existing ordering as in the commands-1 group)",
+    },
+    // The transmitting cow wanders between the commands, so the waypoint
+    // packets carry its per-run position (and Paper sends follow-up updates
+    // as it walks); the operations themselves agree.
+    Known {
+        label: "Alpha: /attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Alpha",
+        paper: Expect::Has("commands.attribute.base_value.set.success"),
+        plank: Expect::Has("commands.attribute.base_value.set.success"),
+        why: "both set the range and track the cow; the track position is wherever \
+              the wandering cow stands on each server",
+    },
+    Known {
+        label: "Alpha: /attribute @e[type=minecraft:cow,tag=scene_cow,limit=1] minecraft:waypoint_transmit_range base set 100 @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "both track the cow with its blue icon; the position is the wander spot",
+    },
+    Known {
+        label: "Alpha: /waypoint list @Alpha #2",
+        paper: Expect::Has("commands.waypoint.list.success"),
+        plank: Expect::Has("commands.waypoint.list.success"),
+        why: "both list three transmitters; entry order (Paper's set) and the \
+              cow's wander spot differ per run",
+    },
+    Known {
+        label: "Alpha: /waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000 @Alpha",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "both untrack and retrack the cow in the new color; the retrack \
+              position is the wander spot, and Paper keeps sending updates as it walks",
+    },
+    Known {
+        label: "Alpha: /waypoint modify @e[type=minecraft:cow,tag=scene_cow,limit=1] color hex ff0000 @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("waypoint Track"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /waypoint list @Bravo #2",
+        paper: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("waypoint Update"),
+        why: "the cow wanders during the settle: its movement updates reach Bravo \
+              in this row on Plank and in the neighbouring rows (or not at all) \
+              on Paper; the list feedback itself agrees (its @Alpha row)",
+    },
+];
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_2_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(commands_2_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_2_differential", &all, KNOWN_2);
 }

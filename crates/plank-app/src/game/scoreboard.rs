@@ -167,6 +167,65 @@ pub(crate) fn team_packet(team: &Team, mode: TeamMode) -> SetPlayerTeam {
     }
 }
 
+/// The team holding `holder` (a player name or an entity's scoreboard name), if any.
+pub(crate) fn team_for_holder(board: &Scoreboard, holder: &str) -> Option<Team> {
+    board
+        .all_teams()
+        .find(|team| team.players.contains(holder))
+        .cloned()
+}
+
+/// `PlayerTeam.getFormattedDisplayName`: the display name in square brackets, in the
+/// team's colour, carrying the insertion and hover of the display style.
+pub(crate) fn formatted_team_name(team: &Team) -> TextComponent {
+    use plank_types::text::{HoverEvent, TextColor};
+    let mut inner = team.display_name.clone();
+    inner.style.insertion = Some(team.name.clone());
+    inner.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
+        team.name.clone(),
+    ))));
+    let mut formatted = TextComponent::translatable("chat.square_brackets", vec![inner]);
+    if let Some(color) = team.color {
+        formatted.style.color = Some(TextColor::Named(named_color(color)));
+    }
+    formatted
+}
+
+/// `Objective.getFormattedDisplayName`: the display name in square brackets, carrying a
+/// hover of the objective name.
+pub(crate) fn formatted_objective_name(objective: &Objective) -> TextComponent {
+    use plank_types::text::HoverEvent;
+    let mut inner = objective.display_name.clone();
+    inner.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
+        objective.name.clone(),
+    ))));
+    TextComponent::translatable("chat.square_brackets", vec![inner])
+}
+
+/// `PlayerTeam.formatNameForTeam`: `base` (a decorated display name) rebuilt as an
+/// empty root carrying its style, with the team's prefix, the plain name and its suffix
+/// as extras, coloured by the team.
+pub(crate) fn apply_team_format(
+    base: &TextComponent,
+    inner_name: TextComponent,
+    team: &Team,
+) -> TextComponent {
+    use plank_types::text::TextColor;
+    let mut root = TextComponent::text("");
+    root.style = base.style.clone();
+    if let Some(color) = team.color {
+        root.style.color = Some(TextColor::Named(named_color(color)));
+    }
+    root.append(team.prefix.clone())
+        .append(inner_name)
+        .append(team.suffix.clone())
+}
+
+/// The named colour of a team colour (wire order).
+fn named_color(color: TeamColor) -> plank_types::text::NamedColor {
+    plank_types::text::NamedColor::ALL[usize::from(color.ordinal())]
+}
+
 /// The packet adding players to a team.
 pub(crate) fn team_join(team: &str, players: &[String]) -> SetPlayerTeam {
     SetPlayerTeam {
@@ -460,10 +519,105 @@ impl ServerState {
 
     /// Copies the board's teams into every level's rules, so combat, targeting and collision
     /// see the current alliances, friendly fire, collision and visibility settings.
+    /// A player whose team changed gets their waypoint connections
+    /// recreated (Paper's remake on team change, so receivers see the new
+    /// icon color).
     pub(in crate::game) fn sync_team_rules(&mut self) {
         let rules = plank_game::scoreboard::TeamRules::from_scoreboard(&self.scoreboard.board);
         for changes in self.all_block_changes_mut() {
             changes.context.teams = rules.clone();
+        }
+        let mut changed = Vec::new();
+        for (connection, player) in &self.players {
+            let new =
+                self.scoreboard
+                    .board
+                    .player_team(player.name())
+                    .map_or((None, None), |team| {
+                        (
+                            Some(team.name.clone()),
+                            team.color.map(super::tracking::team_color_rgb),
+                        )
+                    });
+            if self.tracking.team_state_of(player.name()) != new {
+                changed.push(*connection);
+            }
+        }
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        for connection in changed {
+            self.tracking
+                .refresh_waypoint(connection, &mut self.players);
+        }
+    }
+
+    /// `ServerScoreboard.updatePlayerWaypoint`: remake the waypoint
+    /// connections of the online player `name` (a team change recolors
+    /// their icon), during the change itself.
+    pub(in crate::game) fn refresh_waypoint_for_name(&mut self, name: &str) {
+        let Some(connection) = self
+            .players
+            .values()
+            .find(|player| player.name() == name)
+            .map(Player::connection_id)
+        else {
+            return;
+        };
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        self.tracking
+            .refresh_waypoint(connection, &mut self.players);
+    }
+
+    /// `ServerScoreboard.updateTeamWaypoints`: remake the waypoint
+    /// connections of every online member of `team`.
+    pub(in crate::game) fn refresh_team_waypoints(&mut self, team: &str) {
+        let members: Vec<String> = self
+            .scoreboard
+            .board
+            .team(team)
+            .map_or_else(Vec::new, |team| team.players.iter().cloned().collect());
+        for member in &members {
+            self.refresh_waypoint_for_name(member);
+        }
+    }
+
+    /// The scoreboard half of a statistic award (`ServerPlayer.awardStat`): the amount
+    /// is added to the holder's entry in every objective whose criteria is this
+    /// statistic, and the new scores go out to everyone.
+    pub(in crate::game) fn mirror_stat_score(
+        &mut self,
+        key: &plank_game::stat::StatKey,
+        holder: &str,
+        amount: i32,
+    ) {
+        let criteria = key.criteria_name();
+        let mut packets = Vec::new();
+        {
+            let board = self.scoreboard_change();
+            let names: Vec<String> = board
+                .objective_names()
+                .filter(|name| {
+                    board
+                        .objective(name)
+                        .is_some_and(|objective| objective.criteria == criteria)
+                })
+                .map(str::to_owned)
+                .collect();
+            for name in names {
+                if let Some(value) = board.add_score(&name, holder, amount)
+                    && let Some(score) = board.score(&name, holder)
+                {
+                    packets.push(SetScore {
+                        owner: holder.to_owned(),
+                        objective: name,
+                        value: VarInt(value),
+                        display_name: score.display_name.clone(),
+                        number_format: score.number_format.as_ref().map(packet_format),
+                    });
+                }
+            }
+        }
+        for packet in &packets {
+            self.broadcast_scoreboard(packet);
         }
     }
 

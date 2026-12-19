@@ -200,6 +200,49 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 except: None,
             });
     }
+    spawn_shearing_drops(cx, drops);
+    update(cx, |sheep| sheep.sheared = true);
+    // `this.gameEvent(GameEvent.SHEAR, player)`.
+    let position = cx.base().pos;
+    cx.world.post_game_event(
+        GameEvent::SHEAR,
+        position,
+        &GameEventContext::of(EntityRef::Player(player)),
+    );
+    InteractionResult::Success(SwingSource::Server)
+}
+
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player, no
+/// `player.shear_entity` hook): the shear sound in the blocks category, the wool drops
+/// with their jitter, the sheared flag. Whether the sheep was ready.
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if !ready_for_shearing(cx) {
+        return false;
+    }
+    let drops = shearing_drops(cx);
+    if let Some(sound) = sound_id("minecraft:entity.sheep.shear") {
+        let entity = cx.id;
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::SoundEntity {
+                sound,
+                source: SoundSource::Blocks,
+                entity,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
+    spawn_shearing_drops(cx, drops);
+    update(cx, |sheep| sheep.sheared = true);
+    true
+}
+
+/// The shearing drops of the sheep in `cx`, each spawned above it with the shear
+/// callback's motion jitter (`Sheep.shear`'s drop consumer).
+fn spawn_shearing_drops(cx: &mut MobCtx<'_>, drops: Vec<ItemStack>) {
     for stack in drops {
         if let Some(id) = spawn_above(cx, stack) {
             let e = cx.e();
@@ -216,15 +259,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             }
         }
     }
-    update(cx, |sheep| sheep.sheared = true);
-    // `this.gameEvent(GameEvent.SHEAR, player)`.
-    let position = cx.base().pos;
-    cx.world.post_game_event(
-        GameEvent::SHEAR,
-        position,
-        &GameEventContext::of(EntityRef::Player(player)),
-    );
-    InteractionResult::Success(SwingSource::Server)
 }
 
 /// The shearing drops of the sheep in `cx` (`generateDefaultDrops`): `uniform(1, 3)` single
@@ -254,10 +288,22 @@ fn spawn_above(cx: &mut MobCtx<'_>, stack: ItemStack) -> Option<i32> {
 /// `spawnAtLocation(stack, offset)`: [`spawn_above`] with the vertical offset `dy` (CU: the
 /// sulfur cube's item).
 pub(super) fn spawn_with_offset(cx: &mut MobCtx<'_>, stack: ItemStack, dy: f64) -> Option<i32> {
+    spawn_with_offset_vec(cx, stack, Vec3::new(0.0, dy, 0.0))
+}
+
+/// `spawnAtLocation(stack, offset)` with a full offset vector (the equipment-shearing drop
+/// at the passenger-attachment average): the item entity's id, then the UUID, yaw and
+/// default motion from `E`, the default pickup delay; a cancelled drop adds nothing.
+pub(crate) fn spawn_with_offset_vec(
+    cx: &mut MobCtx<'_>,
+    stack: ItemStack,
+    offset: Vec3,
+) -> Option<i32> {
     if stack.is_empty() {
         return None;
     }
-    let pos = cx.base().pos;
+    let base = cx.base().pos;
+    let pos = Vec3::new(base.x + offset.x, base.y + offset.y, base.z + offset.z);
     let context = cx.world.context();
     let item_id = context.entity_ids.next();
     let random = &mut context.entity_random;
@@ -265,7 +311,7 @@ pub(super) fn spawn_with_offset(cx: &mut MobCtx<'_>, stack: ItemStack, dy: f64) 
     let yaw = crate::entity::item::constructor_yaw(random);
     let motion = item::default_motion(random);
     let spec = SpawnSpec {
-        pos: [pos.x, pos.y + dy, pos.z],
+        pos: [pos.x, pos.y, pos.z],
         motion,
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,

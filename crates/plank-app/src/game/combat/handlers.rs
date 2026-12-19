@@ -942,6 +942,15 @@ impl ServerState {
             self.swing_for_server(connection, hand);
             return;
         }
+        // `CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY`: the entity as it was and the
+        // hand stack it was used with, fired below when the interaction consumes.
+        let interact_fact = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(plank_game::entity::mob::tame::fact_of);
+        let mut interact_item = stack.clone();
         let egg = spawn_egg_type(stack);
         let result = if egg.is_some() && egg == self.store_type(id) {
             // `Mob.interact`'s spawn egg branch: a baby of its own type.
@@ -955,6 +964,7 @@ impl ServerState {
             }
         } else {
             let before = self.hand_stack_of(connection, place_hand);
+            interact_item = before.clone();
             let age_locked = self.age_locked(id);
             let mob_type = self.store_type(id);
             // M11e ME: vanilla's `mobInteract` generates the offers before deciding to open
@@ -970,6 +980,20 @@ impl ServerState {
                         EntityKind::Mob(mob) => plank_game::entity::mob::saddle::is_saddled(mob),
                         _ => false,
                     });
+            // The first shearable worn slot before the interaction: after it, an empty slot
+            // there with shears in hand means the generic path sheared the item off (the
+            // shears take one damage, `hurtAndBreak`).
+            let shearable_before = self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => {
+                        plank_game::entity::mob::equipment_shear::first_shearable_slot(mob)
+                    }
+                    _ => None,
+                });
             // M11b FI: the bucket a water bucket would catch this fish in, taken before the
             // fish leaves the level.
             // M11c1 CU: an empty bucket catches a sulfur cube the same way.
@@ -1021,6 +1045,17 @@ impl ServerState {
                 let saddle_equipped = before.item().name() == "minecraft:saddle"
                     && !saddled_before
                     && result.consumes_action();
+                let sheared_equipment = before.item().name() == "minecraft:shears"
+                    && shearable_before.is_some_and(|slot| {
+                        self.block_changes
+                            .context
+                            .entities
+                            .get(id)
+                            .is_some_and(|entity| match &entity.kind {
+                                EntityKind::Mob(mob) => mob.mob.equipment.get(slot).is_empty(),
+                                _ => false,
+                            })
+                    });
                 self.use_hand_on_mob(
                     connection,
                     place_hand,
@@ -1030,6 +1065,7 @@ impl ServerState {
                         age_lock_toggled: toggled,
                         caught,
                         saddle_equipped,
+                        sheared_equipment,
                         result,
                     },
                 );
@@ -1040,6 +1076,19 @@ impl ServerState {
             }
             result
         };
+        if result.consumes_action() {
+            self.trigger_now(
+                connection,
+                super::super::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(interact_item),
+                        entity: interact_fact,
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
+        }
         self.drain_entity_events();
         // M11e ME: the interaction started a trade (the villager or trader set its trading
         // player): open the merchant screen, as `openTradingScreen` does inside `mobInteract`.
@@ -1089,6 +1138,25 @@ impl ServerState {
         } else if outcome.shears {
             let before = self.hand_stack_of(connection, place_hand);
             self.damage_hand_item(connection, place_hand, &before, 1);
+        }
+        if outcome.result.consumes_action() {
+            let fact = self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .map(plank_game::entity::mob::tame::fact_of);
+            self.trigger_now(
+                connection,
+                super::super::advancements::TriggerEvent::Facts {
+                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
+                    facts: Box::new(plank_game::award::TriggerFacts {
+                        item: Some(stack.clone()),
+                        entity: fact,
+                        ..plank_game::award::TriggerFacts::default()
+                    }),
+                },
+            );
         }
         self.drain_entity_events();
         if let InteractionResult::Success(SwingSource::Server) = outcome.result {
@@ -1215,6 +1283,8 @@ impl ServerState {
             return;
         }
         let own = player.entity_id();
+        let rotation = (player.yaw(), player.pitch());
+        let mut camera_pos = None;
         let camera = match target {
             None => own,
             Some(id) => {
@@ -1226,10 +1296,21 @@ impl ServerState {
                 if !self.within_interaction_range(connection, player, &target.bounding_box) {
                     return;
                 }
+                let bb = target.bounding_box;
+                camera_pos = Some(Vec3::new(
+                    f64::midpoint(bb[0], bb[3]),
+                    bb[1],
+                    f64::midpoint(bb[2], bb[5]),
+                ));
                 id
             }
         };
         if let Some(player) = self.players.get_mut(&connection) {
+            // `ServerPlayer.setCamera` teleports the spectator to the camera first.
+            if let Some(pos) = camera_pos {
+                player.command_teleport(pos, rotation.0, rotation.1, 0);
+            }
+            player.set_camera_entity(target);
             player.send(&SetCamera {
                 camera_id: VarInt(camera),
             });

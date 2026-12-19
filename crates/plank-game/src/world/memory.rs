@@ -809,6 +809,29 @@ impl MemoryPlayers {
     }
 }
 
+/// `PlayerChange::AddEffect` on a memory player: `addEffect(effect, source)` through
+/// the player's living context.
+fn add_effect_to(
+    target: &mut MemoryPlayer,
+    world: &mut dyn BlockWorld,
+    player: i32,
+    effect: crate::living::effects::MobEffectInstance,
+    source: Option<crate::entity::EntityRef>,
+) {
+    let mut ctx = MemoryLivingCtx {
+        world,
+        id: player,
+        uuid: target.uuid,
+        facts: target.facts,
+        yaw: target.yaw,
+        pitch: target.pitch,
+        motion: &mut target.motion,
+        knockback: HitKnockback::FromSource,
+        events: &mut target.events,
+    };
+    crate::living::effects::add_effect_with_source(&mut target.state, &mut ctx, effect, source);
+}
+
 impl PlayerPort for MemoryPlayers {
     fn living(&self, player: i32) -> Option<PlayerLiving> {
         let player = self.players.get(&player)?;
@@ -842,6 +865,14 @@ impl PlayerPort for MemoryPlayers {
             last_hurt_by: player.last_hurt_by,
             last_hurt: player.last_hurt,
             knockback_resistance: facts.knockback_resistance,
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the attribute value to a float"
+            )]
+            scale: player
+                .state
+                .attributes
+                .value(crate::attribute::definitions::names::SCALE) as f32,
         })
     }
 
@@ -877,19 +908,7 @@ impl PlayerPort for MemoryPlayers {
             }
             PlayerChange::AddArrow => target.state.arrow_count += 1,
             PlayerChange::AddEffect { effect, source } => {
-                let _ = source;
-                let mut ctx = MemoryLivingCtx {
-                    world,
-                    id: player,
-                    uuid: target.uuid,
-                    facts: target.facts,
-                    yaw: target.yaw,
-                    pitch: target.pitch,
-                    motion: &mut target.motion,
-                    knockback: HitKnockback::FromSource,
-                    events: &mut target.events,
-                };
-                crate::living::effects::add_effect(&mut target.state, &mut ctx, effect);
+                add_effect_to(target, world, player, effect, source);
             }
             PlayerChange::InstantEffect {
                 effect,

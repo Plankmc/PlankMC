@@ -268,6 +268,7 @@ impl ServerState {
                     killer_connection,
                     crate::game::advancements::TriggerEvent::KilledEntity {
                         entity_type: "minecraft:player".to_owned(),
+                        entity_fact: None,
                         killing_blow: Some(source.kind.clone()),
                         direct_entity_type,
                         source_entity_type,

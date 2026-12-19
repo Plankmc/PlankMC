@@ -73,6 +73,8 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// The sensors, in list order.
 const SENSORS: &[SensorKind] = &[
@@ -412,15 +414,42 @@ pub fn mutes_ambient(mob: &Mob) -> bool {
     is_scared(mob)
 }
 
+/// `brushOffScute(null, tool)`: refused for a baby; otherwise a scute drops from the
+/// `brush/armadillo` table, the brush sound plays and the `ENTITY_INTERACT` game
+/// event posts at the armadillo. The tool's 16 damage is the caller's.
+pub fn brush_off_scute(cx: &mut MobCtx<'_>) -> bool {
+    if cx.mob().is_baby() {
+        return false;
+    }
+    super::chicken::drop_gift(cx, "minecraft:brush/armadillo", None);
+    play_sound(cx, "minecraft:entity.armadillo.brush");
+    let pos = cx.base().pos;
+    cx.world.post_game_event(
+        GameEvent::ENTITY_INTERACT,
+        pos,
+        &GameEventContext::of(EntityRef::Stored(cx.id)),
+    );
+    true
+}
+
+/// [`brush_off_scute`] for a dispenser (no player stands behind it), on the armadillo
+/// `id`.
+pub fn brush_off_scute_at(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut crate::entity::players::NoPlayers,
+        id,
+    };
+    brush_off_scute(&mut cx)
+}
+
 /// `mobInteract` (see the module documentation); the breeding core runs here, so the answer
 /// is never `Pass` after a feeding.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
-    if item.name() == "minecraft:brush" && !cx.mob().is_baby() {
-        super::chicken::drop_gift(cx, "minecraft:brush/armadillo", None);
-        play_sound(cx, "minecraft:entity.armadillo.brush");
+    if item.name() == "minecraft:brush" && brush_off_scute(cx) {
         return InteractionResult::Success(SwingSource::Client);
     }
     if is_scared(cx.mob()) {

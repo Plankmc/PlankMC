@@ -242,6 +242,9 @@ pub struct EntityBase {
     pub custom_data: Option<Compound>,
     /// `PortalCooldown`.
     pub portal_cooldown: i32,
+    /// `boardingCooldown`: ticks left before the entity may ride again
+    /// without force (60 after leaving a vehicle, `Entity.BOARDING_COOLDOWN`).
+    pub boarding_cooldown: i32,
     /// `portalProcess` (not saved; M12 Q2).
     pub portal: Option<crate::fire::portal::process::PortalProcess>,
     /// `tickCount` (not saved).
@@ -325,6 +328,7 @@ impl EntityBase {
             tags: Vec::new(),
             custom_data: None,
             portal_cooldown: 0,
+            boarding_cooldown: 0,
             portal: None,
             tick_count: 0,
             removal: None,
@@ -375,7 +379,31 @@ impl EntityBase {
     pub const fn is_alive(&self) -> bool {
         self.removal.is_none()
     }
+
+    /// `Entity.addTag`: adds `tag` unless it is already there or the entity already
+    /// holds [`MAX_ENTITY_TAG_COUNT`] tags. Whether it was added.
+    pub fn add_tag(&mut self, tag: &str) -> bool {
+        if self.tags.len() >= MAX_ENTITY_TAG_COUNT || self.tags.iter().any(|t| t == tag) {
+            return false;
+        }
+        self.tags.push(tag.to_owned());
+        true
+    }
+
+    /// `Entity.removeTag`: removes `tag`. Whether it was there.
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        if let Some(at) = self.tags.iter().position(|t| t == tag) {
+            self.tags.remove(at);
+            true
+        } else {
+            false
+        }
+    }
 }
+
+/// `Entity.MAX_ENTITY_TAG_COUNT`: the most scoreboard tags one entity may hold (the
+/// `Tags` list codec is limited to the same count).
+pub const MAX_ENTITY_TAG_COUNT: usize = 1024;
 
 /// What kind of entity a record is (D5); M10b adds the projectiles and clouds (B8), M11a the
 /// mobs.
@@ -675,6 +703,9 @@ fn common_tick(base: &mut EntityBase) {
     base.tick_count = base.tick_count.wrapping_add(1);
     if base.invulnerable_time > 0 {
         base.invulnerable_time -= 1;
+    }
+    if base.boarding_cooldown > 0 {
+        base.boarding_cooldown -= 1;
     }
 }
 

@@ -390,10 +390,27 @@ pub fn hurt(
         broke,
         shield_share,
         full,
+        absorbed,
+        resisted,
+        health_damage,
     }) = deal(state, ctx, source, kind, &entities, &hit)
     else {
         return refused;
     };
+    // `ENTITY_HURT_PLAYER` and `PLAYER_HURT_ENTITY` with the damage's statistics, at
+    // `hurtServer`'s place after `actuallyHurt` (Paper fires them there again after
+    // its duplicate inside `actuallyHurt` for a hurt a shield blocked in full).
+    hurt_awards(
+        ctx,
+        source,
+        &entities,
+        raw,
+        dealt,
+        shield_share,
+        absorbed,
+        resisted,
+        health_damage,
+    );
     let game_time = ctx.world().game_time();
     // Kill credit: a player cause is remembered for 100 ticks.
     if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
@@ -454,6 +471,277 @@ pub fn hurt(
     }
 }
 
+/// `Math.round(amount × 10)` of the damage statistics.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla narrows the rounded damage to int"
+)]
+fn round10(amount: f32) -> i32 {
+    (amount * 10.0).round() as i32
+}
+
+/// The equipment slot names of [`EQUIPMENT_ORDER`], in order.
+const SLOT_NAMES: [&str; 8] = [
+    "mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle",
+];
+
+/// The non-empty equipment of `ctx` by slot name, for an entity fact.
+fn equipment_facts(ctx: &dyn LivingCtx) -> Vec<(String, ItemStack)> {
+    EQUIPMENT_ORDER
+        .iter()
+        .zip(SLOT_NAMES)
+        .filter_map(|(&slot, name)| {
+            let stack = ctx.equipment(slot);
+            (!stack.is_empty()).then(|| (name.to_owned(), stack.clone()))
+        })
+        .collect()
+}
+
+/// The fact of the victim entity.
+fn victim_fact(ctx: &mut dyn LivingCtx) -> crate::award::EntityFact {
+    if ctx.is_player() {
+        crate::award::EntityFact {
+            entity_type: "minecraft:player".to_owned(),
+            position: Some(ctx.position()),
+            equipment: equipment_facts(ctx),
+            ..crate::award::EntityFact::default()
+        }
+    } else if let Some(entity) = {
+        let victim_id = ctx.entity_id();
+        ctx.world().context_ref().entities.get(victim_id)
+    } {
+        crate::entity::mob::tame::fact_of(entity)
+    } else {
+        crate::award::EntityFact {
+            entity_type: ctx.entity_type().to_owned(),
+            position: Some(ctx.position()),
+            equipment: equipment_facts(ctx),
+            ..crate::award::EntityFact::default()
+        }
+    }
+}
+
+/// The fact of a damage source's direct (`direct`) or causing entity.
+fn source_fact(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    direct: bool,
+) -> Option<crate::award::EntityFact> {
+    let (reference, facts) = if direct {
+        (source.direct, entities.direct.as_ref())
+    } else {
+        (source.causing, entities.causing.as_ref())
+    };
+    let reference = reference?;
+    let facts = facts?;
+    let mut weapon =
+        (!facts.weapon.is_empty()).then(|| ("mainhand".to_owned(), facts.weapon.clone()));
+    let mut fact = match reference {
+        EntityRef::Player(_) => crate::award::EntityFact {
+            entity_type: "minecraft:player".to_owned(),
+            position: Some(facts.position),
+            ..crate::award::EntityFact::default()
+        },
+        EntityRef::Stored(id) => ctx.world().context_ref().entities.get(id).map_or_else(
+            || crate::award::EntityFact {
+                entity_type: "minecraft:unknown".to_owned(),
+                position: Some(facts.position),
+                ..crate::award::EntityFact::default()
+            },
+            crate::entity::mob::tame::fact_of,
+        ),
+    };
+    if fact.equipment("mainhand").is_none()
+        && let Some(entry) = weapon.take()
+    {
+        fact.equipment.push(entry);
+    }
+    Some(fact)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many damage facts [`damage_fact`] built on this test thread.
+    static DAMAGE_FACTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_damage_fact() {
+    DAMAGE_FACTS_BUILT.with(|built| built.set(built.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_damage_facts_built() {
+    DAMAGE_FACTS_BUILT.with(|built| built.set(0));
+}
+
+#[cfg(test)]
+fn damage_facts_built() -> usize {
+    DAMAGE_FACTS_BUILT.with(std::cell::Cell::get)
+}
+
+/// The damage fact of one hurt, as the hurt triggers' damage predicate reads it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the hurt"
+)]
+fn damage_fact(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    raw: f32,
+    dealt: f32,
+    shield_share: f32,
+) -> crate::award::DamageFact {
+    #[cfg(test)]
+    note_damage_fact();
+    crate::award::DamageFact {
+        damage_type: source.kind.clone(),
+        direct: source_fact(ctx, source, entities, true),
+        source: source_fact(ctx, source, entities, false),
+        is_direct: source.causing == source.direct,
+        dealt: raw,
+        taken: dealt,
+        blocked: shield_share > 0.0,
+    }
+}
+
+/// The hurt triggers of one applied hurt: `ENTITY_HURT_PLAYER` for a player victim and
+/// `PLAYER_HURT_ENTITY` for a player cause, with the damage's facts. Fired at `hurtServer`'s
+/// tail place, or inside `actuallyHurt` when a shield blocked the hurt in full (Paper
+/// fires its duplicate triggers there, before the block sound).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the hurt"
+)]
+fn fire_hurt_triggers(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    raw: f32,
+    taken: f32,
+    shield_share: f32,
+) {
+    let victim_is_player = ctx.is_player();
+    let victim_id = ctx.entity_id();
+    let causing_player = match source.causing {
+        Some(EntityRef::Player(id))
+            if entities
+                .causing
+                .as_ref()
+                .is_some_and(|causing| causing.player) =>
+        {
+            Some(id)
+        }
+        _ => None,
+    };
+    if victim_is_player {
+        let damage = damage_fact(ctx, source, entities, raw, taken, shield_share);
+        ctx.world().context().award.trigger_facts(
+            victim_id,
+            crate::award::trigger::ENTITY_HURT_PLAYER,
+            crate::award::TriggerFacts {
+                damage: Some(damage),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+    if let Some(attacker) = causing_player {
+        let victim = victim_fact(ctx);
+        let damage = damage_fact(ctx, source, entities, raw, taken, shield_share);
+        ctx.world().context().award.trigger_facts(
+            attacker,
+            crate::award::trigger::PLAYER_HURT_ENTITY,
+            crate::award::TriggerFacts {
+                entity: Some(victim),
+                damage: Some(damage),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+}
+
+/// The hurt triggers and damage statistics of one applied hurt, at `hurtServer`'s place
+/// (also fired inside `actuallyHurt` for a hurt a shield blocked in full: Paper reaches
+/// this tail, so both firings and both blocked awards happen, in that order).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact of the hurt"
+)]
+fn hurt_awards(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    raw: f32,
+    dealt: f32,
+    shield_share: f32,
+    absorbed: f32,
+    resisted: f32,
+    health_damage: f32,
+) {
+    let victim_is_player = ctx.is_player();
+    let victim_id = ctx.entity_id();
+    let causing_player = match source.causing {
+        Some(EntityRef::Player(id))
+            if entities
+                .causing
+                .as_ref()
+                .is_some_and(|causing| causing.player) =>
+        {
+            Some(id)
+        }
+        _ => None,
+    };
+    fire_hurt_triggers(ctx, source, entities, raw, dealt, shield_share);
+    let award = &mut ctx.world().context().award;
+    if victim_is_player {
+        if absorbed > 0.0 {
+            award.award_stat(
+                victim_id,
+                crate::award::stat::DAMAGE_ABSORBED,
+                round10(absorbed),
+            );
+        }
+        if health_damage != 0.0 {
+            award.award_stat(
+                victim_id,
+                crate::award::stat::DAMAGE_TAKEN,
+                round10(health_damage),
+            );
+        }
+        if resisted > 0.0 {
+            award.award_stat(
+                victim_id,
+                crate::award::stat::DAMAGE_RESISTED,
+                round10(resisted),
+            );
+        }
+        if shield_share > 0.0 {
+            award.award_stat(
+                victim_id,
+                crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD,
+                round10(shield_share),
+            );
+        }
+    } else if let Some(attacker) = causing_player {
+        if resisted > 0.0 {
+            award.award_stat(
+                attacker,
+                crate::award::stat::DAMAGE_DEALT_RESISTED,
+                round10(resisted),
+            );
+        }
+        if absorbed > 0.0 {
+            award.award_stat(
+                attacker,
+                crate::award::stat::DAMAGE_DEALT_ABSORBED,
+                round10(absorbed),
+            );
+        }
+    }
+}
+
 /// ADR 0022: the `Damaged` post-event of a hurt that went past the gates.
 fn observe_damage(ctx: &mut dyn LivingCtx, source: &DamageSource, dealt: f32) {
     let victim = self_ref(ctx);
@@ -486,6 +774,12 @@ struct Applied {
     broke: bool,
     shield_share: f32,
     full: bool,
+    /// The absorption applied (`absorbedDamage`).
+    absorbed: f32,
+    /// The damage the resistance effect resisted (`damageResisted`).
+    resisted: f32,
+    /// The damage that reached health.
+    health_damage: f32,
 }
 
 /// The damage cooldown's two branches: inside the window only the excess over `lastHurt`
@@ -546,7 +840,7 @@ fn deal(
         state.last_hurt = amount - shield_share;
         state.damage_cooldown = 20;
     }
-    let (dealt, broke) = actually_hurt(
+    let (dealt, broke, absorbed, resisted, health_damage) = actually_hurt(
         state,
         ctx,
         source,
@@ -566,6 +860,9 @@ fn deal(
         broke,
         shield_share,
         full: !cooldown,
+        absorbed,
+        resisted,
+        health_damage,
     })
 }
 
@@ -792,8 +1089,11 @@ pub fn scale_for_difficulty(amount: f32, difficulty: i32) -> f32 {
 /// `actuallyHurt` in Paper's form (the helmet's durability from the cooldown-reduced amount
 /// before the ×0.75, the armor's durability, the blocking item's effects when something was
 /// blocked (M10b B40), then armor, resistance, enchantment protection, absorption; exhaustion,
-/// the combat record and the health when damage is left). Returns the damage after the
-/// reductions (health and absorption) and whether the blocking item broke.
+/// the combat record and the health when damage is left). When a player victim's blocking
+/// item took it all (the final damage is 0), the hurt triggers and the blocked statistic
+/// fire here, at Paper's duplicate trigger point, before the hurt's tail plays the block
+/// sound (the tail fires them again). Returns the damage after the reductions (health
+/// and absorption) and whether the blocking item broke.
 #[allow(
     clippy::too_many_arguments,
     reason = "the pipeline's stages share the hurt's facts"
@@ -807,7 +1107,7 @@ fn actually_hurt(
     damage: f32,
     helmet_damage: Option<f32>,
     block: Block,
-) -> (f32, bool) {
+) -> (f32, bool, f32, f32, f32) {
     if let Some(helmet) = helmet_damage {
         hurt_equipment(ctx, source, helmet, &[EquipmentSlot::Head]);
     }
@@ -840,7 +1140,7 @@ fn actually_hurt(
     if armor {
         damage = after_armor(state, ctx, source, entities, damage);
     }
-    damage = after_magic(state, ctx, source, damage);
+    let (mut damage, resisted) = after_magic(state, ctx, source, damage);
     // The species' override of `getDamageAfterMagicAbsorb` (the witch's resistance, M11b).
     damage = crate::entity::mob::kinds::damage_after_magic(&*ctx, source, damage);
     let reduced = damage;
@@ -850,7 +1150,7 @@ fn actually_hurt(
     if !player
         && crate::entity::mob::kinds::wolf::absorbs_hurt(ctx.world(), victim, source, reduced)
     {
-        return (0.0, broke);
+        return (0.0, broke, 0.0, 0.0, 0.0);
     }
     let left = (damage - state.absorption).max(0.0);
     state.set_absorption(state.absorption - (reduced - left));
@@ -874,7 +1174,28 @@ fn actually_hurt(
             crate::world::game_event::GameEventContext::of(reference),
         );
     }
-    (reduced, broke)
+    // Paper's blocked branch of `actuallyHurt`: a player whose blocking item took off
+    // a positive share and whose final damage is 0 fires the hurt triggers (and the
+    // blocked statistic) here, before the hurt's tail plays the block sound; the flush
+    // marker puts the awards queued so far on the wire at this point.
+    let duplicate_triggers = left == 0.0 && player && block.blocked > 0.0;
+    if duplicate_triggers {
+        fire_hurt_triggers(
+            ctx,
+            source,
+            entities,
+            block.original,
+            reduced,
+            block.blocked,
+        );
+        ctx.world().context().award.award_stat(
+            victim,
+            crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD,
+            round10(block.blocked),
+        );
+        ctx.events().push(LivingEvent::FlushAwards);
+    }
+    (reduced, broke, reduced - left, resisted, left)
 }
 
 /// `CombatRules.getDamageAfterAbsorb` with the entity's armor (floored) and toughness and the
@@ -924,11 +1245,12 @@ fn after_magic(
     ctx: &mut dyn LivingCtx,
     source: &DamageSource,
     damage: f32,
-) -> f32 {
+) -> (f32, f32) {
     if source.is_tagged(tags::BYPASSES_EFFECTS) {
-        return damage;
+        return (damage, 0.0);
     }
     let mut damage = damage;
+    let mut resisted = 0.0;
     if !source.is_tagged(tags::BYPASSES_RESISTANCE)
         && let Some(resistance) =
             effect_id("minecraft:resistance").and_then(|id| state.effects.active.get(&id))
@@ -938,13 +1260,15 @@ fn after_magic(
             reason = "a small amplifier as vanilla's float product"
         )]
         let offset = (25 - (resistance.amplifier + 1) * 5) as f32;
+        let before = damage;
         damage = (damage * offset / 25.0).max(0.0);
+        resisted = before - damage;
     }
     if damage <= 0.0 {
-        return 0.0;
+        return (0.0, resisted);
     }
     if source.is_tagged(tags::BYPASSES_ENCHANTMENTS) {
-        return damage;
+        return (damage, resisted);
     }
     let equipment = equipment(ctx);
     let victim = EntityFacts::of_ref(self_ref(ctx));
@@ -953,7 +1277,7 @@ fn after_magic(
     if protection > 0.0 {
         damage *= 1.0 - protection.clamp(0.0, 20.0) / 25.0;
     }
-    damage
+    (damage, resisted)
 }
 
 /// `doHurtEquipment`: each slot's equippable, damage-on-hurt, damageable item the source can
@@ -1146,8 +1470,20 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
         };
         let protection = protection.clone();
         let mut stack = stack.clone();
+        let protection_item = stack.clone();
         stack.shrink(1);
         ctx.set_equipment(slot, stack);
+        if ctx.is_player() {
+            let player = ctx.entity_id();
+            let award = &mut ctx.world().context().award;
+            award.award(
+                player,
+                crate::stat::StatKind::Used,
+                protection_item.item().name(),
+                1,
+            );
+            award.trigger_item(player, crate::award::trigger::USED_TOTEM, &protection_item);
+        }
         set_health(state, ctx, 1.0);
         for effect in &protection.death_effects {
             apply_death_effect(state, ctx, effect);
@@ -2104,6 +2440,144 @@ mod tests {
                 source: DamageSource::of("minecraft:cactus"),
                 silent: false
             })
+        );
+    }
+
+    /// A hurt fires both hurt triggers with the damage facts and awards the damage
+    /// statistics (taken, resisted, absorbed) the vanilla pipeline awards there.
+    #[test]
+    fn hurt_awards_hurt_triggers_and_damage_statistics() {
+        // Player attacker, player victim, no armor: taken 4, both triggers fire.
+        let mut ctx = TestCtx::new();
+        let awards = crate::award::RecordingAwards::default();
+        ctx.world.context().award = Box::new(awards.clone());
+        let mut state = LivingState::new_player();
+        let outcome = hurt(&mut state, &mut ctx, &melee(), 4.0);
+        assert!(outcome.hurt);
+        assert_eq!(state.health, 16.0);
+        let facts = awards.facts.lock().unwrap().clone();
+        assert_eq!(facts.len(), 2, "both hurt triggers fired: {facts:?}");
+        let (victim_player, trigger, damage) = &facts[0];
+        assert_eq!(
+            (*victim_player, *trigger),
+            (VICTIM, "minecraft:entity_hurt_player")
+        );
+        let damage = damage.damage.as_ref().unwrap();
+        assert_eq!(damage.damage_type, "minecraft:player_attack");
+        assert_eq!(damage.dealt, 4.0);
+        assert_eq!(damage.taken, 4.0);
+        assert!(!damage.blocked && damage.is_direct);
+        assert_eq!(
+            damage.direct.as_ref().unwrap().entity_type,
+            "minecraft:player"
+        );
+        let (attacker_player, trigger, damage) = &facts[1];
+        assert_eq!(
+            (*attacker_player, *trigger),
+            (ATTACKER, "minecraft:player_hurt_entity")
+        );
+        let damage = damage.damage.as_ref().unwrap();
+        assert_eq!(
+            damage.source.as_ref().unwrap().entity_type,
+            "minecraft:player"
+        );
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&format!(
+                "stat:{VICTIM}:{}:40",
+                crate::award::stat::DAMAGE_TAKEN
+            )),
+            "{log:?}"
+        );
+
+        // Resistance 0 reduces 10 to 8: resisted 20 to the victim player.
+        let mut ctx = TestCtx::new();
+        let awards = crate::award::RecordingAwards::default();
+        ctx.world.context().award = Box::new(awards.clone());
+        let mut state = LivingState::new_player();
+        with_effect(&mut state, "minecraft:resistance", 0);
+        hurt(&mut state, &mut ctx, &melee(), 10.0);
+        assert_eq!(state.health, 12.0);
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&format!(
+                "stat:{VICTIM}:{}:20",
+                crate::award::stat::DAMAGE_RESISTED
+            )),
+            "{log:?}"
+        );
+        assert!(
+            log.contains(&format!(
+                "stat:{VICTIM}:{}:80",
+                crate::award::stat::DAMAGE_TAKEN
+            )),
+            "{log:?}"
+        );
+
+        // Absorption 2 of 10 unarmored: absorbed 20, taken 80.
+        let mut ctx = TestCtx::new();
+        let awards = crate::award::RecordingAwards::default();
+        ctx.world.context().award = Box::new(awards.clone());
+        let mut state = LivingState::new_player();
+        state.absorption = 2.0;
+        hurt(&mut state, &mut ctx, &melee(), 10.0);
+        assert_eq!(state.health, 12.0);
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&format!(
+                "stat:{VICTIM}:{}:20",
+                crate::award::stat::DAMAGE_ABSORBED
+            )),
+            "{log:?}"
+        );
+    }
+
+    /// A mob-on-mob hurt builds no damage fact: the official code only creates the hurt
+    /// trigger facts when the victim or the causing entity is a player, and neither trigger
+    /// fires here.
+    #[test]
+    fn mob_on_mob_hurt_builds_no_damage_facts() {
+        let mut ctx = TestCtx::new();
+        ctx.player = false;
+        let awards = crate::award::RecordingAwards::default();
+        ctx.world.context().award = Box::new(awards.clone());
+        reset_damage_facts_built();
+        let source = by("minecraft:mob_attack", EntityRef::Stored(STAND));
+        let mut state = LivingState::new_player();
+        let outcome = hurt(&mut state, &mut ctx, &source, 4.0);
+        assert!(outcome.hurt);
+        assert_eq!(damage_facts_built(), 0, "no fact for a mob-on-mob hurt");
+        assert!(awards.facts.lock().unwrap().is_empty());
+        assert!(awards.log.lock().unwrap().is_empty());
+    }
+
+    /// The totem's save awards the used statistic and fires `used_totem` for the player.
+    #[test]
+    fn totem_awards_used_totem_and_the_used_statistic() {
+        let mut ctx = TestCtx::new();
+        let awards = crate::award::RecordingAwards::default();
+        ctx.world.context().award = Box::new(awards.clone());
+        let mut state = LivingState::new_player();
+        ctx.wear(
+            EquipmentSlot::Offhand,
+            item("minecraft:totem_of_undying"),
+            &mut state,
+        );
+        let outcome = hurt(&mut state, &mut ctx, &melee(), 100.0);
+        assert!(outcome.hurt && !outcome.died);
+        assert_eq!(
+            *awards.items.lock().unwrap(),
+            [(
+                VICTIM,
+                "minecraft:used_totem",
+                "minecraft:totem_of_undying".to_owned()
+            )]
+        );
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == &format!("award:{VICTIM}:Used:minecraft:totem_of_undying:1")),
+            "{log:?}"
         );
     }
 

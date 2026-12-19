@@ -61,6 +61,11 @@ pub struct MobState {
     pub last_hurt_by_mob_stamp: i32,
     /// Writes to a detached AI, applied when it is put back (rule 2).
     pub ai_inbox: Vec<AiNote>,
+    /// The location-based enchantment memory (`activeLocationDependentEnchantments`; not
+    /// saved).
+    pub location: crate::enchant::location::LocationEffectState,
+    /// `LivingEntity.lastPos`: the block of the last location-changed run (not saved).
+    pub last_block: Option<BlockPos>,
     /// M11c2 MP: the child hitboxes of a multipart entity (the ender dragon); never saved
     /// (vanilla's parts are not entities of the level's save). The store files them for
     /// collisions and damage routing.
@@ -91,6 +96,8 @@ impl Default for MobState {
             last_hurt_by_player: None,
             last_hurt_by_mob_stamp: 0,
             ai_inbox: Vec::new(),
+            location: crate::enchant::location::LocationEffectState::default(),
+            last_block: None,
             parts: None,
         }
     }

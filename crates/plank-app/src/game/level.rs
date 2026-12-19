@@ -269,6 +269,7 @@ impl LevelState {
             raids: None,
             scoreboard: None,
             custom_boss_events: None,
+            stopwatches: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
             // the other levels).
             level: LevelId::OVERWORLD,
@@ -299,6 +300,7 @@ impl LevelState {
             raids: None,
             scoreboard: None,
             custom_boss_events: None,
+            stopwatches: None,
             level,
             game_time: self.game_time,
             clocks: Vec::new(),

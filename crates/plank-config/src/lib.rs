@@ -148,6 +148,11 @@ pub struct ServerProperties {
     pub level_seed: String,
     /// `level-type`.
     pub level_type: String,
+    /// `generator-settings`: the JSON text, exactly as configured (empty when the key is
+    /// absent or empty). Vanilla parses it as a JSON object when the properties are read,
+    /// so text that is not a JSON object is an invalid value here; the flat settings it
+    /// describes are decoded only when a flat world is created.
+    pub generator_settings: String,
     /// `generate-structures`: whether a new world stores `generate_structures` on (default
     /// true). Only read when a world is created; an existing world keeps its stored flag.
     pub generate_structures: bool,
@@ -187,6 +192,9 @@ pub struct ServerProperties {
     /// break or place blocks (vanilla `isUnderSpawnProtection`). Zero or less disables it;
     /// it also applies only while the operator list is not empty. Kept raw, like vanilla.
     pub spawn_protection: i32,
+    /// `player-idle-timeout`: minutes without a counted action after which a player is
+    /// kicked (`multiplayer.disconnect.idling`); 0 disables. Kept raw, like vanilla.
+    pub player_idle_timeout: i32,
     /// `max-chained-neighbor-updates`: the most neighbour updates one chain may run before
     /// the rest are dropped (vanilla `CollectingNeighborUpdater`). Negative means no limit.
     pub max_chained_neighbor_updates: i32,
@@ -248,6 +256,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
     ("op-permission-level", "4"),
+    ("player-idle-timeout", "0"),
     ("prevent-proxy-connections", "false"),
     ("rcon.password", ""),
     ("rcon.port", "25575"),
@@ -260,6 +269,26 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("view-distance", "10"),
     ("white-list", "true"),
 ];
+
+/// The `generator-settings` value: empty when absent, else the JSON text, which must be a
+/// JSON object (vanilla parses it as one when the properties are read).
+fn read_generator_settings(props: &Properties) -> Result<String, ConfigError> {
+    let text = props
+        .get("generator-settings")
+        .map_or_else(String::new, str::to_owned);
+    if !text.is_empty()
+        && !matches!(
+            serde_json::from_str::<serde_json::Value>(&text),
+            Ok(serde_json::Value::Object(_))
+        )
+    {
+        return Err(ConfigError::InvalidValue {
+            key: "generator-settings".to_owned(),
+            value: text,
+        });
+    }
+    Ok(text)
+}
 
 impl ServerProperties {
     /// Loads `path`, creating it with vanilla defaults if it does not exist, and adding any
@@ -358,6 +387,7 @@ impl ServerProperties {
         };
         let game_mode_raw = get("gamemode");
         let difficulty_raw = get("difficulty");
+        let generator_settings = read_generator_settings(props)?;
         Ok(Self {
             server_ip: get("server-ip"),
             server_port: parse_num!("server-port"),
@@ -378,6 +408,7 @@ impl ServerProperties {
             level_name: get("level-name"),
             level_seed: get("level-seed"),
             level_type: get("level-type"),
+            generator_settings,
             generate_structures: java_bool("generate-structures"),
             network_compression_threshold: parse_num!("network-compression-threshold"),
             region_file_compression: get("region-file-compression"),
@@ -393,6 +424,7 @@ impl ServerProperties {
             rcon_port: parse_num!("rcon.port"),
             rcon_password: get("rcon.password"),
             spawn_protection: parse_num!("spawn-protection"),
+            player_idle_timeout: parse_num!("player-idle-timeout"),
             max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
             pregen_radius,
             allow_nether: props
@@ -446,6 +478,35 @@ mod tests {
         assert_eq!(props.spawn_protection, 16);
         assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
         assert!(props.allowed_connection_ids.is_empty());
+    }
+
+    #[test]
+    fn generator_settings_are_read_raw_and_must_be_a_json_object() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        assert_eq!(parse("").unwrap().generator_settings, "");
+        assert_eq!(
+            parse("generator-settings=\n").unwrap().generator_settings,
+            ""
+        );
+        let json = r#"{"layers":[{"block":"minecraft:stone","height":1}]}"#;
+        assert_eq!(
+            parse(&format!("generator-settings={json}\n"))
+                .unwrap()
+                .generator_settings,
+            json
+        );
+        // Vanilla parses the value as a JSON object when the properties are read: text that
+        // is not JSON, or JSON that is not an object, stops the start (Paper wraps the
+        // failing reader as an invalidly configured property).
+        assert!(parse("generator-settings=not json\n").is_err());
+        assert!(parse("generator-settings=[]\n").is_err());
+        assert!(parse("generator-settings=5\n").is_err());
+        // A fresh file gets no `generator-settings` key: the value is read, never written.
+        let dir = TempDir::new("gensettings");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("generator-settings"), "{text}");
     }
 
     #[test]

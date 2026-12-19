@@ -898,6 +898,7 @@ impl ServerState {
         // The creative drop throttles (M7).
         self.tick_items();
         // (b)–(d) The domain entity phase over the store, while the game runs normally.
+        let mut held = Vec::new();
         if self.tick_rate.runs_normally() {
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
@@ -905,6 +906,16 @@ impl ServerState {
             // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
             // the player port is held.
             plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
+            held = std::mem::take(&mut players.held);
+        }
+        // The port held the events behind a shield-blocked hurt's flush marker: the
+        // server flushes the awards queued so far first, then sends them, still before
+        // drain 2b's packets of the phase.
+        if !held.is_empty() {
+            self.flush_awards();
+            for (connection, events) in held {
+                self.apply_living_events(connection, events);
+            }
         }
         // Drain 2b: the phase's world side effects, then the entity outbox.
         self.drain_phase_outbox(mark);
@@ -1266,6 +1277,7 @@ impl ServerState {
                 EntityEvent::PlayerKilledEntity {
                     player,
                     entity_type,
+                    victim_pos,
                     source,
                     direct_entity_type,
                     source_entity_type,
@@ -1273,6 +1285,7 @@ impl ServerState {
                 } => self.player_killed_mob(
                     player,
                     &entity_type,
+                    victim_pos,
                     &source,
                     direct_entity_type.as_deref(),
                     source_entity_type.as_deref(),
@@ -1610,14 +1623,19 @@ impl ServerState {
                 let info = type_info(entity.base.type_id)?;
                 let type_id = Identifier::parse(info.name).ok()?;
                 let name = plain_name(entity, info.name);
+                let inner = name_component(entity, info.name);
+                let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
+                let shown = match crate::game::scoreboard::team_for_holder(
+                    &self.scoreboard.board,
+                    &Uuid::from_u128(entity.base.uuid).to_string(),
+                ) {
+                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, &team),
+                    None => shown,
+                };
                 Some(EntityTargetView {
                     id: entity.base.id,
                     uuid: Uuid::from_u128(entity.base.uuid),
-                    display_name: display_name(
-                        name_component(entity, info.name),
-                        &type_id,
-                        entity.base.uuid,
-                    ),
+                    display_name: shown,
                     type_id,
                     name,
                     pos: entity.base.pos,

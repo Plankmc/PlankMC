@@ -86,7 +86,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use plank_game::hooks::GameHooks;
 use plank_ports::{
-    ChunkGenerator, LevelId, PluginHost, ProfileKeyAuthority, UserCache, WorldInfo, WorldStorage,
+    ChunkGenerator, LevelId, PluginHost, ProfileKeyAuthority, ProfileLookup, UserCache, WorldInfo,
+    WorldStorage,
 };
 
 /// The driven adapters the application consumes: authentication (frozen for M5) and the
@@ -106,6 +107,9 @@ pub struct AppPorts {
     pub hooks: Arc<dyn GameHooks>,
     /// The plugin host's channels (ADR 0022); [`plank_ports::NoPlugins`] without plugins.
     pub plugins: Arc<dyn PluginHost>,
+    /// The profile resolver `/fetchprofile` asks (models never on the game thread;
+    /// [`plank_ports::NoNetworkProfileLookup`] finds nothing).
+    pub profile_resolver: Arc<dyn ProfileLookup>,
 }
 
 /// Shared, read-mostly state visible outside the game thread (status pings, login checks).

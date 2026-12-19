@@ -89,6 +89,26 @@ use plank_types::BlockPos;
 /// the others are recorded differences (`docs/known-differences.md`).
 const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- damage_and_armor
+    pin(
+        "damage_and_armor",
+        "protection_4_player_attack @Bravo sound",
+        OneOf(&[
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15",
+        ]),
+        OneOf(&[
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.375, -60, 0.5) vol 0.15",
+            "sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1 | sound block.grass.step src 7 at (0.25, -60, 0.5) vol 0.15",
+        ]),
+        KNOCKBACK_STEP,
+    ),
+    pin(
+        "damage_and_armor",
+        "(ticks) protection_4_player_attack @Bravo sound",
+        OneOf(&["0 1", "0 5", "0 6"]),
+        OneOf(&["0 5", "0 6"]),
+        KNOCKBACK_STEP,
+    ),
     // ---- falls
     // ---- death_and_respawn
     pin(
@@ -168,34 +188,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- effects_and_totems
     pin(
         "effects_and_totems",
-        "totem system_chat @*",
-        Has("advancements.adventure.totem_of_undying"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) totem system_chat @*",
-        Is("0"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
-        "totem update_advancements @Alpha *",
-        Is("minecraft:update_advancements"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) totem update_advancements @Alpha *",
-        Is("0"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
         "(ticks) death entity_event @Alpha (weaving)",
         Has("0 "),
         Has("0 "),
@@ -222,6 +214,19 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         Has("0"),
         Has("0"),
         "the optional second position packet (see the row above)",
+    ),
+    pin(
+        "food_and_eating",
+        "eat order @Alpha (chorus_fruit)",
+        OneOf(&[
+            "9:use_item_complete > sound > set_health > sound > player_position > 46:teleport_particles > sound > level_event > cooldown > set_health > container_set_slot > player_position > cooldown",
+            "9:use_item_complete > sound > set_health > sound > player_position > 46:teleport_particles > sound > level_event > cooldown > set_health > container_set_slot > cooldown",
+        ]),
+        OneOf(&[
+            "9:use_item_complete > sound > set_health > sound > player_position > 46:teleport_particles > sound > level_event > cooldown > set_health > container_set_slot > player_position > cooldown",
+            "9:use_item_complete > sound > set_health > sound > player_position > 46:teleport_particles > sound > level_event > cooldown > set_health > container_set_slot > cooldown",
+        ]),
+        CHORUS_TELEPORT,
     ),
     pin(
         "death_and_respawn",
@@ -252,10 +257,11 @@ const fn pin(
 }
 
 const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already";
+const KNOCKBACK_STEP: &str = "the grass step sound after the knockback comes from the server-side travel's move at the landing tick; which travel tick emits it (and so which eighth-block quantum its position falls in) depends on the host's tick alignment, on both servers";
+const CHORUS_TELEPORT: &str = "the chorus destination is drawn from the eater's unseeded entity random; when the accepted teleport is handled before the position reset of the next tick and the jump is long, either server corrects it with a second position packet, so the packet count varies from run to run on both servers";
 const IMMEDIATE_RACE: &str = "not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
 const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ORB_MERGE_RACE: &str = "varies between runs on both servers: they merge equal orbs at random as they spawn (D15) and the value an orb shows when first seen depends on how many merged into it later in real time, so the observed total was 62 to 70 on Paper and 63 to 70 on Plank; Plank merges the same way (it showed 63 once), and neither can exceed the 70 of level 10";
-const ADVANCEMENTS: &str = "recorded difference (D4): advancement hooks do nothing in Plank, so no update_advancements and no advancement chat";
 
 // =============================================================================================
 // Running and comparing

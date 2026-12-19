@@ -729,7 +729,12 @@ fn allays_near(world: &dyn BlockWorld, pos: BlockPos, radius: f64) -> Vec<i32> {
             if !matches!(mob.species, Species::Allay(_)) {
                 return false;
             }
-            let (_, _, eye) = super::super::dimensions(entity.base.type_id, &mob.species, false);
+            let (_, _, eye) = super::super::scaled_dimensions(
+                entity.base.type_id,
+                &mob.species,
+                false,
+                super::super::scale_of(mob),
+            );
             let eye_pos = Vec3::new(
                 entity.base.pos.x,
                 entity.base.pos.y + f64::from(eye),
@@ -813,7 +818,13 @@ pub fn on_vibration(
     if data.listener.current.is_some() {
         return false;
     }
-    let eye = crate::entity::mob::dimensions(entity.base.type_id, &mob.species, false).2;
+    let eye = crate::entity::mob::scaled_dimensions(
+        entity.base.type_id,
+        &mob.species,
+        false,
+        crate::entity::mob::scale_of(mob),
+    )
+    .2;
     let listener = Vec3::new(
         entity.base.pos.x,
         entity.base.pos.y + f64::from(eye),

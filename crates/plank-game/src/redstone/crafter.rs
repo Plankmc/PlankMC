@@ -24,9 +24,10 @@
 //! An item goes out into the M9 container in front through the front's opposite face
 //! ([`crate::container::insert`]): one item at a time into a crafter, or when the stack is
 //! larger than the container's slots take; otherwise the stack, again and again while it
-//! shrinks. What is left is dropped 0.7 blocks out of the centre like a dispenser's item, then
-//! level events 1049 (the craft sound) and 2010 (the particles, data = front). The crafter
-//! advancement trigger and `onCraftedBySystem` (map post-processing) are not run.
+//! shrinks. What is left is dropped 0.7 blocks out of the centre like a dispenser's item, the
+//! crafter advancement trigger fires for the players whose box intersects the 17³ box around
+//! the centre, then level events 1049 (the craft sound) and 2010 (the particles, data =
+//! front). `onCraftedBySystem` (map post-processing) is not run.
 //!
 //! # The ticker
 //!
@@ -323,10 +324,14 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         with_bool(state, "crafting", true),
         UpdateFlags::CLIENTS,
     );
-    dispense_item(world, pos, state, result);
+    let recipe_id = recipe.id.clone();
+    let mut award = |world: &mut dyn BlockWorld| {
+        award_crafter_crafted(world, pos, &recipe_id, &grid);
+    };
+    dispense_item(world, pos, state, result, &mut award);
     for item in remaining(recipe, &input) {
         if !item.is_empty() {
-            dispense_item(world, pos, state, item);
+            dispense_item(world, pos, state, item, &mut award);
         }
     }
     block_entity::with_live(world, pos, |_, live| {
@@ -344,9 +349,63 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     });
 }
 
-/// `CrafterBlock.dispenseItem`: `item` into the container in front, the rest dropped with the
-/// craft sound and particles; see the module documentation.
-pub fn dispense_item(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: ItemStack) {
+/// `CrafterBlock.dispenseItem` fired for the players near the crafter when an item
+/// spilled out of it (`level.getEntitiesOfClass(ServerPlayer, AABB.ofSize(centre, 17, 17,
+/// 17))`, which tests the players' bounding boxes): the recipe and the grid it was crafted
+/// from.
+fn award_crafter_crafted(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    recipe_id: &str,
+    ingredients: &[ItemStack],
+) {
+    let center = plank_types::Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    let area = [
+        center.x - 8.5,
+        center.y - 8.5,
+        center.z - 8.5,
+        center.x + 8.5,
+        center.y + 8.5,
+        center.z + 8.5,
+    ];
+    let players: Vec<i32> = world
+        .players()
+        .iter()
+        .filter(|facts| intersects(&facts.bounding_box, &area))
+        .map(|facts| facts.entity_id)
+        .collect();
+    for player in players {
+        world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::CRAFTER_RECIPE_CRAFTED,
+            crate::award::TriggerFacts {
+                recipe: Some(recipe_id.to_owned()),
+                ingredients: ingredients.to_vec(),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
+}
+
+/// Whether two boxes overlap (`AABB.intersects`: strict on every axis).
+fn intersects(a: &[f64; 6], b: &[f64; 6]) -> bool {
+    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+}
+
+/// `CrafterBlock.dispenseItem`: `item` into the container in front, the rest dropped with
+/// the craft trigger (`award`, before the level events), sound and particles; whether
+/// anything spilled (see the module documentation).
+pub fn dispense_item(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    item: ItemStack,
+    award: &mut dyn FnMut(&mut dyn BlockWorld),
+) -> bool {
     let front = front(state);
     let mut rest = item;
     if let Some(receiver) = receiver_at(world, relative(pos, front)) {
@@ -369,11 +428,14 @@ pub fn dispense_item(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item
             }
         }
     }
-    if !rest.is_empty() {
+    let spilled = !rest.is_empty();
+    if spilled {
         spawn_item(world, rest, ACCURACY, front, dispense_position(pos, front));
+        award(world);
         level_event(world, CRAFT, pos, 0);
         level_event(world, CRAFT_PARTICLES, pos, front as i32);
     }
+    spilled
 }
 
 /// The crafter's block-entity ticker: the `crafting` animation (see the module
@@ -622,6 +684,102 @@ mod tests {
         // 0.7 out of the centre towards the front, lowered by 0.15625.
         assert_eq!(items[0].pos, [0.5, 64.5 - 0.156_25, 0.5 - 0.7]);
         assert_eq!(items[0].pickup_delay, 0);
+        assert_eq!(
+            level_events(&world),
+            vec![(CRAFT, P, 0), (CRAFT_PARTICLES, P, Direction::North as i32)]
+        );
+    }
+
+    /// A craft whose result spills out of the crafter fires `crafter_recipe_crafted` for
+    /// the players near it, with the recipe and the grid ingredients.
+    #[test]
+    fn spilling_craft_awards_crafter_recipe_crafted() {
+        let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        tick(&mut world, state, P);
+        let recorded = awards.facts.lock().unwrap().clone();
+        let crafted: Vec<_> = recorded
+            .into_iter()
+            .filter(|(_, trigger, _)| *trigger == "minecraft:crafter_recipe_crafted")
+            .collect();
+        assert_eq!(crafted.len(), 1, "{crafted:?}");
+        let (player, _, facts) = &crafted[0];
+        assert_eq!(*player, 7);
+        assert_eq!(facts.recipe.as_deref(), Some("minecraft:oak_planks"));
+        assert!(
+            facts
+                .ingredients
+                .iter()
+                .any(|stack| stack.item().name() == "minecraft:oak_log"),
+            "{facts:?}"
+        );
+    }
+
+    /// `CrafterBlock.dispenseItem` selects the players whose bounding box intersects
+    /// `AABB.ofSize(centre, 17, 17, 17)`, not the players whose feet are within 8.5.
+    #[test]
+    fn crafter_award_selects_players_by_bounding_box() {
+        let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        // Feet 8.6 out on X: outside the old feet test, but the 0.6 wide box reaches in.
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            plank_types::Vec3::new(9.1, 64.0, 0.5),
+        ));
+        // Feet 8.6 below the centre: the box is 1.8 tall, so it reaches in too.
+        world.add_player(crate::world::PlayerFacts::standing(
+            9,
+            plank_types::Vec3::new(0.5, 55.9, 0.5),
+        ));
+        // Just outside the box on X: not selected.
+        world.add_player(crate::world::PlayerFacts::standing(
+            8,
+            plank_types::Vec3::new(9.6, 64.0, 0.5),
+        ));
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        tick(&mut world, state, P);
+        let recorded = awards.facts.lock().unwrap().clone();
+        let mut crafted: Vec<i32> = recorded
+            .into_iter()
+            .filter(|(_, trigger, _)| *trigger == "minecraft:crafter_recipe_crafted")
+            .map(|(player, _, _)| player)
+            .collect();
+        crafted.sort_unstable();
+        assert_eq!(crafted, [7, 9]);
+    }
+
+    /// `CrafterBlock.dispenseItem` fires the craft trigger before level events 1049 and 2010.
+    #[test]
+    fn crafter_award_runs_before_the_level_events() {
+        let mut world = MemoryWorld::new();
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        let mut level_events_at_award = Vec::new();
+        dispense_item(&mut world, P, state, stack("oak_planks", 4), &mut |world| {
+            level_events_at_award = world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .filter_map(|event| match event {
+                    crate::world::events::WorldEvent::LevelEvent { event, .. } => Some(*event),
+                    _ => None,
+                })
+                .collect();
+        });
+        assert!(
+            level_events_at_award.is_empty(),
+            "the award runs before 1049/2010: {level_events_at_award:?}"
+        );
         assert_eq!(
             level_events(&world),
             vec![(CRAFT, P, 0), (CRAFT_PARTICLES, P, Direction::North as i32)]

@@ -9,9 +9,11 @@
 //! the block updates kept for it ([`super::MobTickScratch::pending`]) are flushed into its
 //! navigation (rule 3). In order:
 //!
-//! 1. the base tick ([`base_tick`]): the fluid update, burning, lava halving the fall
-//!    distance, the void (4 `out_of_world` damage), the on-fire flag; then for a live mob
-//!    suffocation, air and drowning; the hurt time and damage cooldown, `tickDeath`
+//! 1. the base tick ([`base_tick`]): the equipment enchantments' `tick` effects, the fluid
+//!    update, burning, lava halving the fall distance, the void (4 `out_of_world` damage),
+//!    the on-fire flag; then for a live mob suffocation, air and drowning, and the
+//!    location-changed enchantment effects when the mob enters a new block; the hurt time
+//!    and damage cooldown, `tickDeath`
 //!    ([`super::death::tick_death`]), the attacker memories' expiry, the effects, the old head
 //!    and body yaw; then `Mob.baseTick`'s ambient roll ([`super::sounds::tick_ambient`]);
 //!    then `LivingEntity.tick`'s item use update
@@ -40,10 +42,10 @@
 //!
 //! # Gaps
 //!
-//! The enchantments' `tick` and location effects of mob equipment, `onChangedBlock`, the
-//! arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
+//! The arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
 //! adjustments), and the impulse of a non-player entity.
 
+use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, Vec3};
 
@@ -337,9 +339,25 @@ fn run(
     super::living::with_living(world, id, |state, ctx| {
         crate::inventory::use_state::updating_using_item(state, ctx);
     });
-    // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS).
-    if let Some((_, mob)) = mob_mut(world, id) {
-        super::equipment::apply_attribute_changes(mob);
+    // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
+    // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
+    let refreshed = world
+        .context()
+        .entities
+        .get_mut(id)
+        .is_some_and(super::equipment::apply_attribute_changes);
+    if refreshed {
+        world.context().entities.moved(id);
+    }
+    // `LivingEntity.onAttributeUpdated` for `SCALE` refreshes the dimensions: a stale
+    // box (a scale changed by an effect, an equipment modifier or a command since the
+    // box was set) is refreshed before the mob travels.
+    let stale = mob_of(world.as_dyn(), id).is_some_and(|(base, mob)| {
+        let (width, height) = super::box_dimensions(mob, base.type_id);
+        width.to_bits() != base.width.to_bits() || height.to_bits() != base.height.to_bits()
+    });
+    if stale {
+        super::refresh_dimensions_world(world, id);
     }
     if mob_of(world.as_dyn(), id).is_none() {
         return;
@@ -390,6 +408,8 @@ fn run(
 /// The living base tick of the stored mob `id` (see the module documentation). Returns the
 /// fluids it is in, `None` once the mob left the store.
 pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
+    // `LivingEntity.baseTick`: the equipment enchantments' `tick` effects first.
+    enchant_tick_effects(world, id);
     let pre_tick_air = mob_of(world.as_dyn(), id)?.0.air;
     // `Entity.baseTick`: last tick's powder snow flag becomes `wasInPowderSnow`.
     if let Some((base, _)) = mob_mut(world, id) {
@@ -428,6 +448,9 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
         }
         tick_air(world, id, eyes);
     }
+    // `LivingEntity.baseTick`'s `onChangedBlock`: the location-based enchantment effects
+    // when the mob enters a new block.
+    location_changed_effects(world, id);
     let (tick_count, dying) = {
         let (base, mob) = mob_mut(world, id)?;
         let living = &mut mob.living;
@@ -456,6 +479,211 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     super::kinds::after_base_tick(world, id, pre_tick_air, fluids.in_water);
     mob_of(world.as_dyn(), id)?;
     Some(fluids)
+}
+
+/// The equipment of the stored mob `id` in [`crate::enchant::EQUIPMENT_ORDER`], cloned.
+fn mob_equipment(world: &dyn BlockWorld, id: i32) -> Option<Vec<ItemStack>> {
+    mob_of(world, id).map(|(_, mob)| mob.mob.equipment.0.to_vec())
+}
+
+/// `EnchantmentHelper.tickEffects` of the stored mob `id`: every `tick` effect of its
+/// equipment, applied at once (a no-op mob with empty equipment draws nothing).
+fn enchant_tick_effects(world: &mut dyn BlockWorld, id: i32) {
+    let Some(equipment) = mob_equipment(world.as_dyn(), id) else {
+        return;
+    };
+    if equipment.iter().all(ItemStack::is_empty) {
+        return;
+    }
+    let Some(facts) =
+        crate::enchant::location::facts_from_world(world.as_dyn(), EntityRef::Stored(id))
+    else {
+        return;
+    };
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let outcomes = crate::enchant::location::with_level_random(world, |world, level_random| {
+        crate::enchant::location::run_tick_effects(
+            world,
+            &facts,
+            &equipment,
+            level_random,
+            &mut entity_random,
+        )
+    });
+    world.context().entity_random = entity_random;
+    apply_enchant_outcomes(world, id, outcomes);
+}
+
+/// `EnchantmentHelper.runLocationChangedEffects` of the stored mob `id`, run when it
+/// enters a new block while alive (`LivingEntity.baseTick`'s `onChangedBlock`).
+fn location_changed_effects(world: &mut dyn BlockWorld, id: i32) {
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    if mob.living.health <= 0.0 {
+        return;
+    }
+    let block = containing(base.pos.x, base.pos.y, base.pos.z);
+    if mob.mob.last_block == Some(block) {
+        return;
+    }
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.mob.last_block = Some(block);
+    }
+    let Some(equipment) = mob_equipment(world.as_dyn(), id) else {
+        return;
+    };
+    let Some(facts) =
+        crate::enchant::location::facts_from_world(world.as_dyn(), EntityRef::Stored(id))
+    else {
+        return;
+    };
+    let mut location = match mob_mut(world, id) {
+        Some((_, mob)) => std::mem::take(&mut mob.mob.location),
+        None => return,
+    };
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let outcomes = crate::enchant::location::with_level_random(world, |world, level_random| {
+        crate::enchant::location::run_location_changed(
+            world,
+            &facts,
+            &equipment,
+            &mut location,
+            level_random,
+            &mut entity_random,
+        )
+    });
+    world.context().entity_random = entity_random;
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.mob.location = location;
+    }
+    apply_enchant_outcomes(world, id, outcomes);
+}
+
+/// Applies what a mob's tick and location enchantment effects asked, as the player tick
+/// applies them: modifiers, fire, hurts and mob effects at once, item damage through
+/// Unbreaking on the mob's own equipment, sounds and particles as world events.
+fn apply_enchant_outcomes(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    outcomes: Vec<crate::enchant::location::EnchantOutcome>,
+) {
+    use crate::enchant::location::EnchantOutcome;
+
+    for outcome in outcomes {
+        match outcome {
+            EnchantOutcome::AddModifier {
+                attribute,
+                modifier,
+            } => {
+                if let Some((_, mob)) = mob_mut(world, id) {
+                    mob.living
+                        .attributes
+                        .add_modifier(&attribute, modifier, false);
+                }
+            }
+            EnchantOutcome::RemoveModifier {
+                attribute,
+                modifier,
+            } => {
+                if let Some((_, mob)) = mob_mut(world, id) {
+                    mob.living
+                        .attributes
+                        .remove_modifier(&attribute, &modifier.id);
+                }
+            }
+            EnchantOutcome::Ignite { seconds } => {
+                #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
+                let ticks = (seconds * 20.0) as i32;
+                if let Some(entity) = world.context().entities.get_mut(id)
+                    && entity.base.remaining_fire_ticks < ticks
+                {
+                    entity.base.remaining_fire_ticks = ticks;
+                }
+            }
+            EnchantOutcome::Damage { kind, amount } => {
+                hurt_self(world, id, &kind, amount);
+            }
+            EnchantOutcome::ItemDamage { slot, amount } => {
+                damage_mob_equipment(world, id, slot, amount);
+            }
+            EnchantOutcome::MobEffect {
+                effect,
+                duration,
+                amplifier,
+            } => {
+                super::living::give_effect(
+                    world,
+                    id,
+                    crate::living::effects::MobEffectInstance::new(effect, duration, amplifier),
+                );
+            }
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => {
+                crate::enchant::location::push_particles(world, particle, pos, velocity, speed);
+            }
+            EnchantOutcome::Sound {
+                sound,
+                pos,
+                volume,
+                pitch,
+            } => {
+                let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+                    continue;
+                };
+                if base.silent {
+                    continue;
+                }
+                let source = mob.sound_source();
+                if let Some(sound_id) =
+                    plank_items::registry::id_of("minecraft:sound_event", &sound)
+                {
+                    world
+                        .context()
+                        .events
+                        .push(crate::world::events::WorldEvent::Sound {
+                            sound: sound_id,
+                            source,
+                            pos: [pos.x, pos.y, pos.z],
+                            volume,
+                            pitch,
+                            except: None,
+                        });
+                }
+            }
+        }
+    }
+}
+
+/// `change_item_damage` of a mob's own tick and location effects on `slot`: the stack
+/// wears through Unbreaking (a broken piece leaves the slot).
+fn damage_mob_equipment(world: &mut dyn BlockWorld, id: i32, slot: EquipmentSlot, amount: i32) {
+    if amount == 0 {
+        return;
+    }
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let mut stack = mob.mob.equipment.get(slot).clone();
+    if stack.is_empty() {
+        return;
+    }
+    let outcome = crate::inventory::durability::hurt_and_break(
+        &mut stack,
+        amount,
+        false,
+        &mut world.context().random,
+    );
+    if outcome == crate::inventory::durability::Durability::Unchanged {
+        return;
+    }
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.mob.equipment.set(slot, stack);
+    }
 }
 
 /// The on-fire shared flag (bit 0 of `DATA_SHARED_FLAGS_ID`) follows the fire ticks.
@@ -908,7 +1136,12 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     if matches!(mob.species, super::species::Species::SulfurCube(_)) {
         return f64::from(base.height) * 0.2;
     }
-    let (_, _, eye) = super::dimensions(base.type_id, &mob.species, mob.is_baby());
+    let (_, _, eye) = super::scaled_dimensions(
+        base.type_id,
+        &mob.species,
+        mob.is_baby(),
+        super::scale_of(mob),
+    );
     if eye < 0.4 {
         0.0
     } else {
@@ -1332,16 +1565,15 @@ fn block_fall_sound(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let sound_type = physics.sound_type();
-    MobCtx {
-        world,
-        players: &mut NoPlayers,
-        id,
+    // 26.4's block sound sets have optional events: a missing fall event plays nothing.
+    if let Some(sound) = sound_type.fall_event() {
+        MobCtx {
+            world,
+            players: &mut NoPlayers,
+            id,
+        }
+        .sound(sound, sound_type.volume * 0.5, sound_type.pitch * 0.75);
     }
-    .sound(
-        sound_type.fall_sound,
-        sound_type.volume * 0.5,
-        sound_type.pitch * 0.75,
-    );
 }
 
 /// `Entity.propagateFallToPassengers`: every current passenger by its own `causeFallDamage`.

@@ -219,6 +219,9 @@ fn errors_and_permissions_for_players() {
             "/msg <targets> <message>",
             "/tell -> msg",
             "/w -> msg",
+            "/random (value|roll)",
+            "/teammsg <message>",
+            "/tm -> teammsg",
             "/trigger <objective> [add|set]",
         ]
     );
@@ -588,6 +591,33 @@ fn effect_results_and_messages_follow_the_tracker() {
             assert_eq!(result, 1, "{version}: one target cleared");
             assert!(answer.contains("Boss"), "{version}: {answer}");
             assert!(!answer.contains("Alex"), "{version}: {answer}");
+        });
+    }
+}
+
+/// A statistic's criteria is a valid objective criteria, in both game versions.
+#[test]
+fn custom_stat_objective_adds_and_reads() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+            let answer = console(
+                &mut state,
+                "scoreboard objectives add blockedstat minecraft.custom:minecraft.damage_blocked_by_shield",
+            );
+            assert!(
+                state.scoreboard.board.objective("blockedstat").is_some(),
+                "{version}: {answer}"
+            );
+            let answer = console(&mut state, "scoreboard players get Alex blockedstat");
+            assert!(
+                answer.contains('0') && answer.contains("[blockedstat]"),
+                "{version}: {answer}"
+            );
         });
     }
 }

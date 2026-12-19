@@ -762,6 +762,87 @@ fn m11d_be_flying_move_control() {
     assert_eq!(cx.mob().mob.body.zza, 0.0);
 }
 
+/// On the ground the pace comes from the walking attribute and a target below takes the
+/// negative vertical input; a target at the bee's own position consumes the operation,
+/// sets flight gravity and clears the inputs without touching pace or yaw; the idle tick
+/// afterwards leaves gravity as it is.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "expected pace narrows the same way"
+)]
+fn m11d_be_flying_move_control_ground_pace_tiny_and_idle_gravity() {
+    use crate::entity::ai::control::{JumpControl, MoveControl};
+
+    let mut h = harness();
+    let walk = h.mob(|cx| cx.attribute("minecraft:movement_speed"));
+    h.mob(|cx| {
+        cx.base_mut().on_ground = true;
+    });
+    let mut moves = MoveControl::default();
+    let mut jump = JumpControl::default();
+    moves.set_wanted_position(0.5, 60.0, 0.5, 2.0);
+    let ran = h.mob(|cx| move_control_tick(cx, &mut moves, &mut jump, false));
+    assert!(ran);
+    let pace = (2.0 * walk) as f32;
+    let body = h.mob(|cx| cx.mob().mob.body);
+    assert_eq!(
+        body.speed.to_bits(),
+        pace.to_bits(),
+        "the ground pace drives it"
+    );
+    assert_eq!(body.zza.to_bits(), pace.to_bits());
+    assert_eq!(
+        body.yya.to_bits(),
+        (-pace).to_bits(),
+        "below takes the negative input"
+    );
+    h.mob(|cx| {
+        cx.base_mut().yaw = 12.0;
+        cx.base_mut().no_gravity = false;
+        let body = &mut cx.mob_mut().mob.body;
+        body.speed = 0.77;
+        body.zza = 0.55;
+        body.yya = 0.44;
+    });
+    moves.set_wanted_position(0.5, 64.0, 0.5, 3.0);
+    let ran = h.mob(|cx| move_control_tick(cx, &mut moves, &mut jump, false));
+    assert!(ran);
+    let state = h.mob(|cx| {
+        (
+            cx.base().yaw,
+            cx.base().no_gravity,
+            cx.mob().mob.body.speed,
+            cx.mob().mob.body.zza,
+            cx.mob().mob.body.yya,
+        )
+    });
+    assert_eq!(
+        state.0.to_bits(),
+        12.0_f32.to_bits(),
+        "the yaw is untouched"
+    );
+    assert!(state.1, "gravity is set before the tiny-target exit");
+    assert_eq!(
+        state.2.to_bits(),
+        0.77_f32.to_bits(),
+        "the pace is untouched"
+    );
+    assert_eq!(state.3, 0.0);
+    assert_eq!(state.4, 0.0);
+    // Idle now (the operation was consumed): the inputs stay clear, gravity untouched.
+    let ran = h.mob(|cx| move_control_tick(cx, &mut moves, &mut jump, false));
+    assert!(ran);
+    assert!(
+        h.mob(|cx| cx.base().no_gravity),
+        "the idle tick keeps gravity"
+    );
+    assert_eq!(
+        h.mob(|cx| cx.mob().mob.body.speed).to_bits(),
+        0.77_f32.to_bits()
+    );
+}
+
 // =============================================================================================
 // The flower-locate cooldown, in ticks
 // =============================================================================================
@@ -921,5 +1002,54 @@ fn m11d_be_pollinate_give_up_waits_two_hundred_ticks() {
         search, expected,
         "giving up sets a {COOLDOWN_BEFORE_LOCATING_NEW_FLOWER}-tick wait: the next search \
          belongs at tick {expected}, not {search}"
+    );
+}
+
+/// The pollinate tick that picks a new hover position around the flower draws the x offset
+/// and then the z offset as two separate floats, and afterwards the sound-chance float:
+/// one int and three floats in all. A seeded bee random shows that both offsets are
+/// consecutive draws, that x and z use different ones, and that the tick consumes exactly
+/// those draws.
+#[test]
+fn m11d_be_pollinate_hover_offsets_are_two_draws() {
+    // The goal's position-change chance and hover offset.
+    const POSITION_CHANGE_CHANCE: i32 = 25;
+    const HOVER_POS_OFFSET: f32 = 0.333_333_34;
+    // Seed 18: the position-change int is 0 and the two floats differ.
+    const SEED: i64 = 18;
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(SEED);
+    let flower = BlockPos::new(0, 64, 0);
+    let flower_center = Vec3::new(0.5, 64.6, 0.5);
+    h.mob(|cx| {
+        cx.base_mut().pos = flower_center;
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(flower);
+            data.hover_pos = Some(flower_center);
+            data.pollinating = true;
+        });
+    });
+    let mut expected = crate::util::java_random::JavaRandom::new(SEED);
+    assert_eq!(
+        expected.next_int(POSITION_CHANGE_CHANCE),
+        0,
+        "the seeded tick picks a new hover position"
+    );
+    let offset_x = (expected.next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+    let offset_z = (expected.next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+    expected.next_float(); // the sound chance
+    assert_ne!(offset_x, offset_z, "the two draws differ");
+    let mut goal = goals::PollinateGoal::default();
+    h.run(|cx| goal.tick(cx));
+    let hover = h
+        .mob(|cx| bee_data(cx).expect("the bee").hover_pos)
+        .expect("a hover position");
+    assert_eq!(hover.x, flower_center.x + f64::from(offset_x));
+    assert_eq!(hover.y, flower_center.y);
+    assert_eq!(hover.z, flower_center.z + f64::from(offset_z));
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expected.state(),
+        "the tick draws one int and three floats"
     );
 }

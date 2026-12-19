@@ -53,6 +53,8 @@ pub(super) const SCOREBOARD: &str = "minecraft:scoreboard";
 /// The custom boss bars (`data/custom_boss_events.dat` at the world root since 26.x; older
 /// worlds kept them in `level.dat`).
 pub(super) const CUSTOM_BOSS_EVENTS: &str = "minecraft:custom_boss_events";
+/// The server's stopwatches (`data/minecraft/stopwatches.dat` at the world root).
+pub(super) const STOPWATCHES: &str = "minecraft:stopwatches";
 /// The map id counter (`MapIndex`): `maps/last_id`.
 pub(super) const MAPS_INDEX: &str = "minecraft:maps/last_id";
 /// Paper's world UUID.

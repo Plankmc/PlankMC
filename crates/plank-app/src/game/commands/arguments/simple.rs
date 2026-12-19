@@ -185,6 +185,44 @@ impl ArgumentType<CommandSource> for GameModeArgument {
     }
 }
 
+/// The `SwingAnimationType` names in declaration (wire id) order.
+pub const SWING_ANIMATION_NAMES: [&str; 3] = ["none", "whack", "stab"];
+
+/// `swing_animation` (`SwingAnimationArgument.swingAnimationType()`): `none`, `whack` or
+/// `stab`. The value is the type's wire id (`SwingAnimationType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SwingAnimationArgument;
+
+impl ArgumentType<CommandSource> for SwingAnimationArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let name = reader.read_unquoted_string();
+        match SWING_ANIMATION_NAMES.iter().position(|n| *n == name) {
+            Some(kind) => Ok(ArgumentValue::new(i32::try_from(kind).unwrap_or(0))),
+            None => Err(
+                command_error("argument.swing_animation.invalid", vec![text_arg(name)])
+                    .with_context(reader),
+            ),
+        }
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(SWING_ANIMATION_NAMES, &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["whack", "stab"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:swing_animation"))
+    }
+}
+
 /// `uuid` (`UuidArgument.uuid()`): the leading run of hex digits and `-` that Java's
 /// `UUID.fromString` accepts. The value is a [`Uuid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -337,6 +375,61 @@ impl ArgumentType<CommandSource> for TemplateRotationArgument {
 
     fn wire(&self) -> Option<ArgumentWire> {
         Some(ArgumentWire::new("minecraft:template_rotation"))
+    }
+}
+
+/// `hex_color` (`HexColorArgument.hexColor()`): three or six hex digits (the
+/// three-digit form doubles each digit). The value is the full ARGB int's
+/// bits, as vanilla's `ARGB.color(r, g, b)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HexColorArgument;
+
+impl ArgumentType<CommandSource> for HexColorArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let text = reader.read_unquoted_string();
+        let invalid = || {
+            command_error("argument.hexcolor.invalid", vec![text_arg(text.clone())])
+                .with_context(reader)
+        };
+        let bytes = text.as_bytes();
+        let digit = |byte: u8| -> Option<u32> { (byte as char).to_digit(16) };
+        let rgb = match bytes.len() {
+            3 => {
+                let (Some(r), Some(g), Some(b)) =
+                    (digit(bytes[0]), digit(bytes[1]), digit(bytes[2]))
+                else {
+                    return Err(invalid());
+                };
+                (r * 17) << 16 | (g * 17) << 8 | (b * 17)
+            }
+            6 => {
+                let mut rgb = 0_u32;
+                for byte in bytes {
+                    rgb = rgb * 16 + digit(*byte).ok_or_else(invalid)?;
+                }
+                rgb
+            }
+            _ => return Err(invalid()),
+        };
+        // `ARGB.color(r, g, b)`: opaque alpha.
+        Ok(ArgumentValue::new(rgb | 0xFF00_0000))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(["F00", "FF0000"], &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["F00", "FF0000"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:hex_color"))
     }
 }
 

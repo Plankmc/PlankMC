@@ -560,7 +560,9 @@ pub fn dimensions(
     (width, height, eye): (f32, f32, f32),
 ) -> (f32, f32, f32) {
     if state != SnifferState::Digging {
-        return (width, height, eye);
+        // `LivingEntity.getDefaultDimensions`: the type's box scaled by the age scale.
+        let scale = if baby { BABY_SCALE } else { 1.0 };
+        return (width * scale, height * scale, eye * scale);
     }
     let scale = if baby { BABY_SCALE } else { 1.0 };
     (

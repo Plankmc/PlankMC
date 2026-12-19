@@ -21,16 +21,28 @@ use crate::recipe::{CraftingInput, manager, matching};
 
 impl CraftingLogic {
     /// `ResultSlot.checkTakeAchievements`: the recipe the result came from becomes known
-    /// (`awardUsedRecipes`; special recipes are never learnt and stay "used").
-    fn award_used_recipe(&mut self) {
+    /// (`awardUsedRecipes`; special recipes are never learnt and stay "used"). Every
+    /// take also remembers the craft with the grid stacks it consumed, for the
+    /// `recipe_crafted` trigger (vanilla fires it whether the recipe is special or not).
+    fn award_used_recipe(&mut self, ingredients: Vec<ItemStack>) {
         let Some(recipe) = self.recipe_used else {
             return;
         };
         let manager = manager();
+        self.ctx.lock().book.note_crafted(recipe, ingredients);
         if manager.get(recipe).is_some_and(|r| !r.is_special()) {
             self.ctx.lock().book.award_crafted(manager, recipe);
             self.recipe_used = None;
         }
+    }
+
+    /// The grid stacks a take consumes (`craftSlots.getItems()` in vanilla), empties
+    /// dropped (they match no ingredient predicate).
+    fn used_ingredients(&self, access: &Access<'_>) -> Vec<ItemStack> {
+        self.grid(access)
+            .into_iter()
+            .filter(|stack| !stack.is_empty())
+            .collect()
     }
 
     /// Remembers the grid's recipe before the first take of a click, for Paper's full send.
@@ -55,7 +67,8 @@ impl CraftingLogic {
         {
             self.ctx.lock().book.note_result(stack);
         }
-        self.award_used_recipe();
+        let ingredients = self.used_ingredients(access);
+        self.award_used_recipe(ingredients);
         let size = self.kind.size();
         let mut grid = self.grid(access);
         let input = CraftingInput::of_grid(size, size, &grid);
@@ -139,7 +152,8 @@ impl CraftingLogic {
         }
         // `onQuickCraft` (the award), then the slot keeps what did not move.
         self.note_take();
-        self.award_used_recipe();
+        let ingredients = self.used_ingredients(access);
+        self.award_used_recipe(ingredients);
         if stack.is_empty() {
             access.put_by_player(&slot, ItemStack::EMPTY, out);
         } else {
@@ -310,6 +324,20 @@ mod tests {
         // The craft taught the recipe.
         let pending = h.ctx.lock().book.take_pending();
         assert_eq!(pending, [recipe("oak_planks")]);
+    }
+
+    /// `awardUsedRecipes(player, craftSlots.getItems())`: taking the result remembers
+    /// the recipe with the grid stacks it consumed, for the crafted trigger.
+    #[test]
+    fn taking_a_result_remembers_the_used_ingredients() {
+        let mut h = Harness::new();
+        h.put(1, item("oak_log", 2));
+        h.click(0, 0, ClickInput::Pickup);
+        let crafted = h.ctx.lock().book.take_pending_crafted();
+        assert_eq!(
+            crafted,
+            vec![(recipe("oak_planks"), vec![item("oak_log", 2)])]
+        );
     }
 
     #[test]

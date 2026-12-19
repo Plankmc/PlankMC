@@ -74,13 +74,39 @@ word_argument!(
     suggest = no_suggestions
 );
 
-word_argument!(
-    /// `objective_criteria` (`ObjectiveCriteriaArgument.criteria()`): the name of a criterion.
-    ObjectiveCriteriaArgument,
-    "minecraft:objective_criteria",
-    ["dummy"],
-    suggest = no_suggestions
-);
+/// `objective_criteria` (`ObjectiveCriteriaArgument.criteria()`): the name of a criterion.
+/// Vanilla reads to the next space (a criterion name carries a colon, as in
+/// `minecraft.custom:minecraft.damage_blocked_by_shield`); the scoreboard command
+/// validates it (`argument.criteria.invalid`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ObjectiveCriteriaArgument;
+
+impl ArgumentType<CommandSource> for ObjectiveCriteriaArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        while reader.can_read() && reader.peek() != u16::from(b' ') {
+            reader.skip();
+        }
+        Ok(ArgumentValue::new(reader.substring(start, reader.cursor())))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        no_suggestions(&mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["dummy"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:objective_criteria"))
+    }
+}
 
 /// `operation` (`OperationArgument.operation()`): `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<`, `>`,
 /// `<=`, `>=` or `><`.
@@ -149,13 +175,47 @@ word_argument!(
     suggest = no_suggestions
 );
 
-word_argument!(
-    /// `team_color` (`TeamColorArgument.teamColor()`): a chat color name.
-    TeamColorArgument,
-    "minecraft:team_color",
-    ["red", "green"],
-    suggest = no_suggestions
-);
+/// `team_color` (`TeamColorArgument.teamColor()`): one of the sixteen team
+/// colors by name (`argument.color.invalid` otherwise). The value is a
+/// [`TeamColor`](plank_game::scoreboard::TeamColor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TeamColorArgument;
+
+impl ArgumentType<CommandSource> for TeamColorArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let name = reader.read_unquoted_string();
+        match plank_game::scoreboard::TeamColor::parse(&name) {
+            Some(color) => Ok(ArgumentValue::new(color)),
+            None => Err(super::command_error(
+                "argument.color.invalid",
+                vec![super::text_arg(name)],
+            )
+            .with_context(reader)),
+        }
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(
+            plank_game::scoreboard::TeamColor::ALL
+                .into_iter()
+                .map(plank_game::scoreboard::TeamColor::name),
+            &mut builder,
+        );
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["red", "green"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:team_color"))
+    }
+}
 
 /// A parsed `score_holder` argument: an entity selector or literal holder names.
 #[derive(Debug, Clone, PartialEq)]
@@ -263,7 +323,14 @@ impl From<&PlayerView> for ScoreHolderName {
     fn from(player: &PlayerView) -> Self {
         Self {
             name: player.name.clone(),
-            display: player.display_name.clone(),
+            // `ScoreHolder.getFeedbackDisplayName`: the display name with its hover
+            // replaced by the plain scoreboard name as text.
+            display: player
+                .display_name
+                .clone()
+                .hover(plank_types::text::HoverEvent::ShowText(Box::new(
+                    TextComponent::text(player.name.clone()),
+                ))),
         }
     }
 }
@@ -333,8 +400,23 @@ mod tests {
     fn word_arguments_parse_names() {
         assert_eq!(value::<String, _>(&ObjectiveArgument, "foo"), "foo");
         assert_eq!(
-            value::<String, _>(&TeamColorArgument, "dark_purple"),
-            "dark_purple"
+            value::<String, _>(
+                &ObjectiveCriteriaArgument,
+                "minecraft.custom:minecraft.damage_blocked_by_shield"
+            ),
+            "minecraft.custom:minecraft.damage_blocked_by_shield"
+        );
+        assert_eq!(
+            value::<plank_game::scoreboard::TeamColor, _>(&TeamColorArgument, "dark_purple"),
+            plank_game::scoreboard::TeamColor::DarkPurple
+        );
+        assert_eq!(
+            failure(&TeamColorArgument, "nope"),
+            (
+                "argument.color.invalid".into(),
+                vec!["nope".into()],
+                Some(4)
+            )
         );
         assert_eq!(value::<String, _>(&OperationArgument, "><"), "><");
         assert_eq!(

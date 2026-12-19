@@ -343,12 +343,16 @@ impl RandomSource for LegacyRandom {
     }
 }
 
-/// The level's random sequences (`RandomSequences`, default settings: salt 0, world seed and
-/// sequence id included): one [`Xoroshiro`] per id, created on first use from the world seed
-/// and the MD5 of the id like `new RandomSequence(seed, id)`.
+/// The level's random sequences (`RandomSequences`): one [`Xoroshiro`] per id, created
+/// on first use from the seed defaults (salt 0, world seed and sequence id included,
+/// until `/random reset` changes them) like
+/// `RandomSequences.createSequence`.
 #[derive(Debug, Clone)]
 pub struct RandomSequences {
     world_seed: i64,
+    salt: i32,
+    include_world_seed: bool,
+    include_sequence_id: bool,
     sequences: HashMap<String, Xoroshiro>,
 }
 
@@ -357,6 +361,9 @@ impl RandomSequences {
     pub fn new(world_seed: i64) -> Self {
         Self {
             world_seed,
+            salt: 0,
+            include_world_seed: true,
+            include_sequence_id: true,
             sequences: HashMap::new(),
         }
     }
@@ -366,19 +373,94 @@ impl RandomSequences {
         self.world_seed
     }
 
-    /// The generator of sequence `id` (e.g. `minecraft:blocks/stone`).
+    /// The generator of sequence `id` (e.g. `minecraft:blocks/stone`), created with the
+    /// current seed defaults on first use.
     pub fn get(&mut self, id: &str) -> &mut Xoroshiro {
-        let seed = self.world_seed;
+        let (salt, include_seed, include_id) =
+            (self.salt, self.include_world_seed, self.include_sequence_id);
+        let world_seed = self.world_seed;
         self.sequences
             .entry(id.to_owned())
-            .or_insert_with(|| sequence(seed, id))
+            .or_insert_with(|| sequence_with(world_seed, id, salt, include_seed, include_id))
+    }
+
+    /// `RandomSequences.reset(id, worldSeed)`: recreates `id` with the current defaults.
+    pub fn reset(&mut self, id: &str) {
+        let (salt, include_seed, include_id) =
+            (self.salt, self.include_world_seed, self.include_sequence_id);
+        let world_seed = self.world_seed;
+        self.sequences.insert(
+            id.to_owned(),
+            sequence_with(world_seed, id, salt, include_seed, include_id),
+        );
+    }
+
+    /// `RandomSequences.reset(id, worldSeed, salt, includeWorldSeed, includeSequenceId)`:
+    /// recreates `id` with the given parameters (the defaults are unchanged).
+    pub fn reset_with(
+        &mut self,
+        id: &str,
+        salt: i32,
+        include_world_seed: bool,
+        include_sequence_id: bool,
+    ) {
+        let world_seed = self.world_seed;
+        self.sequences.insert(
+            id.to_owned(),
+            sequence_with(
+                world_seed,
+                id,
+                salt,
+                include_world_seed,
+                include_sequence_id,
+            ),
+        );
+    }
+
+    /// `RandomSequences.clear`: forgets every sequence and returns how many there were
+    /// (they are recreated from the defaults on next use).
+    pub fn clear(&mut self) -> usize {
+        let count = self.sequences.len();
+        self.sequences.clear();
+        count
+    }
+
+    /// `RandomSequences.setSeedDefaults`: the parameters new sequences are created with.
+    pub fn set_defaults(&mut self, salt: i32, include_world_seed: bool, include_sequence_id: bool) {
+        self.salt = salt;
+        self.include_world_seed = include_world_seed;
+        self.include_sequence_id = include_sequence_id;
+    }
+
+    /// The ids of the sequences created so far (`RandomSequences.forAllSequences`).
+    pub fn ids(&self) -> Vec<String> {
+        self.sequences.keys().cloned().collect()
     }
 }
 
 /// `new RandomSequence(seed, id)`: the unmixed upgrade of the seed xored with the id's hash,
 /// then mixed.
 pub fn sequence(world_seed: i64, id: &str) -> Xoroshiro {
-    let seed = Seed128::upgrade_unmixed(world_seed).xor(Seed128::from_hash_of(id));
+    sequence_with(world_seed, id, 0, true, true)
+}
+
+/// `RandomSequences.createSequence`: the seed is the world seed (or 0) xored with the
+/// salt, upgraded unmixed and xored with the id's hash when the id is included, then
+/// mixed.
+pub fn sequence_with(
+    world_seed: i64,
+    id: &str,
+    salt: i32,
+    include_world_seed: bool,
+    include_sequence_id: bool,
+) -> Xoroshiro {
+    let base = (if include_world_seed { world_seed } else { 0 }) ^ i64::from(salt);
+    let seed = Seed128::upgrade_unmixed(base);
+    let seed = if include_sequence_id {
+        seed.xor(Seed128::from_hash_of(id))
+    } else {
+        seed
+    };
     Xoroshiro::from_seed128(seed.mixed())
 }
 

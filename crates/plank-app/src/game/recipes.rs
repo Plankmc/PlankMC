@@ -458,22 +458,29 @@ pub(crate) fn flush_crafted(player: &mut Player) {
         }
     }
     let m = manager();
-    for recipe in pending {
+    // `triggerRecipeCrafted` fires for every take (special recipes included), before
+    // the unlocks `awardRecipes` reports.
+    let crafted = player.recipes().ctx.lock().book.take_pending_crafted();
+    for (recipe, ingredients) in crafted {
         if let Some(id) = m.get(recipe).map(|r| r.id.clone()) {
-            super::advancements::trigger(
-                player,
-                None,
-                true,
-                super::advancements::TriggerEvent::RecipeUnlocked(id.clone()),
-            );
             super::advancements::trigger(
                 player,
                 None,
                 true,
                 super::advancements::TriggerEvent::RecipeCrafted {
                     recipe: id,
-                    ingredients: Vec::new(),
+                    ingredients,
                 },
+            );
+        }
+    }
+    for recipe in pending {
+        if let Some(id) = m.get(recipe).map(|r| r.id.clone()) {
+            super::advancements::trigger(
+                player,
+                None,
+                true,
+                super::advancements::TriggerEvent::RecipeUnlocked(id),
             );
         }
     }

@@ -20,6 +20,8 @@ pub trait EffectRandom {
     fn next_float(&mut self) -> f32;
     /// `nextDouble`: uniform in `[0, 1)`.
     fn next_double(&mut self) -> f64;
+    /// `nextInt(bound)`: uniform in `[0, bound)`.
+    fn next_int_bounded(&mut self, bound: i32) -> i32;
 
     /// `nextGaussian` by Marsaglia's polar method over `nextDouble`, as vanilla's random
     /// sources draw it. The second value of each pair, which vanilla caches for the next call,
@@ -44,6 +46,10 @@ impl EffectRandom for JavaRandom {
     fn next_double(&mut self) -> f64 {
         JavaRandom::next_double(self)
     }
+
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        JavaRandom::next_int(self, bound)
+    }
 }
 
 /// A loot [`RandomSource`] seen as an [`EffectRandom`].
@@ -56,6 +62,10 @@ impl EffectRandom for SourceRandom<'_> {
 
     fn next_double(&mut self) -> f64 {
         self.0.next_double()
+    }
+
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        self.0.next_int_bounded(bound)
     }
 }
 

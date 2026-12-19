@@ -645,6 +645,13 @@ impl Player {
         true
     }
 
+    /// `Entity.forceSetRotation` (the `/rotate` command): sets the yaw and pitch (the
+    /// caller sends the `player_rotation` packet with the original relative flags).
+    pub(in crate::game) fn force_set_rotation(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw;
+        self.pitch = pitch;
+    }
+
     /// `teleport(x, y, z, yRot, xRot)`: places the player, remembers the position until the
     /// client confirms it and sends `player_position` with the next id, no delta and no
     /// relative flags.
@@ -1015,12 +1022,15 @@ impl Player {
         let mut vibrated = steps_on(legacy_state);
         if vibrated && let Some(physics) = plank_data::physics::state(legacy_state) {
             let sound_type = physics.sound_type();
-            self.movement.step_sounds.push(StepSound {
-                sound: sound_type.step_sound,
-                pos: at,
-                volume: sound_type.volume * 0.15,
-                pitch: sound_type.pitch,
-            });
+            // 26.4's block sound sets have optional events: a missing step event plays nothing.
+            if let Some(sound) = sound_type.step_event() {
+                self.movement.step_sounds.push(StepSound {
+                    sound,
+                    pos: at,
+                    volume: sound_type.volume * 0.15,
+                    pitch: sound_type.pitch,
+                });
+            }
         }
         if on_pos != legacy {
             vibrated |= steps_on(supporting_state);

@@ -120,8 +120,9 @@ pub fn decode(
         return None;
     };
     // A baby's box, or a species' scaled one (ES: the slime's size; FI: the salmon's size, the
-    // pufferfish's puff).
-    let (width, height, _) = super::dimensions(type_id, &mob.species, mob.is_baby());
+    // pufferfish's puff), scaled by the loaded `minecraft:scale` (`getDimensions`).
+    let (width, height, _) =
+        super::scaled_dimensions(type_id, &mob.species, mob.is_baby(), super::scale_of(mob));
     entity.base.width = width;
     entity.base.height = height;
     Some(Box::new(entity))
@@ -151,6 +152,7 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     living.hurt_time = i32::from(stored.short("HurtTime").unwrap_or(0));
     living.death_time = i32::from(stored.short("DeathTime").unwrap_or(0));
     living.fall_flying = stored.boolean("FallFlying").unwrap_or(false);
+    load_waypoint_icon(living, stored);
     living.impulse = ImpulseContext::from_nbt(stored);
     // `LivingEntity.readAdditionalSaveData`: the sleeping position (the pose and the bed
     // check of the first tick are not modelled, a known difference).
@@ -248,6 +250,12 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     }
 }
 
+/// `LivingEntity.readAdditionalSaveData`'s `locator_bar_icon`.
+fn load_waypoint_icon(living: &mut crate::living::LivingState, stored: &Compound) {
+    living.waypoint_icon =
+        crate::living::WaypointIcon::from_compound(stored.compound("locator_bar_icon"));
+}
+
 /// Writes the mob's keys (`addAdditionalSaveData`) after the common keys of `base`.
 pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     let _ = base;
@@ -260,6 +268,7 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     living.attributes.write_nbt(out);
     living.effects.write_nbt(out);
     out.insert("FallFlying", living.fall_flying);
+    living.waypoint_icon.write_into(out);
     if let Some(pos) = mob.mob.sleeping_pos {
         out.insert("sleeping_pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
     }

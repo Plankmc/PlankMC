@@ -255,6 +255,54 @@ fn fall_distance_from_moves() {
     assert_eq!(state.players[&1].living.fall_distance, 0.0);
 }
 
+/// `ServerPlayer.handleShoulderEntities` reads `isInPowderSnow` from the player's body flag,
+/// not the block at its feet: powder snow in the feet block alone keeps the parrot, the
+/// inside pass's flag drops it after the grace.
+#[test]
+fn shoulder_release_reads_the_powder_snow_flag() {
+    use plank_game::world::flags::UpdateFlags;
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let _client = join(&mut state, &storage, &channel, "Alex");
+    let pos = state.players.get(&1).unwrap().pos();
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+    let feet = BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
+    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+    state
+        .level_blocks()
+        .set_block_default(feet, snow, UpdateFlags::ALL);
+    let tag = Compound::new().with("id", "minecraft:parrot");
+    let now = state.game_time();
+    let player = state.players.get_mut(&1).unwrap();
+    player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData {
+        left: tag,
+        right: Compound::new(),
+    });
+    player.set_shoulder_time(now - 100);
+    player.vitals_mut().body.is_in_powder_snow = false;
+    state.handle_player_shoulders(1);
+    assert!(
+        !state.players.get(&1).unwrap().shoulders().is_empty(),
+        "the feet block alone does not drop them"
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .is_in_powder_snow = true;
+    state.handle_player_shoulders(1);
+    assert!(
+        state.players.get(&1).unwrap().shoulders().is_empty(),
+        "the inside pass's flag drops them"
+    );
+}
+
 #[test]
 fn player_nbt_keys_owned_round_trip() {
     let (mut state, storage, channel) = state_with(2, |_| {}, world());

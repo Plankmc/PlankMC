@@ -60,6 +60,7 @@ mod item;
 mod message;
 mod nbt_path;
 mod nbt_pretty;
+mod particle;
 mod profile;
 mod resource;
 mod scoreboard;
@@ -87,12 +88,13 @@ pub use item::{
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
 pub use nbt_pretty::to_pretty_component;
+pub use particle::ParticleArgument;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
-    FeatureArgument, IdentifierArgument, ProviderRef, ResourceArgument, ResourceKeyArgument,
-    ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef, ResourceRef,
-    StorageArgument, resource_exists,
+    ContextFloatProviderArgument, ContextIntProviderArgument, DialogArgument, DialogValue,
+    DimensionArgument, DimensionId, FeatureArgument, IdentifierArgument, ProviderRef,
+    ResourceArgument, ResourceKeyArgument, ResourceOrTagArgument, ResourceOrTagKeyArgument,
+    ResourceOrTagRef, ResourceRef, StorageArgument, registry_entries, resource_exists,
 };
 pub use scoreboard::{
     ObjectiveArgument, ObjectiveCriteriaArgument, OperationArgument, ScoreHolderArgument,
@@ -104,8 +106,9 @@ pub use selector::{
     join_names, wrap_degrees,
 };
 pub use simple::{
-    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, SwizzleArgument,
-    TemplateMirrorArgument, TemplateRotationArgument, TimeArgument, UuidArgument,
+    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, HexColorArgument,
+    SwingAnimationArgument, SwizzleArgument, TemplateMirrorArgument, TemplateRotationArgument,
+    TimeArgument, UuidArgument,
 };
 pub use slot::{
     LootModifierArgument, LootModifierValue, LootPredicateArgument, LootPredicateValue,
@@ -895,7 +898,14 @@ mod tests {
                 wire_of(&ContextIntProviderArgument),
             ),
             ("minecraft:feature", wire_of(&FeatureArgument)),
+            ("minecraft:dialog", wire_of(&DialogArgument)),
+            ("minecraft:hex_color", wire_of(&HexColorArgument)),
             ("minecraft:uuid", wire_of(&UuidArgument)),
+            ("minecraft:particle", wire_of(&ParticleArgument)),
+            (
+                "minecraft:swing_animation",
+                wire_of(&SwingAnimationArgument),
+            ),
             ("minecraft:resource_location", wire_of(&StorageArgument)),
         ];
         let mut canonical_names = BTreeSet::new();

@@ -17,7 +17,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_types::Vec3;
 
 use super::spawn::SoundKind;
-use super::{Mob, MobCtx, dimensions};
+use super::{Mob, MobCtx, scale_of, scaled_dimensions};
 use crate::entity::events::EntityEvent;
 use crate::entity::players::NoPlayers;
 use crate::entity::{EntityBase, EntityKind, EntityRef};
@@ -100,6 +100,20 @@ impl LivingCtx for StoredMobLiving<'_> {
         &mut self.events
     }
 
+    fn on_scale_changed(&mut self, scale: f32) {
+        let id = self.id;
+        let Some(entity) = self.world.context().entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let (width, height) = super::box_dimensions_at(mob, entity.base.type_id, scale);
+        entity.base.width = width;
+        entity.base.height = height;
+        self.world.context().entities.moved(id);
+    }
+
     fn entity_type(&self) -> &'static str {
         self.base()
             .and_then(|base| crate::entity::types::type_name(base.type_id))
@@ -169,7 +183,8 @@ impl LivingCtx for StoredMobLiving<'_> {
         let (Some(base), Some(mob)) = (self.base(), self.mob()) else {
             return Vec3::ZERO;
         };
-        let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
+        let (_, _, eye) =
+            scaled_dimensions(base.type_id, &mob.species, mob.is_baby(), scale_of(mob));
         super::eye_at(base.pos, eye)
     }
 }

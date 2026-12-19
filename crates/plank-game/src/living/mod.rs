@@ -33,6 +33,7 @@ pub mod respawn;
 pub mod state;
 pub mod tick;
 pub mod travel;
+pub mod waypoint_icon;
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -40,6 +41,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{GameMode, TextComponent, Vec3};
 
 pub use state::LivingState;
+pub use waypoint_icon::WaypointIcon;
 
 use crate::entity::EntityRef;
 use crate::world::BlockWorld;
@@ -75,6 +77,13 @@ pub trait LivingCtx {
     fn abilities(&self) -> Abilities;
     /// The outbox of the living rules.
     fn events(&mut self) -> &mut LivingEvents;
+
+    /// `LivingEntity.onAttributeUpdated`'s `refreshDimensions` for `minecraft:scale`: the
+    /// box follows the new value at once (a mob's cached box; a player's is computed from
+    /// the scale where it is used).
+    fn on_scale_changed(&mut self, scale: f32) {
+        let _ = scale;
+    }
 
     /// The `minecraft:entity_type` key of the living entity (the fire-immunity and entity-type
     /// tag gates).
@@ -310,6 +319,9 @@ pub enum LivingEvent {
     EffectUpdated {
         /// `minecraft:mob_effect` registry id.
         effect: u32,
+        /// The entity that applied the effect (`addEffect(effect, source)`), `None` for
+        /// the single-argument form.
+        source: Option<crate::entity::EntityRef>,
     },
     /// An effect was removed (`remove_mob_effect`).
     EffectRemoved {
@@ -381,6 +393,11 @@ pub enum LivingEvent {
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),
+    /// The awards queued so far go out now, before the events behind this one: a player
+    /// hurt that a shield blocked in full fires its hurt triggers inside the hurt (Paper's
+    /// duplicate trigger point), so their advancement updates and announcements precede
+    /// the block sound the hurt's tail plays.
+    FlushAwards,
 }
 
 /// The outbox of the living rules.

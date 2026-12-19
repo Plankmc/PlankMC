@@ -4,7 +4,7 @@ use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{BehaviorKind, BehaviorNode, DEFAULT_DURATION};
 use crate::entity::ai::brain::behaviors::memory_ops::MobPredicate;
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryStatus};
-use crate::entity::mob::dimensions;
+
 use crate::entity::physics::fluid::update_body;
 use crate::entity::physics::inside::ContactBody;
 use crate::living::travel::FLUID_JUMP_THRESHOLD;
@@ -104,7 +104,12 @@ pub fn should_swim(cx: &mut AiCx<'_, '_>) -> bool {
     // `first_tick = true`: measures without a splash; the body is a copy and is dropped.
     let heights = update_body(cx.mob.world, &mut body, true);
     let mob = cx.mob.mob();
-    let (_, _, eye) = dimensions(cx.mob.type_id(), &mob.species, mob.is_baby());
+    let (_, _, eye) = crate::entity::mob::scaled_dimensions(
+        cx.mob.type_id(),
+        &mob.species,
+        mob.is_baby(),
+        crate::entity::mob::scale_of(mob),
+    );
     let threshold = if f64::from(eye) < FLUID_JUMP_THRESHOLD {
         0.0
     } else {

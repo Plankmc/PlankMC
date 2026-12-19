@@ -200,6 +200,66 @@ fn survival_insta_mine_breaks_on_start_and_drops() {
     assert!(!s.dig.is_destroying());
 }
 
+/// A silk-touch pickaxe breaking a full bee nest fires `bee_nest_destroyed` with the
+/// tool and the occupant count from before the break.
+#[test]
+fn breaking_a_full_bee_nest_awards_its_trigger() {
+    let mut s = Session::new("minecraft:bee_nest");
+    let awards = crate::award::RecordingAwards::default();
+    s.world.context().award = Box::new(awards.clone());
+    s.world.put(POS, 0);
+    s.world.set_block_default(
+        POS,
+        state("minecraft:bee_nest"),
+        crate::world::flags::UpdateFlags::ALL,
+    );
+    crate::block_entity::ensure(&mut s.world, POS);
+    {
+        let live = s.world.context().block_entities.get_mut(POS).unwrap();
+        let crate::block_entity::LiveState::Beehive(hive) = &mut live.state else {
+            panic!("a beehive live state");
+        };
+        hive.stored = (0..3)
+            .map(|_| crate::block_entity::beehive::Occupant {
+                entity_data: plank_nbt::Compound::new(),
+                ticks_in_hive: 0,
+                min_ticks_in_hive: 0,
+            })
+            .collect();
+    }
+    let mut pickaxe = stack("minecraft:diamond_pickaxe");
+    {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        let levels = BTreeMap::from([(
+            plank_items::registry::Ref::from_name("minecraft:silk_touch").unwrap(),
+            1,
+        )]);
+        pickaxe.set(
+            plank_items::ComponentType::ENCHANTMENTS,
+            plank_items::ComponentValue::Enchantments(Arc::new(
+                plank_items::components::records::Enchantments { levels },
+            )),
+        );
+    }
+    let d = digger(GameMode::Survival, &pickaxe);
+    s.act(&d, DigAction::Start);
+    s.tick(&d, START + 100);
+    let out = s.act(&d, DigAction::Stop);
+    assert!(out.broke);
+    assert_eq!(s.block(), 0, "the nest broke");
+    let recorded = awards.facts.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let (player, trigger, facts) = &recorded[0];
+    assert_eq!((*player, *trigger), (ID, "minecraft:bee_nest_destroyed"));
+    assert_eq!(facts.num_bees, Some(3));
+    assert_eq!(
+        facts.item.as_ref().unwrap().item().name(),
+        "minecraft:diamond_pickaxe"
+    );
+    assert_eq!(facts.block_state, Some(state("minecraft:bee_nest")));
+}
+
 #[test]
 fn stop_is_judged_by_wall_clock_from_0_7() {
     // Stone by hand: 1/150 per tick; STOP needs (ticks + 1) / 150 ≥ 0.7, i.e. 104 ticks.

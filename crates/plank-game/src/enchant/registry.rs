@@ -154,6 +154,12 @@ pub struct Enchantment {
     pub max_level: i32,
     /// `slots`.
     pub slots: Vec<SlotGroup>,
+    /// `supported_items`: the holder set of items this enchantment can go on, as written
+    /// (an id, a `#tag`, or several of either).
+    pub supported_items: Vec<String>,
+    /// `exclusive_set`: the holder set of enchantments this one conflicts with, as
+    /// written (empty when the field is absent).
+    pub exclusive_set: Vec<String>,
     /// Conditional value effects by component (short name, e.g. `damage`).
     pub values: Vec<(&'static str, Vec<Conditional<ValueEffect>>)>,
     /// Unconditional value effects by component.
@@ -174,6 +180,18 @@ pub struct Enchantment {
     pub prevent_equipment_drop: bool,
     /// `prevent_armor_change` (Curse of Binding).
     pub prevent_armor_change: bool,
+}
+
+/// A holder set as the registry writes it: one id or `#tag`, or a list of them.
+fn holder_set(value: &Value) -> Option<Vec<String>> {
+    match value {
+        Value::String(one) => Some(vec![one.clone()]),
+        Value::Array(many) => many
+            .iter()
+            .map(|entry| entry.as_str().map(str::to_owned))
+            .collect(),
+        _ => None,
+    }
 }
 
 impl Enchantment {
@@ -225,11 +243,24 @@ impl Enchantment {
             .map(|s| SlotGroup::decode(s.as_str().unwrap_or_default()))
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{key}: {e}"))?;
+        let supported_items = holder_set(
+            object
+                .get("supported_items")
+                .ok_or_else(|| format!("{key}: no supported_items"))?,
+        )
+        .ok_or_else(|| format!("{key}: supported_items is not a holder set"))?;
+        let exclusive_set = match object.get("exclusive_set") {
+            Some(value) => holder_set(value)
+                .ok_or_else(|| format!("{key}: exclusive_set is not a holder set"))?,
+            None => Vec::new(),
+        };
         let mut enchantment = Self {
             id,
             key,
             max_level,
             slots,
+            supported_items,
+            exclusive_set,
             values: Vec::new(),
             unfiltered: Vec::new(),
             damage_immunity: Vec::new(),

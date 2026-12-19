@@ -780,7 +780,7 @@ fn knockback_travel_steps_where_it_lands() {
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert_eq!(tick_of_step, Some(6));
     let step = steps[0];
-    assert_eq!(step.sound, stone.step_sound);
+    assert_eq!(Some(step.sound), stone.step_event());
     assert!((step.volume - 0.15).abs() < 1e-6);
     // Five ticks of lateral decay past the start: 0.546 on the ground, 0.91 in the air.
     let lateral = 0.546 * 0.91_f64.powi(4);
@@ -793,6 +793,45 @@ fn knockback_travel_steps_where_it_lands() {
         "{step:?}"
     );
     assert_eq!(step.pos.y, start.y);
+}
+
+/// A block sound set with no step event (26.4's water, sound type `empty`) plays no step
+/// sound: the packet would carry no valid sound id (the official plays it `ifPresent`).
+#[test]
+fn a_step_on_a_block_without_a_step_sound_plays_none() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "small block coordinates in tests"
+    )]
+    let (x, z, feet) = (
+        start.x.floor() as i32,
+        start.z.floor() as i32,
+        (start.y - 0.2).floor() as i32,
+    );
+    // Water has no collision, so the block the step reads is the one just below the feet, and
+    // its sound set has no step event.
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            rig.set_block(BlockPos::new(x + dx, feet, z + dz), "minecraft:water");
+        }
+    }
+    rig.player().movement.next_step = 0.0;
+    let state = &mut rig.state;
+    let world = ChunkBlocks::new(&state.world.chunks, None);
+    state.players.get_mut(&1).unwrap().movement_emission(
+        &world,
+        start,
+        Vec3::new(0.3, 0.0, 0.0),
+        true,
+        None,
+    );
+    let sounds = state.players.get_mut(&1).unwrap().take_step_sounds();
+    assert!(
+        sounds.is_empty(),
+        "a sound set without a step event plays no step: {sounds:?}"
+    );
 }
 
 /// A fast server-side travel past the next step queues the `step` game event for the level,
@@ -885,7 +924,7 @@ fn entity_phase_marks_wait_for_the_travel() {
     let before = motions(&rig).len();
     rig.state
         .tracking
-        .tick(&mut rig.state.players, &rig.state.world.chunks);
+        .tick(&mut rig.state.players, &rig.state.world.chunks, &[]);
     assert_eq!(motions(&rig).len(), before, "nothing at the tracker pass");
     assert_eq!(
         rig.state.players[&1]
@@ -915,7 +954,7 @@ fn entity_phase_marks_wait_for_the_travel() {
     assert!((sent.last().unwrap().velocity.0.x - 0.4).abs() < 1e-3);
     rig.state
         .tracking
-        .tick(&mut rig.state.players, &rig.state.world.chunks);
+        .tick(&mut rig.state.players, &rig.state.world.chunks, &[]);
     assert_eq!(motions(&rig).len(), before + 1);
 }
 

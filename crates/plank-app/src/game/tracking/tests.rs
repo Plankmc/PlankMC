@@ -1151,6 +1151,7 @@ fn a_newcomer_gets_chunk_waypoints_that_become_exact() {
         vec![waypoint(
             WaypointOperation::Track,
             alpha_uuid,
+            WaypointIcon::default_style(),
             WaypointData::Chunk { x: 0, z: 0 }
         )]
     );
@@ -1163,6 +1164,7 @@ fn a_newcomer_gets_chunk_waypoints_that_become_exact() {
         vec![waypoint(
             WaypointOperation::Track,
             alpha_uuid,
+            WaypointIcon::default_style(),
             WaypointData::Vec3i { x: 6, y: -60, z: 7 }
         )]
     );
@@ -1180,6 +1182,7 @@ fn crossing_a_block_sends_paper_s_three_updates() {
         waypoint(
             WaypointOperation::Update,
             uuid,
+            WaypointIcon::default_style(),
             WaypointData::Vec3i { x, y: -60, z: -9 },
         )
     };
@@ -1880,7 +1883,7 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         world,
         ..
     } = &mut game.state;
-    tracking.tick(players, &world.chunks);
+    tracking.tick(players, &world.chunks, &[]);
     let sent = packets(&alpha).into_iter().skip(mark).collect();
     (game, alpha, entity, sent)
 }

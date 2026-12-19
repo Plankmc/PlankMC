@@ -283,7 +283,47 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     let _ = (cx, target, power);
 }
 
-/// `GhastMoveControl.tick` (see the module documentation); it replaces the default control.
+/// Where the float counter stands after one tick of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FloatPhase {
+    /// Still counting down: nothing travels this tick.
+    Counting,
+    /// The counter expired and was refilled: the way to the wanted point is tested now.
+    Ready,
+}
+
+/// Advance the float counter by one tick from the value seen at entry. The stored
+/// counter is decremented first, before the expiry test; only on expiry is the refill
+/// drawn, and that draw happens here, before any reach test. The refill arithmetic
+/// (decremented value, plus the draw, plus two) is pinned.
+fn advance_float_clock(cx: &mut MobCtx<'_>, at_entry: i32) -> FloatPhase {
+    if let Some(data) = data_mut(cx.mob_mut()) {
+        data.float_duration = at_entry - 1;
+    }
+    if at_entry > 0 {
+        return FloatPhase::Counting;
+    }
+    let refill = at_entry - 1 + cx.e().next_int(5) + 2;
+    if let Some(data) = data_mut(cx.mob_mut()) {
+        data.float_duration = refill;
+    }
+    FloatPhase::Ready
+}
+
+/// The push toward the wanted point when the straight way is free: the unit travel
+/// vector scaled by the flying pace. The pace grouping (the attribute times five, then
+/// divided by three) is pinned; when the way is blocked there is no push at all.
+fn glide_push(cx: &MobCtx<'_>, origin: Vec3, travel: Vec3) -> Option<Vec3> {
+    if !can_reach(&*cx.world, cx.id, origin, travel) {
+        return None;
+    }
+    let pace = cx.attribute("minecraft:flying_speed") * 5.0 / 3.0;
+    Some(scale(normalize(travel), pace))
+}
+
+/// The floating move control (see the module documentation); it replaces the default
+/// control. Without a ghast's own fields it does not run; outside a move order it
+/// holds position without touching the counter.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
@@ -291,39 +331,31 @@ pub fn move_control_tick(
     nav_done: bool,
 ) -> bool {
     let _ = (jump, nav_done);
-    let Some(float_duration) = data(cx.mob()).map(|data| data.float_duration) else {
+    let Some(clock_at_entry) = data(cx.mob()).map(|data| data.float_duration) else {
         return false;
     };
     if moves.operation != MoveOperation::MoveTo {
         return true;
     }
-    if let Some(data) = data_mut(cx.mob_mut()) {
-        data.float_duration = float_duration - 1;
-    }
-    if float_duration > 0 {
+    if advance_float_clock(cx, clock_at_entry) == FloatPhase::Counting {
         return true;
     }
-    let refill = float_duration - 1 + cx.e().next_int(5) + 2;
-    if let Some(data) = data_mut(cx.mob_mut()) {
-        data.float_duration = refill;
-    }
-    let pos = cx.base().pos;
+    let origin = cx.base().pos;
     let travel = Vec3::new(
-        moves.wanted.x - pos.x,
-        moves.wanted.y - pos.y,
-        moves.wanted.z - pos.z,
+        moves.wanted.x - origin.x,
+        moves.wanted.y - origin.y,
+        moves.wanted.z - origin.z,
     );
-    if can_reach(&*cx.world, cx.id, pos, travel) {
-        let speed = cx.attribute("minecraft:flying_speed") * 5.0 / 3.0;
-        let push = scale(normalize(travel), speed);
-        let base = cx.base_mut();
-        base.motion = Vec3::new(
-            base.motion.x + push.x,
-            base.motion.y + push.y,
-            base.motion.z + push.z,
-        );
-    } else {
-        moves.operation = MoveOperation::Wait;
+    match glide_push(cx, origin, travel) {
+        Some(push) => {
+            let base = cx.base_mut();
+            base.motion = Vec3::new(
+                base.motion.x + push.x,
+                base.motion.y + push.y,
+                base.motion.z + push.z,
+            );
+        }
+        None => moves.operation = MoveOperation::Wait,
     }
     true
 }

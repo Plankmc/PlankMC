@@ -690,7 +690,9 @@ impl VersionTranslate for SoundEventRef {
 impl VersionTranslate for ParticleOptions {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         match self {
-            Self::Block(state) => state.0 = ids.block_state(state.0)?,
+            Self::Block(state) | Self::BlockParticle { state, .. } => {
+                state.0 = ids.block_state(state.0)?;
+            }
             // The particle type id is decoded/encoded by the version the payload is read from
             // or written to; the option's shape (colour, trail, vibration) carries no id.
             Self::Simple(_)
@@ -699,7 +701,17 @@ impl VersionTranslate for ParticleOptions {
             | Self::EntityEffect(_)
             | Self::Power(_, _)
             | Self::CurrentDown(_)
-            | Self::BubbleColumnUp(_) => {}
+            | Self::BubbleColumnUp(_)
+            | Self::Colored { .. }
+            | Self::Dust { .. }
+            | Self::DustColorTransition { .. }
+            | Self::Spell { .. }
+            | Self::Item(_)
+            | Self::SculkCharge(_)
+            | Self::Shriek(_)
+            | Self::Geyser { .. }
+            | Self::GeyserBase { .. }
+            | Self::Named(_) => {}
         }
         Ok(())
     }

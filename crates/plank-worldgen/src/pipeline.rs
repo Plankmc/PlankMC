@@ -1002,12 +1002,19 @@ impl NoiseChunkGenerator {
             }
             self.stored_noise_biome(x, clamp_cell(y, &sections), z, dimension)
         };
-        let blocks = crate::biome_upscale::upscale_biomes(noise, self.seed, pos, sections.clone());
-        for (index, values) in blocks.into_iter().enumerate() {
-            if let Some(section) = chunk.section_mut(index) {
-                section.set_block_biomes(values);
-            }
-        }
+        // Each section's container is packed directly from the reused scratch, on this
+        // worker thread, instead of through a fresh set of values per chunk.
+        crate::biome_upscale::upscale_biomes_reusing(
+            noise,
+            self.seed,
+            pos,
+            sections.clone(),
+            &mut |index, values| {
+                if let Some(section) = chunk.section_mut(index) {
+                    section.set_block_biomes(values);
+                }
+            },
+        );
     }
 
     /// The Y a new world spawns at: the first free block above the generated terrain surface
@@ -1541,6 +1548,62 @@ impl NoiseChunkGenerator {
         radius: i32,
     ) -> Option<(BlockPos, Identifier)> {
         self.find_structure(targets, origin, radius, false)
+    }
+
+    /// `StructureManager.getStructureWithPieceAt`: whether `pos` lies inside a piece
+    /// of a valid start of one of `wanted` that the chunk at `pos` references, read
+    /// from the saved starts and references of the loaded chunks `chunk_at` answers.
+    /// A referenced start chunk that is not loaded answers from the generator's own
+    /// start for it (vanilla loads that chunk at `STRUCTURE_STARTS`).
+    pub fn structure_has_piece_at<'a>(
+        &self,
+        pos: BlockPos,
+        wanted: &[Identifier],
+        chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    ) -> bool {
+        if !self.structures {
+            return false;
+        }
+        let holder = pos.chunk();
+        let Some(structures) = chunk_at(holder).and_then(Chunk::structures) else {
+            return false;
+        };
+        for wanted in wanted {
+            let referenced =
+                plank_world::structure_bounds::references(structures, wanted.as_str(), holder);
+            for start_chunk in referenced {
+                if let Some(chunk) = chunk_at(start_chunk) {
+                    let Some(start) = chunk.structures().and_then(|structures| {
+                        plank_world::structure_bounds::start(structures, wanted.as_str())
+                    }) else {
+                        continue;
+                    };
+                    if plank_world::structure_bounds::has_piece_at(start, pos) {
+                        return true;
+                    }
+                    continue;
+                }
+                // Not loaded: vanilla loads the start chunk at `STRUCTURE_STARTS`, so the
+                // generator's start for it answers (the saved path still comes first).
+                let Some(structure) = self.structure_registry.structure(wanted.as_str()) else {
+                    continue;
+                };
+                let env = self.structure_env();
+                let starts = self.starts.starts(&env, start_chunk);
+                for (shared, index) in starts.starts.iter().zip(&starts.structures) {
+                    if *index != structure.index {
+                        continue;
+                    }
+                    let Ok(start) = shared.lock() else {
+                        continue;
+                    };
+                    if start.pieces.iter().any(|piece| piece.bbox().is_inside(pos)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// `ChunkGenerator.findNearestMapStructure` for an exploration map (see
@@ -2077,6 +2140,15 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.locate_structure(structures, origin, radius)
     }
 
+    fn structure_has_piece_at<'a>(
+        &self,
+        pos: BlockPos,
+        structures: &[Identifier],
+        chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    ) -> bool {
+        self.structure_has_piece_at(pos, structures, chunk_at)
+    }
+
     fn locate_biome(
         &self,
         biomes: &[Identifier],
@@ -2261,6 +2333,15 @@ impl ChunkGenerator for OverworldGenerator {
         radius: i32,
     ) -> Option<(BlockPos, Identifier)> {
         self.0.locate_structure(structures, origin, radius)
+    }
+
+    fn structure_has_piece_at<'a>(
+        &self,
+        pos: BlockPos,
+        structures: &[Identifier],
+        chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    ) -> bool {
+        self.0.structure_has_piece_at(pos, structures, chunk_at)
     }
 
     fn locate_biome(
@@ -2671,6 +2752,179 @@ mod m11b_tests {
         let second = generator.locate_map_structure(&targets, origin, 100, true);
         assert!(second.is_some(), "another structure");
         assert_ne!(first, second, "the claimed start was searched again");
+    }
+
+    /// `StructureManager.getStructureWithPieceAt`: the chunk at `pos` gives its saved
+    /// `References`, the referenced chunks their saved starts, and a valid start's piece
+    /// boxes decide: inside a piece counts, a point inside the start box but outside every
+    /// piece does not, and neither does a far position or a different structure. Both
+    /// versions: 26.3 saved starts carry their `id`, 26.4 takes it from the `starts` key.
+    #[test]
+    fn structure_has_piece_at_reads_the_saved_references_and_starts() {
+        use plank_data::GameVersion;
+        use plank_data::game_data::with_version;
+        use plank_nbt::{Compound, Tag};
+
+        fn saved(pos: ChunkPos, structures: Compound) -> Chunk {
+            let dimension =
+                plank_data::dimension::dimension_type("minecraft:overworld").expect("dimension");
+            let mut chunk = Chunk::empty(pos, dimension, 0);
+            chunk.set_structures(structures);
+            chunk
+        }
+
+        fn start(pieces: &[[i32; 6]], id: Option<&str>) -> Compound {
+            let children = pieces
+                .iter()
+                .map(|bb| Tag::Compound(Compound::new().with("BB", Tag::IntArray(bb.to_vec()))))
+                .collect();
+            let start = Compound::new().with("Children", Tag::List(children));
+            match id {
+                Some(id) => start.with("id", id),
+                None => start,
+            }
+        }
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let holder = ChunkPos::new(0, 0);
+        let start_chunk = ChunkPos::new(1, 0);
+        let first = Identifier::parse("plank_test:first").unwrap();
+        let second = Identifier::parse("plank_test:second").unwrap();
+        // Two pieces with a gap between them; the start box encloses both.
+        let piece_a = [10, 60, 10, 14, 64, 14];
+        let piece_b = [20, 60, 10, 24, 64, 14];
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            with_version(version, || {
+                let with_id = version == GameVersion::V26_3;
+                let references = Compound::new()
+                    .with("plank_test:first", Tag::LongArray(vec![start_chunk.pack()]))
+                    .with(
+                        "plank_test:second",
+                        Tag::LongArray(vec![start_chunk.pack()]),
+                    );
+                let starts = Compound::new()
+                    .with(
+                        "plank_test:first",
+                        start(&[piece_a, piece_b], with_id.then_some("plank_test:first")),
+                    )
+                    .with(
+                        "plank_test:second",
+                        start(
+                            &[[0, 0, 0, 1, 1, 1]],
+                            with_id.then_some("plank_test:second"),
+                        ),
+                    );
+                let chunks = FxHashMap::from_iter([
+                    (
+                        holder,
+                        saved(holder, Compound::new().with("References", references)),
+                    ),
+                    (
+                        start_chunk,
+                        saved(start_chunk, Compound::new().with("starts", starts)),
+                    ),
+                ]);
+                let chunk_at = |pos: ChunkPos| chunks.get(&pos);
+                let inside_piece = BlockPos::new(piece_a[0], piece_a[1], piece_a[2]);
+                assert!(
+                    generator.structure_has_piece_at(
+                        inside_piece,
+                        std::slice::from_ref(&first),
+                        &chunk_at
+                    ),
+                    "{version:?}: {inside_piece:?} is inside the first piece"
+                );
+                // The start box encloses both pieces; the gap between them is in no piece.
+                let gap = BlockPos::new(17, 62, 12);
+                assert!(
+                    !generator.structure_has_piece_at(gap, std::slice::from_ref(&first), &chunk_at),
+                    "{version:?}: {gap:?} is inside the start box but outside every piece"
+                );
+                let far = BlockPos::new(inside_piece.x + 100_000, inside_piece.y, inside_piece.z);
+                assert!(
+                    !generator.structure_has_piece_at(far, std::slice::from_ref(&first), &chunk_at),
+                    "{version:?}: far away is not in a first piece"
+                );
+                assert!(
+                    !generator.structure_has_piece_at(
+                        inside_piece,
+                        std::slice::from_ref(&second),
+                        &chunk_at
+                    ),
+                    "{version:?}: a first piece is not a second piece"
+                );
+            });
+        }
+    }
+
+    /// A referenced start chunk that is not loaded is loaded by vanilla at
+    /// `STRUCTURE_STARTS`; Plank answers it from the generator's start instead, after the
+    /// saved data of the loaded chunks.
+    #[test]
+    fn structure_has_piece_at_falls_back_to_the_generator_for_an_unloaded_start() {
+        use plank_nbt::{Compound, Tag};
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let stronghold = Identifier::parse("minecraft:stronghold").unwrap();
+        let env = generator.structure_env();
+        let (found, _) = generator
+            .locate_structure(
+                std::slice::from_ref(&stronghold),
+                BlockPos::new(0, 64, 0),
+                512,
+            )
+            .expect("a stronghold to locate");
+        let index = generator
+            .structure_registry
+            .structure("minecraft:stronghold")
+            .expect("the stronghold")
+            .index;
+        // A piece of a real stronghold start that reaches into another chunk: the start
+        // chunk stays unloaded, the piece's chunk is the loaded holder.
+        let mut chosen = None;
+        'search: for dx in -8..=8 {
+            for dz in -8..=8 {
+                let start_chunk =
+                    ChunkPos::new(found.x.div_euclid(16) + dx, found.z.div_euclid(16) + dz);
+                let starts = generator.starts.starts(&env, start_chunk);
+                for (shared, structure) in starts.starts.iter().zip(&starts.structures) {
+                    if *structure != index {
+                        continue;
+                    }
+                    let Ok(start) = shared.lock() else { continue };
+                    for piece in &start.pieces {
+                        let bb = piece.bbox();
+                        for pos in [
+                            BlockPos::new(bb.min_x, bb.min_y, bb.min_z),
+                            BlockPos::new(bb.max_x, bb.max_y, bb.max_z),
+                        ] {
+                            if pos.chunk() != start_chunk {
+                                chosen = Some((start_chunk, pos));
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (start_chunk, pos) = chosen.expect("a stronghold piece reaching another chunk");
+        let holder = pos.chunk();
+        let references = Compound::new().with(
+            "minecraft:stronghold",
+            Tag::LongArray(vec![start_chunk.pack()]),
+        );
+        let dimension =
+            plank_data::dimension::dimension_type("minecraft:overworld").expect("dimension");
+        let mut holder_chunk = Chunk::empty(holder, dimension, 0);
+        holder_chunk.set_structures(Compound::new().with("References", references));
+        let chunks = FxHashMap::from_iter([(holder, holder_chunk)]);
+        let chunk_at = |chunk: ChunkPos| chunks.get(&chunk);
+        assert!(
+            generator.structure_has_piece_at(pos, std::slice::from_ref(&stronghold), &chunk_at),
+            "{pos:?} is inside a stronghold piece whose start chunk {start_chunk:?} is not loaded"
+        );
     }
 
     /// The biome at a position is the one the locate spiral samples there.

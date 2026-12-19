@@ -866,6 +866,50 @@ fn ghast_move_control_only_works_in_move_to() {
     )));
 }
 
+/// A counter of 1 counts down to 0 without drawing or pushing; the next tick is the
+/// expiry: it draws once, refills from the decremented value and only then tests the way
+/// and pushes.
+#[test]
+fn ghast_move_control_draws_only_on_expiry_from_a_positive_counter() {
+    let mut h = ghast_at(0.5, 64.0, 0.5);
+    h.world.seed_randoms(9, 9, 9);
+    h.moves.set_wanted_position(10.5, 64.0, 0.5, 1.0);
+    ghast::data_mut(mob_mut(&mut h.world, h.id))
+        .unwrap()
+        .float_duration = 1;
+    let step = |h: &mut Harness| {
+        let Harness {
+            world,
+            id,
+            moves,
+            jump,
+            ..
+        } = h;
+        with_cx(world, *id, |cx| {
+            ghast::move_control_tick(cx, moves, jump, false)
+        })
+    };
+    assert!(step(&mut h));
+    assert_eq!(ghast::data(mob(&h.world, h.id)).unwrap().float_duration, 0);
+    assert_eq!(
+        base(&h.world, h.id).motion,
+        Vec3::ZERO,
+        "no push while counting"
+    );
+    let mut replay = JavaRandom::new(9);
+    let refill = replay.next_int(5);
+    assert!(step(&mut h));
+    assert_eq!(
+        ghast::data(mob(&h.world, h.id)).unwrap().float_duration,
+        refill + 1,
+        "the first draw of the seeded sequence, spent only on expiry"
+    );
+    assert!(
+        base(&h.world, h.id).motion.x > 0.09,
+        "the push follows the refill"
+    );
+}
+
 #[test]
 fn ghast_travel_moves_by_the_motion_and_slows_it_by_the_medium() {
     for (in_water, factor) in [(false, f64::from(0.91_f32)), (true, f64::from(0.8_f32))] {

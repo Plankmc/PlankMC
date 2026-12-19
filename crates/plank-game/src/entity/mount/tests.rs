@@ -1000,3 +1000,99 @@ fn a_dismount_clears_a_link_whose_vehicle_is_gone() {
     assert!(dismount_player(&mut world, &mut players, PLAYER));
     assert_eq!(players.vehicle(PLAYER), None);
 }
+
+/// A vehicle's scale scales its passenger attachment point (`getDimensions` scales the
+/// attachments by `getScale`): a zombie on a twice-sized pig sits at twice the pig's
+/// passenger height, less the zombie's own vehicle attachment.
+#[test]
+fn a_scaled_vehicle_seats_its_rider_at_the_scaled_point() {
+    let mut world = world();
+    let pig = world.add_mob("minecraft:pig", AT);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(pig).unwrap().kind {
+        mob.living.attributes.set_base("minecraft:scale", 2.0);
+    }
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(2.5, 64.0, 2.5));
+    assert!(mount(&mut world, zombie, pig));
+    world.step(1);
+    let ridden = entity(&world, pig).base.clone();
+    let rider = entity(&world, zombie).base.clone();
+    assert_eq!(
+        rider.pos,
+        Vec3::new(
+            ridden.pos.x,
+            ridden.pos.y + f64::from(0.86875_f32) * 2.0 - f64::from(0.7_f32),
+            ridden.pos.z
+        )
+    );
+}
+
+/// A baby vehicle's passenger point is its baby dimensions' table, not the adult table:
+/// a zombie on a baby pig sits at the piglet's 0.5 point (below the piglet's feet once
+/// the zombie's own vehicle point comes off), and a chicken on a baby zombie at the
+/// baby zombie's fallback point, its baby box top.
+#[test]
+fn baby_vehicles_seat_riders_at_their_baby_points() {
+    let mut world = world();
+    let piglet = world.add_mob("minecraft:pig", AT);
+    crate::entity::mob::breeding::set_age_of(
+        world.context().entities.get_mut(piglet).unwrap(),
+        -24000,
+    );
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(2.5, 64.0, 2.5));
+    assert!(mount(&mut world, zombie, piglet));
+    world.step(1);
+    let ridden = entity(&world, piglet).base.clone();
+    let rider = entity(&world, zombie).base.clone();
+    assert_eq!(
+        rider.pos,
+        Vec3::new(
+            ridden.pos.x,
+            ridden.pos.y + f64::from(0.5_f32) - f64::from(0.7_f32),
+            ridden.pos.z
+        )
+    );
+
+    let baby_zombie = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 3.5));
+    crate::entity::mob::kinds::zombie::set_baby(
+        world.context().entities.get_mut(baby_zombie).unwrap(),
+        true,
+    );
+    let chicken = world.add_mob("minecraft:chicken", Vec3::new(4.5, 64.0, 4.5));
+    assert!(mount(&mut world, chicken, baby_zombie));
+    world.step(1);
+    let ridden = entity(&world, baby_zombie).base.clone();
+    let rider = entity(&world, chicken).base.clone();
+    assert_eq!(
+        rider.pos,
+        Vec3::new(
+            ridden.pos.x,
+            ridden.pos.y + f64::from(0.98_f32),
+            ridden.pos.z
+        )
+    );
+}
+
+/// `getRootVehicle` has no step bound: a stack 65 vehicles deep still walks to the top, and
+/// the loop that would end the walk cannot be mounted (the passenger is already in the
+/// vehicle's chain).
+#[test]
+fn root_vehicle_walks_a_long_chain_to_the_top() {
+    let mut world = world();
+    let chain: Vec<i32> = (0..66)
+        .map(|_| world.add_mob("minecraft:pig", AT))
+        .collect();
+    for pair in chain.windows(2) {
+        assert!(
+            mount(&mut world, pair[0], pair[1]),
+            "mount {} on {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    let players = MemoryPlayers::new();
+    assert_eq!(super::root_vehicle(&world, &players, chain[0]), chain[65]);
+    assert!(
+        !mount(&mut world, chain[65], chain[0]),
+        "a vehicle loop is refused"
+    );
+}
