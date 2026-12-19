@@ -70,6 +70,9 @@ pub struct PlayerBody {
     pub is_in_powder_snow: bool,
     /// `wasTouchingWater` (the fluid pass keeps it).
     pub was_touching_water: bool,
+    /// The heights of the last fluid update (the trackers 26.4's fall multiplier and
+    /// 26.3's water state read between living ticks).
+    pub fluid_heights: crate::entity::physics::fluid::FluidHeights,
     /// `stuckSpeedMultiplier` (cobweb, powder snow, sweet berry bush; zero when free).
     pub stuck_speed: Vec3,
     /// `tickCount` (advanced by the entity phase, [`common_tick_body`]).
@@ -118,6 +121,7 @@ impl PlayerBody {
             was_in_powder_snow: false,
             is_in_powder_snow: false,
             was_touching_water: false,
+            fluid_heights: crate::entity::physics::fluid::FluidHeights::default(),
             stuck_speed: Vec3::ZERO,
             tick_count: 0,
             motion: resting_motion(),
@@ -610,6 +614,7 @@ fn contact_body(
     contact.in_powder_snow = body.is_in_powder_snow;
     contact.stuck_speed_multiplier = body.stuck_speed;
     contact.in_water = body.was_touching_water;
+    contact.fluid_heights = body.fluid_heights;
     contact.alive = !state.is_dead_or_dying();
     contact.no_physics = input.game_mode == GameMode::Spectator;
     contact.can_freeze = can_freeze(input.game_mode, equipment);
@@ -630,6 +635,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;
     body.was_touching_water = contact.in_water;
+    body.fluid_heights = contact.fluid_heights;
 }
 
 /// Runs the damage pipeline for an environmental hurt and records it.

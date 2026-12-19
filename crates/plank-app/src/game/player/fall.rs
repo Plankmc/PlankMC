@@ -252,15 +252,22 @@ impl ServerState {
             .players
             .get(&connection)
             .is_some_and(Player::shift_key_down);
-        let outcome = self.with_player_living(connection, &facts, |state, _body, ctx| {
+        let outcome = self.with_player_living(connection, &facts, |state, body, ctx| {
             let world = ctx.world();
             if !world.is_loaded(tick::block_containing(own.feet)) {
                 return None;
             }
-            let heights = fluid::update_fluid_state(world, EntityRef::Player(entity_id));
-            let in_water = heights.in_water;
-            // 26.4: lava halves the fall while the player is in it (water is 0).
-            let fall_multiplier = if heights.in_lava {
+            // The fluid state of the last living tick's update, never a fresh scan at
+            // the move's end: 26.3's water test is `wasTouchingWater` and its lava
+            // halving is that tick's; 26.4's multiplier reads the trackers' heights
+            // from that update (water touched on the way already zeroed it above).
+            let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+            let in_water = if version_26_4 {
+                body.fluid_heights.in_water
+            } else {
+                body.was_touching_water
+            };
+            let fall_multiplier = if version_26_4 && body.fluid_heights.lava > 0.0 {
                 fall_multiplier.min(0.5)
             } else {
                 fall_multiplier
