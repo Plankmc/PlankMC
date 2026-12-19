@@ -584,40 +584,24 @@ impl PandaSitGoal {
         self.cooldown = 0;
     }
 
-    /// Drops the hand snack and sets a cooldown (lazy pandas wait less), then
-    /// stands the panda up either way.
+    /// `stop`: drops the hand item and sets a cooldown (lazy pandas wait less).
     pub fn stop(&mut self, cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-        self.release_snack_and_rest(cx);
-    }
-
-    /// Release the held snack and settle the rest pause in one pass. The snack
-    /// comes out of the hand first; only a real snack is then dropped in the
-    /// world and priced into the cooldown — dropped before the pause is drawn
-    /// (lazy pandas draw from the short bound), the draw spent on the way to
-    /// `tick + (draw + 10) * 20`. An empty hand draws nothing and leaves the
-    /// cooldown alone. The sitting flag clears last, either way.
-    fn release_snack_and_rest(&mut self, cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-        let dropped_stack = cx
+        let stack = cx
             .mob
             .mob_mut()
             .mob
             .equipment
             .set(EquipmentSlot::Mainhand, plank_items::ItemStack::EMPTY);
-        match (!dropped_stack.is_empty()).then_some(dropped_stack) {
-            None => {}
-            Some(released_stack) => {
-                super::super::chicken::spawn_at_location(cx.mob, released_stack);
-                let pause_bound =
-                    if super::panda_data(cx.mob).is_some_and(|posture| posture.is_lazy()) {
-                        50
-                    } else {
-                        150
-                    };
-                self.cooldown =
-                    cx.mob.base().tick_count + (cx.mob.e().next_int(pause_bound) + 10) * 20;
-            }
+        if !stack.is_empty() {
+            super::super::chicken::spawn_at_location(cx.mob, stack);
+            let wait = if super::panda_data(cx.mob).is_some_and(|data| data.is_lazy()) {
+                cx.mob.e().next_int(50) + 10
+            } else {
+                cx.mob.e().next_int(150) + 10
+            };
+            self.cooldown = cx.mob.base().tick_count + wait * 20;
         }
-        super::update(cx.mob, |posture| posture.sit(false));
+        super::update(cx.mob, |data| data.sit(false));
     }
 
     /// `tick`: sits once it holds an item.
