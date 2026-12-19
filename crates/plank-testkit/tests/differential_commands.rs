@@ -3007,6 +3007,13 @@ async fn commands_3_script(server: &Server) -> Report {
         &format!("loot replace block 3 -60 10 container.27 loot {LOOT_INLINE}"),
     )
     .await;
+    // A run past the chest's last slot: vanilla's `setItem(27, ...)` throws, so the
+    // command fails (`command.failed`) after setting slot 26; the RCON answer is the
+    // failure text on both.
+    s.rcon(&format!(
+        "loot replace block 0 -60 10 container.26 5 loot {LOOT_INLINE}"
+    ))
+    .await;
     s.run("Alpha", &format!("loot insert 5 -60 10 loot {LOOT_INLINE}"))
         .await;
     s.run(

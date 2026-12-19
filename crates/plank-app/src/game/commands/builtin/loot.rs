@@ -16,7 +16,9 @@
 //! and a killed entity's facts carry its type, position and equipment only. In 26.4 the
 //! table argument's param-set validation is not modelled (no argument validation exists
 //! yet), so a table of the wrong param set rolls instead of failing validation. A
-//! `replace block` run past the container's end is skipped instead of throwing.
+//! `replace block` run past the container's end fails after the slots before it, as
+//! vanilla's out-of-range `setItem` does (`command.failed`; without the Java exception text
+//! in its hover).
 
 use plank_brigadier::arguments::integer_min;
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
@@ -817,7 +819,9 @@ fn can_merge(a: &ItemStack, b: &ItemStack) -> bool {
 }
 
 /// `blockReplace` over a block container: the run of `count` slots from `start`, empty
-/// stacks past the roll's end; an out-of-range start is the inapplicable-slot error.
+/// stacks past the roll's end; an out-of-range start is the inapplicable-slot error. A run
+/// that reaches past the container's last slot fails like vanilla's `setItem` there (an
+/// unchecked exception, reported as `command.failed`) after the slots before it were set.
 fn replace_block_in(
     storage: &mut dyn Storage,
     start: i32,
@@ -838,7 +842,7 @@ fn replace_block_in(
             continue;
         };
         if slot_index >= storage.size() {
-            continue;
+            return Err(command_error_key("command.failed", vec![]));
         }
         if storage.get(slot_index).is_locked() {
             continue;
@@ -971,6 +975,23 @@ mod tests {
         server.chats();
         server.run("loot replace block 3 -60 0 container.27 loot minecraft:chests/simple_dungeon");
         assert_eq!(server.only_key(), "commands.item.target.no_such_slot");
+    }
+
+    #[test]
+    fn a_replace_run_past_the_container_fails_after_the_slots_before_it() {
+        let mut server = server();
+        let pos = BlockPos::new(0, -60, 0);
+        server.run("setblock 0 -60 0 chest");
+        server.chats();
+        // A chest has 27 slots: from 26, the run reaches slot 27. Vanilla's `blockReplace`
+        // sets slot 26, then `setItem(27, ...)` throws (the command fails); Plank used to
+        // skip the past-the-end slots and report success.
+        server.run(&format!(
+            "loot replace block 0 -60 0 container.26 5 loot {STONE3}"
+        ));
+        assert_eq!(server.only_key(), "command.failed");
+        let slots = chest_slots(&mut server, pos, 27);
+        assert_eq!(slots[26].stack(), Some(&stack("minecraft:stone", 3)));
     }
 
     #[test]

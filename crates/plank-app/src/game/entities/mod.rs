@@ -1286,6 +1286,13 @@ impl ServerState {
                         });
                     }
                 }
+                // A witnessed kill's `onReputationEventFrom` tail, queued by the death
+                // handling so the trading witness's offers go out in the death's own order.
+                EntityEvent::MerchantPrices { merchant, player } => {
+                    crate::game::village::merchant::refresh_prices_after_witnessed_kill(
+                        self, merchant, player,
+                    );
+                }
                 EntityEvent::PlayerKilledEntity {
                     player,
                     entity_type,
@@ -1567,6 +1574,8 @@ impl ServerState {
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::PlayerEffect { .. }
+            // The drain refreshes the merchant's prices before this tracker pass.
+            | EntityEvent::MerchantPrices { .. }
             | EntityEvent::Explode(_) => {}
         }
     }

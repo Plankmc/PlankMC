@@ -15,8 +15,8 @@ use plank_ports::{ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
 use plank_protocol::Decode;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    self, ContainerClick, MerchantOffers as OffersPacket, OpenScreen, SelectTrade,
-    ServerboundContainerClose,
+    self, ContainerClick, EntityEvent as EntityEventPacket, MerchantOffers as OffersPacket,
+    OpenScreen, SelectTrade, ServerboundContainerClose,
 };
 use plank_protocol::types::{HashedStack, VarInt};
 use plank_types::{BlockPos, Difficulty, GameProfile, TextComponent};
@@ -926,6 +926,139 @@ fn m11e_me_trade_reputation_refreshes_prices_in_the_open_menu() {
             .special_price_diff,
         -2,
         "floor(11 * 0.2) on the villager too"
+    );
+}
+
+/// A game where the player trades with a witness villager with one 0.2-multiplier offer,
+/// next to a victim villager the witness can see: `(game, witness, victim)`.
+fn witnessed_kill_setup() -> (Game, i32, i32) {
+    let mut game = Game::new();
+    let list = offers(vec![{
+        let mut offer = offer(("minecraft:emerald", 2), ("minecraft:bread", 3), 12, 1);
+        offer.price_multiplier = 0.2;
+        offer
+    }]);
+    let witness = open_villager(&mut game, list);
+    game.take();
+    let feet = game.state.players[&ALEX].pos();
+    let victim = game
+        .state
+        .summon_entity(
+            "minecraft:villager",
+            Vec3::new(feet.x + 3.0, feet.y, feet.z),
+            None,
+        )
+        .unwrap();
+    // A few ticks let the victim settle; then its nearest-visible memory names the
+    // witness, which is what the death's tellWitnessesThatIWasMurdered reads (the sensing
+    // itself is tested elsewhere; this pins the death-to-packet path).
+    game.ticks(3);
+    game.take();
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(victim)
+        .unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("a villager");
+    };
+    let brain = mob.ai.as_mut().unwrap().brain.as_deref_mut().unwrap();
+    brain.memories.set(
+        plank_game::entity::ai::brain::memory::MemoryId::NearestVisibleLivingEntities,
+        plank_game::entity::ai::brain::memory::MemoryValue::Visible(
+            plank_game::entity::ai::brain::memory::NearestVisible::new(vec![
+                plank_game::entity::EntityRef::Stored(witness),
+            ]),
+        ),
+    );
+    (game, witness, victim)
+}
+
+/// A kill source of the player's melee attack.
+fn player_kill(game: &Game) -> plank_game::living::damage::DamageSource {
+    let player = plank_game::entity::EntityRef::Player(game.state.players[&ALEX].entity_id());
+    let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
+    source.direct = Some(player);
+    source.causing = Some(player);
+    source
+}
+
+/// A witnessed kill refreshes the trading witness's prices inside the death handling:
+/// the offers packet carries the new special price and goes out before the victim's
+/// death event, in the death's own tick (not at the witness's next AI step).
+#[test]
+fn m11e_me_witnessed_kill_resends_the_offers_before_the_death_packets() {
+    use plank_game::entity::events::EntityEvent;
+
+    let (mut game, witness, victim) = witnessed_kill_setup();
+    let player_id = game.state.players[&ALEX].entity_id();
+    assert_eq!(
+        villager_state(&mut game.state, witness)
+            .unwrap()
+            .trading_player,
+        Some(player_id),
+        "the witness still trades with the player"
+    );
+    let source = player_kill(&game);
+    let outcome = plank_game::entity::mob::living::hurt_stored(
+        &mut game.state.level_blocks(),
+        victim,
+        &source,
+        1000.0,
+    );
+    assert!(outcome.died, "the victim died");
+    let queued = game.state.block_changes.context.events.entities.events();
+    assert!(
+        queued.iter().any(|event| matches!(
+            event,
+            EntityEvent::MerchantPrices { merchant, player }
+                if *merchant == witness && *player == player_id
+        )),
+        "the death queued the witness's price refresh: {queued:?}"
+    );
+    game.state.drain_entity_events();
+    let packets = game.take();
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert!(
+        sent.iter().any(|packet| packet
+            .offers
+            .first()
+            .is_some_and(|offer| offer.special_price_diff == 25)),
+        "the witnessed kill (reputation -125 at multiplier 0.2) resent the prices: {sent:?}"
+    );
+    let offers_at = packets
+        .iter()
+        .position(|(id, _)| *id == cb::MERCHANT_OFFERS)
+        .expect("an offers packet in the death's tick");
+    let death_at = packets
+        .iter()
+        .position(|(id, body)| {
+            if *id != cb::ENTITY_EVENT {
+                return false;
+            }
+            let mut bytes: &[u8] = body;
+            EntityEventPacket::decode(&mut bytes)
+                .is_ok_and(|event| event.entity_id == victim && event.event == 3)
+        })
+        .expect("the victim's death event");
+    assert!(
+        offers_at < death_at,
+        "the offers go out in the death handling, before its event (offers {offers_at}, death {death_at})"
+    );
+    assert_eq!(
+        villager_state(&mut game.state, witness)
+            .unwrap()
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .special_price_diff,
+        25,
+        "floor(-125 * 0.2) on the villager too"
     );
 }
 
