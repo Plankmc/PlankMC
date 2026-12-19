@@ -319,7 +319,7 @@ impl Cave {
                 let thickness = 1.0 + random.next_float() * 6.0;
                 let horizontal_radius = 1.5
                     + f64::from(mask.sine.sin(f64::from(std::f32::consts::FRAC_PI_2)) * thickness);
-                carve_cave_ellipsoid(
+                stamp_cave_pocket(
                     target,
                     x + 1.0,
                     y,
@@ -444,7 +444,7 @@ fn cave_tunnel(
             if !can_reach(target, x, z, current, distance, thickness) {
                 return;
             }
-            carve_cave_ellipsoid(
+            stamp_cave_pocket(
                 target,
                 x,
                 y,
@@ -549,7 +549,7 @@ fn canyon_tunnel(
             if !can_reach(target, x, z, current, distance, thickness) {
                 return;
             }
-            carve_canyon_ellipsoid(
+            stamp_canyon_cut(
                 target,
                 x,
                 y,
@@ -625,7 +625,7 @@ impl CarvingMask {
     }
 }
 
-fn carve_cave_ellipsoid(
+fn stamp_cave_pocket(
     chunk: ChunkPos,
     x: f64,
     y: f64,
@@ -635,7 +635,7 @@ fn carve_cave_ellipsoid(
     floor: f64,
     mask: &mut CarvingMask,
 ) {
-    carve_ellipsoid(
+    stamp_ellipsoid_region(
         chunk,
         x,
         y,
@@ -643,12 +643,12 @@ fn carve_cave_ellipsoid(
         horizontal,
         vertical,
         mask,
-        |xd, yd, zd, _| yd <= floor || xd * xd + yd * yd + zd * zd >= 1.0,
+        |side, up, along, _| up <= floor || side * side + up * up + along * along >= 1.0,
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn carve_canyon_ellipsoid(
+fn stamp_canyon_cut(
     chunk: ChunkPos,
     x: f64,
     y: f64,
@@ -659,7 +659,7 @@ fn carve_canyon_ellipsoid(
     widths: &[f32],
     mask: &mut CarvingMask,
 ) {
-    carve_ellipsoid(
+    stamp_ellipsoid_region(
         chunk,
         x,
         y,
@@ -667,15 +667,68 @@ fn carve_canyon_ellipsoid(
         horizontal,
         vertical,
         mask,
-        |xd, yd, zd, block_y| {
+        |side, up, along, block_y| {
             let index = usize::try_from(block_y - min_gen_y - 1).unwrap_or(0);
-            (xd * xd + zd * zd) * f64::from(widths[index]) + yd * yd / 6.0 >= 1.0
+            (side * side + along * along) * f64::from(widths[index]) + up * up / 6.0 >= 1.0
         },
     );
 }
 
+/// The clamped cell span of one axis of an ellipsoid: the floored centre±radius
+/// reach, measured from `base`, widened by the per-side trims and clamped to the
+/// hard limits. The arithmetic (and its asymmetries between the low and high
+/// side) is exactly the reach computation the stamp has always used.
+fn axis_span(
+    centre: f64,
+    radius: f64,
+    base: i32,
+    low_trim: i32,
+    high_trim: i32,
+    clamp_lo: i32,
+    clamp_hi: i32,
+) -> (i32, i32) {
+    let low_edge = (centre - radius).floor() as i32 - base - low_trim;
+    let high_edge = (centre + radius).floor() as i32 - base + high_trim;
+    (low_edge.max(clamp_lo), high_edge.min(clamp_hi))
+}
+
+/// The cell window an ellipsoid stamp may touch, or `None` when the ellipsoid's
+/// centre is too far from the chunk for any of its cells to reach it.
+#[derive(Debug, Clone, Copy)]
+struct EllipsoidWindow {
+    east: (i32, i32),
+    up: (i32, i32),
+    south: (i32, i32),
+}
+
+fn ellipsoid_window(
+    chunk: ChunkPos,
+    x: f64,
+    y: f64,
+    z: f64,
+    horizontal: f64,
+    vertical: f64,
+    mask: &CarvingMask,
+) -> Option<EllipsoidWindow> {
+    let centre_east = f64::from(chunk.x * 16 + 8);
+    let centre_south = f64::from(chunk.z * 16 + 8);
+    let reach = 16.0 + horizontal * 2.0;
+    if (x - centre_east).abs() > reach || (z - centre_south).abs() > reach {
+        return None;
+    }
+    Some(EllipsoidWindow {
+        east: axis_span(x, horizontal, chunk.x * 16, 1, 0, 0, 15),
+        up: axis_span(y, vertical, 0, 1, 1, mask.min_y, mask.max_y),
+        south: axis_span(z, horizontal, chunk.z * 16, 1, 0, 0, 15),
+    })
+}
+
+/// Stamps one ellipsoid into the mask. Visit order is pinned: east cells from low
+/// to high, then south cells from low to high, then height cells from high to low;
+/// a column is only asked about its cells once its normalised ground offsets pass
+/// the unit-circle test, and the caller's `skip` test decides per cell.
 #[allow(clippy::too_many_arguments)]
-fn carve_ellipsoid(
+fn stamp_ellipsoid_region(
     chunk: ChunkPos,
     x: f64,
     y: f64,
@@ -685,32 +738,23 @@ fn carve_ellipsoid(
     mask: &mut CarvingMask,
     skip: impl Fn(f64, f64, f64, i32) -> bool,
 ) {
-    let center_x = f64::from(chunk.x * 16 + 8);
-    let center_z = f64::from(chunk.z * 16 + 8);
-    let max_delta = 16.0 + horizontal * 2.0;
-    if (x - center_x).abs() > max_delta || (z - center_z).abs() > max_delta {
+    let Some(window) = ellipsoid_window(chunk, x, y, z, horizontal, vertical, mask) else {
         return;
-    }
-    let min_x = ((x - horizontal).floor() as i32 - chunk.x * 16 - 1).max(0);
-    let max_x = ((x + horizontal).floor() as i32 - chunk.x * 16).min(15);
-    let min_y = ((y - vertical).floor() as i32 - 1).max(mask.min_y);
-    let max_y = ((y + vertical).floor() as i32 + 1).min(mask.max_y);
-    let min_z = ((z - horizontal).floor() as i32 - chunk.z * 16 - 1).max(0);
-    let max_z = ((z + horizontal).floor() as i32 - chunk.z * 16).min(15);
-    for local_x in min_x..=max_x {
-        let world_x = chunk.x * 16 + local_x;
-        let xd = (f64::from(world_x) + 0.5 - x) / horizontal;
-        for local_z in min_z..=max_z {
-            let world_z = chunk.z * 16 + local_z;
-            let zd = (f64::from(world_z) + 0.5 - z) / horizontal;
-            if xd * xd + zd * zd < 1.0 {
-                for block_y in ((min_y + 1)..=max_y).rev() {
-                    let yd = (f64::from(block_y) - 0.5 - y) / vertical;
-                    if !skip(xd, yd, zd, block_y) {
+    };
+    for east_cell in window.east.0..=window.east.1 {
+        let world_east = chunk.x * 16 + east_cell;
+        let off_east = (f64::from(world_east) + 0.5 - x) / horizontal;
+        for south_cell in window.south.0..=window.south.1 {
+            let world_south = chunk.z * 16 + south_cell;
+            let off_south = (f64::from(world_south) + 0.5 - z) / horizontal;
+            if off_east * off_east + off_south * off_south < 1.0 {
+                for up_cell in ((window.up.0 + 1)..=window.up.1).rev() {
+                    let off_up = (f64::from(up_cell) - 0.5 - y) / vertical;
+                    if !skip(off_east, off_up, off_south, up_cell) {
                         mask.carve(
-                            usize::try_from(local_x).unwrap_or(0),
-                            block_y,
-                            usize::try_from(local_z).unwrap_or(0),
+                            usize::try_from(east_cell).unwrap_or(0),
+                            up_cell,
+                            usize::try_from(south_cell).unwrap_or(0),
                         );
                     }
                 }
@@ -1030,7 +1074,7 @@ mod tests {
         // but the visit order across the outer, middle and inner axes is pinned here.
         let mut mask = CarvingMask::new(0, 20);
         let seen: RefCell<Vec<(i32, i32, i32)>> = RefCell::new(Vec::new());
-        carve_ellipsoid(
+        stamp_ellipsoid_region(
             ChunkPos::new(0, 0),
             8.0,
             10.0,
@@ -1072,7 +1116,7 @@ mod tests {
         // A centre far from the chunk stamps nothing and asks nothing.
         let mut far_mask = CarvingMask::new(0, 20);
         let far_seen: RefCell<Vec<(i32, i32, i32)>> = RefCell::new(Vec::new());
-        carve_ellipsoid(
+        stamp_ellipsoid_region(
             ChunkPos::new(0, 0),
             100.0,
             10.0,
