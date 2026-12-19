@@ -447,6 +447,54 @@ fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
     assert!(hive(&mut world, pos).stored.is_empty());
 }
 
+/// Summons a bee carrying nectar at `bee_pos`, stores it in the hive at `pos` and returns
+/// the bee's id.
+fn store_a_nectar_bee(world: &mut MemoryWorld, pos: BlockPos, bee_pos: Vec3) -> i32 {
+    let id = world.add_mob("minecraft:bee", bee_pos);
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob");
+    };
+    let crate::entity::mob::species::Species::Bee(data) = &mut mob.species else {
+        panic!("not a bee");
+    };
+    data.set_has_nectar(true);
+    add_occupant(world, pos, id);
+    id
+}
+
+/// The hive's honey level at `pos`.
+fn honey(world: &mut MemoryWorld, pos: BlockPos) -> i32 {
+    crate::blocks::families::state::get_int(world.state(pos), "honey_level").unwrap_or(0)
+}
+
+/// A reload between ticks keeps the occupant's counters: the same stay ends at the same
+/// tick and the honey grows once, never from the reload itself.
+#[test]
+fn m11d_be_a_reload_between_ticks_adds_no_honey() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let nest = plank_data::blocks::block("minecraft:bee_nest")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("honey_level", "0")])
+        .unwrap();
+    world.set_block_default(pos, nest, UpdateFlags::ALL);
+    world.context().environment.day_time = 6000;
+    let _ = store_a_nectar_bee(&mut world, pos, Vec3::new(0.5, 64.0, 1.5));
+    for _ in 0..100 {
+        ticker(&mut world, pos);
+    }
+    let before = hive(&mut world, pos);
+    assert_eq!(before.stored[0].ticks_in_hive, 100);
+    world.context().block_entities.unload_chunk(pos.chunk());
+    let after = hive(&mut world, pos);
+    assert_eq!(after, before, "the counters survive the reload");
+    for _ in 0..2302 {
+        ticker(&mut world, pos);
+    }
+    assert!(hive(&mut world, pos).stored.is_empty());
+    assert_eq!(honey(&mut world, pos), 1, "one delivery in all");
+}
+
 /// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its
 /// H/V/X/R lines must be the committed one.
 #[test]

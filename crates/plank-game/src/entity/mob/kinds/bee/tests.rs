@@ -694,6 +694,53 @@ fn m11d_be_unreachable_flower_is_cached_for_six_hundred_ticks() {
     );
 }
 
+/// `findNearbyFlower` scans the whole box around the bee (each axis within five), not only
+/// the blocks within a Manhattan distance of five: a flower at (5, 5, 0) is found.
+#[test]
+fn m11d_be_flower_search_scans_the_whole_box() {
+    let mut h = harness();
+    let daisy = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    let flower = BlockPos::new(5, 69, 0);
+    h.world.put(flower, daisy);
+    h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+        Vec::new(),
+        flower,
+        true,
+    ));
+    let mut goal = goals::PollinateGoal::default();
+    assert!(
+        pollinate_search(&mut h, &mut goal, 100),
+        "a flower at Manhattan distance 10 is inside the scanned box"
+    );
+    let saved = h.mob(|cx| bee_data(cx).expect("the bee").flower_pos);
+    assert_eq!(saved, Some(flower));
+}
+
+/// The box is visited in the official order (Manhattan depth, then x, then y, the positive z
+/// before the negative), not by nearest Euclidean distance: (0, 0, 2) comes before (1, 1, 0).
+#[test]
+fn m11d_be_flower_search_follows_the_manhattan_order() {
+    let mut h = harness();
+    let daisy = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    let first = BlockPos::new(0, 64, 2);
+    let nearer = BlockPos::new(1, 65, 0);
+    h.world.put(first, daisy);
+    h.world.put(nearer, daisy);
+    h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+        Vec::new(),
+        first,
+        true,
+    ));
+    let mut goal = goals::PollinateGoal::default();
+    assert!(pollinate_search(&mut h, &mut goal, 100));
+    let saved = h.mob(|cx| bee_data(cx).expect("the bee").flower_pos);
+    assert_eq!(
+        saved,
+        Some(first),
+        "the official scan order, not the nearest flower"
+    );
+}
+
 /// `Bee.getWalkTargetValue`: an air block is worth 10 whatever the light, any other block 0
 /// (it overrides the animal's grass-and-light value).
 #[test]
