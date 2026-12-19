@@ -216,6 +216,12 @@ impl LaunchConfig {
             .server_ip
             .parse()
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        // `rcon.ip` already falls back to `server-ip` when absent; an empty value is all
+        // interfaces, as in the official listener.
+        let rcon_ip: IpAddr = props
+            .rcon_ip
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let settings = ServerSettings {
             motd: TextComponent::text(props.motd.clone()),
             max_players: props.max_players,
@@ -266,7 +272,8 @@ impl LaunchConfig {
             game_version: plank.world.game_version,
             allowed_connection_ids: props.allowed_connection_ids.clone(),
         };
-        // Vanilla listens on `server-ip` (0.0.0.0 when empty) and refuses port 0; an empty
+        // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
+        // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
         // password is refused when the listener starts.
         let rcon = match (props.enable_rcon, props.rcon_port) {
             (false, _) => None,
@@ -275,7 +282,7 @@ impl LaunchConfig {
                 None
             }
             (true, port) => Some(RconSettings {
-                bind: SocketAddr::new(ip, port),
+                bind: SocketAddr::new(rcon_ip, port),
                 password: props.rcon_password.clone(),
             }),
         };
@@ -1434,8 +1441,67 @@ mod tests {
         let rcon = parse(&props).rcon.expect("enabled");
         assert_eq!(rcon.bind, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 25580)));
         assert_eq!(rcon.password, "pw");
+        // Without `rcon.ip` the remote console follows `server-ip`.
+        props.set("server-ip", "127.0.0.1");
+        assert_eq!(
+            parse(&props).rcon.expect("enabled").bind,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 25580))
+        );
+        // `rcon.ip` decides the RCON address, independently of `server-ip`.
+        props.set("rcon.ip", "0.0.0.0");
+        assert_eq!(
+            parse(&props).rcon.expect("enabled").bind,
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 25580))
+        );
+        // An empty `rcon.ip` is all interfaces, not `server-ip`.
+        props.set("rcon.ip", "");
+        assert_eq!(
+            parse(&props).rcon.expect("enabled").bind,
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 25580))
+        );
         props.set("rcon.port", "0");
         assert!(parse(&props).rcon.is_none());
+    }
+
+    /// A free TCP port on the loopback interface (RCON refuses port 0).
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn rcon_listens_on_the_configured_address() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (rcon_ip, expected) in [
+            ("127.0.0.1", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            ("0.0.0.0", IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut props = Properties::default();
+            props.set("enable-rcon", "true");
+            props.set("rcon.password", "pw");
+            props.set("rcon.port", &free_port().to_string());
+            props.set("rcon.ip", rcon_ip);
+            let rcon = LaunchConfig::from_properties(
+                &ServerProperties::from_properties(&props).unwrap(),
+                None,
+                dir.path(),
+            )
+            .rcon
+            .expect("RCON enabled");
+            assert_eq!(rcon.bind.ip(), expected, "rcon.ip={rcon_ip}");
+            let running = launch(LaunchConfig {
+                rcon: Some(rcon),
+                ..config(dir.path())
+            })
+            .expect("launch");
+            let addr = running.rcon_addr().expect("RCON runs");
+            assert_eq!(addr.ip(), expected, "rcon.ip={rcon_ip}");
+            running.shutdown();
+        }
     }
 
     fn overworld() -> &'static DimensionType {

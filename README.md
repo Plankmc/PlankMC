@@ -180,7 +180,9 @@ Plank runs vanilla's commands (the list is in `docs/known-differences.md`) from 
 console and RCON. Operators, the whitelist and bans use vanilla's files next to
 `server.properties` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`),
 which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rcon`, `rcon.port`
-and `rcon.password`. A new `server.properties` has `white-list=true`, as in vanilla; add
+and `rcon.password`, plus Paper's `rcon.ip` (the address RCON listens on; `server-ip` when the
+key is absent, all interfaces when it is empty). A new `server.properties` has
+`white-list=true`, as in vanilla; add
 yourself with `whitelist add <name>` from the console.
 
 `/plank tps` (also `/plank:plank tps`; operators of level 2, the console and RCON) shows the TPS
