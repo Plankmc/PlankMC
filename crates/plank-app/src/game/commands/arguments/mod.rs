@@ -87,7 +87,7 @@ pub use item::{
 };
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
-pub use nbt_pretty::to_pretty_component;
+pub use nbt_pretty::{to_component, to_pretty_component};
 pub use particle::ParticleArgument;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{

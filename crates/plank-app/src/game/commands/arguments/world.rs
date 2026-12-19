@@ -151,6 +151,27 @@ pub trait CommandWorld {
         Vec::new()
     }
 
+    /// The formatted score of `holder` in `objective` (`ReadOnlyScoreInfo.formatValue` with
+    /// the objective's number format as the default), for `score` text components; `None`
+    /// when the objective or the score is missing.
+    fn formatted_score(&self, objective: &str, holder: &str) -> Option<TextComponent> {
+        let _ = (objective, holder);
+        None
+    }
+
+    /// A command storage's compound by id, for `nbt` text components (`None` reads empty).
+    fn storage_data(&self, id: &Identifier) -> Option<plank_nbt::Compound> {
+        let _ = id;
+        None
+    }
+
+    /// A block entity's saved compound at `pos`, for `nbt` text components with a block
+    /// source (`None` reads empty).
+    fn block_data(&self, pos: plank_types::BlockPos) -> Option<plank_nbt::Compound> {
+        let _ = pos;
+        None
+    }
+
     /// A uniformly random index below `bound` (`bound > 0`), for `@r` and `sort=random`
     /// (implementations may keep their generator in a `Cell`).
     fn random_below(&self, bound: usize) -> usize;
@@ -200,6 +221,10 @@ pub struct TestWorld {
     pub entities: Vec<crate::game::entities::EntityTargetView>,
     /// The tracked score holders.
     pub tracked: Vec<String>,
+    /// Formatted scores by (objective, holder), for `score` text components.
+    pub formatted_scores: BTreeMap<(String, String), TextComponent>,
+    /// Command storage compounds by id, for `nbt` text components.
+    pub storage_data: BTreeMap<String, plank_nbt::Compound>,
     /// Extra levels besides the overworld.
     pub extra_levels: Vec<(Identifier, LevelId)>,
     /// State of the random source (a linear congruential generator).
@@ -229,6 +254,16 @@ impl CommandWorld for TestWorld {
 
     fn tracked_holders(&self) -> Vec<String> {
         self.tracked.clone()
+    }
+
+    fn formatted_score(&self, objective: &str, holder: &str) -> Option<TextComponent> {
+        self.formatted_scores
+            .get(&(objective.to_owned(), holder.to_owned()))
+            .cloned()
+    }
+
+    fn storage_data(&self, id: &Identifier) -> Option<plank_nbt::Compound> {
+        self.storage_data.get(&id.to_string()).cloned()
     }
 
     fn random_below(&self, bound: usize) -> usize {

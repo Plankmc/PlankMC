@@ -221,6 +221,25 @@ fn named_color(color: TeamColor) -> plank_types::text::NamedColor {
     plank_types::text::NamedColor::ALL[usize::from(color.ordinal())]
 }
 
+/// `ReadOnlyScoreInfo.formatValue`: the score's own number format when it has one, else the
+/// objective's default; a missing format is the plain number.
+pub(crate) fn format_score_value(
+    value: i32,
+    score_format: Option<&NumberFormat>,
+    objective_format: Option<&NumberFormat>,
+) -> TextComponent {
+    match score_format.or(objective_format) {
+        None => TextComponent::text(value.to_string()),
+        Some(NumberFormat::Blank) => TextComponent::text(""),
+        Some(NumberFormat::Fixed(text)) => text.clone(),
+        Some(NumberFormat::Styled(style)) => {
+            let mut component = TextComponent::text(value.to_string());
+            component.style = style.clone();
+            component
+        }
+    }
+}
+
 /// The packet adding players to a team.
 pub(crate) fn team_join(team: &str, players: &[String]) -> SetPlayerTeam {
     SetPlayerTeam {

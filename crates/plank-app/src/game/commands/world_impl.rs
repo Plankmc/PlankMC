@@ -136,6 +136,21 @@ impl CommandWorld for StateWorld<'_> {
         self.state.scoreboard.board.tracked_holders()
     }
 
+    fn formatted_score(&self, objective: &str, holder: &str) -> Option<plank_types::TextComponent> {
+        let board = &self.state.scoreboard.board;
+        let objective = board.objective(objective)?;
+        let score = board.score(&objective.name, holder)?;
+        Some(crate::game::scoreboard::format_score_value(
+            score.value,
+            score.number_format.as_ref(),
+            objective.number_format.as_ref(),
+        ))
+    }
+
+    fn storage_data(&self, id: &plank_types::Identifier) -> Option<plank_nbt::Compound> {
+        Some(self.state.command_storage().get(id))
+    }
+
     fn random_below(&self, bound: usize) -> usize {
         if bound <= 1 {
             return 0;

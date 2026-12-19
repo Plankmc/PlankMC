@@ -90,7 +90,6 @@ fn invalid_components() {
         "1",
         "{}",
         "{text:\"a\",extra:[]}",
-        "{keybind:\"key.jump\"}",
         "{type:\"nope\",text:\"a\"}",
         "{selector:\"@q\"}",
         "{selector:\"@a extra\"}",
@@ -187,6 +186,112 @@ fn suggestions_come_from_the_grammar() {
         texts.contains(&"}".to_owned()) && texts.contains(&",".to_owned()),
         "{texts:?}"
     );
+}
+
+#[test]
+fn score_nbt_keybind_and_object_contents() {
+    use std::collections::BTreeMap;
+
+    use plank_types::Identifier;
+    use plank_types::text::{Content, ObjectInfo};
+
+    use super::super::world::TestWorld;
+
+    let mut scored = world();
+    scored.formatted_scores = BTreeMap::from([(
+        ("coins".to_owned(), "Alice".to_owned()),
+        TextComponent::text("12"),
+    )]);
+    scored.storage_data = BTreeMap::from([(
+        "m:ui".to_owned(),
+        plank_nbt::Compound::new().with("msg", "hi").with(
+            "styled",
+            plank_nbt::Tag::Compound(plank_nbt::Compound::new().with("text", "yo")),
+        ),
+    )]);
+    scored.players[0].nbt = Some(plank_nbt::Compound::new().with("greeting", "hello"));
+
+    // Keybind and object contents are valid components now.
+    let keybind = component("{keybind:\"key.jump\"}");
+    assert_eq!(
+        keybind.raw().content,
+        Content::Keybind("key.jump".to_owned())
+    );
+    let atlas = component("{object:\"atlas\",sprite:\"minecraft:stone\"}");
+    assert!(matches!(
+        atlas.raw().content,
+        Content::Object(ref object) if object.info == ObjectInfo::Atlas { atlas: Identifier::parse("minecraft:blocks").unwrap(), sprite: Identifier::parse("minecraft:stone").unwrap() }
+    ));
+    let head = component("{object:\"player\",player:\"Steve\"}");
+    assert!(matches!(
+        head.raw().content,
+        Content::Object(ref object) if matches!(object.info, ObjectInfo::Player { .. })
+    ));
+
+    // Score contents read the formatted score of the named holder.
+    let by_name = component("{score:{name:\"Alice\",objective:\"coins\"}}");
+    assert_eq!(
+        by_name
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        "12"
+    );
+    let by_self = component("{score:{name:\"@s\",objective:\"coins\"}}");
+    let alice = player_source(2, Vec3::ZERO);
+    assert_eq!(
+        by_self.resolve(&alice, &scored).unwrap().to_plain_string(),
+        "12"
+    );
+    // A selector matching several entities is an error, as vanilla's is.
+    let many = component("{score:{name:\"@a\",objective:\"coins\"}}");
+    let error = many.resolve(&console(), &scored).unwrap_err();
+    assert_eq!(
+        error.error_type().translation_key(),
+        "argument.entity.toomany"
+    );
+    // A missing objective or score is empty text.
+    let missing = component("{score:{name:\"Alice\",objective:\"nope\"}}");
+    assert_eq!(
+        missing
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        ""
+    );
+
+    // NBT contents read storage and the source entity, quoted like vanilla's visitor.
+    let stored = component("{nbt:\"msg\",storage:\"m:ui\"}");
+    assert_eq!(
+        stored
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        "\"hi\""
+    );
+    let interpreted = component("{nbt:\"styled\",storage:\"m:ui\",interpret:true}");
+    assert_eq!(
+        interpreted
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        "yo"
+    );
+    let from_entity = component("{nbt:\"greeting\",entity:\"@s\"}");
+    assert_eq!(
+        from_entity
+            .resolve(&alice, &scored)
+            .unwrap()
+            .to_plain_string(),
+        "\"hello\""
+    );
+    // `interpret` and `plain` together are rejected at parse time.
+    let (key, _, _) = failure(
+        &ComponentArgument,
+        "{nbt:\"greeting\",entity:\"@s\",interpret:true,plain:true}",
+    );
+    assert_eq!(key, "argument.component.invalid");
+    let _ = Identifier::parse("minecraft:blocks").unwrap();
 }
 
 #[test]
