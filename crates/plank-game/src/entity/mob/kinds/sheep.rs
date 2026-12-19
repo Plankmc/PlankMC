@@ -244,19 +244,22 @@ pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
 /// callback's motion jitter (`Sheep.shear`'s drop consumer).
 fn spawn_shearing_drops(cx: &mut MobCtx<'_>, drops: Vec<ItemStack>) {
     for stack in drops {
-        if let Some(id) = spawn_above(cx, stack) {
-            let e = cx.e();
-            let x = (e.next_float() - e.next_float()) * 0.1;
-            let y = e.next_float() * 0.05;
-            let z = (e.next_float() - e.next_float()) * 0.1;
-            if let Some(entity) = cx.world.context().entities.get_mut(id) {
-                let motion = entity.base.motion;
-                entity.base.motion = Vec3::new(
-                    motion.x + f64::from(x),
-                    motion.y + f64::from(y),
-                    motion.z + f64::from(z),
-                );
-            }
+        let Some(spawned_id) = spawn_above(cx, stack) else {
+            continue;
+        };
+        // Draw order matters per drop: a sideways pair, the rise, then sideways
+        // again. A failed spawn draws none of these.
+        let entity_random = cx.e();
+        let sideways_x = (entity_random.next_float() - entity_random.next_float()) * 0.1;
+        let upward_push = entity_random.next_float() * 0.05;
+        let sideways_z = (entity_random.next_float() - entity_random.next_float()) * 0.1;
+        if let Some(dropped) = cx.world.context().entities.get_mut(spawned_id) {
+            let motion = dropped.base.motion;
+            dropped.base.motion = Vec3::new(
+                motion.x + f64::from(sideways_x),
+                motion.y + f64::from(upward_push),
+                motion.z + f64::from(sideways_z),
+            );
         }
     }
 }
