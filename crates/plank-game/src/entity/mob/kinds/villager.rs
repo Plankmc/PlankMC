@@ -200,22 +200,37 @@ impl VillagerState {
         self.restocks_today += 1;
     }
 
-    /// `catchUpDemand`'s missed updates (`2 - numberOfRestocksToday`, at least 0): TR resets
-    /// the offers once per missed update and updates the demand as many times.
+    /// `catchUpDemand`'s missed updates (`2 - numberOfRestocksToday`, at least 0): the
+    /// offers' uses reset once and the demand updates that many times.
     pub const fn missed_restock_updates(&self) -> i32 {
         let missed = 2 - self.restocks_today;
         if missed > 0 { missed } else { 0 }
     }
 
-    /// `resetNumberOfRestocks`'s data part (after TR's catch-up).
+    /// `catchUpDemand`'s offer part for `missed` missed restocks (captured before the
+    /// new-day reset zeroes the count): reset the uses, then update the demand per miss.
+    pub fn catch_up_demand(
+        &mut self,
+        missed: i32,
+        hooks: &dyn crate::hooks::GameHooks,
+        scope: crate::hooks::Scope,
+        villager: i32,
+    ) {
+        if let Some(offers) = self.offers.as_mut() {
+            offers.catch_up_demand(missed, hooks, scope, villager);
+        }
+    }
+
+    /// `resetNumberOfRestocks`'s data part (after the catch-up demand).
     pub fn reset_restocks_today(&mut self) {
         self.restocks_today = 0;
     }
 
     /// `shouldRestock`'s clock part: the new-day check (the half day, or the timeline period
     /// advancing) resets the restock time and count; returns whether the villager may restock
-    /// now. Whether an offer needs it is TR's.
-    pub fn restock_clock(&mut self, game_time: i64, current_day: i64) -> bool {
+    /// now and whether a new day began (the caller then runs the catch-up demand for the
+    /// missed restocks captured before this call). Whether an offer needs it is TR's.
+    pub fn restock_clock_advance(&mut self, game_time: i64, current_day: i64) -> (bool, bool) {
         let half_day_passed = self.last_restock + Self::HALF_DAY;
         let mut new_day = game_time > half_day_passed;
         new_day |= self.last_restock_check_day > 0 && current_day > self.last_restock_check_day;
@@ -224,7 +239,12 @@ impl VillagerState {
             self.last_restock = game_time;
             self.reset_restocks_today();
         }
-        self.allowed_to_restock(game_time)
+        (self.allowed_to_restock(game_time), new_day)
+    }
+
+    /// [`Self::restock_clock_advance`]'s allowed part.
+    pub fn restock_clock(&mut self, game_time: i64, current_day: i64) -> bool {
+        self.restock_clock_advance(game_time, current_day).0
     }
 
     /// `maybeDecayGossip`: at the first call it only records the time, after the interval it

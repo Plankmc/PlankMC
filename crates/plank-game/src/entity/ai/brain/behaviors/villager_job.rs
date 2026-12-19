@@ -1173,17 +1173,31 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
 }
 
 /// `Villager.shouldRestock`: the day's clock bookkeeping (VC) and whether an offer needs it.
+/// A new day first runs `resetNumberOfRestocks`'s `catchUpDemand` for the missed restocks
+/// (the count captured before the reset), including the trading player's special prices;
+/// only then does the allowed/needs check decide the restock itself.
 fn should_restock(cx: &mut AiCx<'_, '_>) -> bool {
     let game_time = cx.mob.game_time();
     // `Timelines.OVERWORLD_DAY.getPeriodCount`: the overworld day period is 24000.
     let current_day = game_time / 24_000;
+    let hooks = cx.mob.hooks();
+    let scope = cx.mob.world.context_ref().hook_scope();
+    let entity = cx.mob.id;
+    let (missed, trading) = villager_state(cx.mob.mob()).map_or((0, None), |state| {
+        (state.missed_restock_updates(), state.trading_player)
+    });
     let Some(state) = villager::state_mut(cx.mob.mob_mut()) else {
         return false;
     };
-    let allowed = state.restock_clock(game_time, current_day);
-    let needs = state
-        .offers
-        .as_ref()
+    let (allowed, new_day) = state.restock_clock_advance(game_time, current_day);
+    if new_day {
+        state.catch_up_demand(missed, &*hooks, scope, entity);
+    }
+    if new_day && let Some(player) = trading {
+        update_special_prices(cx, player);
+    }
+    let needs = villager_state(cx.mob.mob())
+        .and_then(|state| state.offers.as_ref())
         .is_some_and(MerchantOffers::needs_restock);
     allowed && needs
 }

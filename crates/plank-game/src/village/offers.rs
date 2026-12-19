@@ -438,6 +438,46 @@ impl MerchantOffers {
         self.offers().any(Offer::needs_restock)
     }
 
+    /// Resets every offer's uses through the replenish hook: the reset happens unless the
+    /// event is cancelled (Paper's `VillagerReplenishTradeEvent` wrapping `resetUses` in
+    /// both `restock` and `catchUpDemand`).
+    fn replenish_reset(&mut self, hooks: &dyn GameHooks, scope: Scope, villager: i32) {
+        for (index, offer) in self.offers_mut().enumerate() {
+            let Ok(index) = i32::try_from(index) else {
+                break;
+            };
+            let event = VillagerReplenishTrade {
+                villager,
+                offer: index,
+                uses: offer.uses,
+            };
+            let decision = hooks.ask(|hooks| hooks.villager_replenish_trade(scope, &event));
+            if !decision.is_cancelled() {
+                offer.reset_uses();
+            }
+        }
+    }
+
+    /// `catchUpDemand`: for the missed restocks of the new day, reset every offer's uses
+    /// once (only when at least one restock was missed), then run the demand update once
+    /// per missed restock. No missed restocks means no touches at all.
+    pub fn catch_up_demand(
+        &mut self,
+        missed: i32,
+        hooks: &dyn GameHooks,
+        scope: Scope,
+        villager: i32,
+    ) {
+        if missed > 0 {
+            self.replenish_reset(hooks, scope, villager);
+        }
+        for _ in 0..missed {
+            for offer in self.offers_mut() {
+                offer.update_demand();
+            }
+        }
+    }
+
     /// `restock`: update demand, reset every offer's uses through the replenish hook (a
     /// cancel skips that offer; a modification grants that many trades back instead of the
     /// full reset).

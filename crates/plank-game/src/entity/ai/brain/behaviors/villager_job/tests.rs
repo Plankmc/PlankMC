@@ -1143,6 +1143,92 @@ fn m11e_bj_work_at_poi_starts_and_restocks() {
     assert!(h.run(|cx| kind.can_still_use(cx, &mut memories, now)));
 }
 
+/// `catchUpDemand` (T1): a new day with one missed restock resets the uses once and runs
+/// the demand update once, so an idle villager's raised demand falls by `maxUses` even
+/// though no offer needs a restock.
+#[test]
+fn m11e_bj_new_day_catches_up_demand_for_an_idle_villager() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.0,
+    ));
+    // Yesterday: one restock, then trading raised the demand; idle since (no uses left).
+    let offer = offers.offers_mut().next().unwrap();
+    offer.uses = 0;
+    offer.demand = 4;
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.restocks_today = 1;
+        state.last_restock = 0;
+    });
+
+    let now = 13_000; // past the half day since the last restock: a new day
+    h.world.set_game_time(now);
+    h.run(|cx| kind.start(cx, &mut memories, now));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(offer.demand, 0, "one missed update: demand -= maxUses");
+        assert_eq!(offer.uses, 0);
+        assert_eq!(state.restocks_today, 0, "the new day reset the count");
+    });
+}
+
+/// `catchUpDemand` with two missed restocks: the uses reset happens once (before the
+/// demand updates), then the demand update runs twice.
+#[test]
+fn m11e_bj_new_day_catches_up_two_missed_restocks() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.0,
+    ));
+    // No restock yesterday and leftover uses: demand 8, uses 3 of 4.
+    let offer = offers.offers_mut().next().unwrap();
+    offer.uses = 3;
+    offer.demand = 8;
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.restocks_today = 0;
+        state.last_restock = 0;
+    });
+
+    let now = 13_000;
+    h.world.set_game_time(now);
+    h.run(|cx| kind.start(cx, &mut memories, now));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(offer.uses, 0, "the missed restocks reset the uses once");
+        assert_eq!(offer.demand, 0, "two missed updates: demand -= 2 * maxUses");
+        assert_eq!(
+            state.restocks_today, 0,
+            "no restock was needed after the catch-up"
+        );
+    });
+}
+
 #[test]
 fn m11e_bj_work_at_poi_no_sound_for_nitwit() {
     let mut h = harness();
