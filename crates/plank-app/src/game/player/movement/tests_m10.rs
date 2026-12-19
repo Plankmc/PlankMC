@@ -1462,3 +1462,30 @@ fn position_packets_while_riding_only_snap_the_rotation() {
     assert_eq!(rig.positions().len(), 1, "no correction");
 }
 
+/// #13: gliding cannot start while riding (`canGlide` requires not a passenger).
+#[test]
+fn fall_flying_cannot_start_while_riding() {
+    let mut rig = Rig::new();
+    rig.ticks(2);
+    let entity_id = rig.state.players[&1].entity_id();
+    let elytra = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:elytra").unwrap(),
+        1,
+    );
+    rig.player().inventory_mut().items.set(
+        plank_game::inventory::player::SLOT_CHEST,
+        plank_items::ItemSlot::from_stack(elytra),
+    );
+    rig.player().on_ground = false;
+    let _horse = mount_horse(&mut rig);
+    rig.send(play::Serverbound::PlayerCommand(play::PlayerCommand {
+        entity_id: VarInt(entity_id),
+        action: VarInt(play::player_command_action::START_FALL_FLYING),
+        data: VarInt(0),
+    }));
+    assert!(
+        !rig.state.players[&1].is_fall_flying(),
+        "a passenger cannot start gliding"
+    );
+}
+

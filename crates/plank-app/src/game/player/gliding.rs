@@ -93,7 +93,7 @@ pub(in crate::game) struct GlideFacts {
     pub flying: bool,
     /// On the ground.
     pub on_ground: bool,
-    /// Riding (never in M10b).
+    /// Riding (`LivingEntity.canGlide` requires not a passenger).
     pub passenger: bool,
     /// Levitation is active.
     pub levitation: bool,
@@ -168,7 +168,7 @@ impl Player {
             fall_flying: self.living().fall_flying,
             flying: self.is_flying(),
             on_ground: self.on_ground(),
-            passenger: false,
+            passenger: self.vehicle.is_some(),
             levitation,
             glider: !self.glider_slots().is_empty(),
             in_liquid,
