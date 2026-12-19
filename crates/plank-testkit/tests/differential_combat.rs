@@ -1534,7 +1534,9 @@ fn combat_spear_mob() {
 
 /// A spear's jab on a villager without AI (a cow is lower than the
 /// attacker's eyes): the attacker's and the bystanders' packets (hurt events, hit sound,
-/// health data).
+/// health data). A second villager with `Invulnerable:1b` stands on the same ray: the jab
+/// skips it (no hurt, no knockback, no hit sound), as the piercing weapon's target filter
+/// does in both versions.
 async fn spear_mob(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     arena(s).await?;
     s.place(V, [10.5, GROUND, 8.5], 90.0, 0.0).await?;
@@ -1544,6 +1546,7 @@ async fn spear_mob(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
             "clear Attacker",
             "give Attacker minecraft:iron_spear",
             "summon minecraft:villager 4.5 -60 0.5 {NoAI:1b,Silent:1b}",
+            "summon minecraft:villager 3.5 -60 0.5 {NoAI:1b,Silent:1b,Invulnerable:1b}",
         ],
         1500,
     )
