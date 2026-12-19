@@ -232,7 +232,7 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
     }
 
     /// One slab described by its near corner and its extent on each axis.
-    fn span(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
+    fn near_corner_fill(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
         self.fill(
             [
                 near[0],
@@ -246,7 +246,7 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         );
     }
 
-    /// [`Self::water`] over one slab described like [`Self::span`].
+    /// [`Self::water`] over one slab described like [`Self::near_corner_fill`].
     fn water_span(&mut self, near: [i32; 3], extent: [i32; 3]) {
         self.water([
             near[0],
@@ -258,7 +258,7 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         ]);
     }
 
-    /// [`Self::fill_on_water`] over one slab described like [`Self::span`].
+    /// [`Self::fill_on_water`] over one slab described like [`Self::near_corner_fill`].
     fn on_water_span(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
         self.fill_on_water(
             [
@@ -273,10 +273,10 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         );
     }
 
-    /// [`Self::span`] for every (near corner, extent) pair, in order.
+    /// [`Self::near_corner_fill`] for every (near corner, extent) pair, in order.
     fn spans(&mut self, slabs: &[([i32; 3], [i32; 3])], state: u16) {
         for &(near, extent) in slabs {
-            self.span(near, extent, state);
+            self.near_corner_fill(near, extent, state);
         }
     }
 
@@ -307,7 +307,7 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
     fn stepped_ridge(&mut self, tier: &BandTier, side: &BandSide, state: u16) {
         (0..4).for_each(|step| {
             let run = tier.ridge_far_z - tier.ridge_shrink * step - tier.start_z + 1;
-            self.span(
+            self.near_corner_fill(
                 [
                     side.edge_x + side.inward * step,
                     tier.ridge_top + step,
@@ -420,7 +420,7 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         let pal = palette();
         let band_width = 7;
         let trim_width = 3;
-        self.span(
+        self.near_corner_fill(
             [side.floor_x, 0, tier.start_z],
             [band_width, 1, side.floor_depth],
             pal.gray,
@@ -433,13 +433,13 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
                 side.floor_depth + tier.start_z - tier.water_start_z,
             ],
         );
-        self.span(
+        self.near_corner_fill(
             [side.trim_x, tier.trim_y, tier.trim_start_z],
             [trim_width, 1, tier.trim_depth],
             pal.gray,
         );
         if tier.bright_strip {
-            self.span(
+            self.near_corner_fill(
                 [side.trim_x, tier.trim_y, tier.start_z],
                 [trim_width, 1, 1],
                 pal.light,
@@ -460,8 +460,8 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
             self.stepped_ridge(tier, side, pal.light);
         }
         if let Some(cross_z) = tier.pair_z {
-            self.span([side.trim_x, 1, cross_z], [trim_width, 3, 1], pal.gray);
-            self.span([dot_x, 1, cross_z - 1], [1, 3, 3], pal.gray);
+            self.near_corner_fill([side.trim_x, 1, cross_z], [trim_width, 3, 1], pal.gray);
+            self.near_corner_fill([dot_x, 1, cross_z - 1], [1, 3, 3], pal.gray);
         }
     }
 }
@@ -1775,8 +1775,8 @@ fn paint_treasure_room<P: Piece + ?Sized>(brush: &mut Painter<'_, '_, '_, P>) {
             wall_state,
         );
     }
-    brush.span([6, 3, 6], [4, 4, 4], pal.black);
-    brush.span([7, 4, 7], [2, 2, 2], pal.gold);
+    brush.near_corner_fill([6, 3, 6], [4, 4, 4], pal.black);
+    brush.near_corner_fill([7, 4, 7], [2, 2, 2], pal.gold);
     // Lamp order matters: height by height, each corner's near lamp before its
     // far one, and all lamps after the gold they sit beside.
     for lamp_y in [3, 6] {
@@ -1790,27 +1790,27 @@ fn paint_treasure_room<P: Piece + ?Sized>(brush: &mut Painter<'_, '_, '_, P>) {
     // ceiling beams along each axis, then the corner stubs.
     for pillar_x in [5, 10] {
         for pillar_z in [6, 9] {
-            brush.span([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
+            brush.near_corner_fill([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
         }
     }
     for pillar_x in [6, 9] {
         for pillar_z in [5, 10] {
-            brush.span([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
+            brush.near_corner_fill([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
         }
     }
     for pillar_x in [5, 10] {
         for pillar_z in [5, 10] {
-            brush.span([pillar_x, 2, pillar_z], [1, 5, 1], pal.light);
+            brush.near_corner_fill([pillar_x, 2, pillar_z], [1, 5, 1], pal.light);
         }
     }
     for beam_z in [1, 9] {
         for beam_x in [5, 10] {
-            brush.span([beam_x, 7, beam_z], [1, 1, 6], pal.light);
+            brush.near_corner_fill([beam_x, 7, beam_z], [1, 1, 6], pal.light);
         }
     }
     for beam_x in [1, 9] {
         for beam_z in [5, 10] {
-            brush.span([beam_x, 7, beam_z], [6, 1, 1], pal.light);
+            brush.near_corner_fill([beam_x, 7, beam_z], [6, 1, 1], pal.light);
         }
     }
     for (corner_x, corner_z, step_x, second_z) in [
@@ -1819,8 +1819,8 @@ fn paint_treasure_room<P: Piece + ?Sized>(brush: &mut Painter<'_, '_, '_, P>) {
         (2, 12, 1, 13),
         (13, 12, -1, 13),
     ] {
-        brush.span([corner_x, 1, corner_z], [1, 1, 2], pal.light);
-        brush.span([corner_x + step_x, 1, second_z], [1, 1, 1], pal.light);
+        brush.near_corner_fill([corner_x, 1, corner_z], [1, 1, 2], pal.light);
+        brush.near_corner_fill([corner_x + step_x, 1, second_z], [1, 1, 1], pal.light);
     }
 }
 
@@ -1857,7 +1857,7 @@ fn paint_wing_terraced<P: Piece + ?Sized>(
     let pal = palette();
     // The steps climb toward the far end, widening as they rise.
     (0..4).for_each(|step| {
-        brush.span(
+        brush.near_corner_fill(
             [10 - step, 3 - step, 20 - step],
             [3 + step * 2, 1, step + 1],
             pal.light,
@@ -1939,12 +1939,12 @@ fn paint_wing_columned<P: Piece + ?Sized>(
         brush.set(pal.lamp, stack_x, 5, 20);
         brush.set(pal.light, stack_x, 4, 20);
     }
-    brush.span([7, 3, 7], [9, 1, 8], pal.light);
+    brush.near_corner_fill([7, 3, 7], [9, 1, 8], pal.light);
     // Lamp order matters within each pillar: the pillar is painted first,
     // then its low lamps (near row before far row), then its high lamps.
     for pillar_x in [10, 12] {
-        brush.span([pillar_x, 0, 10], [1, 7, 1], pal.light);
-        brush.span([pillar_x, 0, 12], [1, 7, 1], pal.light);
+        brush.near_corner_fill([pillar_x, 0, 10], [1, 7, 1], pal.light);
+        brush.near_corner_fill([pillar_x, 0, 12], [1, 7, 1], pal.light);
         brush.set(pal.lamp, pillar_x, 0, 10);
         brush.set(pal.lamp, pillar_x, 0, 12);
         brush.set(pal.lamp, pillar_x, 4, 10);
@@ -1978,7 +1978,7 @@ fn paint_roof_room<P: Piece + ?Sized>(
     entities: &mut Vec<Compound>,
 ) {
     let pal = palette();
-    brush.span([2, -1, 2], [10, 1, 10], pal.light);
+    brush.near_corner_fill([2, -1, 2], [10, 1, 10], pal.light);
     brush.spans(
         &[
             ([0, -1, 0], [2, 1, 12]),
@@ -2025,14 +2025,14 @@ fn paint_roof_room<P: Piece + ?Sized>(
     // turn, painted over the black insets.
     for pillar_x in [3, 10] {
         for pillar_z in [2, 5, 8] {
-            brush.span([pillar_x, 0, pillar_z], [1, 3, 1], pal.light);
+            brush.near_corner_fill([pillar_x, 0, pillar_z], [1, 3, 1], pal.light);
         }
     }
     brush.spans(
         &[([5, 0, 10], [1, 3, 1]), ([8, 0, 10], [1, 3, 1])],
         pal.light,
     );
-    brush.span([6, -1, 7], [2, 1, 2], pal.black);
+    brush.near_corner_fill([6, -1, 7], [2, 1, 2], pal.black);
     brush.water_span([6, -1, 3], [2, 1, 2]);
     // The elder spawn comes last, after every placement of this room.
     brush.elder(6, 1, 6, entities);
@@ -2396,11 +2396,11 @@ impl MonumentBuilding {
         p.paint_side_band(&tier, &east);
         if p.intersects(0, 51, 57, 57) {
             let pal = palette();
-            p.span([7, 0, 51], [44, 1, 7], pal.gray);
+            p.near_corner_fill([7, 0, 51], [44, 1, 7], pal.gray);
             p.water_span([7, 1, 51], [44, 10, 7]);
             (0..4).for_each(|step| {
                 let run = 56 - step * 2;
-                p.span([step + 1, step + 1, 57 - step], [run, 1, 1], pal.light);
+                p.near_corner_fill([step + 1, step + 1, 57 - step], [run, 1, 1], pal.light);
             });
         }
     }
@@ -2455,7 +2455,7 @@ impl MonumentBuilding {
         p.paint_side_band(&tier, &east);
         if p.intersects(8, 44, 49, 54) {
             let pal = palette();
-            p.span([14, 0, 44], [30, 1, 7], pal.gray);
+            p.near_corner_fill([14, 0, 44], [30, 1, 7], pal.gray);
             p.water_span([14, 1, 44], [30, 10, 7]);
             // Dot order matters: each column's two row dots first, then its
             // cluster (where the column has one) in height order. The cluster
@@ -2481,10 +2481,10 @@ impl MonumentBuilding {
                 }
             });
             (0..3).for_each(|step| {
-                p.span([8 + step, 5 + step, 54], [42 - step * 2, 1, 1], pal.gray);
+                p.near_corner_fill([8 + step, 5 + step, 54], [42 - step * 2, 1, 1], pal.gray);
             });
-            p.span([11, 8, 54], [36, 1, 1], pal.light);
-            p.span([14, 8, 44], [30, 1, 10], pal.gray);
+            p.near_corner_fill([11, 8, 54], [36, 1, 1], pal.light);
+            p.near_corner_fill([14, 8, 44], [30, 1, 10], pal.gray);
         }
     }
 
@@ -2537,12 +2537,12 @@ impl MonumentBuilding {
         p.paint_side_band(&tier, &east);
         if p.intersects(15, 37, 42, 43) {
             let pal = palette();
-            p.span([21, 0, 37], [16, 1, 7], pal.gray);
+            p.near_corner_fill([21, 0, 37], [16, 1, 7], pal.gray);
             p.water_span([21, 1, 37], [16, 14, 7]);
-            p.span([21, 12, 37], [16, 1, 3], pal.gray);
+            p.near_corner_fill([21, 12, 37], [16, 1, 3], pal.gray);
             (0..4).for_each(|step| {
                 let run = 28 - step * 2;
-                p.span([15 + step, 9 + step, 43 - step], [run, 1, 1], pal.light);
+                p.near_corner_fill([15 + step, 9 + step, 43 - step], [run, 1, 1], pal.light);
             });
             p.dot_run(pal.light, [21, 13, 38], [3, 0, 0], 6);
         }
