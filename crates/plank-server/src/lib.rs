@@ -480,7 +480,8 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 }
 
 /// Reads the game assets Plank reads from the official server jar (English translations,
-/// structure templates and registry data), downloading it into the cache when it is missing.
+/// structure templates, registry data and providers), downloading it into the cache when
+/// it is missing.
 ///
 /// Runs before the world opens: a server that cannot get the jar must not start. A jar already
 /// in the cache with the pinned SHA-1 is used without network access.
@@ -527,15 +528,25 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
     Ok(())
 }
 
-/// Reads one release's synchronized registry data and dimension types from its jar and
-/// installs them (the dimension types only for the canonical release, whose tables the
-/// engine runs on).
+/// Reads one release's synchronized registry data, dimension types and providers from
+/// its jar and installs them (the dimension types only for the canonical release, whose
+/// tables the engine runs on).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
 ) -> Result<()> {
     let loaded = assets.registry_data()?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
+    plank_data::providers::install_context_providers(
+        version,
+        loaded.providers.int_providers,
+        loaded.providers.float_providers,
+        loaded.providers.predicates,
+    );
+    plank_data::enchantment_providers::install_enchantment_providers(
+        version,
+        loaded.providers.enchantment_providers,
+    );
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);
     }

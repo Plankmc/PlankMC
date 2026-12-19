@@ -32,6 +32,54 @@ pub struct Tables {
     pub predicates: &'static [(&'static str, &'static str)],
 }
 
+/// The context provider tables read from the official server jar, one slot per version.
+static INSTALLED: [OnceLock<Tables>; 2] = [OnceLock::new(), OnceLock::new()];
+
+fn installed_slot(version: GameVersion) -> &'static OnceLock<Tables> {
+    match version {
+        GameVersion::V26_3 => &INSTALLED[0],
+        GameVersion::V26_4 => &INSTALLED[1],
+    }
+}
+
+fn leak_entries(
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> &'static [(&'static str, &'static str)] {
+    let mut entries: Vec<(&'static str, &'static str)> = entries
+        .into_iter()
+        .map(|(id, json)| {
+            (
+                Box::leak(id.into_boxed_str()) as &'static str,
+                Box::leak(json.into_boxed_str()) as &'static str,
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    Box::leak(entries.into_boxed_slice())
+}
+
+/// Installs the context provider tables of `version` read from its official server jar:
+/// int providers, float providers and the predicates they name, each `(id, JSON)` sorted
+/// by id. Idempotent: the first install wins. Returns whether this call installed them.
+pub fn install_context_providers(
+    version: GameVersion,
+    int_providers: impl IntoIterator<Item = (String, String)>,
+    float_providers: impl IntoIterator<Item = (String, String)>,
+    predicates: impl IntoIterator<Item = (String, String)>,
+) -> bool {
+    let tables = Tables {
+        int_providers: leak_entries(int_providers),
+        float_providers: leak_entries(float_providers),
+        predicates: leak_entries(predicates),
+    };
+    installed_slot(version).set(tables).is_ok()
+}
+
+/// The context provider tables installed for `version`, if the jar data has been installed.
+pub fn installed_context_providers(version: GameVersion) -> Option<&'static Tables> {
+    installed_slot(version).get()
+}
+
 /// The context provider tables of `version`.
 pub fn tables(version: GameVersion) -> &'static Tables {
     static V26_3: OnceLock<Tables> = OnceLock::new();
