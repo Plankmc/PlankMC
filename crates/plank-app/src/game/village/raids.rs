@@ -196,6 +196,9 @@ impl ServerState {
         let Some(sound) = sound_id("minecraft:event.raid.horn") else {
             return;
         };
+        let Some(sound) = SoundEventRef::registry(sound) else {
+            return;
+        };
         let raid_x = f64::from(origin.x) + 0.5;
         let raid_z = f64::from(origin.z) + 0.5;
         for player in self.players.values_mut() {
@@ -207,7 +210,7 @@ impl ServerState {
             let x = at.x + HORN_DISTANCE / distance * (raid_x - at.x);
             let z = at.z + HORN_DISTANCE / distance * (raid_z - at.z);
             player.send(&Sound {
-                sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+                sound: sound.clone(),
                 source: VarInt(SoundSource::Neutral as i32),
                 x: sound_coord(x),
                 y: sound_coord(at.y),

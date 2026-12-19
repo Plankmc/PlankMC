@@ -524,6 +524,18 @@ pub enum SoundEventRef {
     },
 }
 
+impl SoundEventRef {
+    /// A registry holder for the `minecraft:sound_event` id `id`, or `None` when `id` cannot
+    /// be one: the wire form is `id + 1` as a non-negative `VarInt`, so an id at or above
+    /// `i32::MAX` (the sentinel of an absent sound event among them) has no encoding. An
+    /// emitter with no holder plays nothing, like the official's `ifPresent`.
+    pub fn registry(id: u32) -> Option<Self> {
+        let id = i32::try_from(id).ok()?;
+        id.checked_add(1)?;
+        Some(Self::Registry(id))
+    }
+}
+
 impl Encode for SoundEventRef {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
@@ -966,6 +978,23 @@ mod tests {
         assert!(decode_exact::<SoundEventRef>(&[0x7F]).is_ok());
         assert!(decode_exact::<SoundEventRef>(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).is_err());
         assert!(SoundEventRef::Registry(-1).encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn registry_holder_constructor_rejects_unencodable_ids() {
+        assert_eq!(SoundEventRef::registry(0), Some(SoundEventRef::Registry(0)));
+        assert_eq!(
+            SoundEventRef::registry(i32::MAX as u32 - 1),
+            Some(SoundEventRef::Registry(i32::MAX - 1))
+        );
+        // The wire form is `id + 1`: i32::MAX overflows it, and u32::MAX (the absent sound
+        // event sentinel) is past it.
+        assert_eq!(SoundEventRef::registry(i32::MAX as u32), None);
+        assert_eq!(SoundEventRef::registry(u32::MAX), None);
+        for id in [0, 1, 42, i32::MAX as u32 - 1] {
+            let holder = SoundEventRef::registry(id).unwrap();
+            assert!(holder.encode(&mut Vec::new()).is_ok(), "{id}");
+        }
     }
 
     proptest! {

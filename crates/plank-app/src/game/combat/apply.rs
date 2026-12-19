@@ -507,9 +507,12 @@ impl ServerState {
         else {
             return;
         };
+        let Some(holder) = SoundEventRef::registry(sound) else {
+            return;
+        };
         self.send_sound_near(Some(connection), sound, pos, 1.0, 1.0);
         let packet = Sound {
-            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            sound: holder,
             source: VarInt(SoundSource::Players as i32),
             x: sound_coord(pos.x),
             y: sound_coord(pos.y),

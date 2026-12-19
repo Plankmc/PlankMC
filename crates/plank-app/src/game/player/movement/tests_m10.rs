@@ -794,6 +794,35 @@ fn knockback_travel_steps_where_it_lands() {
     assert_eq!(step.pos.y, start.y);
 }
 
+/// 26.4's block sound sets make every event optional, and the official plays nothing for a
+/// missing one (`Entity.playStepSound`: `blockSoundSet.stepSound().ifPresent(...)`). An
+/// unchecked fallback turns the missing id into the sentinel holder `i32::MAX`, which the
+/// encoder refuses: the player is marked disconnected and gets no packet at all.
+#[test]
+fn a_missing_step_event_sends_no_sound_packet() {
+    let mut rig = Rig::new();
+    let at = rig.pos();
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let state = plank_data::blocks::default_state("minecraft:cactus_flower").unwrap();
+        let sound_type = plank_data::physics::state(state).unwrap().sound_type();
+        assert_eq!(
+            sound_type.step_event(),
+            None,
+            "26.4's cactus flower has no step event"
+        );
+        // The id an emitter without the `ifPresent` filter would pass on.
+        let sound = sound_type
+            .step_event()
+            .unwrap_or(plank_data::sound::NO_SOUND);
+        rig.state.send_sound_near(None, sound, at, 1.0, 1.0);
+    });
+    assert!(
+        rig.decoded::<play::Sound>().is_empty(),
+        "a missing step event sends no sound packet"
+    );
+    assert!(rig.online(), "the player is not disconnected");
+}
+
 /// A block sound set with no step event (26.4's water, sound type `empty`) plays no step
 /// sound: the packet would carry no valid sound id (the official plays it `ifPresent`).
 #[test]
