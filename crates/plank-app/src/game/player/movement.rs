@@ -452,8 +452,9 @@ impl Player {
         self.abilities.flying = packet.is_flying() && self.abilities.may_fly;
     }
 
-    /// `handlePlayerPositionChange` for a player that is not a passenger and not sleeping
-    /// (Plank has neither).
+    /// `handlePlayerPositionChange`: a passenger's position packets only snap the
+    /// rotation (Paper also resets the packet allowance); the rider follows the
+    /// vehicle. Sleeping players never reach here (`handle_move` returns first).
     #[allow(clippy::too_many_lines, reason = "vanilla's handler, step by step")]
     fn position_change(
         &mut self,
@@ -473,6 +474,12 @@ impl Player {
         );
         let target_yaw = wrap_degrees(requested_yaw);
         let target_pitch = wrap_degrees(requested_pitch);
+        if self.vehicle.is_some() {
+            self.snap_rotation(target_yaw, target_pitch);
+            self.movement.allowed_player_ticks = ALLOWED_TICKS_RESET;
+            self.update_chunk_center(settings);
+            return;
+        }
         let start = self.pos;
         let first_good = self.movement.first_good;
         let (dx, dy, dz) = (

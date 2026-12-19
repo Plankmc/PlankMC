@@ -1434,3 +1434,31 @@ fn post_impulse_grace_allows_a_moved_wrongly_move() {
     assert_eq!(rig.pos(), target);
 }
 
+/// #12: position packets sent while riding only snap the rotation; the rider follows the
+/// vehicle and no move, fall check or statistic runs for them.
+#[test]
+fn position_packets_while_riding_only_snap_the_rotation() {
+    let mut rig = Rig::new();
+    let _horse = mount_horse(&mut rig);
+    let at = rig.pos();
+    rig.send(play::Serverbound::MovePlayerPosRot(
+        play::MovePlayerPosRot {
+            x: at.x + 5.0,
+            y: at.y + 5.0,
+            z: at.z,
+            yaw: 30.0,
+            pitch: 10.0,
+            flags: 0,
+        },
+    ));
+    rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    assert_eq!(rig.pos(), at, "the rider does not move by its own packet");
+    let player = &rig.state.players[&1];
+    assert_eq!(
+        (player.yaw() % 360.0, player.pitch()),
+        (30.0, 10.0),
+        "the rotation snapped"
+    );
+    assert_eq!(rig.positions().len(), 1, "no correction");
+}
+
