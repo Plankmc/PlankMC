@@ -281,8 +281,10 @@ pub(crate) fn packet_format(format: &NumberFormat) -> play::NumberFormat {
 // Persistence (scoreboard.dat)
 // =============================================================================================
 
-/// Reads a `scoreboard.dat` `data` compound. Anything that does not decode is skipped, as
-/// vanilla's codecs do.
+/// Reads a `scoreboard.dat` `data` compound in the official server's field layout
+/// (`ScoreboardSaveData`, `Objective.Packed`, `Score.Packed`, `PlayerTeam.Packed`):
+/// anything that does not decode is skipped, as vanilla's codecs do; the legacy Plank keys
+/// are still accepted as a fallback.
 pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
     let mut board = Scoreboard::new();
     for entry in compounds(data, "Objectives") {
@@ -297,7 +299,10 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
                 .string("RenderType")
                 .and_then(RenderType::parse)
                 .unwrap_or_default(),
-            number_format: entry.get("NumberFormat").and_then(read_format),
+            number_format: entry
+                .get("format")
+                .or_else(|| entry.get("NumberFormat"))
+                .and_then(read_format),
             display_auto_update: entry.boolean("display_auto_update").unwrap_or(false),
         };
         board.add_objective(objective);
@@ -311,12 +316,26 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
             continue;
         };
         score.value = entry.int("Score").unwrap_or(0);
-        score.display_name = entry.get("DisplayName").map(|tag| component(Some(tag)));
-        score.number_format = entry.get("NumberFormat").and_then(read_format);
+        // The codec's default for a missing Locked is false (a fresh in-memory score is
+        // locked, but a packed one reads its field).
+        score.locked = entry.boolean("Locked").unwrap_or(false);
+        score.display_name = entry
+            .get("display")
+            .or_else(|| entry.get("DisplayName"))
+            .map(|tag| component(Some(tag)));
+        score.number_format = entry
+            .get("format")
+            .or_else(|| entry.get("NumberFormat"))
+            .and_then(read_format);
     }
     if let Some(slots) = data.compound("DisplaySlots") {
         for slot in DisplaySlot::all() {
-            if let Some(objective) = slots.string(&format!("slot_{}", slot.ordinal())) {
+            // The slot's serialized name (`list`, `sidebar.team.red`, ...); the legacy
+            // `slot_<ordinal>` keys of older Plank saves still read.
+            if let Some(objective) = slots
+                .string(&slot.name())
+                .or_else(|| slots.string(&format!("slot_{}", slot.ordinal())))
+            {
                 board.set_display(slot, Some(objective.to_owned()));
             }
         }
@@ -326,12 +345,28 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
             continue;
         };
         let mut team = Team::new(name);
-        team.display_name = component(entry.get("DisplayName"));
-        team.prefix = component(entry.get("Prefix"));
-        team.suffix = component(entry.get("Suffix"));
-        team.color = entry.string("Color").and_then(TeamColor::parse);
-        team.friendly_fire = entry.boolean("FriendlyFire").unwrap_or(true);
-        team.see_friendly_invisibles = entry.boolean("SeeFriendlyInvisibles").unwrap_or(false);
+        if entry.contains_key("DisplayName") {
+            team.display_name = component(entry.get("DisplayName"));
+        }
+        team.prefix = component(
+            entry
+                .get("MemberNamePrefix")
+                .or_else(|| entry.get("Prefix")),
+        );
+        team.suffix = component(
+            entry
+                .get("MemberNameSuffix")
+                .or_else(|| entry.get("Suffix")),
+        );
+        team.color = entry
+            .string("TeamColor")
+            .or_else(|| entry.string("Color"))
+            .and_then(TeamColor::parse);
+        team.friendly_fire = entry
+            .boolean("AllowFriendlyFire")
+            .or_else(|| entry.boolean("FriendlyFire"))
+            .unwrap_or(true);
+        team.see_friendly_invisibles = entry.boolean("SeeFriendlyInvisibles").unwrap_or(true);
         team.nametag_visibility = entry
             .string("NameTagVisibility")
             .and_then(Visibility::parse)
@@ -389,7 +424,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                             .with("RenderType", objective.render_type.name())
                             .with("display_auto_update", objective.display_auto_update)
                             .with_optional(
-                                "NumberFormat",
+                                "format",
                                 objective.number_format.as_ref().map(write_format),
                             ),
                     )
@@ -406,13 +441,11 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
             scores.push(Tag::Compound(
                 Compound::new()
                     .with("Score", score.value)
+                    .with("Locked", score.locked)
                     .with("Name", holder.to_owned())
                     .with("Objective", objective.to_owned())
-                    .with_optional("DisplayName", score.display_name.as_ref().map(to_nbt))
-                    .with_optional(
-                        "NumberFormat",
-                        score.number_format.as_ref().map(write_format),
-                    ),
+                    .with_optional("display", score.display_name.as_ref().map(to_nbt))
+                    .with_optional("format", score.number_format.as_ref().map(write_format)),
             ));
         }
     }
@@ -420,7 +453,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
     let mut slots = Compound::new();
     for slot in DisplaySlot::all() {
         if let Some(objective) = board.display(slot) {
-            slots.insert(format!("slot_{}", slot.ordinal()), objective.to_owned());
+            slots.insert(slot.name(), objective.to_owned());
         }
     }
     data.insert("DisplaySlots", slots);
@@ -430,37 +463,59 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
             board
                 .team_names()
                 .filter_map(|name| board.team(name))
-                .map(|team| {
-                    Tag::Compound(
-                        Compound::new()
-                            .with("Name", team.name.clone())
-                            .with("DisplayName", to_nbt(&team.display_name))
-                            .with("Prefix", to_nbt(&team.prefix))
-                            .with("Suffix", to_nbt(&team.suffix))
-                            .with("Color", team.color.map_or("reset", TeamColor::name))
-                            .with("FriendlyFire", team.friendly_fire)
-                            .with("SeeFriendlyInvisibles", team.see_friendly_invisibles)
-                            .with("NameTagVisibility", team.nametag_visibility.name())
-                            .with(
-                                "DeathMessageVisibility",
-                                team.death_message_visibility.name(),
-                            )
-                            .with("CollisionRule", team.collision_rule.name())
-                            .with(
-                                "Players",
-                                Tag::List(
-                                    team.players
-                                        .iter()
-                                        .map(|p| Tag::String(p.clone()))
-                                        .collect(),
-                                ),
-                            ),
-                    )
-                })
+                .map(write_team)
                 .collect(),
         ),
     );
     data
+}
+
+/// One team in its saved form (`PlayerTeam.Packed`): every field but the optional color.
+fn write_team(team: &Team) -> plank_nbt::Tag {
+    use plank_nbt::{Compound, Tag};
+
+    /// Inserts a key only when it has a value (the codec's optional fields).
+    trait WithOptional {
+        fn with_optional(self, key: &str, value: Option<Tag>) -> Self;
+    }
+
+    impl WithOptional for Compound {
+        fn with_optional(mut self, key: &str, value: Option<Tag>) -> Self {
+            if let Some(value) = value {
+                self.insert(key, value);
+            }
+            self
+        }
+    }
+
+    Tag::Compound(
+        Compound::new()
+            .with("Name", team.name.clone())
+            .with("DisplayName", to_nbt(&team.display_name))
+            .with("MemberNamePrefix", to_nbt(&team.prefix))
+            .with("MemberNameSuffix", to_nbt(&team.suffix))
+            .with_optional(
+                "TeamColor",
+                team.color.map(|color| Tag::String(color.name().to_owned())),
+            )
+            .with("AllowFriendlyFire", team.friendly_fire)
+            .with("SeeFriendlyInvisibles", team.see_friendly_invisibles)
+            .with("NameTagVisibility", team.nametag_visibility.name())
+            .with(
+                "DeathMessageVisibility",
+                team.death_message_visibility.name(),
+            )
+            .with("CollisionRule", team.collision_rule.name())
+            .with(
+                "Players",
+                Tag::List(
+                    team.players
+                        .iter()
+                        .map(|p| Tag::String(p.clone()))
+                        .collect(),
+                ),
+            ),
+    )
 }
 
 fn compounds<'a>(
@@ -481,24 +536,50 @@ fn component(tag: Option<&plank_nbt::Tag>) -> TextComponent {
     tag.and_then(|tag| from_nbt(tag).ok()).unwrap_or_default()
 }
 
+/// A number format from its saved form: dispatched on the `type` key (`blank`, `styled`
+/// with the style fields, `fixed` with `value`), as the official `NumberFormatTypes` codec
+/// reads; the legacy undispatch­ed shapes of older Plank saves still read.
 fn read_format(tag: &plank_nbt::Tag) -> Option<NumberFormat> {
     match tag {
+        plank_nbt::Tag::Compound(compound) => match compound.string("type") {
+            Some("blank") => Some(NumberFormat::Blank),
+            Some("styled") => plank_protocol::text::style_from_nbt(tag)
+                .ok()
+                .map(NumberFormat::Styled),
+            Some("fixed") => compound
+                .get("value")
+                .and_then(|value| from_nbt(value).ok())
+                .map(NumberFormat::Fixed),
+            _ if compound.is_empty() => Some(NumberFormat::Blank),
+            _ if compound.contains_key("text") => from_nbt(tag).ok().map(NumberFormat::Fixed),
+            _ => plank_protocol::text::style_from_nbt(tag)
+                .ok()
+                .map(NumberFormat::Styled),
+        },
         plank_nbt::Tag::String(_) => from_nbt(tag).ok().map(NumberFormat::Fixed),
-        plank_nbt::Tag::Compound(compound) if compound.is_empty() => Some(NumberFormat::Blank),
-        plank_nbt::Tag::Compound(compound) if compound.contains_key("text") => {
-            from_nbt(tag).ok().map(NumberFormat::Fixed)
-        }
         other => plank_protocol::text::style_from_nbt(other)
             .ok()
             .map(NumberFormat::Styled),
     }
 }
 
+/// The saved form of a number format, dispatched on `type` like the official codec writes.
 fn write_format(format: &NumberFormat) -> plank_nbt::Tag {
+    use plank_nbt::Tag;
     match format {
-        NumberFormat::Blank => plank_nbt::Tag::Compound(plank_nbt::Compound::new()),
-        NumberFormat::Styled(style) => plank_protocol::text::style_to_nbt(style),
-        NumberFormat::Fixed(text) => to_nbt(text),
+        NumberFormat::Blank => Tag::Compound(plank_nbt::Compound::new().with("type", "blank")),
+        NumberFormat::Styled(style) => {
+            let Tag::Compound(mut compound) = plank_protocol::text::style_to_nbt(style) else {
+                return Tag::Compound(plank_nbt::Compound::new().with("type", "styled"));
+            };
+            compound.insert("type", Tag::String("styled".to_owned()));
+            Tag::Compound(compound)
+        }
+        NumberFormat::Fixed(text) => Tag::Compound(
+            plank_nbt::Compound::new()
+                .with("type", "fixed")
+                .with("value", to_nbt(text)),
+        ),
     }
 }
 
@@ -659,5 +740,135 @@ mod tests {
         let data = write_board(&board);
         assert_eq!(read_board(&data), board);
         assert_eq!(read_board(&plank_nbt::Compound::new()), Scoreboard::new());
+    }
+
+    /// A scoreboard.dat document in the shape the official server writes.
+    fn vanilla_document() -> plank_nbt::Compound {
+        use plank_nbt::{Compound, Tag};
+
+        let text = |s: &str| Tag::String(s.to_owned());
+        let component = |s: &str| Tag::Compound(Compound::new().with("text", s));
+        let objectives = Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("Name", "points")
+                .with("CriteriaName", "dummy")
+                .with("DisplayName", component("Points"))
+                .with("RenderType", "hearts")
+                .with("display_auto_update", true)
+                .with(
+                    "format",
+                    Tag::Compound(
+                        Compound::new()
+                            .with("type", "fixed")
+                            .with("value", component("pts")),
+                    ),
+                ),
+        )]);
+        let scores = Tag::List(vec![
+            Tag::Compound(
+                Compound::new()
+                    .with("Name", "Alex")
+                    .with("Objective", "points")
+                    .with("Score", 5)
+                    .with("Locked", false)
+                    .with("display", component("Al"))
+                    .with(
+                        "format",
+                        Tag::Compound(Compound::new().with("type", "styled").with("color", "gold")),
+                    ),
+            ),
+            Tag::Compound(
+                Compound::new()
+                    .with("Name", "Bravo")
+                    .with("Objective", "points")
+                    .with("Score", 2),
+            ),
+        ]);
+        let slots = Compound::new()
+            .with("sidebar", "points")
+            .with("sidebar.team.red", "points");
+        let teams = Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("Name", "red")
+                .with("DisplayName", component("Reds"))
+                .with("TeamColor", "red")
+                .with("AllowFriendlyFire", false)
+                .with("MemberNamePrefix", component("[R] "))
+                .with("MemberNameSuffix", component("!"))
+                .with("NameTagVisibility", "hideForOtherTeams")
+                .with("DeathMessageVisibility", "always")
+                .with("CollisionRule", "never")
+                .with("Players", Tag::List(vec![text("Alex")])),
+        )]);
+        Compound::new()
+            .with("Objectives", objectives)
+            .with("PlayerScores", scores)
+            .with("DisplaySlots", Tag::Compound(slots))
+            .with("Teams", teams)
+    }
+
+    #[test]
+    fn a_vanilla_shaped_document_reads_and_writes_with_vanilla_names() {
+        use plank_nbt::Tag;
+
+        let data = vanilla_document();
+        let board = read_board(&data);
+        let objective = board.objective("points").unwrap();
+        assert_eq!(objective.render_type, RenderType::Hearts);
+        assert!(objective.display_auto_update);
+        assert_eq!(
+            objective.number_format,
+            Some(NumberFormat::Fixed(TextComponent::text("pts")))
+        );
+        let alex = board.score("points", "Alex").unwrap();
+        assert_eq!(alex.value, 5);
+        assert!(!alex.locked);
+        assert_eq!(alex.display_name, Some(TextComponent::text("Al")));
+        assert!(matches!(alex.number_format, Some(NumberFormat::Styled(_))));
+        let bravo = board.score("points", "Bravo").unwrap();
+        assert!(!bravo.locked, "an absent Locked decodes to false");
+        assert_eq!(board.display(DisplaySlot::Sidebar), Some("points"));
+        assert_eq!(
+            board.display(DisplaySlot::Team(TeamColor::Red)),
+            Some("points")
+        );
+        let team = board.team("red").unwrap();
+        assert_eq!(team.color, Some(TeamColor::Red));
+        assert!(!team.friendly_fire);
+        assert!(
+            team.see_friendly_invisibles,
+            "an absent SeeFriendlyInvisibles defaults to true"
+        );
+        assert_eq!(team.prefix, TextComponent::text("[R] "));
+        assert_eq!(team.suffix, TextComponent::text("!"));
+        assert_eq!(team.collision_rule, CollisionRule::Never);
+        assert!(team.players.contains("Alex"));
+
+        // Writing the board back uses the same names and round-trips.
+        let written = write_board(&board);
+        let written_teams = written.list("Teams").unwrap();
+        let Tag::Compound(written_team) = &written_teams[0] else {
+            panic!("team compound");
+        };
+        for legacy in ["Color", "Prefix", "Suffix", "FriendlyFire"] {
+            assert!(
+                !written_team.contains_key(legacy),
+                "legacy key {legacy} written"
+            );
+        }
+        assert!(written_team.contains_key("TeamColor"));
+        assert!(written_team.contains_key("AllowFriendlyFire"));
+        assert!(written_team.contains_key("MemberNamePrefix"));
+        let written_slots = written.compound("DisplaySlots").unwrap();
+        assert!(written_slots.contains_key("sidebar.team.red"));
+        assert!(!written_slots.contains_key("slot_15"));
+        let written_scores = written.list("PlayerScores").unwrap();
+        let Tag::Compound(written_score) = &written_scores[0] else {
+            panic!("score compound");
+        };
+        assert!(written_score.contains_key("Locked"));
+        assert!(written_score.contains_key("display"));
+        assert!(written_score.contains_key("format"));
+        assert_eq!(read_board(&written), board);
     }
 }

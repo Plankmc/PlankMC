@@ -542,7 +542,7 @@ pub struct Team {
 
 impl Team {
     /// A team with vanilla's defaults: white, no prefix or suffix, friendly fire allowed,
-    /// invisible allies hidden, always visible and colliding.
+    /// invisible allies visible, always visible and colliding.
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
@@ -551,7 +551,7 @@ impl Team {
             prefix: TextComponent::default(),
             suffix: TextComponent::default(),
             friendly_fire: true,
-            see_friendly_invisibles: false,
+            see_friendly_invisibles: true,
             nametag_visibility: Visibility::Always,
             death_message_visibility: Visibility::Always,
             collision_rule: CollisionRule::Always,
