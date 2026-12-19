@@ -2926,3 +2926,45 @@ mod beardifier_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod end_islands_volume_tests {
+    use super::*;
+
+    /// The volume sample is bit for bit the point sample, at block, quart and section
+    /// steps, west/north of the origin included.
+    #[test]
+    fn end_islands_volume_matches_point_values() {
+        let sampler = Sampler::EndIslands(Arc::new(EndIslands::new(1_234_567)));
+        let cx = SamplerContext::uncached(DensityContext::EMPTY);
+        for (size, min, step) in [
+            ([17, 3, 17], [-9, -5, -9], [1, 7, 1]),
+            ([5, 2, 5], [800, 0, 800], [4, 1, 4]),
+            ([3, 4, 3], [1600, 64, 1600], [8, 4, 8]),
+            ([9, 1, 9], [-2400, 0, 2000], [1, 1, 1]),
+        ] {
+            let volume = DensityVolume::with_steps(size, min, step);
+            let mut got = vec![f32::NAN; volume.size()];
+            sampler.volume(&cx, &mut got, &volume);
+            let mut index = 0;
+            for z in 0..volume.size_z() {
+                for x in 0..volume.size_x() {
+                    for y in 0..volume.size_y() {
+                        let expected = sampler.value(
+                            &cx,
+                            volume.block_x(x),
+                            volume.block_y(y),
+                            volume.block_z(z),
+                        );
+                        assert_eq!(
+                            got[index].to_bits(),
+                            expected.to_bits(),
+                            "sample {index} differs for volume {size:?} at {min:?} step {step:?}"
+                        );
+                        index += 1;
+                    }
+                }
+            }
+        }
+    }
+}
