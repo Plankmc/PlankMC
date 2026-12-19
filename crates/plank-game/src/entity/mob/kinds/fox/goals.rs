@@ -85,36 +85,36 @@ fn can_be_replaced(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         .is_none_or(|physics| physics.collision_shape().is_empty())
 }
 
-/// Six sample offsets along the line astern: the north offset is formed first because
-/// the east one divides by it.
-fn sample_offsets_along_line(
+/// One sample point along the line to the target, at the fox's own height. The
+/// north offset is formed first because the east one divides by it.
+fn sample_point_along_line(
     step: i32,
+    origin: Vec3,
     east_span: f64,
     north_span: f64,
     gradient: f64,
-) -> (f64, f64) {
+) -> Vec3 {
     let fraction = f64::from(step) / 6.0;
-    if gradient == 0.0 {
+    let (east, north) = if gradient == 0.0 {
         (east_span * fraction, 0.0)
     } else {
         let north = north_span * fraction;
         (north / gradient, north)
-    }
+    };
+    Vec3::new(origin.x + east, origin.y, origin.z + north)
 }
 
-/// Whether the three cells above one sample point can all be replaced, lowest first.
-fn sample_column_open(cx: &MobCtx<'_>, origin: Vec3, east: f64, north: f64) -> bool {
-    for height in 1..4 {
+/// Whether the three cells above one sample point can all be replaced, lowest first;
+/// the search stops at the first cell that cannot.
+fn sample_column_open(cx: &MobCtx<'_>, base_point: Vec3) -> bool {
+    (1..4).all(|height| {
         let cell = block_of(Vec3::new(
-            origin.x + east,
-            origin.y + f64::from(height),
-            origin.z + north,
+            base_point.x,
+            base_point.y + f64::from(height),
+            base_point.z,
         ));
-        if !can_be_replaced(cx.world.as_dyn(), cell) {
-            return false;
-        }
-    }
-    true
+        can_be_replaced(cx.world.as_dyn(), cell)
+    })
 }
 
 /// Six samples along the line from the fox to the target, three blocks above each,
@@ -125,8 +125,8 @@ fn is_path_clear(cx: &MobCtx<'_>, target: Vec3) -> bool {
     let north_span = target.z - origin.z;
     let gradient = north_span / east_span;
     (0..6).all(|step| {
-        let (east, north) = sample_offsets_along_line(step, east_span, north_span, gradient);
-        sample_column_open(cx, origin, east, north)
+        let point = sample_point_along_line(step, origin, east_span, north_span, gradient);
+        sample_column_open(cx, point)
     })
 }
 
