@@ -22,7 +22,7 @@ use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::clip;
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::loot::random::RandomSource;
-use crate::world::events::{Particle, SoundSource, WorldEvent};
+use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
 use crate::world::{BlockWorld, Direction, block_id, relative};
@@ -396,13 +396,53 @@ fn brush_pickable(world: &dyn BlockWorld, entity: EntityRef) -> bool {
     }
 }
 
-/// The dust of one brush attempt (`BrushItem.spawnDustParticles`): a block particle
-/// per grain at the hit, thrown sideways of the view by the brushing arm.
+/// Whether brushing `state` draws the dust randoms (`BrushItem.onUseTick`:
+/// `shouldSpawnTerrainParticles` and a render shape that is not invisible). The
+/// no-terrain-particles blocks are the barrier and structure void in both versions,
+/// plus fire and soul fire in 26.4; the invisible ones are air, the barrier, bubble
+/// columns, the end portal and gateway, light, liquids, moving pistons and the
+/// structure void.
+fn should_spawn_dust(state: u16) -> bool {
+    let name = crate::blocks::families::state::name(state);
+    if invisible_render(name) {
+        return false;
+    }
+    if matches!(name, "minecraft:barrier" | "minecraft:structure_void") {
+        return false;
+    }
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && matches!(name, "minecraft:fire" | "minecraft:soul_fire")
+    {
+        return false;
+    }
+    true
+}
+
+/// The invisible-render-shape blocks by name (see [`should_spawn_dust`]).
+fn invisible_render(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:air"
+            | "minecraft:barrier"
+            | "minecraft:bubble_column"
+            | "minecraft:end_gateway"
+            | "minecraft:end_portal"
+            | "minecraft:light"
+            | "minecraft:water"
+            | "minecraft:lava"
+            | "minecraft:moving_piston"
+            | "minecraft:structure_void"
+    )
+}
+
+/// The dust of one brush attempt (`BrushItem.spawnDustParticles`): `level.addParticle`
+/// does nothing on a server level (the brushing client draws these itself), but the
+/// count and the per-particle doubles still draw from the level random, thrown
+/// sideways of the view by the brushing arm.
 fn dust(
     world: &mut dyn BlockWorld,
     placer: &Placer,
     hit: &crate::interaction::place_context::Hit,
-    state: u16,
     flip: f64,
 ) {
     let view = clip::view_vector(placer.pitch, placer.yaw);
@@ -415,31 +455,8 @@ fn dust(
     };
     let count = world.context().random.next_int_between(7, 12);
     for _ in 0..count {
-        let vx = xd * flip * 3.0 * world.context().random.next_double();
-        let vz = zd * flip * 3.0 * world.context().random.next_double();
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "the particle speeds are floats"
-        )]
-        let (vx, vz) = (vx as f32, vz as f32);
-        world.context().events.push(WorldEvent::Particles {
-            particle: Particle::Block(state),
-            override_limiter: false,
-            always_show: false,
-            pos: [
-                hit.location.x
-                    - if hit.face == Direction::West {
-                        1.0e-6
-                    } else {
-                        0.0
-                    },
-                hit.location.y,
-                hit.location.z,
-            ],
-            dist: [0.0, 0.0, 0.0],
-            max_speed: [vx, 0.0, vz],
-            count: 1,
-        });
+        let _vx = xd * flip * 3.0 * world.context().random.next_double();
+        let _vz = zd * flip * 3.0 * world.context().random.next_double();
     }
 }
 
@@ -492,7 +509,7 @@ pub fn on_use_tick(
         let main_arm_is_right = ctx.main_arm_is_right();
         let world = ctx.world();
         let block_state = world.state(hit.pos);
-        if !plank_data::blocks::is_air(block_state) {
+        if should_spawn_dust(block_state) {
             // `BrushItem.onUseTick`: the brushing arm is the used hand's arm — the
             // player's main arm in the main hand, its opposite in the off hand.
             let brushing_arm_right = if hand == Hand::Main {
@@ -501,7 +518,7 @@ pub fn on_use_tick(
                 !main_arm_is_right
             };
             let flip = if brushing_arm_right { 1.0 } else { -1.0 };
-            dust(world, &placer, &hit, block_state, flip);
+            dust(world, &placer, &hit, flip);
         }
         let name = state::name(block_state);
         let sound_name = match name {
@@ -845,12 +862,12 @@ mod tests {
         );
     }
 
-    /// The dust flies to the side of the brushing arm (`BrushItem.onUseTick`): the
-    /// used hand's arm — the player's main arm for the main hand, its opposite for the
-    /// off hand — so a left-handed player's main-hand brush dust mirrors a
-    /// right-handed player's off-hand brush.
+    /// The server sends no dust (`BrushItem.spawnDustParticles` calls
+    /// `level.addParticle`, a no-op on a server level; the brushing client draws its
+    /// own): no particle packets leave, but the level random still draws the count and
+    /// the per-particle doubles, for either hand of either main arm.
     #[test]
-    fn brush_dust_follows_the_main_arm() {
+    fn brush_dust_draws_without_sending_particles() {
         struct Ctx<'a> {
             world: &'a mut MemoryWorld,
             held: ItemStack,
@@ -900,11 +917,12 @@ mod tests {
             }
         }
 
-        fn dust_speeds(main_arm_right: bool, hand: Hand) -> Vec<f32> {
+        fn dust_outcome(main_arm_right: bool, hand: Hand) -> (usize, bool) {
             let mut world = world_with(
                 "minecraft:suspicious_sand",
                 loot_nbt("minecraft:archaeology/desert_well", 3),
             );
+            let before = world.context().random.clone();
             let mut state = LivingState::new_player();
             state
                 .use_state
@@ -917,38 +935,75 @@ mod tests {
             };
             // Elapsed tick 5: the first dust, sound and brush attempt.
             on_use_tick(&mut state, &mut ctx, &stack("minecraft:brush", 1), 196);
-            ctx.world
+            let sent = ctx
+                .world
                 .context()
                 .events
                 .drain()
-                .filter_map(|event| match event {
-                    WorldEvent::Particles { max_speed, .. } => Some(max_speed[0]),
-                    _ => None,
-                })
-                .collect()
+                .filter(|event| matches!(event, WorldEvent::Particles { .. }))
+                .count();
+            // The only level-random draws of the tick are the dust's: a count in
+            // [7, 12) and two doubles per particle (the seeded loot roll draws none).
+            let mut expected = before;
+            let count = expected.next_int_between(7, 12);
+            for _ in 0..count {
+                let _ = (expected.next_double(), expected.next_double());
+            }
+            (sent, ctx.world.context().random == expected)
         }
 
-        // The hit face is the south one: the delta is (-1, 0.1), so the x speed's sign
-        // is the brushing arm's flip (right arm positive).
-        for (main_arm_right, hand, expect_positive) in [
-            (true, Hand::Main, false),
-            (false, Hand::Main, true),
-            (true, Hand::Off, true),
-            (false, Hand::Off, false),
+        for (main_arm_right, hand) in [
+            (true, Hand::Main),
+            (false, Hand::Main),
+            (true, Hand::Off),
+            (false, Hand::Off),
         ] {
-            let speeds = dust_speeds(main_arm_right, hand);
-            assert!(!speeds.is_empty(), "dust for {main_arm_right} {hand:?}");
-            if expect_positive {
+            let (sent, draws_match) = dust_outcome(main_arm_right, hand);
+            assert_eq!(
+                sent, 0,
+                "no dust sent for {main_arm_right} {hand:?} (the client draws its own)"
+            );
+            assert!(
+                draws_match,
+                "the dust draws ran for {main_arm_right} {hand:?}"
+            );
+        }
+    }
+
+    /// The dust gate: terrain particles spawn and the render shape is visible — the
+    /// barrier and structure void never draw, fire only in 26.4, ordinary blocks do.
+    #[test]
+    fn dust_gate_by_block_and_version() {
+        fn state(name: &str) -> u16 {
+            plank_data::blocks::default_state(name).unwrap()
+        }
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
                 assert!(
-                    speeds.iter().all(|v| *v >= 0.0) && speeds.iter().any(|v| *v > 0.0),
-                    "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
+                    should_spawn_dust(state("minecraft:suspicious_sand")),
+                    "{version:?}"
                 );
-            } else {
+                assert!(should_spawn_dust(state("minecraft:stone")), "{version:?}");
                 assert!(
-                    speeds.iter().all(|v| *v <= 0.0) && speeds.iter().any(|v| *v < 0.0),
-                    "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
+                    !should_spawn_dust(state("minecraft:barrier")),
+                    "{version:?}"
                 );
-            }
+                assert!(
+                    !should_spawn_dust(state("minecraft:structure_void")),
+                    "{version:?}"
+                );
+                assert!(!should_spawn_dust(state("minecraft:water")), "{version:?}");
+                assert!(!should_spawn_dust(state("minecraft:light")), "{version:?}");
+                let fire = should_spawn_dust(state("minecraft:fire"));
+                assert_eq!(
+                    fire,
+                    version == plank_data::GameVersion::V26_3,
+                    "{version:?}"
+                );
+            });
         }
     }
 
