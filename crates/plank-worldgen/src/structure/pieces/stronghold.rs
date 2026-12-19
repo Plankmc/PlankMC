@@ -1796,4 +1796,232 @@ mod tests {
         assert_ne!(s.smooth_stone_slab, s.smooth_stone_slab_double);
         assert_ne!(s.frames[0][0], s.frames[0][1]);
     }
+
+    fn doorway_state() -> GenState {
+        GenState::new(BoundingBox::new(0, 60, 0, 4, 70, 4))
+    }
+
+    fn single_weight(kind: Kind, value: i32, max: i32, placed: i32) -> Weight {
+        Weight {
+            kind,
+            value,
+            placed,
+            max,
+        }
+    }
+
+    /// The imposed type is tried before any weighted draw: its creation draws only the
+    /// entry door, and a successful imposed piece does not touch the weight bookkeeping
+    /// or the previous type.
+    #[test]
+    fn imposed_piece_precedes_weighted_draws_and_skips_bookkeeping() {
+        let mut state = doorway_state();
+        state.imposed = Some(Kind::PrisonHall);
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(7);
+        let piece = state
+            .piece_from_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 3)
+            .expect("imposed prison hall fits the empty builder");
+        assert_eq!(piece.room, Room::PrisonHall);
+        assert_eq!(piece.header.gen_depth, 3);
+        assert_eq!(piece.header.orientation(), Some(Direction::South));
+        assert_eq!(piece.header.bbox, BoundingBox::new(19, 63, 20, 27, 67, 30));
+        let mut probe = Random::legacy(7);
+        let door_draw = probe.next_int_bounded(5);
+        let expected_door = match door_draw {
+            2 => SmallDoor::WoodDoor,
+            3 => SmallDoor::Grates,
+            4 => SmallDoor::IronDoor,
+            _ => SmallDoor::Opening,
+        };
+        assert_eq!(piece.entry_door, expected_door);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        assert_eq!(state.imposed, None);
+        assert_eq!(state.previous, None);
+        assert!(state.weights.iter().all(|weight| weight.placed == 0));
+    }
+
+    /// A weighted success counts the placement, records the previous type, and removes
+    /// the table entry once it reaches its cap.
+    #[test]
+    fn weighted_success_counts_records_previous_and_removes_at_cap() {
+        let mut state = doorway_state();
+        state.weights = vec![single_weight(Kind::PrisonHall, 10, 1, 0)];
+        let builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(11);
+        let piece = state
+            .piece_from_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 2)
+            .expect("the only table entry is selected and fits");
+        assert_eq!(piece.room, Room::PrisonHall);
+        assert_eq!(state.previous, Some(Kind::PrisonHall));
+        assert!(state.weights.is_empty());
+        let mut probe = Random::legacy(11);
+        probe.next_int_bounded(10);
+        probe.next_int_bounded(5);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// A selected type that repeats the previous type, or that the depth rules out,
+    /// spends one selection draw per attempt (five attempts) and creates nothing.
+    #[test]
+    fn repeat_and_depth_gated_selections_break_after_five_draws() {
+        for (kind, depth, previous) in [
+            (Kind::PrisonHall, 2, Some(Kind::PrisonHall)),
+            (Kind::Library, 4, None),
+        ] {
+            let mut state = doorway_state();
+            state.weights = vec![single_weight(kind, 10, 5, 0)];
+            state.previous = previous;
+            let builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(5);
+            assert_eq!(
+                state.piece_from_small_door(
+                    &builder,
+                    &mut draws,
+                    (20, 64, 20),
+                    Direction::South,
+                    depth
+                ),
+                None
+            );
+            assert_eq!(state.weights[0].placed, 0);
+            let mut probe = Random::legacy(5);
+            for _ in 0..5 {
+                probe.next_int_bounded(10);
+            }
+            assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        }
+    }
+
+    /// When every weighted attempt breaks on the repeated type, the filler corridor to
+    /// the piece ahead is the fallback, with its length read from the facing axis span.
+    #[test]
+    fn filler_corridor_follows_exhausted_weighted_attempts() {
+        let mut state = doorway_state();
+        state.weights = vec![single_weight(Kind::PrisonHall, 10, 5, 0)];
+        state.previous = Some(Kind::PrisonHall);
+        let mut builder = PiecesBuilder::new();
+        builder.add(Box::new(StrongholdPiece::new(
+            Room::Straight {
+                left: false,
+                right: false,
+            },
+            0,
+            BoundingBox::new(19, 63, 23, 23, 67, 23),
+            Direction::South,
+        )));
+        let mut draws = Random::legacy(5);
+        let piece = state
+            .piece_from_small_door(&builder, &mut draws, (20, 64, 20), Direction::South, 2)
+            .expect("a filler joins the door to the piece ahead");
+        assert_eq!(piece.room, Room::FillerCorridor { steps: 3 });
+        assert_eq!(piece.header.bbox, BoundingBox::new(19, 63, 20, 23, 67, 22));
+        assert_eq!(piece.header.gen_depth, 2);
+        let mut probe = Random::legacy(5);
+        for _ in 0..5 {
+            probe.next_int_bounded(10);
+        }
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// A selected type whose box does not fit falls through to the next table entry in
+    /// the same scan: the next entry is tried without a new selection draw, and the
+    /// failed type is not counted.
+    #[test]
+    fn failed_creation_falls_through_in_the_same_scan() {
+        let seed = (0_i64..200)
+            .find(|seed| Random::legacy(*seed).next_int_bounded(20) < 10)
+            .expect("a seed whose first selection lands on the first entry");
+        let mut state = doorway_state();
+        state.weights = vec![
+            single_weight(Kind::PortalRoom, 10, 1, 0),
+            single_weight(Kind::PrisonHall, 10, 5, 0),
+        ];
+        let mut builder = PiecesBuilder::new();
+        builder.add(Box::new(StrongholdPiece::new(
+            Room::Straight {
+                left: false,
+                right: false,
+            },
+            0,
+            BoundingBox::new(-4, 63, 11, 6, 70, 15),
+            Direction::South,
+        )));
+        let mut draws = Random::legacy(seed);
+        let piece = state
+            .piece_from_small_door(&builder, &mut draws, (0, 64, 0), Direction::South, 6)
+            .expect("the second entry fits after the first collides");
+        assert_eq!(piece.room, Room::PrisonHall);
+        assert_eq!(piece.header.bbox, BoundingBox::new(-1, 63, 0, 7, 67, 10));
+        assert_eq!(state.weights[0].placed, 0);
+        assert_eq!(state.weights[1].placed, 1);
+        assert_eq!(state.previous, Some(Kind::PrisonHall));
+        let mut probe = Random::legacy(seed);
+        probe.next_int_bounded(20);
+        let door_draw = probe.next_int_bounded(5);
+        let expected_door = match door_draw {
+            2 => SmallDoor::WoodDoor,
+            3 => SmallDoor::Grates,
+            4 => SmallDoor::IronDoor,
+            _ => SmallDoor::Opening,
+        };
+        assert_eq!(piece.entry_door, expected_door);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
+
+    /// The doorway growth guards (depth and reach on both axes) run before any creation
+    /// draw and before the imposed type is taken; the inclusive reach boundary grows a
+    /// piece at the next depth, inserts it, and only then records it as pending.
+    #[test]
+    fn doorway_growth_guards_precede_draws_and_pending_follows_insertion() {
+        for (foot, depth) in [
+            ((20, 64, 20), MAX_DEPTH + 1),
+            ((113, 64, 20), 0),
+            ((20, 64, -113), 0),
+        ] {
+            let mut state = doorway_state();
+            state.weights = vec![single_weight(Kind::PrisonHall, 10, 5, 0)];
+            state.imposed = Some(Kind::Straight);
+            let mut builder = PiecesBuilder::new();
+            let mut draws = Random::legacy(3);
+            state.generate_and_add_piece(&mut builder, &mut draws, foot, Direction::South, depth);
+            assert!(builder.pieces.is_empty());
+            assert!(state.pending.is_empty());
+            assert_eq!(state.imposed, Some(Kind::Straight));
+            let mut probe = Random::legacy(3);
+            assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+        }
+
+        let mut state = doorway_state();
+        state.weights = vec![single_weight(Kind::PrisonHall, 10, 5, 0)];
+        let mut builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(3);
+        state.generate_and_add_piece(&mut builder, &mut draws, (112, 64, 0), Direction::South, 0);
+        assert_eq!(builder.pieces.len(), 1);
+        assert_eq!(state.pending, vec![0]);
+        let grown = builder.pieces[0].downcast_ref::<StrongholdPiece>().unwrap();
+        assert_eq!(grown.room, Room::PrisonHall);
+        assert_eq!(grown.header.gen_depth, 1);
+        assert_eq!(grown.header.bbox, BoundingBox::new(111, 63, 0, 119, 67, 10));
+        assert_eq!(state.weights[0].placed, 1);
+        assert_eq!(state.previous, Some(Kind::PrisonHall));
+        let mut probe = Random::legacy(3);
+        probe.next_int_bounded(10);
+        probe.next_int_bounded(5);
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+
+        let mut state = doorway_state();
+        state.weights = vec![single_weight(Kind::PrisonHall, 10, 5, 0)];
+        state.previous = Some(Kind::PrisonHall);
+        let mut builder = PiecesBuilder::new();
+        let mut draws = Random::legacy(3);
+        state.generate_and_add_piece(&mut builder, &mut draws, (20, 64, 20), Direction::South, 0);
+        assert!(builder.pieces.is_empty());
+        assert!(state.pending.is_empty());
+        let mut probe = Random::legacy(3);
+        for _ in 0..5 {
+            probe.next_int_bounded(10);
+        }
+        assert_eq!(draws.next_int_bounded(1000), probe.next_int_bounded(1000));
+    }
 }
