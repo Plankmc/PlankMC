@@ -93,6 +93,10 @@ pub struct VillagerState {
     /// `lastTradedPlayer`'s entity id (not saved): the reputation event waits for the next
     /// AI step.
     pub last_traded_player: Option<i32>,
+    /// The trading player whose special prices a witnessed kill just changed (not saved):
+    /// `tellWitnessesThatIWasMurdered` runs without a player port, so the refresh itself
+    /// waits for the next AI step, like the TRADE event above.
+    pub kill_witness_price_refresh: Option<i32>,
     /// `lastGossipTime` (not saved): the last gossip exchange.
     pub last_gossip_time: i64,
     /// `lastRestockCheckDay` (not saved): the timeline period of the last restock check.
@@ -558,6 +562,16 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
         }
         cx.mob.entity_event(14);
     }
+    // A witnessed kill's price refresh (queued by `tell_witnesses`, which has no
+    // player port): the same `onReputationEventFrom` tail, at this AI step.
+    let refresh =
+        state_mut(cx.mob.mob_mut()).and_then(|state| state.kill_witness_price_refresh.take());
+    if let Some(player) = refresh {
+        let trading = state(cx.mob.mob()).and_then(|state| state.trading_player);
+        if trading == Some(player) {
+            update_special_prices_mob(cx.mob, player);
+        }
+    }
     // The raid splash roll is drawn every tick (its outcome is RS's): keep the entity
     // random's sequence exact.
     if !cx.mob.mob().mob.no_ai {
@@ -867,14 +881,27 @@ pub fn tell_witnesses(world: &mut dyn BlockWorld, id: i32, source: &DamageSource
         mob.ai = Some(ai);
     }
     for witness in witnesses {
-        if let EntityRef::Stored(witness) = witness.entity
-            && let Some((_, mob)) = stored_mob(world, witness)
+        let EntityRef::Stored(witness) = witness.entity else {
+            continue;
+        };
+        // `onReputationEventFrom`'s tail: when the murderer is this witness's trading
+        // player, its prices refresh (at its next AI step, where the player port
+        // answers the hero effect). Read the customer first, the gossip second.
+        let trading = stored_mob(world, witness)
+            .and_then(|(_, mob)| state(mob))
+            .and_then(|state| state.trading_player);
+        let refresh =
+            trading.filter(|trading| entity_uuid(world, EntityRef::Player(*trading)) == Some(uuid));
+        if let Some((_, mob)) = stored_mob(world, witness)
             && let Some(state) = state_mut(mob)
         {
             state.gossips.on_reputation_event(
                 crate::village::gossip::ReputationEvent::VillagerKilled,
                 uuid,
             );
+            if refresh.is_some() {
+                state.kill_witness_price_refresh = refresh;
+            }
         }
     }
 }

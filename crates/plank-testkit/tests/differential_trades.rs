@@ -36,7 +36,7 @@ use plank_nbt::Compound;
 use crate::differential_mobs::{
     ALPHA, Lab, Style, differential, differential_with, preamble, setup,
 };
-use crate::differential_villages::{key_lines, push, saved_with_tag};
+use crate::differential_villages::{gossips_field, key_lines, push, saved_with_tag};
 
 /// The first int array of a command answer (`pos: [I; x, y, z]`).
 fn int_array(text: &str) -> Option<[i32; 3]> {
@@ -696,5 +696,103 @@ async fn special_prices_body(lab: &mut Lab<'_>) -> Result<()> {
     let mut lines = offers_since(lab, from);
     lines.sort();
     push(lab, "offers", lines);
+    Ok(())
+}
+
+// =============================================================================================
+// Witnessed kill while trading (leftover 2)
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn witnessed_kill_prices() {
+    differential("trades_witnessed_kill", |lab| {
+        Box::pin(witnessed_kill_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn witnessed_kill_prices_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "trades_witnessed_kill_26_4", |lab| {
+        Box::pin(witnessed_kill_body(lab))
+    });
+}
+
+/// The player trades with a witness (reputation 0, multiplier 0.2, special 0), then
+/// kills the neighbouring villager in its sight: `onReputationEventFrom(VILLAGER_KILLED)`
+/// adds major-negative gossip (reputation -125) and, the source being the trading
+/// player, refreshes the special prices to -floor(-125 * 0.2) = +25 in a resent offers
+/// packet.
+async fn witnessed_kill_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&["time set 1000", "gamemode survival Alpha"])
+        .await?;
+    // Unemployed on purpose: a profession without a claimed job site is reset by the
+    // brain (clearing the offers) long before the kill.
+    let witness_nbt = "{Tags:[\"w\"],PersistenceRequired:1b,Silent:1b,\
+        VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:none\",level:1},\
+        VillagerDataFinalized:1b,Xp:0,\
+        Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},\
+        sell:{id:\"minecraft:bread\",count:3},maxUses:4,xp:2,priceMultiplier:0.2f}]}}";
+    let witness = lab
+        .summon("witness", "villager", [3.5, -60.0, 2.5], witness_nbt)
+        .await?;
+    let victim = lab
+        .summon(
+            "victim",
+            "villager",
+            [5.5, -60.0, 2.5],
+            // Brain-active: the dead villager's own nearest-visible memory is what
+            // `tellWitnessesThatIWasMurdered` reads, so it must see the witness first.
+            "{Tags:[\"v\"],PersistenceRequired:1b,Silent:1b,Health:1f}",
+        )
+        .await?;
+    // Let the witness's brain register the victim as visible, then stand it beside the
+    // player again (its brain may have strolled off during the settle).
+    lab.steps("settle", 30).await?;
+    lab.cmd("tp @e[tag=w,limit=1] 2.5 -60 0.5").await?;
+    lab.cmd("tp @e[tag=v,limit=1] 5.5 -60 2.5").await?;
+    lab.steps("witness back", 3).await?;
+    let from = lab.s.records().len();
+    lab.interact("open witness", &witness).await?;
+    lab.steps("menu", 2).await?;
+    anyhow::ensure!(
+        last_open_id(lab, from).is_some(),
+        "the witness's merchant screen never opened"
+    );
+    lab.cmd("tp Alpha 5.5 -60 4.5 0 0").await?;
+    lab.attack("kill the neighbour", &victim).await?;
+    // The resent offers packet carries the witnessed-kill price (special +25).
+    let mut refreshed = false;
+    for _ in 0..40 {
+        lab.steps("after the kill", 3).await?;
+        refreshed = offers_since(lab, from)
+            .iter()
+            .any(|line| line.contains("special=25"));
+        if refreshed {
+            break;
+        }
+    }
+    anyhow::ensure!(
+        refreshed,
+        "no offers packet with the witnessed-kill prices arrived"
+    );
+    let mut lines = offers_since(lab, from);
+    lines.sort();
+    push(lab, "offers", lines);
+    let saved = saved_with_tag(lab, "w").await?;
+    let mut lines = Vec::new();
+    for entity in &saved {
+        lines.extend(key_lines(entity, &["Xp", "Offers"]));
+        if let Some(gossips) = gossips_field(entity) {
+            lines.push(gossips);
+        }
+    }
+    lines.sort();
+    push(lab, "saved witness", lines);
     Ok(())
 }
