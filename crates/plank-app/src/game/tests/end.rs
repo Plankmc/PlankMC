@@ -598,6 +598,54 @@ fn crystals_touching_the_ritual_blocks_start_the_respawn() {
     assert_eq!(started.respawn_crystals.len(), 4);
 }
 
+/// `updateCrystalCount`/`resetSpikeCrystals` use the spike's top bounding box: a crystal
+/// whose box only touches the box at the spike's edge block (centre offset radius + 0.5)
+/// still counts and is reset.
+#[test]
+fn a_spike_edge_crystal_counts_and_resets() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let spike = plank_game::world::end_spikes::end_spikes(5)
+        .into_iter()
+        .find(|spike| spike.radius >= 3)
+        .expect("a wide spike");
+    let pos = Vec3::new(
+        f64::from(spike.center_x + spike.radius) + 0.5,
+        f64::from(spike.height + 1),
+        f64::from(spike.center_z) + 0.5,
+    );
+    state
+        .in_level(LevelId::END, true, |state| {
+            let id = state
+                .summon_entity("minecraft:end_crystal", pos, None)
+                .expect("the edge crystal");
+            assert_eq!(state.spike_crystals(5), vec![id], "the edge crystal counts");
+            state
+                .block_changes
+                .context
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .invulnerable = true;
+            state.reset_spike_crystals(5);
+            let entity = state
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .expect("the crystal is still there");
+            assert!(
+                !entity.base.invulnerable,
+                "the reset made the edge crystal vulnerable"
+            );
+            id
+        })
+        .expect("the end");
+}
+
 /// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
 /// event: a ritual crystal still aborts the respawn.
 #[test]

@@ -414,7 +414,7 @@ impl ServerState {
     }
 
     /// The end crystals above the ten spikes, in spike order then store order.
-    fn spike_crystals(&self, seed: i64) -> Vec<i32> {
+    pub(in crate::game) fn spike_crystals(&self, seed: i64) -> Vec<i32> {
         let spikes = plank_game::world::end_spikes::end_spikes(seed);
         let mut found = Vec::new();
         for spike in &spikes {
@@ -422,9 +422,21 @@ impl ServerState {
                 if !entity.base.is_alive() || !end_crystal::is_end_crystal(entity) {
                     continue;
                 }
-                let pos = entity.base.pos;
-                if (pos.x - f64::from(spike.center_x)).abs() <= f64::from(spike.radius)
-                    && (pos.z - f64::from(spike.center_z)).abs() <= f64::from(spike.radius)
+                // `spike.getTopBoundingBox()`: [center - radius, center + radius] on x/z
+                // (every y), intersected strictly by the crystal's 2-wide box.
+                let crystal = entity.base.bounding_box();
+                let (min_x, max_x) = (
+                    f64::from(spike.center_x - spike.radius),
+                    f64::from(spike.center_x + spike.radius),
+                );
+                let (min_z, max_z) = (
+                    f64::from(spike.center_z - spike.radius),
+                    f64::from(spike.center_z + spike.radius),
+                );
+                if crystal[0] < max_x
+                    && min_x < crystal[3]
+                    && crystal[2] < max_z
+                    && min_z < crystal[5]
                 {
                     found.push(entity.base.id);
                 }
@@ -434,7 +446,7 @@ impl ServerState {
     }
 
     /// `resetSpikeCrystals`: every spike crystal is vulnerable again and drops its beam.
-    fn reset_spike_crystals(&mut self, seed: i64) {
+    pub(in crate::game) fn reset_spike_crystals(&mut self, seed: i64) {
         let crystals = self.spike_crystals(seed);
         let mut world = self.level_blocks();
         for id in crystals {
