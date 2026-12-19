@@ -22,9 +22,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use plank_items::ItemStack;
 use plank_protocol::packets::play::{
-    ChangedSlot, ClickType, ContainerClick, InteractionHand, MovePlayerRot, PickItemFromBlock,
-    PickItemFromEntity, PlaceRecipe, PlayerAction, PlayerActionKind, ServerboundContainerClose,
-    SetCarriedItem, SetCreativeModeSlot, SignSide, SignUpdate, UseItem, UseItemOn, move_flags,
+    BundleItemSelected, ChangedSlot, ClickType, ContainerClick, InteractionHand, MovePlayerRot,
+    PickItemFromBlock, PickItemFromEntity, PlaceRecipe, PlayerAction, PlayerActionKind,
+    ServerboundContainerClose, SetCarriedItem, SetCreativeModeSlot, SignSide, SignUpdate, UseItem,
+    UseItemOn, move_flags,
 };
 use plank_protocol::types::{BlockHitResult, VarInt, direction};
 use plank_types::BlockPos;
@@ -286,6 +287,16 @@ impl Session {
             input: click.input,
             changed_slots,
             carried: stacks::hashed(&click.carried)?,
+        })
+        .await
+    }
+
+    /// Selects entry `selected` of the bundle in menu slot `slot` (`bundle_item_selected`,
+    /// what a client sends when the player scrolls in the bundle's tooltip).
+    pub async fn select_bundle_item(&mut self, slot: i16, selected: i32) -> Result<()> {
+        self.send(&BundleItemSelected {
+            slot_id: VarInt(i32::from(slot)),
+            selected_item_index: VarInt(selected),
         })
         .await
     }

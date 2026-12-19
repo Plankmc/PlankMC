@@ -24,8 +24,10 @@
 //!   opening a menu while another is open (no `container_close`, spike S4), two viewers, a
 //!   locked chest, a blocked chest, a spectator, a chest removed while open, a furnace (M9b
 //!   D30), also with a block in hand (the menu opens: nothing is placed), a spear's swing, a
-//!   seeded loot-table chest (the rolled contents are compared) and the stonecutter, smithing
-//!   table and loom (their menus open on both). Then the saved-state cross-load: Paper saves a
+//!   seeded loot-table chest (the rolled contents are compared), the stonecutter, smithing
+//!   table and loom (their menus open on both), a stonecutter shift-click into a nearly full
+//!   inventory (the part that does not fit drops) and dying with a crafting table open and
+//!   diamonds on the cursor (both drop at the death spot). Then the saved-state cross-load: Paper saves a
 //!   player
 //!   (inventory, equipment, ender items, selected slot, recipe book) and containers, Plank
 //!   loads them and must send the same join and open packets, Plank saves after changing
@@ -57,8 +59,8 @@ use std::time::Duration;
 use anyhow::Result;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
-use plank_protocol::packets::play::{ClickType, InteractionHand};
-use plank_protocol::types::direction;
+use plank_protocol::packets::play::{ClickType, ContainerButtonClick, InteractionHand};
+use plank_protocol::types::{VarInt, direction};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
     Expect, Kind, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server,
@@ -697,7 +699,7 @@ const ENDER_X: BlockPos = BlockPos::new(2, FLOOR, -2);
 
 /// The container blocks, placed with `/setblock` on both servers.
 const CONTAINERS: &[&str] = &[
-    r#"setblock 2 -60 3 minecraft:chest[facing=north]{Items:[{Slot:0b,id:"minecraft:oak_log",count:7},{Slot:13b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":3}}]}"#,
+    r#"setblock 2 -60 3 minecraft:chest[facing=north]{Items:[{Slot:0b,id:"minecraft:oak_log",count:7},{Slot:13b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":3}},{Slot:20b,id:"minecraft:bundle",count:1,components:{"minecraft:bundle_contents":[{id:"minecraft:dirt",count:10},{id:"minecraft:stone",count:5}]}}]}"#,
     r#"setblock -1 -60 3 minecraft:chest[facing=north,type=right]{Items:[{Slot:0b,id:"minecraft:stone",count:10}]}"#,
     r#"setblock -2 -60 3 minecraft:chest[facing=north,type=left]{Items:[{Slot:0b,id:"minecraft:dirt",count:5}]}"#,
     r#"setblock 4 -60 3 minecraft:barrel[facing=up]{Items:[{Slot:4b,id:"minecraft:oak_planks",count:12}]}"#,
@@ -836,6 +838,46 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         0,
         40,
         ClickType::Swap,
+    )
+    .await?;
+    // A bundle (dirt 10, stone 5) in slot 20: selecting its second entry, taking it out and
+    // inserting it again (the client scrolls, then clicks).
+    step!(s, "chest: bundle select 1", "Alpha", |p| p
+        .select_bundle_item(20, 1));
+    click(
+        s,
+        "chest: bundle take the selected entry",
+        "Alpha",
+        20,
+        1,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "chest: bundle insert it back",
+        "Alpha",
+        20,
+        0,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "chest: bundle take the first entry",
+        "Alpha",
+        20,
+        1,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "chest: bundle put it into 21",
+        "Alpha",
+        21,
+        0,
+        ClickType::Pickup,
     )
     .await?;
     let window = s.open_menu("Alpha")?;
@@ -1096,6 +1138,103 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         open(s, label, "Alpha", pos).await?;
         close_quietly(s, "Alpha").await?;
     }
+
+    // ---- Stonecutter shift-click into a nearly full inventory ------------------------------
+    // Every slot full of dirt except hotbar 8 (63 cobblestone slabs, room for one) and
+    // hotbar 0 (the stone input): shifting the slab result (2) moves one slab in and drops
+    // the other at Alpha's feet, which Bravo sees spawn.
+    s.quietly("clear Alpha").await?;
+    for slot in 0..36 {
+        let name = if slot < 9 {
+            format!("hotbar.{slot}")
+        } else {
+            format!("inventory.{slot}")
+        };
+        s.quietly(&format!(
+            "item replace entity Alpha {name} with minecraft:dirt 64"
+        ))
+        .await?;
+    }
+    s.quietly("item replace entity Alpha hotbar.0 with minecraft:stone 10")
+        .await?;
+    s.quietly("item replace entity Alpha hotbar.8 with minecraft:cobblestone_slab 63")
+        .await?;
+    open(s, "stonecutter (nearly full)", "Alpha", STONECUTTER).await?;
+    // Hotbar 0 is menu slot 29.
+    click(
+        s,
+        "stonecutter: stone into the input",
+        "Alpha",
+        29,
+        0,
+        ClickType::QuickMove,
+    )
+    .await?;
+    let window = s.view("Alpha")?.open.expect("the stonecutter is open");
+    step!(s, "stonecutter: select cobblestone slab", "Alpha", |p| p
+        .send(&ContainerButtonClick {
+            container_id: VarInt(window),
+            button_id: VarInt(2),
+        }));
+    click(
+        s,
+        "stonecutter: shift the result (one drops)",
+        "Alpha",
+        1,
+        0,
+        ClickType::QuickMove,
+    )
+    .await?;
+    close_quietly(s, "Alpha").await?;
+
+    // ---- Death with a crafting table open ---------------------------------------------------
+    // A log in the grid and seven diamonds on the cursor: dying drops both at the death
+    // spot (Bravo sees them spawn), and the respawned inventory is empty. Far from the
+    // spawn and the cross-load: the respawned Alpha neither re-sees nor re-picks the drops.
+    // The kill step is unordered: the death, the drops and the auto-respawn interleave
+    // differently per server.
+    s.quietly("clear Alpha").await?;
+    s.quietly("tp Alpha 20.5 -60 20.5 0 90").await?;
+    s.quietly("tp Bravo 23.5 -60 20.5 90 0").await?;
+    s.quietly("setblock 21 -60 20 minecraft:crafting_table")
+        .await?;
+    s.quietly("give Alpha minecraft:oak_log 1").await?;
+    s.quietly("give Alpha minecraft:diamond 7").await?;
+    open(s, "crafting table", "Alpha", BlockPos::new(21, FLOOR, 20)).await?;
+    // Hotbar 0 and 1 are menu slots 37 and 38 in the crafting table menu.
+    click(
+        s,
+        "table: log to the cursor",
+        "Alpha",
+        37,
+        0,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "table: log into the grid",
+        "Alpha",
+        1,
+        0,
+        ClickType::Pickup,
+    )
+    .await?;
+    click(
+        s,
+        "table: diamonds to the cursor",
+        "Alpha",
+        38,
+        0,
+        ClickType::Pickup,
+    )
+    .await?;
+    let marks = s.begin();
+    s.quietly("kill Alpha").await?;
+    s.end_unordered("die with a crafting table open", &marks)
+        .await?;
+    // The drops leave the world broken again, so the cross-load joins see none of them.
+    s.quietly("kill @e[type=minecraft:item]").await?;
     Ok(())
 }
 
@@ -1306,6 +1445,14 @@ const WHY_LOCKED_REFUSED: &str = "Plank refuses every click touching a locked sl
 /// The ender chest after the two refusals.
 const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and window 0's \
     state id is two ahead on Plank after the two refusal resyncs of WHY_LOCKED_REFUSED";
+/// The death rows: the drops spawn at the same spot on both, but Plank respawns faster, so
+/// its re-pairing of the still-falling items catches them mid-fall where Paper's catches
+/// them on the ground, and Plank re-sends the respawned player's shared flags with the
+/// health update where Paper sends health alone.
+const WHY_DIE_PACKETS: &str = "The carried diamonds and the grid log drop at the same spot \
+    on both; around them, Plank's faster respawn re-pairs the falling items mid-fall (Paper \
+    on the ground) and Plank re-sends the shared flags with the health update (Paper sends \
+    health alone)";
 
 /// Paper and Plank differences of [`containers_differential`].
 const KNOWN_CONTAINERS: &[Known] = &[
@@ -1366,6 +1513,18 @@ const KNOWN_CONTAINERS: &[Known] = &[
             r#"sound 416 source 4 at (20, -476, -12) volume 0.5 | open_screen w3 type 2 TextComponent { content: Translatable { key: "container.enderchest", args: [], fallback: None } } | content w3 s1 n63 [0=1 stone, 1=4 dirt, 54=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 56=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 57=1 shield, 58=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 59=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 60=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}] carried - | slot w0 s7 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | block (2, -60, -2) 11731 | block (2, -59, -2) 0 | block_event (2, -60, -2) 1 1 block 455 | ack 3"#,
         ),
         why: WHY_LOCKED_BARE,
+    },
+    Known {
+        label: "die with a crafting table open @Alpha",
+        paper: Expect::Has("add_entity E1 type 74 at (20.50, -58.68, 20.50)"),
+        plank: Expect::Has("add_entity E1 type 74 at (20.50, -58.68, 20.50)"),
+        why: WHY_DIE_PACKETS,
+    },
+    Known {
+        label: "die with a crafting table open @Bravo",
+        paper: Expect::Has("entity_data Alpha [9=Float(20.0)]"),
+        plank: Expect::Has("entity_data Alpha [9=Float(20.0), 16=Byte(127)]"),
+        why: WHY_DIE_PACKETS,
     },
 ];
 

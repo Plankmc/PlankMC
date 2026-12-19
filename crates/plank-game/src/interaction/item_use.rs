@@ -25,6 +25,7 @@
 
 use plank_items::{ComponentType, ComponentValue, ItemStack};
 
+use super::bundle;
 use super::consume;
 use super::place_context::Hand;
 use super::shoot;
@@ -54,6 +55,8 @@ pub enum UseKind {
     GoatHorn,
     /// `minecraft:brush` (started by `useOn`, never by `use`).
     Brush,
+    /// `minecraft:bundle` (its contents are thrown while it is used).
+    Bundle,
     /// Nothing to use.
     None,
 }
@@ -77,6 +80,7 @@ pub fn kind(stack: &ItemStack) -> UseKind {
         "minecraft:spyglass" => return UseKind::Spyglass,
         "minecraft:goat_horn" => return UseKind::GoatHorn,
         "minecraft:brush" => return UseKind::Brush,
+        "minecraft:bundle" => return UseKind::Bundle,
         _ => {}
     }
     if consume::consumable(stack).is_some() {
@@ -100,6 +104,7 @@ pub fn use_duration(stack: &ItemStack) -> Option<i32> {
         }
         UseKind::Consumable => consume::use_duration(stack),
         UseKind::Brush => Some(200),
+        UseKind::Bundle => Some(bundle::USE_DURATION),
         UseKind::Spyglass | UseKind::GoatHorn | UseKind::None => None,
     }
 }
@@ -149,7 +154,7 @@ pub fn start(
             loadable
         }
         UseKind::Trident => !shoot::trident_refused(ctx, stack),
-        UseKind::Shield | UseKind::Spear | UseKind::Spyglass => true,
+        UseKind::Shield | UseKind::Spear | UseKind::Spyglass | UseKind::Bundle => true,
         UseKind::Consumable | UseKind::GoatHorn | UseKind::Brush | UseKind::None => {
             return UseStart::NotUsed;
         }
@@ -157,7 +162,9 @@ pub fn start(
     if !starts {
         return UseStart::Refused;
     }
-    state.use_state.start(hand, stack.clone(), LONG_USE);
+    state
+        .use_state
+        .start(hand, stack.clone(), use_duration(stack).unwrap_or(LONG_USE));
     if kind == UseKind::Spear {
         crate::combat::spear::use_start(ctx, stack);
     }
@@ -177,6 +184,7 @@ pub fn on_use_tick(
         UseKind::Crossbow => shoot::crossbow_use_tick(state, ctx, stack, remaining),
         UseKind::Spear => crate::combat::spear::kinetic_tick(state, ctx, stack, remaining),
         UseKind::Brush => crate::block_entity::brushable::on_use_tick(state, ctx, stack, remaining),
+        UseKind::Bundle => bundle::on_use_tick(state, ctx, stack, remaining),
         _ => {}
     }
 }
@@ -204,6 +212,7 @@ mod tests {
     use super::*;
 
     fn stack(name: &str) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), 1)
     }
 

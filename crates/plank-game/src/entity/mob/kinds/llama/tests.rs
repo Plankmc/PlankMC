@@ -1153,3 +1153,182 @@ fn llama_ridden_jump_follows_the_saddle() {
     llama_jump_case("minecraft:trader_llama", false);
     llama_jump_case("minecraft:trader_llama", true);
 }
+
+/// Puts a leash on the mob `id` (its holder is itself; only presence is read).
+fn leash_on(world: &mut MemoryWorld, id: i32) {
+    let uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    mob.mob.leash = Some(crate::entity::leash::LeashData::new(
+        crate::entity::leash::Holder::Entity(uuid),
+    ));
+}
+
+/// Links `id` behind `head` in its caravan chain.
+fn link_behind(world: &mut dyn BlockWorld, id: i32, head: i32) {
+    edit_data(world, id, |data| data.caravan_head = Some(head));
+}
+
+/// The follow goal continues only while the chain is rooted in a leash; far from the
+/// head it boosts the speed once, then counts down, then refuses.
+#[test]
+fn m11d_ll_caravan_continue_follows_the_root_and_the_far_counter() {
+    use crate::entity::ai::test_support::Harness;
+
+    // Rooted two hops out: continues, speed and counter untouched.
+    let mut h = Harness::new("minecraft:llama", AT);
+    let middle = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(10.5, 64.0, 8.5));
+    let root = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(12.5, 64.0, 8.5));
+    link_behind(&mut h.world, h.id, middle);
+    link_behind(&mut h.world, middle, root);
+    leash_on(&mut h.world, root);
+    let mut goal = caravan::LlamaFollowCaravanGoal {
+        speed: 2.1,
+        dist_check_counter: 0,
+    };
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    assert_eq!(goal.speed, 2.1);
+    assert_eq!(goal.dist_check_counter, 0);
+
+    // The same chain without the leash at its root refuses.
+    let mut h = Harness::new("minecraft:llama", AT);
+    let middle = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(10.5, 64.0, 8.5));
+    let root = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(12.5, 64.0, 8.5));
+    link_behind(&mut h.world, h.id, middle);
+    link_behind(&mut h.world, middle, root);
+    let mut goal = caravan::LlamaFollowCaravanGoal {
+        speed: 2.1,
+        dist_check_counter: 0,
+    };
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+
+    // Far from a leashed head: the speed grows by a fifth and the counter is set.
+    let mut h = Harness::new("minecraft:llama", AT);
+    let head = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(38.5, 64.0, 8.5));
+    link_behind(&mut h.world, h.id, head);
+    leash_on(&mut h.world, head);
+    let mut goal = caravan::LlamaFollowCaravanGoal {
+        speed: 2.1,
+        dist_check_counter: 0,
+    };
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    assert!((goal.speed - 2.1 * 1.2).abs() < 1e-12);
+    assert_eq!(goal.dist_check_counter, 40);
+
+    // Far, already fast, counter spent: refuses without touching either field.
+    let mut goal = caravan::LlamaFollowCaravanGoal {
+        speed: 4.0,
+        dist_check_counter: 0,
+    };
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+    assert_eq!(goal.speed, 4.0);
+    assert_eq!(goal.dist_check_counter, 0);
+
+    // Far, already fast, counter running: continues and counts down by one.
+    let mut goal = caravan::LlamaFollowCaravanGoal {
+        speed: 4.0,
+        dist_check_counter: 5,
+    };
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    assert_eq!(goal.dist_check_counter, 4);
+}
+
+/// A chain that reaches its leash only past the hop limit does not continue.
+#[test]
+fn m11d_ll_caravan_continue_refuses_past_the_hop_limit() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:llama", AT);
+    let mut behind = h.id;
+    for step in 1..=9_i32 {
+        let node = h.world.add_mob(
+            "minecraft:llama",
+            Vec3::new(8.5 + f64::from(step), 64.0, 8.5),
+        );
+        link_behind(&mut h.world, behind, node);
+        behind = node;
+    }
+    let root = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(18.5, 64.0, 8.5));
+    link_behind(&mut h.world, behind, root);
+    leash_on(&mut h.world, root);
+    let mut goal = caravan::LlamaFollowCaravanGoal {
+        speed: 2.1,
+        dist_check_counter: 0,
+    };
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+}
+
+/// Joining prefers the nearest caravan tail over a nearer leashed llama, provided the
+/// tail's chain is rooted in a leash.
+#[test]
+fn m11d_ll_caravan_join_prefers_a_rooted_tail() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:llama", AT);
+    let root = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(15.5, 64.0, 8.5));
+    leash_on(&mut h.world, root);
+    let tail = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(13.5, 64.0, 8.5));
+    link_behind(&mut h.world, tail, root);
+    let leashed = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(11.5, 64.0, 8.5));
+    leash_on(&mut h.world, leashed);
+    let mut goal = LlamaGoal::follow_caravan(2.1);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(data_of(&h.world, h.id).caravan_head, Some(tail));
+    assert_eq!(data_of(&h.world, tail).caravan_tail, Some(h.id));
+}
+
+/// The nearest tail inside two blocks refuses the join outright, and a tail whose chain
+/// has no leash at its root is refused too.
+#[test]
+fn m11d_ll_caravan_join_refuses_a_close_or_unrooted_tail() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:llama", AT);
+    let root = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(14.5, 64.0, 8.5));
+    leash_on(&mut h.world, root);
+    let tail = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(9.5, 64.0, 8.5));
+    link_behind(&mut h.world, tail, root);
+    let leashed = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(13.5, 64.0, 8.5));
+    leash_on(&mut h.world, leashed);
+    let mut goal = LlamaGoal::follow_caravan(2.1);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(data_of(&h.world, h.id).caravan_head, None);
+
+    let mut h = Harness::new("minecraft:llama", AT);
+    let rootless = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(15.5, 64.0, 8.5));
+    let tail = h
+        .world
+        .add_mob("minecraft:llama", Vec3::new(13.5, 64.0, 8.5));
+    link_behind(&mut h.world, tail, rootless);
+    let mut goal = LlamaGoal::follow_caravan(2.1);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(data_of(&h.world, h.id).caravan_head, None);
+}

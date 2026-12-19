@@ -32,6 +32,7 @@ fn profession(name: &str) -> u32 {
 }
 
 fn stack(name: &str, count: i32) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), count)
 }
 
@@ -954,6 +955,64 @@ fn a_murder_by_a_mob_is_gossip_too() {
     );
 }
 
+/// A witnessed kill queues the trading witness's price refresh inside the death handling,
+/// before the death's own entity event: the application then updates and resends its
+/// offers in that order (the packet-order test is on the application side).
+#[test]
+fn witnessed_kill_refreshes_the_trading_witness_prices() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::NearestVisible;
+    use crate::entity::events::EntityEvent;
+
+    let mut world = MemoryWorld::new();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(1.5, 64.0, 2.5));
+    player.uuid = 0xabc;
+    world.set_players(vec![player]);
+    let victim = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let witness = world.add_mob("minecraft:villager", Vec3::new(4.5, 64.0, 0.5));
+    state_of_mut(&mut world, witness).trading_player = Some(9000);
+    let brain = store_mob_mut(&mut world, victim)
+        .ai
+        .as_mut()
+        .unwrap()
+        .brain
+        .as_deref_mut()
+        .unwrap();
+    brain.memories.set(
+        crate::entity::ai::brain::memory::MemoryId::NearestVisibleLivingEntities,
+        crate::entity::ai::brain::memory::MemoryValue::Visible(NearestVisible::new(vec![
+            EntityRef::Stored(witness),
+        ])),
+    );
+    let source = crate::living::damage::DamageSource {
+        causing: Some(EntityRef::Player(9000)),
+        direct: Some(EntityRef::Player(9000)),
+        ..crate::living::damage::DamageSource::of("minecraft:player_attack")
+    };
+    crate::entity::mob::death::die(&mut world, victim, &source);
+    let events = world.context_ref().events.entities.events();
+    let refresh = events.iter().position(|event| {
+        matches!(
+            event,
+            EntityEvent::MerchantPrices { merchant, player }
+                if *merchant == witness && *player == 9000
+        )
+    });
+    let death = events.iter().position(|event| {
+        matches!(
+            event,
+            EntityEvent::EntityEvent { id, event }
+                if *id == victim && *event == crate::entity::mob::death::DEATH_EVENT
+        )
+    });
+    let refresh = refresh.expect("the kill queued the trading witness's price refresh");
+    let death = death.expect("the victim's death event");
+    assert!(
+        refresh < death,
+        "the prices refresh in the death handling, before its event (refresh {refresh}, death {death})"
+    );
+}
+
 /// Only a death gives places back: a discarded villager keeps them, as in vanilla.
 #[test]
 fn a_discarded_villager_keeps_its_places() {
@@ -1160,6 +1219,35 @@ fn m11e_vc_interact_gates_the_trade() {
     );
 }
 
+/// T4: a sleeping villager passes the interaction to the parent (`mobInteract`'s
+/// `isSleeping` gate): no trade starts, no unhappy counter.
+#[test]
+fn m11e_vc_sleeping_villager_cannot_be_traded_with() {
+    use crate::interaction::place_context::Hand;
+    use crate::interaction::use_on::InteractionResult;
+    use crate::world::PlayerFacts;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    store_mob_mut(&mut world, id).mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+    let mut facts = PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 1.5));
+    facts.hands[0] = ItemId::from_name("minecraft:emerald").unwrap();
+    world.add_player(facts);
+    state_of_mut(&mut world, id).offers = Some(offers_with_one_recipe());
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        super::interact(&mut cx, 7, Hand::Main),
+        InteractionResult::Pass
+    );
+    assert_eq!(state_of(cx.world, id).trading_player, None);
+    assert_eq!(state_of(cx.world, id).unhappy_counter, 0);
+}
+
 #[test]
 fn m11e_vc_baby_refuses_the_trade() {
     use crate::interaction::place_context::Hand;
@@ -1185,6 +1273,53 @@ fn m11e_vc_baby_refuses_the_trade() {
         InteractionResult::Success(SwingSource::Client)
     );
     assert_eq!(state_of(cx.world, id).unhappy_counter, 40);
+}
+
+/// T6: a main-hand interaction awards `talked_to_villager` (even with no offers);
+/// off hand, baby and sleeping interactions do not.
+#[test]
+fn m11e_vc_talked_to_villager_statistic() {
+    use crate::award::RecordingAwards;
+    use crate::interaction::place_context::Hand;
+    use crate::world::PlayerFacts;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let mut facts = PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 1.5));
+    facts.hands[0] = ItemId::from_name("minecraft:emerald").unwrap();
+    world.add_player(facts);
+    let awards = RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    let talked = "stat:7:minecraft:talked_to_villager:1".to_owned();
+    let log = |awards: &RecordingAwards| awards.log.lock().unwrap().clone();
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    // No offers, main hand: consumed, and the statistic counts.
+    let _ = super::interact(&mut cx, 7, Hand::Main);
+    assert!(
+        log(&awards).contains(&talked),
+        "main hand talked: {:?}",
+        log(&awards)
+    );
+    awards.log.lock().unwrap().clear();
+    // Off hand: no statistic.
+    let _ = super::interact(&mut cx, 7, Hand::Off);
+    assert!(!log(&awards).contains(&talked), "off hand stays silent");
+    // Sleeping: passes, no statistic.
+    store_mob_mut(cx.world, id).mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+    let _ = super::interact(&mut cx, 7, Hand::Main);
+    assert!(!log(&awards).contains(&talked), "sleeping stays silent");
+    store_mob_mut(cx.world, id).mob.sleeping_pos = None;
+    // Baby: refuses before the award.
+    if let Some(ageable) = store_mob_mut(cx.world, id).mob.ageable.as_mut() {
+        ageable.age = -100;
+    }
+    let _ = super::interact(&mut cx, 7, Hand::Main);
+    assert!(!log(&awards).contains(&talked), "baby stays silent");
 }
 
 #[test]

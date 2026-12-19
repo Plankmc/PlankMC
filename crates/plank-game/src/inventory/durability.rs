@@ -80,11 +80,13 @@ mod tests {
     use crate::loot::random::LegacyRandom;
 
     fn pickaxe() -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name("minecraft:wooden_pickaxe").unwrap(), 1)
     }
 
     #[test]
     fn damage_grows_and_the_tool_breaks_at_max_damage() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut random = LegacyRandom::new(1);
         let mut tool = pickaxe();
         let max = tool.max_damage().unwrap();

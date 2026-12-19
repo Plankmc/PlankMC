@@ -1045,3 +1045,85 @@ fn gates_a_powered_wither_refuses_ice_balls() {
         assert!(!hurt(&mut h, &source, 10.0), "powered: no ice ball");
     });
 }
+
+/// `FlyingMoveControl.tick` divides by the float pi widened to double, not the double
+/// pi: this gap's heading rounds to a different float under the double divisor.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the heading narrows to a float like the control's"
+)]
+fn the_move_control_divides_by_the_widened_float_pi() {
+    use crate::entity::ai::control::{JumpControl, MoveControl, rotlerp};
+    use crate::util::mth::atan2;
+
+    let (x, z) = (0.3142, 1.026);
+    let heading = |pi: f64| {
+        let wanted = (atan2(z, x) * 180.0 / pi) as f32 - 90.0;
+        rotlerp(0.0, wanted, 90.0)
+    };
+    let official = heading(f64::from(std::f32::consts::PI));
+    let plain = heading(std::f64::consts::PI);
+    assert_ne!(
+        official.to_bits(),
+        plain.to_bits(),
+        "the gap must distinguish the divisors"
+    );
+
+    let mut h = Harness::new("minecraft:wither", Vec3::new(0.0, 64.0, 0.0));
+    let mut moves = MoveControl::default();
+    let mut jump = JumpControl::default();
+    moves.set_wanted_position(x, 64.0, z, 1.0);
+    let yaw = h.mob(|cx| {
+        cx.base_mut().yaw = 0.0;
+        move_control_tick(cx, &mut moves, &mut jump, false);
+        cx.base().yaw
+    });
+    assert_eq!(yaw.to_bits(), official.to_bits());
+}
+
+/// The official yaw: `(float)Mth.atan2(z, x) * (180.0F / (float)Math.PI) - 90.0F`.
+#[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+fn float_order(atan2: f64) -> f32 {
+    (atan2 as f32) * (180.0f32 / std::f32::consts::PI) - 90.0
+}
+
+/// The same formula with the atan2 result kept as a double until the end.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the old code's cast, for comparison"
+)]
+fn double_order(atan2: f64) -> f32 {
+    (atan2 * 180.0 / std::f64::consts::PI) as f32 - 90.0
+}
+
+/// `WitherBoss.aiStep` computes the yaw in float after the atan2, not in double and then
+/// narrowed: the motion is one where the two orders round to different floats.
+#[test]
+#[allow(
+    clippy::float_cmp,
+    reason = "the exact float is what the orders are compared on"
+)]
+fn wither_yaw_follows_the_official_float_order() {
+    let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+    let (x, z) = [
+        (0.1, 0.5),
+        (0.3, 0.7),
+        (1.0, 0.1),
+        (0.05, 0.3),
+        (2.0, 1.0),
+        (0.7, 1.3),
+    ]
+    .into_iter()
+    .find(|(x, z)| {
+        let atan2 = crate::util::mth::atan2(*z, *x);
+        float_order(atan2) != double_order(atan2)
+    })
+    .expect("one of these motions tells the orders apart");
+    base_mut(&mut h.world, h.id).motion = Vec3::new(x, 0.0, z);
+    h.mob(pre_ai_step);
+    assert_eq!(
+        base(&h.world, h.id).yaw,
+        float_order(crate::util::mth::atan2(z, x))
+    );
+}

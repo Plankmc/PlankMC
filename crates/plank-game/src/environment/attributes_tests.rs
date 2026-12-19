@@ -12,6 +12,7 @@ use crate::world::memory::MemoryWorld;
 
 /// The overworld's dimension facts.
 fn overworld() -> &'static Dimension {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension("minecraft:overworld").unwrap()
 }
 
@@ -470,6 +471,7 @@ fn nether_sky_light_from_dimension() {
 /// 26.3 (jungles, swamps, peaks, snowy slopes, mushroom fields) answer true.
 #[test]
 fn fire_burnout_by_biome() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut burnout: Vec<&str> = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .unwrap()
         .entries
@@ -539,6 +541,7 @@ fn fire_burnout_reads_the_block_in_26_4() {
 /// `increased_fire_burnout` comes from biomes, and no dimension type or timeline sets it.
 #[test]
 fn only_fire_burnout_from_biomes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let biome_count = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .unwrap()
         .len();

@@ -157,8 +157,11 @@ impl Player {
     }
 
     /// `readAdditionalSaveData` for the living state (D22): the stored keys become the living
-    /// state (the attribute map through `AttributeMap::load`) and the body. A player reset to
-    /// full health (D12) gets the maximum health. Runs once, when the player is placed.
+    /// state (the attribute map through `AttributeMap::load`) and the body. A player who
+    /// joined dead (saved with no health) stays dead: health 0 and the dead flag, with the
+    /// death time held just below the body-removal tick so the first living ticks send the
+    /// stored health and then remove the body, as a death in play does. Runs once, when the
+    /// player is placed.
     pub(in crate::game) fn load_saved_living(&mut self) {
         if self.movement.vitals.loaded {
             return;
@@ -179,9 +182,12 @@ impl Player {
                 self.living.experience.seed = random.next_int_unbounded();
             }
         }
-        if self.health_reset {
-            self.living.health = tick::max_health(&self.living);
-            self.living.death_time = 0;
+        if self.saved_dead {
+            self.living.health = 0.0;
+            self.living.dead = true;
+            if self.living.death_time > 19 {
+                self.living.death_time = 19;
+            }
         }
     }
 
@@ -1191,7 +1197,8 @@ impl ServerState {
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
-                | LivingEvent::MotionToTrackers(_) => {}
+                | LivingEvent::MotionToTrackers(_)
+                | LivingEvent::DropItem { .. } => {}
                 // A shield-blocked hurt's triggers fired inside the hurt: their awards
                 // go out now, before the block sound behind this marker.
                 LivingEvent::FlushAwards => self.flush_awards(),
@@ -1267,6 +1274,11 @@ impl ServerState {
                     self.tracking
                         .send_to_player_viewers(connection, &bytes, &mut self.players);
                 }
+            }
+            // `LivingEntity.drop(stack, true, PREDICTED)`: the main hand swings for the
+            // viewers and the item spawns with the player as its thrower.
+            LivingEvent::DropItem { stack } => {
+                self.drop_from_player(connection, stack.clone(), true);
             }
             _ => return false,
         }

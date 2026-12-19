@@ -156,13 +156,13 @@ fn is_disabled(raw: &Compound, slot: EquipmentSlot) -> bool {
 }
 
 /// `canUseSlot`: neither the body nor the saddle slot, nor a disabled one.
-fn can_use_slot(raw: &Compound, slot: EquipmentSlot) -> bool {
+pub fn can_use_slot(raw: &Compound, slot: EquipmentSlot) -> bool {
     !matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle) && !is_disabled(raw, slot)
 }
 
 /// `getEquipmentSlotForItem`: the slot the item's `equippable` names when the stand can use it,
 /// else the main hand.
-fn slot_for_item(raw: &Compound, stack: &ItemStack) -> EquipmentSlot {
+pub fn slot_for_item(raw: &Compound, stack: &ItemStack) -> EquipmentSlot {
     match crate::menu::slot::equippable(stack) {
         Some(equippable) if can_use_slot(raw, equippable.slot) => equippable.slot,
         _ => EquipmentSlot::Mainhand,
@@ -503,6 +503,15 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
     if stored.kind() != Some(StaticKind::ArmorStand) || !entity.base.is_alive() {
         return false;
     }
+    // Snapshot the facts the branches read, ending the store borrow before recording.
+    let snapshot = entity.clone();
+    let base_invulnerable = entity.base.invulnerable;
+    let on_fire = entity.base.remaining_fire_ticks > 0;
+    let current_health = health(&stored.raw);
+    let invisible = stored.is_invisible();
+    let marker = is_marker(&stored.raw);
+    // 26.4 `LivingEntity.lastDamageSource`: kept for the shrieker's attacker resolution.
+    super::hanging::record_last_damage(world, id, source);
     let by_mob = matches!(
         source.causing,
         Some(EntityRef::Stored(other))
@@ -519,13 +528,10 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
         return false;
     }
     let creative = is_creative_player(world.as_dyn(), source.causing);
-    let invulnerable = entity.base.invulnerable && !creative;
-    if invulnerable || stored.is_invisible() || is_marker(&stored.raw) {
+    let invulnerable = base_invulnerable && !creative;
+    if invulnerable || invisible || marker {
         return false;
     }
-    let snapshot = entity.clone();
-    let on_fire = entity.base.remaining_fire_ticks > 0;
-    let current_health = health(&stored.raw);
     if source.is_tagged("minecraft:is_explosion") {
         broken_by_anything(world, &snapshot);
         kill(world, id, source.causing);

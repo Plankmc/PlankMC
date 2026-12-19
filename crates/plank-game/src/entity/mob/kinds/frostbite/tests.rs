@@ -148,6 +148,57 @@ fn a_zombie_waist_deep_in_powder_snow_becomes_a_frostbite() {
     });
 }
 
+/// A husk or a drowned frozen in powder snow converts to a zombie in 26.4 (level events
+/// 1041 and 1058); in 26.3 the freezing tracker does not run.
+#[test]
+fn husk_and_drowned_convert_when_frozen_in_26_4() {
+    let converts = |from: &str, sound: i32| {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, id) = world_with(from);
+            world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
+            for _ in 0..441 {
+                powder_pass(&mut world, id);
+                with_cx(&mut world, id, super::zombie::tick_freezing);
+            }
+            assert!(
+                world.context_ref().entities.get(id).is_none(),
+                "{from} gone"
+            );
+            assert!(world.context_ref().entities.iter().any(|entity| matches!(
+                &entity.kind,
+                EntityKind::Mob(mob) if matches!(mob.species, Species::Zombie(_))
+            )));
+            let events: Vec<i32> = world
+                .context()
+                .events
+                .drain()
+                .filter_map(|e| match e {
+                    crate::world::events::WorldEvent::LevelEvent { event, .. } => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert!(events.contains(&sound), "{from}: {events:?}");
+        });
+    };
+    converts("husk", 1041);
+    converts("drowned", 1058);
+
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        for from in ["husk", "drowned"] {
+            let (mut world, id) = world_with(from);
+            world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
+            for _ in 0..441 {
+                powder_pass(&mut world, id);
+                with_cx(&mut world, id, super::zombie::tick_freezing);
+            }
+            assert!(
+                world.context_ref().entities.get(id).is_some(),
+                "{from} stays in 26.3"
+            );
+        }
+    });
+}
+
 /// A frostbite does not convert when freezing (`Frostbite.convertsWhenFreezing` is false).
 #[test]
 fn a_frostbite_in_powder_snow_stays_a_frostbite() {

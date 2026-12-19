@@ -214,6 +214,12 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// The player's `extinguishSoundCooldown` (26.4): ticks until the fire-extinguished
+    /// sound may play again. Zero by default.
+    fn extinguish_cooldown(&self, player: i32) -> i32 {
+        let _ = player;
+        0
+    }
     /// The player's equipment stacks in `EQUIPMENT_ORDER` (the victim-equipment half
     /// of a projectile hit's post-attack effects: Thorns). Empty by default: a port
     /// that does not track equipment runs no victim-equipment effects.
@@ -362,6 +368,7 @@ mod tests {
     use crate::world::memory::MemoryWorld;
 
     fn arrow_compound() -> Compound {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut stored = Compound::new();
         stored.insert("id", Tag::String("minecraft:arrow".to_owned()));
         stored.insert(

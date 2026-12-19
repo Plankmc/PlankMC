@@ -694,6 +694,7 @@ fn summon_every_projectile_kind_26_4() {
 
 #[test]
 fn trident_foil_follows_the_stack_only_when_made_from_an_item() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut glowing = ItemStack::of(ItemId::from_name("minecraft:trident").unwrap(), 1);
     glowing.set(
         ComponentType::ENCHANTMENT_GLINT_OVERRIDE,

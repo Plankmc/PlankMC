@@ -117,6 +117,11 @@ impl MemoryWorld {
 
     /// An empty overworld with the given behaviour.
     pub fn with_behaviour(behaviour: &'static dyn BlockBehaviour) -> Self {
+        // In this crate's tests the in-memory world is the fixture every game-rules test
+        // starts from, so the jar's registry data is installed here, once, before the
+        // dimension type is read. Production builds compile the hook out.
+        #[cfg(test)]
+        plank_mojang::testing::install_registries().expect("official server jar");
         Self {
             dimension: dimension_type("minecraft:overworld")
                 .unwrap_or_else(|| panic!("generated data has no overworld")),
@@ -1104,6 +1109,27 @@ impl LivingCtx for MemoryLivingCtx<'_> {
 
     fn world(&mut self) -> &mut dyn BlockWorld {
         self.world
+    }
+
+    fn is_silent(&self) -> bool {
+        self.world
+            .context_ref()
+            .entities
+            .get(self.id)
+            .is_some_and(|entity| entity.base.silent)
+    }
+
+    fn sound_source(&self) -> crate::world::events::SoundSource {
+        match self
+            .world
+            .context_ref()
+            .entities
+            .get(self.id)
+            .map(|entity| &entity.kind)
+        {
+            Some(crate::entity::EntityKind::Mob(mob)) => mob.sound_source(),
+            _ => crate::world::events::SoundSource::Players,
+        }
     }
 
     fn position(&self) -> Vec3 {

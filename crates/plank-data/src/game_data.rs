@@ -16,6 +16,43 @@ use std::sync::OnceLock;
 use crate::game_version::GameVersion;
 use crate::{enchantment_providers, providers, registry, worldgen};
 
+/// The version's synchronized registry entries, in network id order, read from the
+/// official server jar at startup. Resolved on read, so a [`GameData`] built before the
+/// install still serves its other fields; reading this part before the install panics
+/// (see [`registry::registry_data_tables`]). Dereferences to the installed table.
+#[derive(Debug, Clone, Copy)]
+pub struct RegistryData {
+    version: GameVersion,
+}
+
+impl std::ops::Deref for RegistryData {
+    type Target = [(&'static str, &'static [(&'static str, &'static str)])];
+
+    fn deref(&self) -> &Self::Target {
+        registry::registry_data_tables(self.version)
+    }
+}
+
+impl IntoIterator for RegistryData {
+    type Item = &'static (&'static str, &'static [(&'static str, &'static str)]);
+    type IntoIter =
+        std::slice::Iter<'static, (&'static str, &'static [(&'static str, &'static str)])>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        registry::registry_data_tables(self.version).iter()
+    }
+}
+
+impl IntoIterator for &RegistryData {
+    type Item = &'static (&'static str, &'static [(&'static str, &'static str)]);
+    type IntoIter =
+        std::slice::Iter<'static, (&'static str, &'static [(&'static str, &'static str)])>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        registry::registry_data_tables(self.version).iter()
+    }
+}
+
 /// Every version-selected data set of one [`GameVersion`].
 #[derive(Debug)]
 pub struct GameData {
@@ -23,8 +60,9 @@ pub struct GameData {
     pub version: GameVersion,
     /// The version's worldgen registries.
     pub worldgen: &'static worldgen::Tables,
-    /// The version's synchronized registry entries, in network id order.
-    pub registry_data: &'static [(&'static str, &'static [(&'static str, &'static str)])],
+    /// The version's synchronized registry entries, in network id order. Resolved on
+    /// read; panics when read before the registry data was installed.
+    pub registry_data: RegistryData,
     /// The version's context number providers.
     pub context_providers: &'static providers::Tables,
     /// The version's enchantment providers.
@@ -35,19 +73,26 @@ static DATA_26_3: OnceLock<GameData> = OnceLock::new();
 static DATA_26_4: OnceLock<GameData> = OnceLock::new();
 
 impl GameData {
-    /// The data of `version`, built on first use.
+    /// The data of `version`, built on first use. The fields that do not depend on the
+    /// registry data read from the official server jar are ready at once; the
+    /// [`registry_data`](GameData::registry_data) part is resolved on read and panics
+    /// when read before `version`'s registry data was installed.
     pub fn get(version: GameVersion) -> &'static GameData {
         let slot = match version {
             GameVersion::V26_3 => &DATA_26_3,
             GameVersion::V26_4 => &DATA_26_4,
         };
-        slot.get_or_init(|| GameData {
+        slot.get_or_init(|| GameData::build(version))
+    }
+
+    fn build(version: GameVersion) -> Self {
+        Self {
             version,
             worldgen: worldgen::tables(version),
-            registry_data: registry::registry_data_tables(version),
+            registry_data: RegistryData { version },
             context_providers: providers::tables(version),
             enchantment_providers: enchantment_providers::providers(version),
-        })
+        }
     }
 
     /// The data of the version this server runs.

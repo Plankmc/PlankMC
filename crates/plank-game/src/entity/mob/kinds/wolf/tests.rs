@@ -28,6 +28,7 @@ fn wolf_type() -> i32 {
 }
 
 fn item(name: &str) -> ItemId {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemId::from_name(name).unwrap()
 }
 
@@ -1246,6 +1247,7 @@ fn gates_a_dye_of_the_collar_colour_toggles_sitting_in_26_4() {
 #[test]
 fn sound_names_follow_both_version_data_sets() {
     use plank_data::{GameVersion, game_data};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let names = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
         game_data::with_version(version, || {
@@ -1264,4 +1266,202 @@ fn sound_names_follow_both_version_data_sets() {
     });
     assert_eq!(names[0], names[1]);
     assert!(!names[0].is_empty());
+}
+
+/// The tail angle's pinned order: angry outranks a tame wolf (it is decided before
+/// the health ratio), and the tame value keeps its exact float arithmetic.
+#[test]
+fn tail_angry_wins_over_tame_and_the_ratio_bits() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame.tame = true;
+        wolf.anger.end_time = 1_000_000;
+    });
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.health = mob.living.max_health() / 2.0;
+    }
+    {
+        let mut players = NoPlayers;
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            tail_angle(&cx).to_bits(),
+            1.539_380_4_f32.to_bits(),
+            "angry first"
+        );
+    }
+    // Not angry any more: (max − health) / max, then (0.55 − ratio × 0.4) × π, bit-exact.
+    edit_wolf(&mut world, id, |wolf| wolf.anger.end_time = 0);
+    let (max, health) = {
+        let mob = mob_of(&world, id);
+        (mob.living.max_health(), mob.living.health)
+    };
+    let damage_ratio = (max - health) / max;
+    let expected = (0.55 - damage_ratio * 0.4) * std::f32::consts::PI;
+    {
+        let mut players = NoPlayers;
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            tail_angle(&cx).to_bits(),
+            expected.to_bits(),
+            "tame half health"
+        );
+    }
+    // Wild: the resting fifth of π, bit-exact.
+    edit_wolf(&mut world, id, |wolf| wolf.tame.tame = false);
+    let mut players = NoPlayers;
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        tail_angle(&cx).to_bits(),
+        (std::f32::consts::PI / 5.0).to_bits(),
+        "wild rest"
+    );
+}
+
+/// The ambient sound's draw discipline: angry never draws; otherwise exactly one
+/// `nextInt(3)`, and zero splits into the whine (tame, health below 20) and the pant.
+#[test]
+fn ambient_sound_angry_never_draws_and_zero_splits() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let voices = sound_names("minecraft:classic", false);
+    let hurt_tame = WolfAmbient {
+        angry: false,
+        tame: true,
+        health: 19.0,
+        baby: false,
+        sound_variant: "minecraft:classic",
+    };
+    let zero_seed = (0..10_000)
+        .find(|&seed| JavaRandom::new(seed).next_int(3) == 0)
+        .unwrap();
+    let nonzero_seed = (0..10_000)
+        .find(|&seed| JavaRandom::new(seed).next_int(3) != 0)
+        .unwrap();
+
+    let mut angry_draw = JavaRandom::new(zero_seed);
+    assert_eq!(
+        ambient_sound(
+            WolfAmbient {
+                angry: true,
+                ..hurt_tame
+            },
+            &mut angry_draw
+        ),
+        voices.growl
+    );
+    assert_eq!(angry_draw.next_int(3), 0, "the angry path drew nothing");
+
+    let mut whine_draw = JavaRandom::new(zero_seed);
+    assert_eq!(ambient_sound(hurt_tame, &mut whine_draw), voices.whine);
+
+    let mut pant_draw = JavaRandom::new(zero_seed);
+    assert_eq!(
+        ambient_sound(
+            WolfAmbient {
+                tame: false,
+                ..hurt_tame
+            },
+            &mut pant_draw
+        ),
+        voices.pant
+    );
+
+    let mut pant_at_full = JavaRandom::new(zero_seed);
+    assert_eq!(
+        ambient_sound(
+            WolfAmbient {
+                health: 20.0,
+                ..hurt_tame
+            },
+            &mut pant_at_full
+        ),
+        voices.pant,
+        "health 20 is not below the limit"
+    );
+
+    let mut ambient_draw = JavaRandom::new(nonzero_seed);
+    assert_eq!(ambient_sound(hurt_tame, &mut ambient_draw), voices.ambient);
+    let mut mirror = JavaRandom::new(nonzero_seed);
+    mirror.next_int(3);
+    assert_eq!(
+        ambient_draw.next_long(),
+        mirror.next_long(),
+        "exactly one draw"
+    );
+}
+
+/// The wet shake starts only wet, unshaken and on the ground: airborne or already
+/// shaking wolves keep their counters and emit no event.
+#[test]
+fn wet_shake_needs_the_ground_and_an_unshaken_wolf() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| wolf.is_wet = true);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        crate::entity::mob::kinds::ai_step(&mut cx);
+    }
+    assert!(!wolf_of(&world, id).is_shaking, "airborne: no shake");
+    assert!(entity_events_of(&world).is_empty(), "airborne: no event");
+
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.on_ground = true;
+    }
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.is_shaking = true;
+        wolf.shake_anim = 0.7;
+        wolf.shake_anim_o = 0.6;
+    });
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        crate::entity::mob::kinds::ai_step(&mut cx);
+    }
+    let wolf = wolf_of(&world, id);
+    assert_eq!(wolf.shake_anim, 0.7, "already shaking: counter untouched");
+    assert_eq!(
+        wolf.shake_anim_o, 0.6,
+        "already shaking: old counter untouched"
+    );
+    assert!(
+        entity_events_of(&world).is_empty(),
+        "already shaking: no event"
+    );
+}
+
+/// Mating needs a wolf partner: a pig or a missing partner is refused outright.
+#[test]
+fn mate_rejected_for_a_non_wolf_or_missing_partner() {
+    let mut world = MemoryWorld::new();
+    world.add_player(facts(ItemId::AIR));
+    let me = world.add_mob("minecraft:wolf", AT);
+    let pig = world.add_mob("minecraft:pig", Vec3::new(AT.x + 1.0, AT.y, AT.z));
+    set_wolf(&mut world, me, true, false);
+    let mut players = NoPlayers;
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: me,
+    };
+    assert!(!mate_allowed(&cx, pig), "a pig is not a wolf");
+    assert!(!mate_allowed(&cx, 999_999), "no such partner");
 }

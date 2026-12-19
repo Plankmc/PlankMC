@@ -588,6 +588,7 @@ mod tests {
     }
 
     fn overworld() -> &'static plank_data::dimension::DimensionType {
+        plank_mojang::testing::install_registries().expect("official server jar");
         plank_data::dimension::dimension_type("minecraft:overworld").unwrap()
     }
 

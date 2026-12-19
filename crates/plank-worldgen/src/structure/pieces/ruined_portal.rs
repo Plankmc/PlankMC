@@ -334,59 +334,99 @@ fn find_suitable_y(
     surface_y: i32,
     bbox: &BoundingBox,
 ) -> i32 {
-    let min_y = env.level.min_y + 15;
-    let y_span = bbox.y_span();
-    let new_y = match placement {
-        VerticalPlacement::InNether => {
-            if air_pocket {
-                between_inclusive(random, 32, 100)
-            } else if random.next_float() < 0.5 {
-                between_inclusive(random, 27, 29)
-            } else {
-                between_inclusive(random, 29, 100)
-            }
-        }
-        VerticalPlacement::InMountain => within_interval(random, 70, surface_y - y_span),
-        VerticalPlacement::Underground => within_interval(random, min_y, surface_y - y_span),
-        VerticalPlacement::PartlyBuried => surface_y - y_span + between_inclusive(random, 2, 8),
-        VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor => surface_y,
-    };
-    let columns = [
+    let floor_limit = env.level.min_y + 15;
+    let starting = starting_height(
+        random,
+        placement,
+        air_pocket,
+        surface_y,
+        bbox.y_span(),
+        floor_limit,
+    );
+    // Corner fetch order matters: the four bottom corners, in box order.
+    let corner_columns = [
         env.base_column(bbox.min_x, bbox.min_z),
         env.base_column(bbox.max_x, bbox.min_z),
         env.base_column(bbox.min_x, bbox.max_z),
         env.base_column(bbox.max_x, bbox.max_z),
     ];
-    let heightmap = match placement {
+    let ground_kind = match placement {
         VerticalPlacement::OnOceanFloor => HeightmapKind::OceanFloorWg,
         _ => HeightmapKind::WorldSurfaceWg,
     };
-    // 26.4 reads the column kinds (a solid entry on the ocean floor, a non-air entry
-    // elsewhere); 26.3 tests the placement heightmap's predicate on the concrete state. On
-    // noise columns the two count the same corners; a custom flat layer is where they part.
-    let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-    let mut projected = new_y;
-    while projected > min_y {
-        let solid = columns
-            .iter()
-            .filter(|column| {
-                if version_26_4 {
-                    if placement == VerticalPlacement::OnOceanFloor {
-                        column.is_solid(projected)
-                    } else {
-                        !column.is_empty(projected)
-                    }
-                } else {
-                    heightmap.matches(column.block(projected))
-                }
-            })
-            .count();
-        if solid >= 3 {
-            return projected;
+    // The current rule reads the column kinds (a solid entry on the ocean floor, a
+    // non-empty entry elsewhere); the older rule tests the placement heightmap's
+    // predicate on the concrete state. On noise columns the two count the same
+    // corners; a custom flat layer is where they part.
+    let use_column_kinds = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let mut candidate = starting;
+    while candidate > floor_limit {
+        if supported_corners(
+            &corner_columns,
+            candidate,
+            placement,
+            ground_kind,
+            use_column_kinds,
+        ) >= 3
+        {
+            return candidate;
         }
-        projected -= 1;
+        candidate -= 1;
     }
-    projected
+    candidate
+}
+
+/// The height the placement prefers before the corner test lowers it. Draw order matters:
+/// a nether portal without an air pocket rolls its coin first, and the intervals draw
+/// only when their low end sits below the high end.
+fn starting_height(
+    random: &mut Random,
+    placement: VerticalPlacement,
+    air_pocket: bool,
+    surface_y: i32,
+    box_height: i32,
+    floor_limit: i32,
+) -> i32 {
+    match placement {
+        VerticalPlacement::InNether if air_pocket => between_inclusive(random, 32, 100),
+        VerticalPlacement::InNether => {
+            if random.next_float() < 0.5 {
+                between_inclusive(random, 27, 29)
+            } else {
+                between_inclusive(random, 29, 100)
+            }
+        }
+        VerticalPlacement::InMountain => within_interval(random, 70, surface_y - box_height),
+        VerticalPlacement::Underground => {
+            within_interval(random, floor_limit, surface_y - box_height)
+        }
+        VerticalPlacement::PartlyBuried => surface_y - box_height + between_inclusive(random, 2, 8),
+        VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor => surface_y,
+    }
+}
+
+/// How many of the box's bottom corners stand on supporting ground at `level`.
+fn supported_corners(
+    columns: &[crate::structure::NoiseColumn],
+    level: i32,
+    placement: VerticalPlacement,
+    ground_kind: HeightmapKind,
+    use_column_kinds: bool,
+) -> usize {
+    columns
+        .iter()
+        .filter(|column| {
+            if use_column_kinds {
+                if placement == VerticalPlacement::OnOceanFloor {
+                    column.is_solid(level)
+                } else {
+                    !column.is_empty(level)
+                }
+            } else {
+                ground_kind.matches(column.block(level))
+            }
+        })
+        .count()
 }
 
 /// Blocks the portal code compares against, resolved once.
@@ -554,20 +594,22 @@ impl RuinedPortalPiece {
     /// `placeNetherrackOrMagma`.
     fn place_netherrack_or_magma(
         &self,
-        random: &mut Random,
-        level: &mut FeatureLevel<'_>,
-        pos: BlockPos,
+        draws: &mut Random,
+        ground: &mut FeatureLevel<'_>,
+        cell: BlockPos,
     ) {
-        if !self.can_replace(level.block(pos)) {
+        if !self.can_replace(ground.block(cell)) {
             return;
         }
-        let known = known();
-        let state = if !self.properties.cold && random.next_float() < 0.07 {
-            known.magma
+        // The warmth decides first and short-circuits: only a warm portal rolls for
+        // magma, and that roll is the only draw here.
+        let magma_wins = !self.properties.cold && draws.next_float() < 0.07;
+        let infill = if magma_wins {
+            known().magma
         } else {
-            known.netherrack_state
+            known().netherrack_state
         };
-        level.set_block(pos, state, UPDATE_ALL);
+        ground.set_block(cell, infill, UPDATE_ALL);
     }
 
     /// `addNetherrackDripColumn`: netherrack at `pos` and up to eight more blocks below.
@@ -584,41 +626,49 @@ impl RuinedPortalPiece {
 
     /// `spreadNetherrack`: netherrack over the ground around the portal, thinning out with
     /// the distance from its centre.
-    fn spread_netherrack(&self, random: &mut Random, level: &mut FeatureLevel<'_>) {
-        let bbox = self.header.bbox;
-        let follow_ground = matches!(
+    fn spread_netherrack(&self, draws: &mut Random, ground: &mut FeatureLevel<'_>) {
+        let portal_box = self.header.bbox;
+        let tracks_surface = matches!(
             self.placement,
             VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor
         );
-        let center = bbox.center();
-        let max_distance = i32::try_from(NETHERRACK_BY_DISTANCE.len()).unwrap_or(14);
+        let portal_centre = portal_box.center();
+        let reach = i32::try_from(NETHERRACK_BY_DISTANCE.len()).unwrap_or(14);
         #[allow(clippy::manual_midpoint, reason = "vanilla's integer division")]
-        let average_width = (bbox.x_span() + bbox.z_span()) / 2;
-        let adjustment = random.next_int_bounded((8 - average_width / 2).max(1));
-        for x in center.x - max_distance..=center.x + max_distance {
-            for z in center.z - max_distance..=center.z + max_distance {
-                let distance = (x - center.x).abs() + (z - center.z).abs();
-                let adjusted = (distance + adjustment).max(0);
-                if adjusted >= max_distance {
+        let average_span = (portal_box.x_span() + portal_box.z_span()) / 2;
+        // Draw order matters: the edge adjustment is rolled once, before any cell is
+        // visited; each visited cell then rolls its own chance in x-outer, z-inner order.
+        let edge_adjustment = draws.next_int_bounded((8 - average_span / 2).max(1));
+        for offset_x in -reach..=reach {
+            for offset_z in -reach..=reach {
+                let raw_distance = offset_x.abs() + offset_z.abs();
+                let reach_index = (raw_distance + edge_adjustment).max(0);
+                let Some(chance) =
+                    NETHERRACK_BY_DISTANCE.get(usize::try_from(reach_index).unwrap_or(usize::MAX))
+                else {
                     continue;
-                }
-                let probability = NETHERRACK_BY_DISTANCE[usize::try_from(adjusted).unwrap_or(0)];
-                if random.next_double() >= f64::from(probability) {
-                    continue;
-                }
-                let surface_y = level.height_at(self.placement.heightmap(), x, z) - 1;
-                let y = if follow_ground {
-                    surface_y
-                } else {
-                    bbox.min_y.min(surface_y)
                 };
-                let pos = BlockPos::new(x, y, z);
-                if (y - bbox.min_y).abs() <= 3 && self.can_replace(level.block(pos)) {
-                    self.place_netherrack_or_magma(random, level, pos);
+                if draws.next_double() >= f64::from(*chance) {
+                    continue;
+                }
+                let cell_x = portal_centre.x + offset_x;
+                let cell_z = portal_centre.z + offset_z;
+                let ground_surface =
+                    ground.height_at(self.placement.heightmap(), cell_x, cell_z) - 1;
+                let spread_y = if tracks_surface {
+                    ground_surface
+                } else {
+                    portal_box.min_y.min(ground_surface)
+                };
+                let spread_cell = BlockPos::new(cell_x, spread_y, cell_z);
+                if (spread_y - portal_box.min_y).abs() <= 3
+                    && self.can_replace(ground.block(spread_cell))
+                {
+                    self.place_netherrack_or_magma(draws, ground, spread_cell);
                     if self.properties.overgrown {
-                        maybe_add_leaves_above(random, level, pos);
+                        maybe_add_leaves_above(draws, ground, spread_cell);
                     }
-                    self.drip_column(random, level, offset(pos, 0, -1, 0));
+                    self.drip_column(draws, ground, offset(spread_cell, 0, -1, 0));
                 }
             }
         }
@@ -822,6 +872,78 @@ mod tests {
             .count();
         assert!(spread > 10, "{spread} netherrack columns");
         let _ = ChunkPos::new(0, 0);
+    }
+
+    /// The infill roll is drawn only for a warm portal on a replaceable cell: a cold portal
+    /// never rolls (its random is untouched), a warm one rolls once, and air is left —
+    /// undrawn — alone.
+    #[test]
+    fn infill_rolls_only_for_warm_replaceable_cells() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let at = ChunkPos::new(0, 0);
+        let mut chunks = rustc_hash::FxHashMap::default();
+        chunks.insert(
+            at,
+            crate::feature::level::ProtoChunk::new(plank_world::Chunk::empty(at, dimension, 0)),
+        );
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, at, 1, 63, &fallback);
+        let cell = BlockPos::new(0, 64, 0);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let piece = |cold: bool| {
+            RuinedPortalPiece::new(
+                "minecraft:ruined_portal/portal_1",
+                &template("minecraft:ruined_portal/portal_1").unwrap(),
+                cell,
+                VerticalPlacement::OnLandSurface,
+                Properties {
+                    cold,
+                    mossiness: 0.0,
+                    air_pocket: false,
+                    overgrown: false,
+                    vines: false,
+                    replace_with_blackstone: false,
+                },
+                Rotation::None,
+                Mirror::None,
+                BlockPos::new(0, 0, 0),
+            )
+        };
+
+        // Cold: netherrack, and the random does not move.
+        level.set_block(cell, stone, UPDATE_ALL);
+        let mut draws = Random::legacy(42);
+        piece(true).place_netherrack_or_magma(&mut draws, &mut level, cell);
+        assert_eq!(
+            level.block(cell),
+            known().netherrack_state,
+            "a cold portal fills with netherrack"
+        );
+        assert_eq!(draws, Random::legacy(42), "a cold portal draws nothing");
+
+        // Warm, on a seed whose first roll lands on magma: magma, one draw spent.
+        let seed = (0..10_000)
+            .find(|seed| Random::legacy(*seed).next_float() < 0.07)
+            .expect("a magma seed");
+        let mut expected = Random::legacy(seed);
+        expected.next_float();
+        level.set_block(cell, stone, UPDATE_ALL);
+        let mut draws = Random::legacy(seed);
+        piece(false).place_netherrack_or_magma(&mut draws, &mut level, cell);
+        assert_eq!(
+            level.block(cell),
+            known().magma,
+            "the warm roll picks magma"
+        );
+        assert_eq!(draws, expected, "a warm portal spends exactly one roll");
+
+        // Air is not replaceable and spends no draw either.
+        level.set_block(cell, known().air, UPDATE_ALL);
+        let mut draws = Random::legacy(seed);
+        piece(false).place_netherrack_or_magma(&mut draws, &mut level, cell);
+        assert_eq!(level.block(cell), known().air, "air is left alone");
+        assert_eq!(draws, Random::legacy(seed), "no roll for air");
     }
 }
 

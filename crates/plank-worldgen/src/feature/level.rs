@@ -1184,6 +1184,7 @@ mod tests {
     /// sizes, and a single-valued section contributes its one value.
     #[test]
     fn extend_chunk_biomes_lists_only_the_biomes_that_occur() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let set = |values: &[u32]| {
             values
                 .iter()
@@ -1262,6 +1263,7 @@ mod tests {
     /// write biomes).
     #[test]
     fn extend_chunk_biomes_reuses_the_first_scan_for_a_chunk() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let indices: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 2).unwrap()).collect();
         let container = PalettedContainer::from_disk(
             ContainerKind::BlockBiomes,
@@ -1304,6 +1306,7 @@ mod tests {
     /// Above the world 26.4 reads the biome of the top block; 26.3 zooms at the height itself.
     #[test]
     fn a_biome_above_the_world_is_the_top_one_in_26_4() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let columns = |version| {
             game_data::with_version(version, || {
                 let dimension =
@@ -1336,6 +1339,7 @@ mod tests {
     /// A chunk being generated saves delay 0 and the order of scheduling, in both versions.
     #[test]
     fn generated_ticks_have_no_delay_and_keep_their_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
                 let dimension =

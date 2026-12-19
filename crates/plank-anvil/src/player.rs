@@ -28,7 +28,8 @@ use std::time::SystemTime;
 
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave, StoredAbilities, StoredPlayer,
+    PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave, SideFiles, StoredAbilities,
+    StoredPlayer,
 };
 use plank_types::{Identifier, offline_uuid};
 use tracing::{error, warn};
@@ -81,6 +82,8 @@ const ROOT_VEHICLE: &str = "RootVehicle";
 ///    otherwise `Loaded`. Only an accepted offline-UUID file is renamed to
 ///    `<file>.offline-read`, so a refused or damaged one stays where it was.
 /// 4. When nothing parses: `NotFound` if both candidates are missing, otherwise `Corrupt`.
+/// 5. Every outcome but `Unavailable` also carries the statistics and advancements files,
+///    read on their own, so they survive a missing or damaged `.dat`.
 ///
 /// Every outcome other than `Loaded` and `NotFound` is logged here, with the file, so the
 /// application does not log it again.
@@ -95,7 +98,9 @@ pub fn load_player(
         let (file, content) = read_candidate(&dir, request, suffix);
         match content {
             Ok(None) => {}
-            Ok(Some(root)) => return with_stats(accept(root, &file, request), paths, request),
+            Ok(Some(root)) => {
+                return with_side_files(accept(root, &file, request), paths, request);
+            }
             Err(error) if error.is_corrupt() => {
                 if let Err(unavailable) = back_up(&file, &error, request, now) {
                     return unavailable;
@@ -106,11 +111,22 @@ pub fn load_player(
         }
     }
     if damaged.is_empty() {
-        PlayerLoadResult::NotFound
+        with_side_files(
+            PlayerLoadResult::NotFound {
+                side_files: SideFiles::default(),
+            },
+            paths,
+            request,
+        )
     } else {
-        PlayerLoadResult::Corrupt {
-            error: damaged.join("; "),
-        }
+        with_side_files(
+            PlayerLoadResult::Corrupt {
+                error: damaged.join("; "),
+                side_files: SideFiles::default(),
+            },
+            paths,
+            request,
+        )
     }
 }
 
@@ -164,8 +180,9 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
 ///
 /// Owned keys:
 ///
-/// * `Pos`, `Rotation`, `Motion` (always `[0, 0, 0]`: Plank does not simulate velocity),
-///   `OnGround`, `fall_distance` (0), `Dimension` (the level's name), `UUID`, `DataVersion`
+/// * `Pos`, `Rotation`, `Motion` and `fall_distance` as given (vanilla stores the current
+///   delta movement and fall distance), `OnGround`, `Dimension` (the level's name), `UUID`,
+///   `DataVersion`
 ///   (5023), `SelectedItemSlot`, `playerGameType` and `previousPlayerGameType` (removed when
 ///   `None`, as vanilla's `storeNullable` does, so a stale value cannot linger);
 /// * the 7 `abilities` keys, as the application derived them from the game mode (other keys in
@@ -193,12 +210,12 @@ pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
     let loaded_pos: Option<[f64; 3]> = exactly(doc.numbers("Pos"));
 
     doc.insert("Pos", doubles(fields.pos));
-    doc.insert("Motion", doubles([0.0; 3]));
+    doc.insert("Motion", doubles(fields.motion));
     doc.insert(
         "Rotation",
         Tag::List(fields.rotation.iter().map(|&v| Tag::Float(v)).collect()),
     );
-    doc.insert("fall_distance", 0.0f64);
+    doc.insert("fall_distance", fields.fall_distance);
     doc.insert("OnGround", fields.on_ground);
     doc.insert("UUID", uuid_ints(uuid));
     if let Some(world) = save.world_uuid {
@@ -361,24 +378,44 @@ fn read_candidate(
 }
 
 /// Gates the first document that parsed (steps 3 and 4 of R60).
-/// Adds the statistic Plank reads from Paper's statistics file (M11c1 PH) to a loaded player.
-fn with_stats(
+/// Reads the player's statistics and advancements files on their own (vanilla's
+/// `PlayerList.getPlayerStats` / `getPlayerAdvancements`): every outcome but `Unavailable`
+/// carries them, whatever happened to the `.dat`, so a missing or damaged `.dat` cannot
+/// wipe them at the next save. The rest statistic Plank reads from the statistics file
+/// (M11c1 PH) travels with them.
+fn with_side_files(
     result: PlayerLoadResult,
     paths: &WorldPaths,
     request: &PlayerLoadRequest,
 ) -> PlayerLoadResult {
+    let side_files = read_side_files(paths, &request.uuid);
     match result {
         PlayerLoadResult::Loaded(mut data) => {
-            let stats = std::fs::read_to_string(paths.stats_file(&request.uuid)).ok();
-            data.stored.time_since_rest = stats
-                .as_deref()
-                .and_then(crate::stats::parse_time_since_rest);
-            data.stored.stats_json = stats;
-            data.stored.advancements_json =
-                std::fs::read_to_string(paths.advancements_file(&request.uuid)).ok();
+            data.stored.time_since_rest = side_files.time_since_rest;
+            data.stored.stats_json = side_files.stats_json;
+            data.stored.advancements_json = side_files.advancements_json;
             PlayerLoadResult::Loaded(data)
         }
-        other => other,
+        PlayerLoadResult::NotFound { .. } => PlayerLoadResult::NotFound { side_files },
+        PlayerLoadResult::Corrupt { error, .. } => PlayerLoadResult::Corrupt { error, side_files },
+        PlayerLoadResult::Refused { data_version, .. } => PlayerLoadResult::Refused {
+            data_version,
+            side_files,
+        },
+        PlayerLoadResult::Unavailable { error } => PlayerLoadResult::Unavailable { error },
+    }
+}
+
+/// The player's two side files (`players/stats`, `players/advancements`), each absent when
+/// it does not exist or cannot be read.
+fn read_side_files(paths: &WorldPaths, uuid: &Uuid) -> SideFiles {
+    let stats_json = std::fs::read_to_string(paths.stats_file(uuid)).ok();
+    SideFiles {
+        time_since_rest: stats_json
+            .as_deref()
+            .and_then(crate::stats::parse_time_since_rest),
+        stats_json,
+        advancements_json: std::fs::read_to_string(paths.advancements_file(uuid)).ok(),
     }
 }
 
@@ -395,6 +432,7 @@ fn accept(root: Compound, file: &PlayerFile, request: &PlayerLoadRequest) -> Pla
             );
             PlayerLoadResult::Refused {
                 data_version: found,
+                side_files: SideFiles::default(),
             }
         }
         Gate::Accept => {
@@ -737,6 +775,8 @@ mod tests {
             dimension: LevelId::OVERWORLD,
             pos: [1.5, 64.0, -2.5],
             rotation: [90.0, 10.0],
+            motion: [0.0; 3],
+            fall_distance: 0.0,
             on_ground: true,
             game_type: 1,
             previous_game_type: Some(0),
@@ -1264,6 +1304,82 @@ mod tests {
         );
         // A damaged offline file is not adopted, so it keeps its name.
         assert!(players.join(format!("{offline}.dat")).is_file());
+    }
+
+    /// The statistics and advancements files load on their own (vanilla's
+    /// `PlayerList.getPlayerStats` / `getPlayerAdvancements`): a missing or damaged `.dat`
+    /// still hands both files to the application, and saving them back leaves both files
+    /// unchanged.
+    #[test]
+    fn stats_and_advancements_survive_a_missing_or_corrupt_dat() {
+        let stats = r#"{"stats":{"minecraft:custom":{"minecraft:time_since_rest":73500}},"DataVersion":5023}"#;
+        let advancements = r#"{"minecraft:story/root":{"done":true,"progress":["impossible"]}}"#;
+        for corrupt in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = WorldPaths::new(dir.path());
+            let uuid = Uuid::from_u128(7);
+            for (path, text) in [
+                (paths.stats_file(&uuid), stats),
+                (paths.advancements_file(&uuid), advancements),
+            ] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, text).unwrap();
+            }
+            if corrupt {
+                fs::create_dir_all(paths.players_dir()).unwrap();
+                fs::write(paths.players_dir().join(format!("{uuid}.dat")), b"broken").unwrap();
+            }
+            let request = PlayerLoadRequest {
+                uuid,
+                name: "Steve".to_owned(),
+                online_mode: true,
+            };
+            let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let result = load_player(&paths, &request, now);
+            let side = match &result {
+                PlayerLoadResult::Corrupt { side_files, .. }
+                | PlayerLoadResult::NotFound { side_files } => side_files.clone(),
+                other => panic!("corrupt={corrupt}: {other:?}"),
+            };
+            assert_eq!(side.stats_json.as_deref(), Some(stats), "corrupt={corrupt}");
+            assert_eq!(
+                side.advancements_json.as_deref(),
+                Some(advancements),
+                "corrupt={corrupt}"
+            );
+            assert_eq!(side.time_since_rest, Some(73_500), "corrupt={corrupt}");
+
+            // The application hands the loaded texts back on save (as the player does):
+            // both files keep their content.
+            let mut save = new_player_save();
+            save.fields.stats_json = side.stats_json.clone();
+            save.fields.advancements_json = side.advancements_json.clone();
+            save_player(&paths, uuid, &save, 5).unwrap();
+            assert_eq!(
+                fs::read_to_string(paths.stats_file(&uuid)).unwrap(),
+                stats,
+                "corrupt={corrupt}"
+            );
+            assert_eq!(
+                fs::read_to_string(paths.advancements_file(&uuid)).unwrap(),
+                advancements,
+                "corrupt={corrupt}"
+            );
+        }
+    }
+
+    /// `Motion` and `fall_distance` are saved as given (vanilla's `Entity.saveWithoutId`
+    /// stores the current delta movement and fall distance) and read back.
+    #[test]
+    fn motion_and_fall_distance_are_saved_as_given() {
+        let mut save = new_player_save();
+        save.fields.motion = [0.25, -1.5, -0.5];
+        save.fields.fall_distance = 17.5;
+        let doc = merge_player(&save, Uuid::from_u128(3), 5);
+        assert_eq!(doc.get("Motion"), Some(&doubles([0.25, -1.5, -0.5])));
+        assert_eq!(doc.get("fall_distance"), Some(&Tag::Double(17.5)));
+        let back = extract_stored(&doc);
+        assert_eq!(back.motion, Some([0.25, -1.5, -0.5]));
     }
 
     #[test]

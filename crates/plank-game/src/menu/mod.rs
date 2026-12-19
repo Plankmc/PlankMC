@@ -67,6 +67,10 @@ const STATE_ID_MASK: i32 = 0x7FFF;
 
 /// The player facts menu operations depend on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent player facts, each read by name"
+)]
 pub struct PlayerState {
     /// Creative mode: infinite materials (`hasInfiniteMaterials`) and `isCreative`.
     pub creative: bool,
@@ -75,6 +79,9 @@ pub struct PlayerState {
     /// Alive and connected: a returned carried stack goes back into the inventory; otherwise
     /// it is dropped (`dropOrPlaceInInventory`).
     pub present: bool,
+    /// `Player.isImmobile` (dead or dying, sleeping, removed or disconnected): container
+    /// clicks and button clicks from such a player are ignored outright.
+    pub immobile: bool,
     /// The experience level (workstation menus charge and check it).
     pub levels: i32,
 }
@@ -140,15 +147,46 @@ pub enum MenuPacket {
     },
 }
 
-/// An equipment sound (`LivingEntity.onEquipItem`), played to everyone near the player.
+/// Where a menu sound is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuSoundPos {
+    /// At the player who acted (vanilla `Entity.playSound`).
+    Player,
+    /// At the centre of the block the player stands in (vanilla `Level.playSound` with a
+    /// block position).
+    Block,
+}
+
+/// The pitch of a menu sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MenuPitch {
+    /// A fixed pitch.
+    Fixed(f32),
+    /// `base + spread × nextFloat` from the level random (vanilla's random pitches).
+    Random {
+        /// The lowest pitch.
+        base: f32,
+        /// The range above it.
+        spread: f32,
+    },
+}
+
+/// A sound a menu operation played (`Entity.playSound` / `Level.playSound`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct EquipSound {
-    /// The slot that changed.
-    pub slot: EquipmentSlot,
-    /// The `equippable` component's sound.
+pub struct MenuSound {
+    /// The sound (a registry entry or an inline holder).
     pub sound: SoundHolder,
+    /// Where it is played.
+    pub pos: MenuSoundPos,
+    /// Volume.
+    pub volume: f32,
+    /// Pitch.
+    pub pitch: MenuPitch,
+    /// The player who acted does not hear it (vanilla `Player.playSound` passes itself as the
+    /// excepted entity; `Level.playSound` passes none).
+    pub except_player: bool,
     /// How many of the operation's packets came before it: vanilla plays the sound while the
-    /// slot is set, before the packets the operation sends afterwards.
+    /// operation runs, before the packets it sends afterwards.
     pub at: usize,
 }
 
@@ -189,8 +227,8 @@ pub struct MenuOutput {
     /// For each drop pushed with [`MenuOutput::push_drop`], how many packets came before it:
     /// vanilla spawns the item during the operation, between those packets and the next.
     pub drop_marks: Vec<usize>,
-    /// Equipment sounds.
-    pub equip_sounds: Vec<EquipSound>,
+    /// Sounds played during the operation (equipment, bundles).
+    pub sounds: Vec<MenuSound>,
     /// A click touched a locked slot (D19) and was refused.
     pub refused_locked: bool,
     /// Advancement awards the operation fired, in order.
@@ -282,6 +320,21 @@ impl Storage for Vec<ItemSlot> {
     }
 }
 
+/// How the next result `onTake` counts its `crafted` statistic (vanilla's `ResultSlot`
+/// `removeCount`, which grows in `remove`, `onQuickCraft` and `onSwapCraft` and is spent by
+/// `checkTakeAchievements`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TakeCraft {
+    /// The take came through `Slot.remove` (`tryRemove`): the taken stack's count.
+    #[default]
+    Removed,
+    /// A number-key swap take: `onSwapCraft(count)` (only the empty-source branch passes the
+    /// target's count; the other swap branches pass 0).
+    Swap(i32),
+    /// A quick-move take: `onQuickCraft` counted what moved.
+    Quick(i32),
+}
+
 /// The storages a menu operation reads and writes.
 pub struct Access<'a> {
     /// The player's inventory.
@@ -297,6 +350,10 @@ pub struct Access<'a> {
     /// and explicit `Slot.setChanged`): menus that send their whole state on each notification
     /// repeat it that many times.
     pub local_notifications: u32,
+    /// How the next result `onTake` counts its `crafted` statistic (see [`TakeCraft`]); the
+    /// click engine sets it for swap takes, a menu's quick move for its own, and a result
+    /// menu that counts spends it (`std::mem::take`).
+    pub take_craft: TakeCraft,
 }
 
 impl Access<'_> {
@@ -420,6 +477,27 @@ impl Access<'_> {
         }
     }
 
+    /// A stack modified in place without `Slot.set` or `setChanged` (vanilla's
+    /// `ItemStack.set` on the object a slot holds: the bundle's selected entry): the slot gets
+    /// the new value, nothing is notified.
+    pub fn put_silent(&mut self, slot: &Slot, stack: ItemStack) {
+        let value = ItemSlot::from_stack(stack);
+        match slot.source {
+            Source::Inventory => self.inventory.set(slot.index, value),
+            Source::Local => {
+                if let Some(target) = self.local.get_mut(slot.index) {
+                    *target = value;
+                }
+            }
+            Source::External => {
+                if let Some(storage) = self.external.as_deref_mut() {
+                    // The write without the `setChanged` a `Slot.set` would count.
+                    storage.set_in_place(slot.index, value);
+                }
+            }
+        }
+    }
+
     /// `Slot.setChanged` for a slot whose stack was modified in place.
     pub fn set_changed(&mut self, slot: &Slot) {
         if slot.source == Source::External
@@ -447,9 +525,12 @@ pub fn on_equip_item(
         && equippable.slot == slot
         && let Some(sound) = &equippable.equip_sound
     {
-        out.equip_sounds.push(EquipSound {
-            slot,
+        out.sounds.push(MenuSound {
             sound: sound.clone(),
+            pos: MenuSoundPos::Player,
+            volume: 1.0,
+            pitch: MenuPitch::Fixed(1.0),
+            except_player: false,
             at: out.packets.len(),
         });
     }
@@ -913,6 +994,7 @@ macro_rules! split {
                 external: $crate::menu::shorten($external),
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: $crate::menu::TakeCraft::Removed,
             },
         )
     }};
@@ -1416,6 +1498,7 @@ mod tests {
     /// An equippable without a sound plays nothing (26.4 leaves the field empty).
     #[test]
     fn an_equippable_without_a_sound_is_silent() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             let mut stack = ItemStack::of(ItemId::from_name("minecraft:diamond_boots").unwrap(), 1);
             stack.set(
@@ -1436,7 +1519,7 @@ mod tests {
             );
             let mut out = MenuOutput::default();
             on_equip_item(Slot::Feet, &ItemStack::EMPTY, &stack, &mut out);
-            assert!(out.equip_sounds.is_empty(), "no sound, nothing played");
+            assert!(out.sounds.is_empty(), "no sound, nothing played");
         });
     }
 }

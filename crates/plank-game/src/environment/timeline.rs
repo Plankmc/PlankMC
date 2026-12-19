@@ -268,6 +268,8 @@ impl Timeline {
 /// Every timeline of the registry data, in registry order.
 pub fn timelines() -> &'static [Timeline] {
     static TIMELINES: PerVersion<Vec<Timeline>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     TIMELINES.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:timeline")
             .unwrap_or_default()
@@ -381,6 +383,7 @@ mod tests {
     /// carries the four tracks the rules read.
     #[test]
     fn every_known_track_parses() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let raw = plank_data::registry::registry_data("minecraft:timeline").unwrap();
         let mut known = 0;
         for (_, json) in raw {

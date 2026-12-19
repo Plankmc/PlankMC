@@ -29,6 +29,7 @@ use crate::game::{Inbound, ServerState};
 const ALEX: u64 = 1;
 
 fn world() -> WorldInfo {
+    plank_mojang::testing::install_registries().expect("official server jar");
     WorldInfo::transient(
         "world",
         5,
@@ -320,11 +321,13 @@ fn nested_shulker() -> ItemStack {
     let mut bundle_patch = plank_items::ComponentPatch::new();
     bundle_patch.set(
         plank_items::ComponentType::BUNDLE_CONTENTS,
-        plank_items::ComponentValue::BundleContents(Arc::new(vec![ItemStackTemplate {
-            item: ItemId::from_name(items[0]).unwrap(),
-            count: 1,
-            patch: sword_patch,
-        }])),
+        plank_items::ComponentValue::BundleContents(Arc::new(
+            plank_items::components::container::BundleContents::new(vec![ItemStackTemplate {
+                item: ItemId::from_name(items[0]).unwrap(),
+                count: 1,
+                patch: sword_patch,
+            }]),
+        )),
     );
     let mut shulker_patch = plank_items::ComponentPatch::new();
     shulker_patch.set(
@@ -670,6 +673,68 @@ fn clicks_move_items_and_quitting_drops_the_carried_stack_before_the_save() {
     assert!(save.fields.items.unwrap().inventory.is_empty());
 }
 
+/// Paper's `handleContainerClick` returns at once for an immobile player: a dead player's
+/// click moves nothing and answers nothing.
+#[test]
+fn a_dead_players_click_is_ignored() {
+    let stored = StoredPlayer {
+        inventory: vec![entry(9, "minecraft:stone", 5)],
+        ..StoredPlayer::default()
+    };
+    let mut game = Game::new(Some(stored));
+    game.take();
+    let living = game.state.players.get_mut(&ALEX).unwrap().living_mut();
+    living.dead = true;
+    living.health = 0.0;
+    game.packet(click(9, 4, &[(9, ItemStack::EMPTY)], &stone(5)));
+    assert_eq!(game.inv().stack(9).unwrap(), stone(5));
+    assert!(
+        game.take()
+            .iter()
+            .all(|(id, _)| *id != cb::CONTAINER_SET_SLOT
+                && *id != cb::CONTAINER_SET_CONTENT
+                && *id != cb::SET_CURSOR_ITEM)
+    );
+}
+
+/// At shutdown the players are saved, then disconnected (Paper's stop order): an open
+/// menu's carried stack and grid drop as item entities before the chunks are saved, so
+/// they survive in the world even when the inventory is full.
+#[test]
+fn shutdown_drops_the_carried_and_grid_when_the_inventory_is_full() {
+    let mut game = Game::new(None);
+    game.take();
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    {
+        let player = game.state.players.get_mut(&ALEX).unwrap();
+        for index in 0..36 {
+            player.inventory_mut().items.set_stack(index, stone(64));
+        }
+        let menu = &mut player.inventory_mut().menus.inventory;
+        menu.local[0] = plank_items::ItemSlot::from_stack(ItemStack::of(
+            ItemId::from_name("minecraft:oak_log").unwrap(),
+            3,
+        ));
+        menu.core.carried = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 7);
+    }
+    super::before_shutdown_save(&mut game.state, ALEX);
+    let stacks: Vec<ItemStack> = game
+        .state
+        .item_snapshot()
+        .into_iter()
+        .map(|(stack, _, _)| stack)
+        .collect();
+    for want in [
+        ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 7),
+        ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 3),
+    ] {
+        assert!(stacks.contains(&want), "missing {want:?} in {stacks:?}");
+    }
+}
+
 #[test]
 fn swapping_hands_resyncs_both_slots_next_tick() {
     let stored = StoredPlayer {
@@ -696,6 +761,72 @@ fn swapping_hands_resyncs_both_slots_next_tick() {
         .map(|s| (s.slot, s.state_id.0))
         .collect();
     assert_eq!(slots, vec![(36, 5), (45, 6)]);
+}
+
+/// A bundle stack holding `items`, with nothing selected.
+fn bundle(items: &[ItemStack]) -> ItemStack {
+    use plank_items::components::container::BundleContents;
+    use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
+    let templates: Vec<ItemStackTemplate> = items
+        .iter()
+        .filter_map(ItemStackTemplate::from_stack)
+        .collect();
+    let mut bundle = ItemStack::of(ItemId::from_name("minecraft:bundle").unwrap(), 1);
+    bundle.set(
+        ComponentType::BUNDLE_CONTENTS,
+        ComponentValue::BundleContents(Arc::new(BundleContents::new(templates))),
+    );
+    bundle
+}
+
+/// The selected entry index of a bundle (−1 for none).
+fn bundle_selection(stack: &ItemStack) -> i32 {
+    match stack.get(plank_items::ComponentType::BUNDLE_CONTENTS) {
+        Some(plank_items::ComponentValue::BundleContents(contents)) => contents.selected(),
+        _ => -1,
+    }
+}
+
+#[test]
+fn bundle_item_selected_toggles_the_menu_slot() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let dirt = ItemStack::of(ItemId::from_name("minecraft:dirt").unwrap(), 5);
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(9, bundle(&[stone(3), dirt]));
+    game.take();
+    let select = |index: i32| {
+        play::Serverbound::BundleItemSelected(play::BundleItemSelected {
+            slot_id: VarInt(9),
+            selected_item_index: VarInt(index),
+        })
+    };
+    // The selection is kept on the slot's stack and nothing is sent back.
+    game.packet(select(1));
+    assert!(game.take().is_empty());
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), 1);
+    // The same index toggles it off; -1 always deselects.
+    game.packet(select(1));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
+    game.packet(select(0));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), 0);
+    game.packet(select(-1));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
+    // An out-of-bounds index or slot changes nothing.
+    game.packet(select(4));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
+    game.packet(play::Serverbound::BundleItemSelected(
+        play::BundleItemSelected {
+            slot_id: VarInt(200),
+            selected_item_index: VarInt(0),
+        },
+    ));
+    assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
 }
 
 #[test]

@@ -300,6 +300,13 @@ impl PlayerPort for GamePlayers<'_> {
         self.tracking.sync_shoulder_parrots(connection, &shoulders);
     }
 
+    fn extinguish_cooldown(&self, player: i32) -> i32 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, |p| p.vitals().body.extinguish_sound_cooldown)
+    }
+
     fn shoulder_time(&self, player: i32) -> i64 {
         self.players
             .values()
@@ -494,7 +501,15 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         }
         // No `hurtMarked`, no `sync_motion`: the server-side motion only.
         PlayerChange::SetMotion(motion) => p.vitals_mut().body.motion = motion,
-        PlayerChange::Extinguish => p.living_mut().fire_ticks = 0,
+        PlayerChange::Extinguish => {
+            p.living_mut().fire_ticks = 0;
+            // `Entity.extinguishFire` (26.4): the sound's cooldown restarts when it may play.
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+                && p.vitals().body.extinguish_sound_cooldown <= 0
+            {
+                p.vitals_mut().body.extinguish_sound_cooldown = 20;
+            }
+        }
         PlayerChange::SetPortalCooldown => {
             *p.portal_state().0 = plank_game::fire::portal::process::PLAYER_DELAY;
         }
@@ -754,6 +769,10 @@ impl GamePlayers<'_> {
                     volume,
                     pitch,
                 } => send_sound(self.players, None, &sound(id, source, pos, volume, pitch)),
+                // The use tick's bundle drops are the game loop's
+                // (`ServerState::apply_living_events`); this port runs hurt and change
+                // events only.
+                LivingEvent::DropItem { .. } => {}
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),
@@ -1178,7 +1197,8 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::PlayerFall { .. }
-            | EntityEvent::CommandBlock { .. } => {}
+            | EntityEvent::CommandBlock { .. }
+            | EntityEvent::MerchantPrices { .. } => {}
         }
     }
 }
@@ -1224,7 +1244,9 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerKilledEntity { .. }
         | EntityEvent::PlayerFall { .. }
         // The main drain runs the command (it needs the dispatcher).
-        | EntityEvent::CommandBlock { .. } => false,
+        | EntityEvent::CommandBlock { .. }
+        // The main drain refreshes the merchant's prices (it needs the game state).
+        | EntityEvent::MerchantPrices { .. } => false,
     }
 }
 

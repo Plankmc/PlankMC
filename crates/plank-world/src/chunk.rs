@@ -584,6 +584,103 @@ impl Chunk {
         self.unsaved = true;
     }
 
+    /// Rewrites the biomes through `resolve` (`/fillbiome`'s `fillBiomesFromNoise` in
+    /// 26.3, `fillBiomes` in 26.4): with `block_grid` the resolver sees every block, without
+    /// it every 4×4×4 cell once, at the cell's corner block; it gets the entry's current
+    /// biome id and returns the id to write. A noise section asked for the block grid is
+    /// expanded first ([`Section::expand_biomes`]); a block section asked for the cell grid
+    /// has each cell written whole. Like [`Chunk::expand_biomes`] this touches neither the
+    /// heightmaps nor the light, and leaves a section whose entries all resolve to
+    /// themselves untouched. Returns whether any entry changed; the chunk becomes unsaved
+    /// then.
+    pub fn fill_biomes(
+        &mut self,
+        block_grid: bool,
+        resolve: &mut dyn FnMut(i32, i32, i32, u32) -> u32,
+    ) -> bool {
+        let pos = self.pos();
+        let small = |value: usize| i32::try_from(value).unwrap_or(0);
+        let mut changed_any = false;
+        for index in 0..self.sections.len() {
+            if block_grid && !self.sections[index].has_block_biomes() {
+                let section = Arc::make_mut(&mut self.sections[index]);
+                section.expand_biomes();
+            }
+            let kind = self.sections[index].biome_kind();
+            let section_y = self.min_y() + small(index) * 16;
+            let mut changed = false;
+            let values: Vec<u32> = match (block_grid, kind) {
+                (true, _) => (0..kind.size())
+                    .map(|entry| {
+                        let current = self.sections[index].biomes().get(entry);
+                        let next = resolve(
+                            pos.min_block_x() + small(entry & 15),
+                            section_y + small((entry >> 8) & 15),
+                            pos.min_block_z() + small((entry >> 4) & 15),
+                            current,
+                        );
+                        changed |= next != current;
+                        next
+                    })
+                    .collect(),
+                (false, ContainerKind::Biomes) => (0..kind.size())
+                    .map(|entry| {
+                        let current = self.sections[index].biomes().get(entry);
+                        let next = resolve(
+                            (pos.x * 4 + small(entry & 3)) * 4,
+                            ((self.min_section_y + small(index)) * 4 + small((entry >> 4) & 3)) * 4,
+                            (pos.z * 4 + small((entry >> 2) & 3)) * 4,
+                            current,
+                        );
+                        changed |= next != current;
+                        next
+                    })
+                    .collect(),
+                (false, _) => {
+                    // A block container filled on the cell grid: resolve each cell once at
+                    // its lowest block, then write the whole cell.
+                    let mut values: Vec<u32> = (0..kind.size())
+                        .map(|entry| self.sections[index].biomes().get(entry))
+                        .collect();
+                    for cell in 0..64_usize {
+                        let (cx, cy, cz) = (cell & 3, (cell >> 4) & 3, (cell >> 2) & 3);
+                        let lowest = ((cy * 4) << 8) | ((cz * 4) << 4) | (cx * 4);
+                        let current = values[lowest];
+                        let next = resolve(
+                            pos.min_block_x() + small(cx * 4),
+                            section_y + small(cy * 4),
+                            pos.min_block_z() + small(cz * 4),
+                            current,
+                        );
+                        if next != current {
+                            changed = true;
+                            for dy in 0..4_usize {
+                                for dz in 0..4_usize {
+                                    for dx in 0..4_usize {
+                                        let at = ((cy * 4 + dy) << 8)
+                                            | ((cz * 4 + dz) << 4)
+                                            | (cx * 4 + dx);
+                                        values[at] = next;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    values
+                }
+            };
+            if changed {
+                Arc::make_mut(&mut self.sections[index]).biomes =
+                    PalettedContainer::from_values(kind, &values);
+                changed_any = true;
+            }
+        }
+        if changed_any {
+            self.unsaved = true;
+        }
+        changed_any
+    }
+
     /// Whether the sections hold one biome per block (26.4) rather than one per 4×4×4 cell.
     pub fn has_block_biomes(&self) -> bool {
         self.sections
@@ -1342,6 +1439,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn overworld() -> &'static DimensionType {
+        plank_mojang::testing::install_registries().expect("official server jar");
         dimension_type("minecraft:overworld").unwrap()
     }
 
@@ -1355,6 +1453,7 @@ mod tests {
 
     #[test]
     fn generated_entities_are_taken_once_and_leave_the_saved_flag_alone() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let dimension = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
         chunk.mark_saved();

@@ -31,6 +31,7 @@ fn item(name: &str) -> plank_items::ItemId {
 }
 
 fn stack(name: &str, count: i32) -> plank_items::ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_items::ItemStack::of(item(name), count)
 }
 

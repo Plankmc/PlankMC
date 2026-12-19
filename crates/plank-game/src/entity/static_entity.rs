@@ -727,6 +727,8 @@ pub fn painting_variant_size(id: i32) -> (i32, i32) {
             })
             .collect()
     });
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     usize::try_from(id)
         .ok()
         .and_then(|i| sizes.get(i).copied())

@@ -225,7 +225,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::components::container::ContainerContents;
+    use crate::components::container::{BundleContents, ContainerContents};
     use crate::components::deep::BannerLayer;
     use crate::components::potion::{EffectDetails, MobEffectInstance, PotionContents};
     use crate::components::records::Enchantments;
@@ -238,6 +238,7 @@ mod tests {
 
     /// The first translated `(26.3, 26.4)` id pair of `registry`, shifted or not.
     fn pair(registry: &str) -> (u32, u32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = plank_data::translation::registry(registry).expect("a translated registry");
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new {
@@ -249,6 +250,7 @@ mod tests {
 
     /// The first `(26.3, 26.4)` id pair of `registry` whose ids differ.
     fn shifted(registry: &str) -> (u32, u32) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let table = plank_data::translation::registry(registry).expect("a translated registry");
         for (old, new) in table.from_26_3.iter().enumerate() {
             if let Some(new) = new
@@ -601,7 +603,7 @@ mod tests {
         let mut bundle_patch = ComponentPatch::new();
         bundle_patch.set(
             ComponentType::BUNDLE_CONTENTS,
-            ComponentValue::BundleContents(Arc::new(vec![sword])),
+            ComponentValue::BundleContents(Arc::new(BundleContents::new(vec![sword]))),
         );
         let bundle = template(items[1], bundle_patch);
 
@@ -629,7 +631,7 @@ mod tests {
         else {
             panic!("the bundle contents were lost");
         };
-        let sword_stack = &bundled[0];
+        let sword_stack = &bundled.items()[0];
         assert_eq!(sword_stack.item, ItemId::from_name(items[0]).unwrap());
         let Some(Some(ComponentValue::Enchantments(levels))) =
             sword_stack.patch.entry(ComponentType::ENCHANTMENTS)

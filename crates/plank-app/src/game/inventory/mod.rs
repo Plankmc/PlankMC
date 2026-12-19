@@ -13,10 +13,10 @@
 //! player_drop`), with a pickup delay of 40 ticks and the player as thrower when thrown from
 //! the hand. A packet handler's operation is delivered by [`deliver_now`]: like vanilla's
 //! `LivingEntity.drop`, each drop swings the main hand for the viewers and spawns the item at
-//! once, and each equip sound plays at once, both at the point of the operation where they
-//! happened (before the packets the operation sent afterwards). Drops of a player who is
-//! leaving go through the world outbox ([`deliver_to`]) and spawn at the next broadcast. The
-//! drop key and creative drops spawn at once through the item entities
+//! once, and each menu sound (equipment, bundles) plays at once, both at the point of the
+//! operation where they happened (before the packets the operation sent afterwards). Drops of
+//! a player who is leaving go through the world outbox ([`deliver_to`]) and spawn at the next
+//! broadcast. The drop key and creative drops spawn at once through the item entities
 //! (`ServerState::drop_from_player`).
 
 pub(crate) mod equipment;
@@ -29,6 +29,7 @@ use plank_game::entity::item::{JavaRandom, player_drop};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::persist::{LoadedItems, encode_items};
 use plank_game::inventory::player::{ItemDrop, PlayerInventory};
+use plank_game::loot::random::RandomSource;
 use plank_game::menu::{MenuOutput, MenuPacket, PlayerMenus, PlayerState};
 use plank_game::world::events::{SoundSource, WorldEvent, WorldEvents};
 use plank_items::ItemStack;
@@ -104,6 +105,7 @@ pub(crate) fn player_state(player: &Player) -> PlayerState {
         creative: player.game_mode() == GameMode::Creative,
         spectator: player.is_spectator(),
         present: !player.is_disconnected(),
+        immobile: player.is_dead() || player.sleeping().is_some() || player.is_disconnected(),
         levels: player.living().experience.level,
     }
 }
@@ -205,24 +207,24 @@ fn award_at(award: &plank_game::menu::MenuAward) -> usize {
 /// What a menu operation did between its packets.
 enum Effect {
     Drop(ItemDrop),
-    Sound(plank_game::menu::EquipSound),
+    Sound(plank_game::menu::MenuSound),
     Award(plank_game::menu::MenuAward),
 }
 
 /// Delivers what a packet handler's menu operation produced, in vanilla's order: the packets,
-/// with each equip sound played and each drop spawned at once at the point where it happened
-/// (see the module documentation).
+/// with each sound played and each drop spawned at once at the point where it happened (see
+/// the module documentation).
 pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out: MenuOutput) {
     let MenuOutput {
         packets,
         drops,
         drop_marks,
-        equip_sounds,
+        sounds,
         refused_locked: _,
         awards,
     } = out;
     let end = packets.len();
-    let mut effects: Vec<(usize, Effect)> = equip_sounds
+    let mut effects: Vec<(usize, Effect)> = sounds
         .into_iter()
         .map(|sound| (sound.at.min(end), Effect::Sound(sound)))
         .collect();
@@ -248,24 +250,47 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
         send_packets(player, packets.by_ref().take(at - sent).collect());
         sent = at;
         match effect {
-            Effect::Sound(sound) => {
-                let pos = player.pos();
-                if let Holder::Reference(sound) = sound.sound {
-                    play_sound_now(
+            Effect::Sound(menu_sound) => {
+                use plank_game::menu::{MenuPitch, MenuSoundPos};
+                let feet = player.pos();
+                let pos = match menu_sound.pos {
+                    MenuSoundPos::Player => [feet.x, feet.y, feet.z],
+                    MenuSoundPos::Block => {
+                        let block = plank_game::living::tick::block_containing(
+                            plank_types::Vec3::new(feet.x, feet.y, feet.z),
+                        );
+                        [
+                            f64::from(block.x) + 0.5,
+                            f64::from(block.y) + 0.5,
+                            f64::from(block.z) + 0.5,
+                        ]
+                    }
+                };
+                let pitch = match menu_sound.pitch {
+                    MenuPitch::Fixed(pitch) => pitch,
+                    MenuPitch::Random { base, spread } => {
+                        base + state.block_changes.context.random.next_float() * spread
+                    }
+                };
+                let except = menu_sound.except_player.then_some(connection);
+                if let Holder::Reference(sound) = menu_sound.sound {
+                    play_sound_now_except(
                         state,
                         sound.id(),
                         SoundSource::Players,
-                        [pos.x, pos.y, pos.z],
-                        1.0,
-                        1.0,
+                        pos,
+                        menu_sound.volume,
+                        pitch,
+                        except,
                     );
                 }
             }
             Effect::Drop(drop) => {
-                // `LivingEntity.drop`: the swing, then the item.
+                // `LivingEntity.drop`: the swing, then the item (to self unless predicted).
+                let send_to_self = !drop.predicted;
                 state
                     .tracking
-                    .swing_main_hand(connection, &mut state.players);
+                    .swing_drop(connection, send_to_self, &mut state.players);
                 let Some(player) = state.players.get_mut(&connection) else {
                     return;
                 };
@@ -336,6 +361,20 @@ pub(crate) fn play_sound_now(
     volume: f32,
     pitch: f32,
 ) {
+    play_sound_now_except(state, sound, source, pos, volume, pitch, None);
+}
+
+/// Like [`play_sound_now`], leaving out the player with connection `except` (vanilla
+/// `Player.playSound`, which passes the player itself as the excepted entity).
+pub(crate) fn play_sound_now_except(
+    state: &mut ServerState,
+    sound: u32,
+    source: SoundSource,
+    pos: [f64; 3],
+    volume: f32,
+    pitch: f32,
+    except: Option<ConnectionId>,
+) {
     let Some(sound) = SoundEventRef::registry(sound) else {
         return;
     };
@@ -353,7 +392,10 @@ pub(crate) fn play_sound_now(
     let mut ids: Vec<ConnectionId> = state
         .players
         .iter()
-        .filter(|(_, player)| {
+        .filter(|(id, player)| {
+            if Some(**id) == except {
+                return false;
+            }
             let feet = player.pos();
             let (dx, dy, dz) = (feet.x - pos[0], feet.y - pos[1], feet.z - pos[2]);
             dx * dx + dy * dy + dz * dz < range * range
@@ -372,10 +414,11 @@ pub(crate) fn play_sound_now(
 /// and equip sounds through the world outbox (a leaving player's drops, the tick's menu
 /// broadcasts).
 pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: MenuOutput) {
+    use plank_game::menu::{MenuPitch, MenuSoundPos};
     let MenuOutput {
         packets,
         drops,
-        equip_sounds,
+        sounds,
         ..
     } = out;
     send_packets(player, packets);
@@ -383,25 +426,50 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
         let event = drop_event(player, drop);
         events.push(event);
     }
-    let pos = player.pos();
-    for sound in equip_sounds {
+    let feet = player.pos();
+    let self_id = Some(player.entity_id());
+    for sound in sounds {
+        let pos = match sound.pos {
+            MenuSoundPos::Player => [feet.x, feet.y, feet.z],
+            MenuSoundPos::Block => {
+                let block = plank_game::living::tick::block_containing(plank_types::Vec3::new(
+                    feet.x, feet.y, feet.z,
+                ));
+                [
+                    f64::from(block.x) + 0.5,
+                    f64::from(block.y) + 0.5,
+                    f64::from(block.z) + 0.5,
+                ]
+            }
+        };
+        let pitch = match sound.pitch {
+            MenuPitch::Fixed(pitch) => pitch,
+            // Random pitches are drawn where the level random is at hand: clicks
+            // (`deliver_now`). These paths carry drops and equipment sounds only.
+            MenuPitch::Random { base, .. } => {
+                debug_assert!(false, "a random-pitch menu sound outside a click");
+                base
+            }
+        };
+        let except = if sound.except_player { self_id } else { None };
+        let volume = sound.volume;
         match sound.sound {
             Holder::Reference(sound) => events.push(WorldEvent::Sound {
                 sound: sound.id(),
                 source: SoundSource::Players,
-                pos: [pos.x, pos.y, pos.z],
-                volume: 1.0,
-                pitch: 1.0,
-                except: None,
+                pos,
+                volume,
+                pitch,
+                except,
             }),
             // The outbox carries the inline form too; the event draws the seed either way.
             Holder::Direct(direct) => events.push(WorldEvent::DirectSound {
                 location: direct.sound_id,
                 source: SoundSource::Players,
-                pos: [pos.x, pos.y, pos.z],
-                volume: 1.0,
-                pitch: 1.0,
-                except: None,
+                pos,
+                volume,
+                pitch,
+                except,
             }),
         }
     }
@@ -485,24 +553,22 @@ pub(crate) fn after_quit_save(events: &mut WorldEvents, player: &mut Player) {
     deliver_to(player, events, out);
 }
 
-/// Shutdown: the world is not ticked again, so nothing dropped now would ever spawn. Menus
-/// close as if the player were still present (the carried stack and the grids go back into
-/// the inventory; only what does not fit is lost) before the shutdown save.
-pub(crate) fn before_shutdown_save(player: &mut Player) {
-    let mut state = player_state(player);
-    state.present = true;
-    let inv = player.inventory_mut();
+/// Shutdown, in Paper's stop order (players saved, then disconnected, then the chunks):
+/// the open menu closes as for a player who is gone, so its carried stack and inputs drop
+/// as item entities at the player's feet — spawned now, before the chunk save that follows
+/// in the shutdown sequence, so they survive in the world. Returning them to the inventory
+/// instead would lose whatever did not fit, which was only logged.
+pub(crate) fn before_shutdown_save(state: &mut ServerState, connection: ConnectionId) {
     let mut out = MenuOutput::default();
-    if inv.menus.open_menu().is_some() {
-        inv.menus.close(&mut inv.items, None, &state, &mut out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        let mut menu_state = player_state(player);
+        menu_state.present = false;
+        let inv = player.inventory_mut();
+        if inv.menus.open_menu().is_some() {
+            inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
+        }
+        // Window 0's carried stack and grid.
+        inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
     }
-    // Window 0's carried stack and grid.
-    inv.menus.close(&mut inv.items, None, &state, &mut out);
-    if !out.drops.is_empty() {
-        warn!(
-            "{} item stack(s) of {} did not fit back into the inventory at shutdown",
-            out.drops.len(),
-            player.name()
-        );
-    }
+    deliver_now(state, connection, out);
 }

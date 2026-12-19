@@ -27,6 +27,7 @@ const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
 const PLAYER: i32 = 5;
 
 fn item(name: &str) -> ItemId {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemId::from_name(name).unwrap()
 }
 
@@ -97,6 +98,7 @@ fn m11d_nt_nautilus_codec_round_trips_the_tamable_base() {
 
 #[test]
 fn m11d_nt_zombie_nautilus_codec_writes_its_variant() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut data = ZombieNautilusData::default();
     assert_eq!(data.variant, DEFAULT_VARIANT);
     data.load(
@@ -120,6 +122,7 @@ fn m11d_nt_zombie_nautilus_codec_writes_its_variant() {
 
 #[test]
 fn m11d_nt_sync_writes_the_dash_flags_and_variant() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let nautilus_type = type_id("nautilus");
     let flags = crate::entity::data::index(nautilus_type, "DATA_FLAGS_ID").unwrap();
     let dash = crate::entity::data::index(nautilus_type, "DASH").unwrap();

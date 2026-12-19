@@ -334,11 +334,12 @@ pub fn custom_server_ai_step(
                     .world
                     .context()
                     .events
-                    .entities
-                    .push(EntityEvent::LevelEvent {
+                    .push(crate::world::events::WorldEvent::LevelEvent {
                         event: 1023,
                         pos,
                         data: 0,
+                        global: true,
+                        except: None,
                     });
             }
         }
@@ -813,8 +814,8 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     base.motion = motion;
     if horizontal > 0.05 {
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let yaw = (crate::util::mth::atan2(motion.z, motion.x) * 180.0 / std::f64::consts::PI)
-            as f32
+        let yaw = (crate::util::mth::atan2(motion.z, motion.x) as f32)
+            * (180.0f32 / std::f32::consts::PI)
             - 90.0;
         base.yaw = yaw;
     }
@@ -989,8 +990,8 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
 /// flag) before the gap is measured, the heading is turned before the pace is chosen
 /// by ground contact, and only the pace is written - never the forward input. Idle,
 /// gravity comes back (synched) and the inputs stop. This control keeps its own pinned
-/// forms: the double pi divisor, the widened single-precision tiny limit and the
-/// hypotenuse span.
+/// forms: the widened single-precision pi divisor, the widened single-precision tiny
+/// limit and the hypotenuse span.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
@@ -1013,7 +1014,7 @@ pub fn move_control_tick(
         cx,
         moves,
         10.0,
-        std::f64::consts::PI,
+        f64::from(std::f32::consts::PI),
         f64::from(2.500_000_3e-7_f32),
         HorizontalSpan::Hypotenuse,
     );

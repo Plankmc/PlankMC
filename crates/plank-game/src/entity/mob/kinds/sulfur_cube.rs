@@ -106,6 +106,10 @@ const BABY_AGE: i32 = -24_000;
 
 /// `SulfurCube`'s fields.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent cube flags"
+)]
 pub struct SulfurCubeData {
     /// The `AbstractCubeMob` fields.
     pub cube: SlimeData,
@@ -134,6 +138,9 @@ pub struct SulfurCubeData {
     pub knockback: (f32, f32),
     /// `soundSettings`.
     pub sound: SoundSettings,
+    /// Whether the cold archetype's location effect is active
+    /// (`activeLocationDependentEffects`; not saved).
+    pub cold_disk_active: bool,
     /// The last position of each player that touched the cube (their speed; not saved).
     pub pushers: Vec<(i32, Vec3)>,
 }
@@ -154,6 +161,7 @@ impl Default for SulfurCubeData {
             contacts: Vec::new(),
             knockback: archetype::DEFAULT_KNOCKBACK,
             sound: archetype::default_sound(),
+            cold_disk_active: false,
             pushers: Vec::new(),
         }
     }
@@ -594,6 +602,99 @@ pub fn check_spawn_rules(
 // The body slot
 // =============================================================================================
 
+/// The cold archetype's location effect (`SulfurCubeArchetypes.COLD`'s `ReplaceDisk`):
+/// radius 3, height 1, offset `(0, -1, 0)`, water sources with air above and no collision,
+/// placing frosted ice with a `block_place` game event per block; `None` when the tables
+/// cannot name a piece of it.
+fn cold_disk() -> Option<crate::enchant::effects::ReplaceDisk> {
+    use crate::enchant::effects::{BlockTest, ReplaceDisk};
+    use crate::enchant::value::LevelBasedValue;
+    use crate::loot::table::{IdSet, PropertyMatcher};
+
+    let water_state = plank_data::blocks::default_state("minecraft:water")?;
+    let water_block = u32::try_from(plank_data::blocks::block_index(water_state)?).ok()?;
+    let water_fluid = plank_items::registry::id_of("minecraft:fluid", "minecraft:water")?;
+    Some(ReplaceDisk {
+        radius: LevelBasedValue::Constant(3.0),
+        height: LevelBasedValue::Constant(1.0),
+        offset: [0, -1, 0],
+        predicate: Some(BlockTest::AllOf(vec![
+            BlockTest::MatchingBlockTag {
+                offset: [0, 1, 0],
+                tag: IdSet::Tag(plank_data::tags::static_tag(
+                    "minecraft:block",
+                    "minecraft:air",
+                )?),
+            },
+            BlockTest::MatchingBlocks {
+                offset: [0, 0, 0],
+                blocks: IdSet::Ids(vec![water_block]),
+            },
+            BlockTest::MatchingFluids {
+                offset: [0, 0, 0],
+                fluids: IdSet::Ids(vec![water_fluid]),
+                state: [(
+                    String::from("source"),
+                    PropertyMatcher::Exact(String::from("true")),
+                )]
+                .into_iter()
+                .collect(),
+            },
+            BlockTest::Unobstructed { offset: [0, 0, 0] },
+        ])),
+        state: plank_data::blocks::default_state("minecraft:frosted_ice")?,
+        game_event: Some(String::from("minecraft:block_place")),
+    })
+}
+
+/// `SulfurCube.onChangedBlock`'s archetype location effects and their activation on an
+/// archetype change (26.4): the cold disk runs when the cube is on the ground, rides
+/// nothing and `mob_griefing` is on; deactivation does nothing (`ReplaceDisk` has no
+/// deactivation hook). Called on the block change and when the body item changes.
+pub fn cold_disk_on_changed_block(world: &mut dyn BlockWorld, id: i32) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let met = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let Some(sulfur) = data(mob) else {
+            return;
+        };
+        let _ = sulfur;
+        let body = mob.mob.equipment.get(EquipmentSlot::Body);
+        archetype::matching(body.item())
+            .iter()
+            .any(|a| a.name == "cold")
+            && entity.base.on_ground
+            && entity.base.vehicle.is_none()
+            && world.context_ref().rules.mob_griefing
+    };
+    let pos = {
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            return;
+        };
+        let Some(sulfur) = data_mut(mob) else {
+            return;
+        };
+        sulfur.cold_disk_active = met;
+        entity.base.pos
+    };
+    if !met {
+        return;
+    }
+    if let Some(disk) = cold_disk() {
+        crate::enchant::location::replace_disk(world, EntityRef::Stored(id), &disk, 1, pos);
+    }
+}
+
 /// `collectEquipmentChanges` for the body slot of the cube in `cx`: when the slot differs from
 /// the stack the archetype state was computed for, the old archetypes' modifiers come off and
 /// the new ones' go on, and the goals are rebuilt. Whether it changed.
@@ -641,6 +742,8 @@ pub fn refresh_body(cx: &mut MobCtx<'_>) -> bool {
         sulfur.sound = sound;
     }
     rebuild_goals(cx);
+    // The archetype change activates (or deactivates) its location effects at once.
+    cold_disk_on_changed_block(cx.world, cx.id);
     true
 }
 

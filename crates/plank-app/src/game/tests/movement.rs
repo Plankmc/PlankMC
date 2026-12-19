@@ -45,6 +45,7 @@ fn kick(key: &str) -> TextComponent {
 
 /// A server on the floor terrain with `settings` (view distance 2, generous load caps).
 fn floor_state(settings: ServerSettings) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let settings = Arc::new(ServerSettings {

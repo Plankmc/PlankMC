@@ -53,6 +53,8 @@ fn stop(mut child: Child) {
 
 #[test]
 fn a_separate_server_process_serves_a_session_with_item_components() {
+    // The in-process client below decodes and translates the session's item stacks.
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("server.properties"),

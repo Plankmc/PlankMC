@@ -12,9 +12,8 @@
 //! [`menu_removed`], [`menu_closed`], [`tick`] and [`player_left`] keep the session and the
 //! merchant's trading player in step with the menu.
 //!
-//! Known differences: the merchant stats and criteria trigger are not modelled (no stats
-//! system); the `ignoreDiscounts` offer field is not saved, so discounts always apply; the
-//! effect event of the level-up regeneration is not hooked.
+//! Known differences: the `ignoreDiscounts` offer field is not saved, so discounts always
+//! apply; the effect event of the level-up regeneration is not hooked.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,7 +33,9 @@ use plank_game::menu::merchant::{
     self as merchant_menu, CompletedTrade, MerchantData, PendingTrade,
 };
 use plank_game::village::offers::{ItemCost, MerchantOffers, Offer};
-use plank_game::village::trade_tables::{MerchantInfo, add_offers_from_trade_set, trade_data};
+use plank_game::village::trade_tables::{
+    MerchantInfo, add_offers_from_trade_set, trade_data, trade_set_random,
+};
 use plank_game::world::events::SoundSource;
 use plank_items::ItemStack;
 use plank_items::wire::{Wire, Writer};
@@ -280,11 +281,6 @@ fn add_trade_set_with(
     };
     let hooks = Arc::clone(&state.block_changes.context.hooks);
     let scope = state.hook_scope();
-    // `LootContext.Builder.create(tradeSet.randomSequence())`: the set's own sequence, or the
-    // level random when the set names none.
-    let sequence = trade_data()
-        .trade_set(set)
-        .and_then(|trade_set| trade_set.random_sequence.clone());
     let generator = Arc::clone(&state.world.generator);
     let dimension = crate::game::map::dimension_name(state.world.level);
     let seam = crate::game::map::MapSeam::new(
@@ -293,13 +289,14 @@ fn add_trade_set_with(
         &mut state.map_index,
         dimension,
     );
-    let offers = if let Some(sequence) = sequence {
-        let random = state.block_changes.context.loot_sequences.get(&sequence);
-        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam)
-    } else {
-        let random = &mut state.block_changes.context.random;
-        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam)
-    };
+    // `LootContext.Builder.create(tradeSet.randomSequence())` through the one selection
+    // the brain's generation shares: the set's own sequence, or the level random.
+    let random = trade_set_random(
+        set,
+        &mut state.block_changes.context.loot_sequences,
+        &mut state.block_changes.context.random,
+    );
+    let offers = add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam);
     if offers.is_empty() {
         return;
     }
@@ -382,7 +379,7 @@ pub(crate) fn prepare_interaction(
     merchant: i32,
     item: plank_items::ItemId,
 ) {
-    let (alive, trading, baby) = {
+    let (alive, trading, baby, sleeping) = {
         let Some(entity) = state.block_changes.context.entities.get(merchant) else {
             return;
         };
@@ -394,9 +391,14 @@ pub(crate) fn prepare_interaction(
             Species::WanderingTrader(trader) => trader.is_trading(),
             _ => return,
         };
-        (entity.base.is_alive(), trading, mob.is_baby())
+        (
+            entity.base.is_alive(),
+            trading,
+            mob.is_baby(),
+            mob.mob.sleeping_pos.is_some(),
+        )
     };
-    if !alive || trading || baby || item.name() == "minecraft:villager_spawn_egg" {
+    if !alive || trading || baby || sleeping || item.name() == "minecraft:villager_spawn_egg" {
         return;
     }
     ensure_offers(state, merchant);
@@ -450,6 +452,10 @@ pub(crate) fn open_merchant_screen(
     }
     ensure_offers(state, merchant);
     update_special_prices(state, connection, merchant);
+    // The open itself sends the offers; no brain-flagged resend is outstanding.
+    if let Some(villager) = villager_state(state, merchant) {
+        villager.resend_offers = false;
+    }
     let Some((data, title)) = merchant_data(state, merchant) else {
         return;
     };
@@ -567,6 +573,8 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
     if !still_valid(state, connection) {
         return;
     }
+    // The selection's costs read the live prices, like the source's shared list.
+    sync_live_offers(state, connection, false);
     let Some(player) = state.players.get(&connection) else {
         return;
     };
@@ -608,6 +616,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: plank_game::menu::TakeCraft::Removed,
         };
         let Some(merchant) = menu.logic.as_merchant() else {
             return;
@@ -616,6 +625,8 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
         merchant.try_move_items(&menu.core, &mut access, &mut out, selection);
     }
     deliver_now(state, connection, out);
+    // The payment write-back's trade-updated sound, gated by the ambient timer.
+    play_trade_updated_sound(state, connection, session.merchant);
 }
 
 /// Paper's cancel of a trade or selection: the whole menu again.
@@ -677,6 +688,7 @@ fn clear_trading_player(state: &mut ServerState, merchant: i32, player_id: i32) 
     match &mut mob.species {
         Species::Villager(villager) if villager.trading_player == Some(player_id) => {
             villager.stop_trading();
+            villager.resend_offers = false;
         }
         Species::WanderingTrader(trader) if trader.trading_player == Some(player_id) => {
             trader.trading_player = None;
@@ -746,6 +758,8 @@ pub(crate) fn tick(state: &mut ServerState) {
             menu_removed(state, connection);
             continue;
         }
+        // Brain-side offer changes of this tick's entity phase reach the open menu now.
+        sync_live_offers(state, connection, true);
         if still_valid(state, connection) {
             continue;
         }
@@ -866,8 +880,36 @@ fn spawn_trade_orb(state: &mut ServerState, merchant: i32, value: i32) {
     state.drain_entity_events();
 }
 
-/// Plays `sound` at the merchant for everyone nearby.
+/// The merchant's voice pitch (`getVoicePitch`): two floats drawn from the entity
+/// random, scaled by the type factor — drawn where the source draws it, inside the
+/// sound call, so the shared stream advances as officially.
+fn merchant_voice_pitch(state: &mut ServerState, merchant: i32) -> f32 {
+    let (baby, type_id) =
+        state
+            .block_changes
+            .context
+            .entities
+            .get(merchant)
+            .map_or((false, 0), |entity| {
+                let baby = match &entity.kind {
+                    EntityKind::Mob(mob) => mob.is_baby(),
+                    _ => false,
+                };
+                (baby, entity.base.type_id)
+            });
+    plank_game::entity::mob::living::voice_pitch(
+        &mut state.block_changes.context.entity_random,
+        baby,
+    ) * plank_game::entity::mob::living::pitch_factor(type_id)
+}
+
+/// Plays `sound` at the merchant for everyone nearby at pitch 1.0.
 fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
+    play_merchant_sound_at(state, merchant, sound, 1.0);
+}
+
+/// Plays `sound` at the merchant for everyone nearby at `pitch`.
+fn play_merchant_sound_at(state: &mut ServerState, merchant: i32, sound: &str, pitch: f32) {
     let Some(sound) = sound_id(sound) else {
         return;
     };
@@ -890,18 +932,23 @@ fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
             source: SoundSource::Neutral,
             pos,
             volume: 1.0,
-            pitch: 1.0,
+            pitch,
             except: None,
         });
     state.drain_entity_events();
 }
 
 /// Finishes a pending result take: the trade event, then the trade or Paper's cancel.
+#[allow(clippy::too_many_lines, reason = "one pending-trade sequence")]
 pub(crate) fn process_pending_trade(state: &mut ServerState, connection: ConnectionId) {
     let Some(session) = state.containers.merchants.get(connection).copied() else {
         return;
     };
+    // Brain-side changes since the last tick reach the menu before the trade reads it.
+    sync_live_offers(state, connection, false);
     let Some((pending, offer, who)) = pending_facts(state, connection) else {
+        // No take: the click's own result sync may ask for the trade-updated sound.
+        play_trade_updated_sound(state, connection, session.merchant);
         return;
     };
     let event = PlayerTrade {
@@ -939,6 +986,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: plank_game::menu::TakeCraft::Removed,
             };
             let merchant = menu.logic.as_merchant()?;
             merchant.complete_trade(
@@ -961,6 +1009,8 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     deliver_now(state, connection, out);
     // The merchant's own copy of the list gets the counted uses back.
     sync_offers_back(state, connection, session.merchant);
+    // `notifyTrade` resets the ambient timer before the experience is rewarded.
+    notify_trade(state, session.merchant);
     let level_up = apply_trade(state, connection, session.merchant, &completed);
     // `AbstractVillager.notifyTrade`: the traded-with-villager statistic and the trigger.
     if let Some(player) = state.players.get_mut(&connection) {
@@ -974,7 +1024,9 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         crate::game::advancements::TriggerEvent::VillagerTrade,
     );
     if pending.quick_move {
-        play_merchant_sound(state, session.merchant, "minecraft:entity.villager.yes");
+        // `MerchantMenu.playTradeSound`: the notify-trade sound, not timer-gated.
+        let (yes, _) = trade_sound_names(state, session.merchant);
+        play_merchant_sound(state, session.merchant, yes);
     }
     if level_up {
         refresh_menu_data(state, connection, session.merchant);
@@ -986,25 +1038,95 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         menus.broadcast_changes(items, external, &mut out);
     });
     deliver_now(state, connection, out);
-    // `MerchantContainer.updateSellItem`'s trade-updated yes/no sound, once per operation.
+    play_trade_updated_sound(state, connection, session.merchant);
+    // Paper's `QUICK_MOVE` loop on the result slot repeats while the slot still holds the
+    // same item as the one taken (the result is recomputed from the payment left): finish the
+    // next take as well.
+    repeat_quick_move(state, connection, &completed, pending.quick_move);
+}
+
+/// The yes/no trade sounds of a merchant (`getNotifyTradeSound`/`getTradeUpdatedSound`):
+/// the villager's or the wandering trader's.
+fn trade_sound_names(state: &ServerState, merchant: i32) -> (&'static str, &'static str) {
+    if is_villager(state, merchant) {
+        (
+            "minecraft:entity.villager.yes",
+            "minecraft:entity.villager.no",
+        )
+    } else {
+        (
+            "minecraft:entity.wandering_trader.yes",
+            "minecraft:entity.wandering_trader.no",
+        )
+    }
+}
+
+/// The merchant's `ambientSoundTime` and `getAmbientSoundInterval`.
+fn merchant_ambient(state: &ServerState, merchant: i32) -> Option<(i32, i32)> {
+    let EntityKind::Mob(mob) = &state.block_changes.context.entities.get(merchant)?.kind else {
+        return None;
+    };
+    Some((
+        mob.mob.body.ambient_sound_time,
+        plank_game::entity::mob::sounds::ambient_interval(mob),
+    ))
+}
+
+/// Sets the merchant's `ambientSoundTime`.
+fn set_merchant_ambient(state: &mut ServerState, merchant: i32, value: i32) {
+    if let Some(EntityKind::Mob(mob)) = state
+        .block_changes
+        .context
+        .entities
+        .get_mut(merchant)
+        .map(|entity| &mut entity.kind)
+    {
+        mob.mob.body.ambient_sound_time = value;
+    }
+}
+
+/// `AbstractVillager.notifyTrade`'s timer part: a completed trade resets the ambient
+/// timer, which silences the trade-updated sound of the payment write-back that follows.
+fn notify_trade(state: &mut ServerState, merchant: i32) {
+    if let Some((_, interval)) = merchant_ambient(state, merchant) {
+        set_merchant_ambient(state, merchant, -interval);
+    }
+}
+
+/// `AbstractVillager.notifyTradeUpdated`: when the menu's result sync asks for the
+/// trade-updated sound and the ambient timer is more than 20 ticks past its reset,
+/// reset it and play yes/no for the result's emptiness.
+fn play_trade_updated_sound(state: &mut ServerState, connection: ConnectionId, merchant: i32) {
     let updated = state
         .players
         .get_mut(&connection)
         .and_then(|player| player.inventory_mut().menus.open_menu_mut())
         .and_then(|menu| menu.logic.as_merchant())
         .and_then(merchant_menu::MerchantMenu::take_trade_updated);
-    if let Some(valid) = updated {
-        let sound = if valid {
-            "minecraft:entity.villager.yes"
-        } else {
-            "minecraft:entity.villager.no"
-        };
-        play_merchant_sound(state, session.merchant, sound);
+    let Some(valid) = updated else {
+        return;
+    };
+    let Some((time, interval)) = merchant_ambient(state, merchant) else {
+        return;
+    };
+    if time > -interval + 20 {
+        set_merchant_ambient(state, merchant, -interval);
+        let (yes, no) = trade_sound_names(state, merchant);
+        // `makeSound`: the voice pitch is drawn here, at the official point.
+        let pitch = merchant_voice_pitch(state, merchant);
+        play_merchant_sound_at(state, merchant, if valid { yes } else { no }, pitch);
     }
-    // Paper's `QUICK_MOVE` loop on the result slot repeats while the slot still holds the
-    // same item as the one taken (the result is recomputed from the payment left): finish the
-    // next take as well.
-    repeat_quick_move(state, connection, &completed, pending.quick_move);
+}
+
+/// Drops a pending trade-updated sound request without playing it (a resync ahead of a
+/// take or a selection: the operation that follows consumes its own request).
+fn clear_trade_updated(state: &mut ServerState, connection: ConnectionId) {
+    let _ = state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .and_then(|menu| menu.logic.as_merchant())
+        .map(merchant_menu::MerchantMenu::take_trade_updated);
 }
 
 /// Re-arms and finishes the next take of Paper's repeated quick move (see
@@ -1036,6 +1158,129 @@ fn repeat_quick_move(
     }
 }
 
+/// `Villager.updateSpecialPrices`'s menu half: the brain changed the merchant's live
+/// offers (restock, catch-up demand, gossip, a reputation event) — copy them into the
+/// open menu, recompute the result from the payment slots (`menu.updateSellItem`) and
+/// resend the offers packet, as the source does at each such update. Runs when the brain
+/// flagged the trading player's prices, or when the live list diverges from the menu's
+/// copy for any other reason; without either, the menu already matches and nothing is
+/// sent (an ordinary trade neither flags nor diverges once its use is synced back). The
+/// packet is skipped for an empty list. `sound` plays the trade-updated sound the
+/// result recompute asks for (the tick resync: the source's `updateSellItem` does);
+/// ahead of a take or a selection the request is dropped instead, because that
+/// operation consumes its own. Returns whether anything was applied.
+pub(crate) fn sync_live_offers(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    sound: bool,
+) -> bool {
+    let Some(session) = state.containers.merchants.get(connection).copied() else {
+        return false;
+    };
+    let flagged = villager_state(state, session.merchant)
+        .is_some_and(|villager| std::mem::take(&mut villager.resend_offers));
+    let Some((data, _)) = merchant_data(state, session.merchant) else {
+        return false;
+    };
+    let current = state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .and_then(|menu| menu.logic.as_merchant())
+        .map(|merchant| merchant.data().clone());
+    let Some(current) = current else {
+        return false;
+    };
+    if !flagged && current.offers == data.offers {
+        return false;
+    }
+    let send = !data.offers.is_empty();
+    let mut out = MenuOutput::default();
+    let applied = with_menus(state, connection, |menus, items, _external, _| {
+        let Some(menu) = menus.open_menu_mut() else {
+            return false;
+        };
+        if menu.container_id() != session.container_id {
+            return false;
+        }
+        {
+            let mut access = plank_game::menu::Access {
+                inventory: &mut *items,
+                local: &mut menu.local,
+                external: None,
+                local_changed: false,
+                local_notifications: 0,
+                take_craft: plank_game::menu::TakeCraft::Removed,
+            };
+            let Some(merchant) = menu.logic.as_merchant() else {
+                return false;
+            };
+            merchant.set_data(data.clone());
+            merchant.update_sell_item(&mut access);
+        }
+        menus.broadcast_changes(items, None, &mut out);
+        true
+    });
+    if applied != Some(true) {
+        return false;
+    }
+    deliver_now(state, connection, out);
+    if sound {
+        play_trade_updated_sound(state, connection, session.merchant);
+    } else {
+        clear_trade_updated(state, connection);
+    }
+    if send {
+        send_offers(state, connection);
+    }
+    true
+}
+
+/// `onReputationEventFrom`'s price tail after a witnessed kill, run from the death
+/// handling in its own tick: recompute the trading witness's special prices, update the
+/// open menu's sell item (its slot packet waits for the menu broadcast, as vanilla's
+/// `ServerPlayer.tick` does), play the trade-updated sound and resend the offers.
+pub(crate) fn refresh_prices_after_witnessed_kill(
+    state: &mut ServerState,
+    merchant: i32,
+    player: i32,
+) {
+    let Some(connection) = state.connection_of(player) else {
+        return;
+    };
+    if state.containers.merchants.get(connection).is_none() {
+        return;
+    }
+    update_special_prices(state, connection, merchant);
+    let Some((data, _)) = merchant_data(state, merchant) else {
+        return;
+    };
+    let updated = with_menus(state, connection, |menus, items, _external, _| {
+        let Some(menu) = menus.open_menu_mut() else {
+            return false;
+        };
+        let mut access = plank_game::menu::Access {
+            inventory: items,
+            local: &mut menu.local,
+            external: None,
+            local_changed: false,
+            local_notifications: 0,
+            take_craft: plank_game::menu::TakeCraft::Removed,
+        };
+        let Some(merchant_menu) = menu.logic.as_merchant() else {
+            return false;
+        };
+        merchant_menu.set_data(data);
+        merchant_menu.update_sell_item(&mut access);
+        true
+    });
+    if updated != Some(true) {
+        return;
+    }
+    play_trade_updated_sound(state, connection, merchant);
+    send_offers(state, connection);
+}
+
 /// Copies the entity's offers, level and experience into the open menu (after a level-up).
 fn refresh_menu_data(state: &mut ServerState, connection: ConnectionId, merchant: i32) {
     let Some((data, _)) = merchant_data(state, merchant) else {
@@ -1052,6 +1297,7 @@ fn refresh_menu_data(state: &mut ServerState, connection: ConnectionId, merchant
 /// Paper's cancelled trade: the cursor loses the taken result, the menu and the offers are
 /// sent again.
 fn cancel_pending(state: &mut ServerState, connection: ConnectionId) {
+    clear_trade_updated(state, connection);
     if let Some(player) = state.players.get_mut(&connection)
         && let Some(menu) = player.inventory_mut().menus.open_menu_mut()
     {

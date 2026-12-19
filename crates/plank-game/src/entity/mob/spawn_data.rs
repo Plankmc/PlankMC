@@ -121,6 +121,8 @@ fn entries(value: Option<&Value>) -> Vec<SpawnEntry> {
 
 fn biomes() -> &'static [BiomeSpawnData] {
     static BIOMES: PerVersion<Vec<BiomeSpawnData>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     BIOMES.get_or_init(|| {
         let data =
             plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();
@@ -322,6 +324,7 @@ mod tests {
     use plank_data::game_data::with_version;
 
     fn biome_id(name: &str) -> u32 {
+        plank_mojang::testing::install_registries().expect("official server jar");
         plank_data::registry::synced_registry("minecraft:worldgen/biome")
             .unwrap()
             .id_of(name)

@@ -341,6 +341,7 @@ fn m11e_tr_offer_codec_round_trips() {
 
 #[test]
 fn m11e_tr_modified_price_and_uses() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 10);
     let mut offer = Offer::new(
         buy,
@@ -428,6 +429,7 @@ fn m11e_tr_acquire_hook_cancels_without_extra_draws() {
 
 #[test]
 fn m11e_tr_restock_hook() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
     let result = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1);
     let mut offers = MerchantOffers::new();
@@ -459,6 +461,27 @@ fn m11e_tr_restock_hook() {
 
     offers.restock(&NoHooks, SCOPE, 4);
     assert_eq!(offers.offers().next().map(|offer| offer.uses), Some(0));
+}
+
+/// T7: Paper's replenish event only gates the reset on cancellation — a `Modify` answer
+/// (the deprecated bonus) still resets the uses in full.
+#[test]
+fn m11e_tr_restock_modify_resets_the_uses() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
+    let result = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1);
+    let mut offers = MerchantOffers::new();
+    offers.push(Offer::new(buy, None, result, 12, 1, 0.0));
+    offers.offers_mut().next().unwrap().uses = 7;
+
+    let hooks = RecordingHooks::new();
+    hooks.answer(HookId::VillagerReplenishTrade, Answer::Int(2));
+    offers.restock(&hooks, SCOPE, 4);
+    assert_eq!(
+        offers.offers().next().map(|offer| offer.uses),
+        Some(0),
+        "a Modify answer is not a cancel: the uses reset, the bonus is ignored"
+    );
 }
 
 #[test]
@@ -493,6 +516,7 @@ fn m11e_tr_wandering_trader_sets_generate() {
 
 #[test]
 fn m11e_tr_empty_pool_and_failed_offers() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // A small synthetic document: an empty pool and a pool whose only trade is discarded.
     let json = r##"{
         "tags": {
@@ -557,11 +581,13 @@ fn m11e_tr_unknown_tag_resolves_empty() {
 }
 
 fn item(name: &str) -> ItemId {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemId::from_name(name).unwrap()
 }
 
 #[test]
 fn m11e_tr_allow_duplicates_draws_one_index_per_round() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let json = r##"{
         "tags": {"minecraft:synthetic/dup": ["minecraft:synthetic/trade_one"]},
         "trade_sets": {"minecraft:synthetic/dup": {"amount": 3, "trades": "#minecraft:synthetic/dup", "allow_duplicates": true}},
@@ -658,6 +684,7 @@ fn m11e_tr_exploration_map_asks_the_seam() {
         }
     }
 
+    plank_mojang::testing::install_registries().expect("official server jar");
     let json = r##"{
         "tags": {"minecraft:synthetic/maps": ["minecraft:synthetic/trade_map"]},
         "trade_sets": {"minecraft:synthetic/maps": {"amount": 1, "trades": "#minecraft:synthetic/maps"}},
@@ -704,6 +731,7 @@ fn m11e_tr_exploration_map_asks_the_seam() {
 
 #[test]
 fn m11e_tr_satisfied_by_and_take() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let offer = Offer::new(
         ItemCost::simple(item("minecraft:emerald"), 2),
         Some(ItemCost::simple(item("minecraft:book"), 1)),

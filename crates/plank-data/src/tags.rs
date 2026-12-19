@@ -71,7 +71,20 @@ pub fn network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
     }
 }
 
+/// Whether the canonical tag tables of `version` can be built correctly now: the canonical
+/// version needs no translation, every other version needs the synchronized translations
+/// computed from both jars.
+fn canonical_ready(version: crate::GameVersion) -> bool {
+    version == crate::translation::canonical_version()
+        || crate::translation::dynamic_translations().is_some()
+}
+
 /// The tags of `version`, with ids translated to the canonical id space (the engine's ids).
+///
+/// # Panics
+/// Panics for a non-canonical `version` when the synchronized translations computed from
+/// both official server jars have not been installed yet: the table would silently drop
+/// the synchronized registries' tag ids.
 pub fn canonical_network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
     static BUILT: [std::sync::OnceLock<&'static [RegistryTags]>; 2] =
         [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
@@ -79,46 +92,54 @@ pub fn canonical_network_tags(version: crate::GameVersion) -> &'static [Registry
     if version == canonical {
         return NETWORK_TAGS;
     }
-    let slot = match version {
+    if !canonical_ready(version) {
+        crate::registry::panic_not_installed(&format!(
+            "the canonical network tags of {}",
+            version.name()
+        ));
+    }
+    let ready = match version {
         crate::GameVersion::V26_3 => &BUILT[0],
         crate::GameVersion::V26_4 => &BUILT[1],
     };
-    slot.get_or_init(|| {
-        let built: Vec<RegistryTags> = network_tags(version)
-            .iter()
-            .map(|registry| {
-                let tags: Vec<Tag> = registry
-                    .tags
-                    .iter()
-                    .map(|tag| {
-                        let ids: Vec<u32> = tag
-                            .ids
-                            .iter()
-                            .filter_map(|&id| {
-                                let id = i32::try_from(id).ok()?;
-                                let mapped = crate::translation::map_id(
-                                    registry.registry,
-                                    id,
-                                    version,
-                                    canonical,
-                                )?;
-                                u32::try_from(mapped).ok()
-                            })
-                            .collect();
-                        Tag {
-                            name: tag.name,
-                            ids: Box::leak(ids.into_boxed_slice()),
-                        }
-                    })
-                    .collect();
-                RegistryTags {
-                    registry: registry.registry,
-                    tags: Box::leak(tags.into_boxed_slice()),
-                }
-            })
-            .collect();
-        Box::leak(built.into_boxed_slice())
-    })
+    ready.get_or_init(|| Box::leak(build_canonical_tags(version).into_boxed_slice()))
+}
+
+fn build_canonical_tags(version: crate::GameVersion) -> Vec<RegistryTags> {
+    let canonical = crate::translation::canonical_version();
+    network_tags(version)
+        .iter()
+        .map(|registry| {
+            let tags: Vec<Tag> = registry
+                .tags
+                .iter()
+                .map(|tag| {
+                    let ids: Vec<u32> = tag
+                        .ids
+                        .iter()
+                        .filter_map(|&id| {
+                            let id = i32::try_from(id).ok()?;
+                            let mapped = crate::translation::map_id(
+                                registry.registry,
+                                id,
+                                version,
+                                canonical,
+                            )?;
+                            u32::try_from(mapped).ok()
+                        })
+                        .collect();
+                    Tag {
+                        name: tag.name,
+                        ids: Box::leak(ids.into_boxed_slice()),
+                    }
+                })
+                .collect();
+            RegistryTags {
+                registry: registry.registry,
+                tags: Box::leak(tags.into_boxed_slice()),
+            }
+        })
+        .collect()
 }
 
 /// The tag `tag` of `registry` as `version` defines it (see [`network_tags`]).
@@ -181,6 +202,11 @@ pub fn canonical_tag_contains(
 
 /// Looks up a tag of a registry, e.g. `registry_tag("minecraft:block", "minecraft:leaves")`.
 /// Names are full identifiers without `#`. Only tags sent to clients exist here.
+///
+/// The one registry asked for is translated on demand (and cached), so a built-in
+/// registry is answered from the compiled-in tables alone, while a synchronized
+/// registry's tag needs the translations computed from both official server jars and
+/// panics until both releases are installed.
 pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
     thread_local! {
         /// The tags found so far, by version, registry and name: the rules ask for the same
@@ -202,14 +228,32 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
                 return Some(*hit);
             }
         }
-        let registry_tags = canonical_network_tags(version)
+        let registry_tags = network_tags(version)
             .iter()
             .find(|r| r.registry == registry)?;
-        let tags = registry_tags.tags;
-        let hit = tags
+        let version_tag = registry_tags
+            .tags
             .binary_search_by(|t| t.name.cmp(tag))
             .ok()
-            .map(|index| &tags[index])?;
+            .map(|index| &registry_tags.tags[index])?;
+        let canonical = crate::translation::canonical_version();
+        let hit: &'static Tag = if version == canonical {
+            version_tag
+        } else {
+            let ids: Vec<u32> = version_tag
+                .ids
+                .iter()
+                .filter_map(|&id| {
+                    let id = i32::try_from(id).ok()?;
+                    let mapped = crate::translation::map_id(registry, id, version, canonical)?;
+                    u32::try_from(mapped).ok()
+                })
+                .collect();
+            Box::leak(Box::new(Tag {
+                name: version_tag.name,
+                ids: Box::leak(ids.into_boxed_slice()),
+            }))
+        };
         found
             .borrow_mut()
             .insert((version_key, registry_tags.registry, hit.name), hit);
@@ -227,7 +271,8 @@ pub fn static_tag(registry: &'static str, tag: &'static str) -> Option<&'static 
         /// Direct-mapped by the tag name's address; a collision only costs a search.
         static SLOTS: [Slot; 64] = const { [const { std::cell::Cell::new(None) }; 64] };
     }
-    let version_key = match crate::game_data::current() {
+    let version = crate::game_data::current();
+    let version_key = match version {
         crate::GameVersion::V26_3 => 0usize,
         crate::GameVersion::V26_4 => 1usize,
     };
@@ -287,6 +332,19 @@ impl Hasher for Fx {
 mod tests {
     use super::*;
 
+    /// Installs both releases' synchronized entry lists read from the official server jars
+    /// into this copy of the crate (see the lang tests for why the install is local).
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            crate::registry::install_synced_registries(version, loaded.synced);
+        }
+    }
+
     #[test]
     fn sends_tags_for_static_and_synced_registries() {
         let names: Vec<&str> = NETWORK_TAGS.iter().map(|r| r.registry).collect();
@@ -309,6 +367,7 @@ mod tests {
 
     #[test]
     fn every_tag_id_is_an_entry_of_its_registry() {
+        install();
         for registry_tags in NETWORK_TAGS {
             let registry = crate::registry::static_registry(registry_tags.registry)
                 .or_else(|| crate::registry::synced_registry(registry_tags.registry))
@@ -329,6 +388,7 @@ mod tests {
 
     #[test]
     fn biome_tags_use_the_synced_biome_ids() {
+        install();
         let biomes = crate::registry::synced_registry("minecraft:worldgen/biome").unwrap();
         let id = |name: &str| biomes.id_of(name).unwrap_or_else(|| panic!("{name}"));
         let tag = |name: &str| registry_tag("minecraft:worldgen/biome", name).unwrap();
@@ -365,6 +425,7 @@ mod tests {
 
     #[test]
     fn registry_tag_lookup() {
+        install();
         let leaves = registry_tag("minecraft:block", "minecraft:leaves").unwrap();
         let oak_leaves = crate::blocks::block_index(
             crate::blocks::default_state("minecraft:oak_leaves").unwrap(),

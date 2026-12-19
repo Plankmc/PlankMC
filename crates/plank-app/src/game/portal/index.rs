@@ -304,6 +304,7 @@ mod tests {
 
     #[test]
     fn scans_and_follows_writes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(1, -1), overworld, 0);
         let portal = plank_game::fire::portal_default();
@@ -333,6 +334,7 @@ mod tests {
     /// chunks by x, and within a section the `HashSet`'s bin order, not the scan order.
     #[test]
     fn ties_follow_papers_walk() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let portal = plank_game::fire::portal_default();
         let mut index = PortalIndex::default();
         // (3, 64, -4) in chunk (0, -1) and (-4, 64, 3) in chunk (-1, 0): both 25 away.
@@ -371,6 +373,7 @@ mod tests {
     /// M11c1 L6: lightning rods are a second type, read and written like portals.
     #[test]
     fn holds_lightning_rods_apart_from_portals() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let rod = plank_data::blocks::default_state("minecraft:waxed_lightning_rod").unwrap();
         let portal = plank_game::fire::portal_default();
@@ -411,6 +414,7 @@ mod tests {
     /// M11d BE: beehives and bee nests are points of interest, kept apart like the rods.
     #[test]
     fn holds_beehives_and_nests() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let hive = plank_data::blocks::default_state("minecraft:beehive").unwrap();
         let nest = plank_data::blocks::default_state("minecraft:bee_nest").unwrap();

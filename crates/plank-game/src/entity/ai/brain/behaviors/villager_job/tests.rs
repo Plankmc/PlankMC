@@ -23,6 +23,7 @@ use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::HookId;
 use crate::hooks::recording::{Answer, RecordingHooks};
 use crate::loot::random::LegacyRandom;
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
 const E_SEED: i64 = 11;
@@ -1171,6 +1172,277 @@ fn m11e_bj_work_at_poi_starts_and_restocks() {
         assert_eq!(state.last_restock, now);
     });
     assert!(h.run(|cx| kind.can_still_use(cx, &mut memories, now)));
+}
+
+/// `catchUpDemand` (T1): a new day with one missed restock resets the uses once and runs
+/// the demand update once, so an idle villager's raised demand falls by `maxUses` even
+/// though no offer needs a restock.
+#[test]
+fn m11e_bj_new_day_catches_up_demand_for_an_idle_villager() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.0,
+    ));
+    // Yesterday: one restock, then trading raised the demand; idle since (no uses left).
+    let offer = offers.offers_mut().next().unwrap();
+    offer.uses = 0;
+    offer.demand = 4;
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.restocks_today = 1;
+        state.last_restock = 0;
+    });
+
+    let now = 13_000; // past the half day since the last restock: a new day
+    h.world.set_game_time(now);
+    h.run(|cx| kind.start(cx, &mut memories, now));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(offer.demand, 0, "one missed update: demand -= maxUses");
+        assert_eq!(offer.uses, 0);
+        assert_eq!(state.restocks_today, 0, "the new day reset the count");
+    });
+}
+
+/// `catchUpDemand` with two missed restocks: the uses reset happens once (before the
+/// demand updates), then the demand update runs twice.
+#[test]
+fn m11e_bj_new_day_catches_up_two_missed_restocks() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.0,
+    ));
+    // No restock yesterday and leftover uses: demand 8, uses 3 of 4.
+    let offer = offers.offers_mut().next().unwrap();
+    offer.uses = 3;
+    offer.demand = 8;
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.restocks_today = 0;
+        state.last_restock = 0;
+    });
+
+    let now = 13_000;
+    h.world.set_game_time(now);
+    h.run(|cx| kind.start(cx, &mut memories, now));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(offer.uses, 0, "the missed restocks reset the uses once");
+        assert_eq!(offer.demand, 0, "two missed updates: demand -= 2 * maxUses");
+        assert_eq!(
+            state.restocks_today, 0,
+            "no restock was needed after the catch-up"
+        );
+    });
+}
+
+/// The generated offers of the villager in `h`, as comparable tuples.
+fn generated_offer_tuples(h: &Harness) -> Vec<(String, i32, String, i32, i32, i32)> {
+    let own = h.id;
+    let entity = h.world.context_ref().entities.get(own).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    villager::state(mob)
+        .unwrap()
+        .offers
+        .as_ref()
+        .unwrap()
+        .offers()
+        .map(|offer| {
+            (
+                offer.base_cost_a.item.name().to_owned(),
+                offer.base_cost_a.count,
+                offer.result.item().name().to_owned(),
+                offer.result.count(),
+                offer.max_uses,
+                offer.xp,
+            )
+        })
+        .collect()
+}
+
+/// T2: offers built by the brain draw from the trade set's random sequence, like the
+/// application path — never from the shared entity random. Two villagers with different
+/// entity-random seeds but the same sequence seed build the same offers, and the entity
+/// random advances only by the work sound's voice pitch.
+#[test]
+fn m11e_bj_work_at_poi_offers_draw_from_the_trade_sequence() {
+    let run = |entity_seed| {
+        let mut h = harness();
+        h.world.seed_randoms(entity_seed, L_SEED, G_SEED);
+        h.world.context().loot_sequences = crate::loot::random::RandomSequences::new(4242);
+        let job = pos(0, 64, 0);
+        let (mut kind, mut memories) = work_setup(&mut h, job);
+        let e_before = h.world.context_ref().entity_random.clone();
+        h.world.set_game_time(400);
+        h.run(|cx| kind.start(cx, &mut memories, 400));
+        // Only the work sound's two pitch floats came from the entity random.
+        let mut expected_e = e_before;
+        let _ = expected_e.next_float();
+        let _ = expected_e.next_float();
+        let mut actual_e = h.world.context_ref().entity_random.clone();
+        assert_eq!(
+            actual_e.next_int(1000),
+            expected_e.next_int(1000),
+            "offer generation must not draw from the entity random"
+        );
+        generated_offer_tuples(&h)
+    };
+    let first = run(11);
+    let second = run(777);
+    assert!(!first.is_empty(), "the farmer trade set generated offers");
+    assert_eq!(
+        first, second,
+        "same sequence seed, same offers, any entity seed"
+    );
+}
+
+/// T2 (lazy part): `getOffers` inside `needsToRestock` only runs when restocking is
+/// allowed — a villager at two restocks inside the cooldown keeps no offer list at work.
+#[test]
+fn m11e_bj_work_at_poi_does_not_generate_offers_when_restock_not_allowed() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = None;
+        state.restocks_today = 2;
+        state.last_restock = 5000;
+    });
+    h.world.set_game_time(5000);
+    h.run(|cx| kind.start(cx, &mut memories, 5000));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        assert!(
+            state.offers.is_none(),
+            "no generation while allowedToRestock is false"
+        );
+    });
+}
+
+/// T3: the TRADE reputation event runs `onReputationEventFrom`'s tail — for the trading
+/// player it refreshes the special prices (here: reputation 100 + the trade's 2 trading
+/// gossip at multiplier 0.2 discounts 20).
+#[test]
+fn trade_reputation_event_updates_special_prices() {
+    let mut h = harness();
+    // The port player's UUID is its entity id (900), as `MemoryPlayers::add` assigns.
+    let facts = crate::world::PlayerFacts::standing(900, Vec3::new(1.0, 64.0, 0.5));
+    h.world.add_player(facts);
+    let mut players = crate::world::memory::MemoryPlayers::new();
+    players.add(facts);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.2,
+    ));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.trading_player = Some(900);
+        state.last_traded_player = Some(900);
+        state
+            .gossips
+            .add(900, crate::village::gossip::GossipType::MajorPositive, 20);
+    });
+    let mut mob = crate::entity::mob::MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: own,
+    };
+    let mut cx = crate::entity::ai::AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    crate::entity::mob::kinds::villager::custom_server_ai_step(&mut cx, None);
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(
+            offer.special_price_diff, -20,
+            "floor(102 * 0.2) after the TRADE gossip"
+        );
+    });
+}
+
+/// T4b: the restock new day reads the overworld day clock (day time), not game time —
+/// sleeping (or `/time set`) advances the period without the half day of game ticks.
+#[test]
+fn m11e_bj_new_day_follows_the_overworld_clock_not_game_time() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.0,
+    ));
+    let offer = offers.offers_mut().next().unwrap();
+    offer.uses = 0;
+    offer.demand = 4;
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.restocks_today = 1;
+        state.last_restock = 900; // a restock moments ago in game time
+        state.last_restock_check_day = 5;
+    });
+    // Game time barely moved, but the overworld clock crossed into day 6 (the players slept).
+    h.world.set_game_time(1000);
+    h.world.context().environment.day_time = 6 * 24_000 + 1000;
+    h.run(|cx| kind.start(cx, &mut memories, 1000));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(
+            offer.demand, 0,
+            "the new overworld day caught the demand up"
+        );
+        assert_eq!(state.restocks_today, 0);
+        assert_eq!(state.last_restock_check_day, 6);
+    });
 }
 
 #[test]

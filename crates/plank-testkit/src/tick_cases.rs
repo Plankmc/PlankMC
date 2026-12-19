@@ -423,6 +423,9 @@ pub struct TickServer {
 impl TickServer {
     /// Starts a server of `kind` with `setup` and applies the shared world rules.
     pub fn start(kind: Kind, setup: &TickSetup) -> Result<Self> {
+        // Work before the server starts (a flat world's dimension type, for example) reads the
+        // registry data, so install it here, once, before either backend is built.
+        plank_mojang::testing::install_registries()?;
         let names: Vec<&str> = setup.operators.iter().map(String::as_str).collect();
         let ops = operators_json(&names, OPERATOR_LEVEL);
         let backend = match kind {
@@ -2165,6 +2168,9 @@ pub fn histogram_text(counts: &BTreeMap<String, u32>) -> String {
 }
 
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
+/// Matched by name in the trace's own version table: the wire id differs between 26.3
+/// and 26.4 (a packet was inserted ahead of it), so the 26.3 id alone never matches a
+/// 26.4 trace.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
     trace
         .packets
@@ -2173,7 +2179,7 @@ pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<u
         .skip(from)
         .find(|(_, p)| {
             p.state == State::Play
-                && p.id == cb::TICKING_STEP
+                && p.name_for(trace.version) == "minecraft:ticking_step"
                 && decode_exact::<VarInt>(&p.body).is_ok_and(|v| v.0 == steps)
         })
         .map(|(index, _)| index)
@@ -3530,6 +3536,7 @@ mod tests {
         use plank_protocol::types::{EncodedStack, LpVec3};
         use plank_types::{TextComponent, Vec3};
 
+        plank_mojang::testing::install_registries().expect("official server jar");
         let ore = stacks::encode_stack(&stacks::stack("iron_ore", 2).unwrap()).unwrap();
         let beef = stacks::encode_stack(&stacks::stack("cooked_beef", 1).unwrap()).unwrap();
         let furnace = plank_items::registry::id_of("minecraft:menu", "minecraft:furnace").unwrap();
