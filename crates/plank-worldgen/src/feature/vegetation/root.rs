@@ -181,35 +181,37 @@ impl RootSystem {
     }
 
     fn place_rooted_dirt(&self, level: &mut FeatureLevel<'_>, random: &mut Random, base: BlockPos) {
-        let r = self.root_radius;
+        // Draw order matters: the across pair, then the along pair, per attempt; the
+        // provider state is drawn only for a replaceable cell.
         for _ in 0..self.root_placement_attempts {
-            let dx = random.next_int_bounded(r) - random.next_int_bounded(r);
-            let dz = random.next_int_bounded(r) - random.next_int_bounded(r);
-            let pos = offset(base, dx, 0, dz);
-            if self.root_replaceable.contains(level.block(pos)) {
-                let state = self.root_state_provider.state(level, random, pos);
-                level.set_block(pos, state, UPDATE_CLIENTS);
+            let across = offset_pair(random, self.root_radius);
+            let along = offset_pair(random, self.root_radius);
+            let spot = offset(base, across, 0, along);
+            if !self.root_replaceable.contains(level.block(spot)) {
+                continue;
             }
+            let state = self.root_state_provider.state(level, random, spot);
+            level.set_block(spot, state, UPDATE_CLIENTS);
         }
     }
 
-    fn place_roots(&self, level: &mut FeatureLevel<'_>, random: &mut Random, pos: BlockPos) {
-        let r = self.hanging_root_radius;
-        let span = self.hanging_roots_vertical_span;
+    fn place_roots(&self, level: &mut FeatureLevel<'_>, random: &mut Random, base: BlockPos) {
+        // Draw order matters: the across, up and along offset pairs are drawn first,
+        // in that order, per attempt; the provider state is drawn only for an empty
+        // cell, and the sturdy-face test runs only when the survive test passes.
         for _ in 0..self.hanging_root_placement_attempts {
-            let dx = random.next_int_bounded(r) - random.next_int_bounded(r);
-            let dy = random.next_int_bounded(span) - random.next_int_bounded(span);
-            let dz = random.next_int_bounded(r) - random.next_int_bounded(r);
-            let working = offset(pos, dx, dy, dz);
-            if level.is_empty(working) {
-                let state = self
-                    .hanging_root_state_provider
-                    .state(level, random, working);
-                if level.can_survive(state, working)
-                    && face_sturdy(level.block(offset(working, 0, 1, 0)), Direction::Down)
-                {
-                    level.set_block(working, state, UPDATE_CLIENTS);
-                }
+            let across = offset_pair(random, self.hanging_root_radius);
+            let up = offset_pair(random, self.hanging_roots_vertical_span);
+            let along = offset_pair(random, self.hanging_root_radius);
+            let spot = offset(base, across, up, along);
+            if !level.is_empty(spot) {
+                continue;
+            }
+            let state = self.hanging_root_state_provider.state(level, random, spot);
+            if level.can_survive(state, spot)
+                && face_sturdy(level.block(offset(spot, 0, 1, 0)), Direction::Down)
+            {
+                level.set_block(spot, state, UPDATE_CLIENTS);
             }
         }
     }
@@ -230,6 +232,12 @@ impl Placer for RootSystem {
         }
         true
     }
+}
+
+/// One centred offset along an axis: two bounded draws, the second subtracted
+/// from the first. Draw order matters: the first draw of the pair comes first.
+fn offset_pair(random: &mut Random, bound: i32) -> i32 {
+    random.next_int_bounded(bound) - random.next_int_bounded(bound)
 }
 
 #[cfg(test)]
