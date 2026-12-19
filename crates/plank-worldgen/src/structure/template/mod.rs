@@ -290,27 +290,42 @@ pub(crate) fn bounding_box(
 /// `getBoundingBox(position, rotation, pivot, mirror, size)`: the box of the two transformed
 /// corners, moved to `position`.
 pub(crate) fn bounding_box_with(
-    size: (i32, i32, i32),
-    position: BlockPos,
-    rotation: Rotation,
-    pivot: BlockPos,
-    mirror: Mirror,
+    extent: (i32, i32, i32),
+    placed_at: BlockPos,
+    turn: Rotation,
+    around: BlockPos,
+    flip: Mirror,
 ) -> BoundingBox {
-    let pivot = (pivot.x, pivot.y, pivot.z);
-    let a = transform_pos((0, 0, 0), mirror, rotation, pivot);
-    let b = transform_pos(
-        (size.0 - 1, size.1 - 1, size.2 - 1),
-        mirror,
-        rotation,
-        pivot,
-    );
+    // Mirroring and quarter turns permute the axes with signs, so the placed box is spanned
+    // by the images of the near and far corners alone. Start the span at the near corner's
+    // image, widen it by the far corner's, then shift the whole span to its place.
+    let pivot = (around.x, around.y, around.z);
+    let far_local = (extent.0 - 1, extent.1 - 1, extent.2 - 1);
+    let corners = [
+        transform_pos((0, 0, 0), flip, turn, pivot),
+        transform_pos(far_local, flip, turn, pivot),
+    ];
+    let mut lowest = corners[0];
+    let mut highest = corners[0];
+    for corner in corners.into_iter().skip(1) {
+        lowest = (
+            lowest.0.min(corner.0),
+            lowest.1.min(corner.1),
+            lowest.2.min(corner.2),
+        );
+        highest = (
+            highest.0.max(corner.0),
+            highest.1.max(corner.1),
+            highest.2.max(corner.2),
+        );
+    }
     BoundingBox::new(
-        a.0.min(b.0) + position.x,
-        a.1.min(b.1) + position.y,
-        a.2.min(b.2) + position.z,
-        a.0.max(b.0) + position.x,
-        a.1.max(b.1) + position.y,
-        a.2.max(b.2) + position.z,
+        lowest.0 + placed_at.x,
+        lowest.1 + placed_at.y,
+        lowest.2 + placed_at.z,
+        highest.0 + placed_at.x,
+        highest.1 + placed_at.y,
+        highest.2 + placed_at.z,
     )
 }
 
