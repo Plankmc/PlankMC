@@ -434,16 +434,11 @@ impl ValidateHiveGoal {
         true
     }
 
-    /// `start`: a loaded hive position that is no longer valid is dropped.
+    /// `start`: a loaded hive position that is no longer valid is dropped,
+    /// and the validation stamp is taken last either way.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let hive = bee_state(cx).and_then(|data| data.hive_pos);
-        if let Some(hive) = hive
-            && cx.mob.world.is_loaded(hive)
-        {
-            let pos = cx.mob.base().pos;
-            if !bee::is_hive_valid(cx.mob.world.as_dyn_mut(), pos, Some(hive)) {
-                bee::drop_hive(cx.mob);
-            }
+        if loaded_hive_turned_invalid(cx) {
+            bee::drop_hive(cx.mob);
         }
         self.last_validate_tick = cx.mob.game_time();
     }
@@ -458,6 +453,18 @@ impl ValidateHiveGoal {
     pub fn requires_update_every_tick(&self) -> bool {
         false
     }
+}
+
+/// Whether the remembered hive sits in a loaded chunk but no longer holds a valid hive.
+fn loaded_hive_turned_invalid(cx: &mut AiCx<'_, '_>) -> bool {
+    let Some(hive) = bee_state(cx).and_then(|data| data.hive_pos) else {
+        return false;
+    };
+    if !cx.mob.world.is_loaded(hive) {
+        return false;
+    }
+    let pos = cx.mob.base().pos;
+    !bee::is_hive_valid(cx.mob.world.as_dyn_mut(), pos, Some(hive))
 }
 
 /// `Bee.ValidateFlowerGoal`: drops a flower position that no longer holds a flower.
@@ -687,52 +694,80 @@ impl GoToHiveGoal {
         cx.nav.reset_visited_nodes_multiplier();
     }
 
-    /// `tick`: travel counting with a 2400-tick cap (the hive dropped and blacklisted), then
-    /// random pathing while far and direct pathing when close, with the stuck rule.
+    /// `tick`: head for the hive. The journey is counted first and its cap
+    /// drops and blacklists the hive before any navigation question; a busy
+    /// navigation then holds the bee still. Far off it wanders toward the hive
+    /// (or drops a too-far one); close in it presses a direct path and watches
+    /// that path for a stall.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(data) = bee_state(cx) else {
+        let Some(state) = bee_state(cx) else {
             return;
         };
-        let Some(hive) = data.hive_pos else {
+        let Some(hive) = state.hive_pos else {
             return;
         };
-        let travelling = data.go_to_hive_travelling_ticks + 1;
-        set(cx, |data| data.go_to_hive_travelling_ticks = travelling);
-        if travelling > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
-            drop_and_blacklist(cx);
+        if spend_hive_travel_tick(cx, &state) || !cx.nav.is_done() {
             return;
         }
-        if !cx.nav.is_done() {
-            return;
-        }
-        if !closer_than(cx, hive, 16) {
-            if bee::is_too_far_away(cx.mob.base().pos, hive) {
-                bee::drop_hive(cx.mob);
-            } else {
-                pathfind_randomly_towards(cx, hive);
-            }
-        } else if !pathfind_directly_towards(cx, hive) {
-            drop_and_blacklist(cx);
+        if closer_than(cx, hive, 16) {
+            close_in_on_hive(cx, &state, hive);
         } else {
-            let now = cx.nav.path().map(|path| (path.target, path.is_done()));
-            if let (Some(last), Some(now)) = (data.go_to_hive_last_path, now)
-                && last == now
-            {
-                let stuck = data.go_to_hive_ticks_stuck + 1;
-                set(cx, |data| data.go_to_hive_ticks_stuck = stuck);
-                if stuck > TICKS_BEFORE_HIVE_DROP {
-                    bee::drop_hive(cx.mob);
-                    set(cx, |data| data.go_to_hive_ticks_stuck = 0);
-                }
-            } else {
-                set(cx, |data| data.go_to_hive_last_path = now);
-            }
+            seek_distant_hive(cx, hive);
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+/// Count one hive-journey tick; past the cap the hive is dropped and blacklisted.
+fn spend_hive_travel_tick(cx: &mut AiCx<'_, '_>, state: &BeeData) -> bool {
+    let spent = state.go_to_hive_travelling_ticks + 1;
+    set(cx, |data| data.go_to_hive_travelling_ticks = spent);
+    if spent > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
+        drop_and_blacklist(cx);
+        true
+    } else {
+        false
+    }
+}
+
+/// Wander toward a hive that is not close, or drop it when it is too far away.
+fn seek_distant_hive(cx: &mut AiCx<'_, '_>, hive: BlockPos) {
+    if bee::is_too_far_away(cx.mob.base().pos, hive) {
+        bee::drop_hive(cx.mob);
+    } else {
+        pathfind_randomly_towards(cx, hive);
+    }
+}
+
+/// Press a direct path to a close hive, then watch the path for a stall.
+fn close_in_on_hive(cx: &mut AiCx<'_, '_>, state: &BeeData, hive: BlockPos) {
+    if !pathfind_directly_towards(cx, hive) {
+        drop_and_blacklist(cx);
+        return;
+    }
+    watch_hive_path_for_stall(cx, state);
+}
+
+/// Track the current path against the last one: an unchanged path counts stuck
+/// ticks (past sixty the hive is dropped and the counter resets), a changed or
+/// absent path becomes the one to compare against next.
+fn watch_hive_path_for_stall(cx: &mut AiCx<'_, '_>, state: &BeeData) {
+    let current = cx.nav.path().map(|path| (path.target, path.is_done()));
+    if let (Some(previous), Some(now)) = (state.go_to_hive_last_path, current)
+        && previous == now
+    {
+        let stuck = state.go_to_hive_ticks_stuck + 1;
+        set(cx, |data| data.go_to_hive_ticks_stuck = stuck);
+        if stuck > TICKS_BEFORE_HIVE_DROP {
+            bee::drop_hive(cx.mob);
+            set(cx, |data| data.go_to_hive_ticks_stuck = 0);
+        }
+    } else {
+        set(cx, |data| data.go_to_hive_last_path = current);
     }
 }
 
@@ -760,36 +795,62 @@ fn has_reached_target(cx: &AiCx<'_, '_>, target: BlockPos) -> bool {
         .is_some_and(|path| path.target == target && path.reached && path.is_done())
 }
 
-/// `pathfindRandomlyTowards`: a random air position towards the target, with the visited
-/// nodes of the navigation halved.
-fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
-    let target_vec = crate::entity::ai::navigation::bottom_center(target);
-    let y_delta = target.y - cx.mob.base().block_pos().y;
-    let y_adjust = if y_delta > 2 {
+/// The search reach of one random air step: how far sideways and up the search
+/// may wander, and the height shift toward the target.
+struct AirStepReach {
+    /// Horizontal reach of the search.
+    horizontal: i32,
+    /// Vertical reach of the search.
+    vertical: i32,
+    /// Height shift toward the target (past two blocks of vertical gap: four).
+    height_shift: i32,
+}
+
+/// Work out the reach from the axis gaps: the Manhattan gap picks halved reaches
+/// below fifteen and the defaults at or past it; the vertical gap past two picks
+/// the height shift.
+fn air_step_reach(from: BlockPos, target: BlockPos) -> AirStepReach {
+    let gap_x = target.x - from.x;
+    let gap_y = target.y - from.y;
+    let gap_z = target.z - from.z;
+    let manhattan = gap_x.abs() + gap_y.abs() + gap_z.abs();
+    let (horizontal, vertical) = if manhattan < 15 {
+        (manhattan / 2, manhattan / 2)
+    } else {
+        (6, 8)
+    };
+    let height_shift = if gap_y > 2 {
         4
-    } else if y_delta < -2 {
+    } else if gap_y < -2 {
         -4
     } else {
         0
     };
-    let bee_pos = cx.mob.base().block_pos();
-    let distance =
-        (target.x - bee_pos.x).abs() + (target.y - bee_pos.y).abs() + (target.z - bee_pos.z).abs();
-    let (xz_dist, y_dist) = if distance < 15 {
-        (distance / 2, distance / 2)
-    } else {
-        (6, 8)
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float constant")]
-    let max_radians = f64::from((std::f64::consts::PI / 10.0) as f32);
+    AirStepReach {
+        horizontal,
+        vertical,
+        height_shift,
+    }
+}
+
+/// `pathfindRandomlyTowards`: pick a random air position toward the target and
+/// step to it at speed 1, halving the visited-node multiplier first. All reach
+/// figures are settled before the search runs, and the step is only taken (with
+/// the halving) when the search found a position.
+fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
+    let anchor = crate::entity::ai::navigation::bottom_center(target);
+    let reach = air_step_reach(cx.mob.base().block_pos(), target);
+    // Narrowed to a float first, then widened: the angle limit keeps that form.
+    #[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+    let heading_limit = f64::from((std::f64::consts::PI / 10.0) as f32);
     if let Some(next) = crate::entity::ai::goal::flying::air_pos_towards(
         cx.mob,
         &*cx.nav,
-        xz_dist,
-        y_dist,
-        y_adjust,
-        target_vec,
-        max_radians,
+        reach.horizontal,
+        reach.vertical,
+        reach.height_shift,
+        anchor,
+        heading_limit,
     ) {
         cx.nav.set_visited_nodes_multiplier(0.5);
         cx.nav.move_to_pos(cx.mob, next.x, next.y, next.z, 1.0);
@@ -856,31 +917,47 @@ impl GoToKnownFlowerGoal {
         cx.nav.reset_visited_nodes_multiplier();
     }
 
-    /// `tick`: travel counting (2400-tick cap drops the flower), then random pathing while
-    /// the navigation is idle.
+    /// `tick`: head for the remembered flower. The journey is counted first
+    /// and its cap forgets the flower before any navigation question; a busy
+    /// navigation then holds the bee still, and an idle one steps randomly
+    /// toward the flower (forgetting one that is too far away).
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(data) = bee_state(cx) else {
+        let Some(state) = bee_state(cx) else {
             return;
         };
-        let Some(flower) = data.flower_pos else {
+        let Some(flower) = state.flower_pos else {
             return;
         };
-        let travelling = data.go_to_flower_travelling_ticks + 1;
-        set(cx, |data| data.go_to_flower_travelling_ticks = travelling);
-        if travelling > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
-            bee::drop_flower(cx.mob);
-        } else if cx.nav.is_done() {
-            if bee::is_too_far_away(cx.mob.base().pos, flower) {
-                bee::drop_flower(cx.mob);
-            } else {
-                pathfind_randomly_towards(cx, flower);
-            }
+        if spend_flower_travel_tick(cx, &state) || !cx.nav.is_done() {
+            return;
         }
+        direct_flower_journey(cx, flower);
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+/// Count one flower-journey tick; past the cap the flower is forgotten.
+fn spend_flower_travel_tick(cx: &mut AiCx<'_, '_>, state: &BeeData) -> bool {
+    let spent = state.go_to_flower_travelling_ticks + 1;
+    set(cx, |data| data.go_to_flower_travelling_ticks = spent);
+    if spent > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
+        bee::drop_flower(cx.mob);
+        true
+    } else {
+        false
+    }
+}
+
+/// Step randomly toward the remembered flower, forgetting one that is too far.
+fn direct_flower_journey(cx: &mut AiCx<'_, '_>, flower: BlockPos) {
+    if bee::is_too_far_away(cx.mob.base().pos, flower) {
+        bee::drop_flower(cx.mob);
+    } else {
+        pathfind_randomly_towards(cx, flower);
     }
 }
 
@@ -994,82 +1071,109 @@ impl PollinateGoal {
         });
     }
 
-    /// `tick`: hover over the flower, periodically changing the hover position; gathers
-    /// successful ticks and plays the pollinate sound now and then.
+    /// `tick`: hover over the flower. The pollinating count advances first
+    /// (past its limit the flower is forgotten); from far off the bee aims at
+    /// the flower top and stops there for this tick; close in it tends the
+    /// hover spot, now and then shifting it, gathers a successful tick and
+    /// may sound.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(data) = bee_state(cx) else {
+        let Some(state) = bee_state(cx) else {
             return;
         };
-        let Some(flower) = data.flower_pos else {
+        let Some(flower) = state.flower_pos else {
             return;
         };
-        // `Vec3.atBottomCenterOf(savedFlowerPos).add(0.0, 0.6F, 0.0)`.
-        let flower_pos = Vec3::new(
+        let flower_top = Vec3::new(
             f64::from(flower.x) + 0.5,
             f64::from(flower.y) + HOVER_HEIGHT_WITHIN_FLOWER,
             f64::from(flower.z) + 0.5,
         );
-        let pollinating_ticks = data.pollinating_ticks + 1;
-        set(cx, |data| data.pollinating_ticks = pollinating_ticks);
-        if pollinating_ticks > MAX_POLLINATING_TICKS {
-            bee::drop_flower(cx.mob);
-            set(cx, |data| {
-                data.pollinating = false;
-                data.remaining_cooldown_before_locating_new_flower =
-                    COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
-            });
+        if spend_pollinating_tick(cx, &state) || approach_flower_from_far(cx, flower_top) {
             return;
         }
-        if dist_sqr(cx.mob.base().pos, flower_pos) > 1.0 {
-            set(cx, |data| data.hover_pos = Some(flower_pos));
-            cx.moves
-                .set_wanted_position(flower_pos.x, flower_pos.y, flower_pos.z, POLLINATE_SPEED);
-            return;
-        }
-        let hover = data.hover_pos.unwrap_or(flower_pos);
-        set(cx, |data| data.hover_pos = Some(hover));
-        let arrived = dist_sqr(cx.mob.base().pos, hover) <= ARRIVAL_THRESHOLD * ARRIVAL_THRESHOLD;
-        let mut should_set_wanted = true;
-        if arrived {
-            if cx.mob.e().next_int(POSITION_CHANGE_CHANCE) == 0 {
-                let offset_x = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
-                let offset_z = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
-                let hover = Vec3::new(
-                    flower_pos.x + f64::from(offset_x),
-                    flower_pos.y,
-                    flower_pos.z + f64::from(offset_z),
-                );
-                set(cx, |data| data.hover_pos = Some(hover));
-                cx.nav.stop();
-            } else {
-                should_set_wanted = false;
-            }
-            cx.look
-                .set_look_at_default(flower_pos.x, flower_pos.y, flower_pos.z);
-        }
-        if should_set_wanted {
-            let hover = bee_state(cx)
-                .and_then(|data| data.hover_pos)
-                .unwrap_or(flower_pos);
-            cx.moves
-                .set_wanted_position(hover.x, hover.y, hover.z, POLLINATE_SPEED);
-        }
-        let successful = bee_state(cx).map_or(0, |data| data.successful_pollinating_ticks) + 1;
-        set(cx, |data| data.successful_pollinating_ticks = successful);
-        let last = bee_state(cx).map_or(0, |data| data.last_sound_played_tick);
-        if cx.mob.e().next_float() < 0.05 && successful > last + 60 {
-            set(cx, |data| data.last_sound_played_tick = successful);
-            if let Some(sound) =
-                crate::entity::mob::sounds::sound_id("minecraft:entity.bee.pollinate")
-            {
-                cx.mob.sound(sound, 1.0, 1.0);
-            }
-        }
+        tend_arrived_hover(cx, flower_top, &state);
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         true
+    }
+}
+
+/// Advance the pollinating count; past the limit forget the flower first, then clear the flag and set the long locate wait.
+fn spend_pollinating_tick(cx: &mut AiCx<'_, '_>, state: &BeeData) -> bool {
+    let spent = state.pollinating_ticks + 1;
+    set(cx, |data| data.pollinating_ticks = spent);
+    if spent <= MAX_POLLINATING_TICKS {
+        return false;
+    }
+    bee::drop_flower(cx.mob);
+    set(cx, |data| {
+        data.pollinating = false;
+        data.remaining_cooldown_before_locating_new_flower = COOLDOWN_BEFORE_LOCATING_NEW_FLOWER;
+    });
+    true
+}
+
+/// From more than a block away, aim straight at the flower top and stop for this tick.
+fn approach_flower_from_far(cx: &mut AiCx<'_, '_>, flower_top: Vec3) -> bool {
+    if dist_sqr(cx.mob.base().pos, flower_top) <= 1.0 {
+        return false;
+    }
+    set(cx, |data| data.hover_pos = Some(flower_top));
+    cx.moves
+        .set_wanted_position(flower_top.x, flower_top.y, flower_top.z, POLLINATE_SPEED);
+    true
+}
+
+/// Close in: settle the hover spot, maybe shift it, aim at the spot, then count the success.
+fn tend_arrived_hover(cx: &mut AiCx<'_, '_>, flower_top: Vec3, state: &BeeData) {
+    let hover = state.hover_pos.unwrap_or(flower_top);
+    set(cx, |data| data.hover_pos = Some(hover));
+    let arrived = dist_sqr(cx.mob.base().pos, hover) <= ARRIVAL_THRESHOLD * ARRIVAL_THRESHOLD;
+    if decide_hover_wanted(cx, flower_top, arrived) {
+        let aimed = bee_state(cx)
+            .and_then(|data| data.hover_pos)
+            .unwrap_or(flower_top);
+        cx.moves
+            .set_wanted_position(aimed.x, aimed.y, aimed.z, POLLINATE_SPEED);
+    }
+    count_pollination_success_and_sound(cx);
+}
+
+/// Only on arrival draw for a fresh hover spot (two independent offset draws, navigation stopped) and look at the flower; a hold keeps the wanted spot unset.
+fn decide_hover_wanted(cx: &mut AiCx<'_, '_>, flower_top: Vec3, arrived: bool) -> bool {
+    if !arrived {
+        return true;
+    }
+    let shifted = cx.mob.e().next_int(POSITION_CHANGE_CHANCE) == 0;
+    if shifted {
+        let offset_x = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+        let offset_z = (cx.mob.e().next_float() * 2.0 - 1.0) * HOVER_POS_OFFSET;
+        let fresh = Vec3::new(
+            flower_top.x + f64::from(offset_x),
+            flower_top.y,
+            flower_top.z + f64::from(offset_z),
+        );
+        set(cx, |data| data.hover_pos = Some(fresh));
+        cx.nav.stop();
+    }
+    cx.look
+        .set_look_at_default(flower_top.x, flower_top.y, flower_top.z);
+    shifted
+}
+
+/// Count one successful tick, then draw the sound chance: past sixty ticks since the last stamp, a passing draw stamps and sounds.
+fn count_pollination_success_and_sound(cx: &mut AiCx<'_, '_>) {
+    let successful = bee_state(cx).map_or(0, |data| data.successful_pollinating_ticks) + 1;
+    set(cx, |data| data.successful_pollinating_ticks = successful);
+    let last = bee_state(cx).map_or(0, |data| data.last_sound_played_tick);
+    if cx.mob.e().next_float() < 0.05 && successful > last + 60 {
+        set(cx, |data| data.last_sound_played_tick = successful);
+        if let Some(sound) = crate::entity::mob::sounds::sound_id("minecraft:entity.bee.pollinate")
+        {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
     }
 }
 
