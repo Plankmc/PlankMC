@@ -357,23 +357,32 @@ impl ServerState {
     /// player gets its motion at once, its trackers at the next tracker pass (`needsSync`).
     fn area_push(&mut self, target: EntityRef, dx: f64, dz: f64, power: f64) {
         let EntityRef::Player(id) = target else {
-            // A stored mob is pushed by its own knockback resistance; a stand survives
-            // unmoved, as under an explosion. The tracker sends the motion.
+            // A stored living entity is pushed by its own knockback resistance: a mob's
+            // living attribute, an armor stand's static attribute map (a stand is a
+            // LivingEntity). The tracker sends the motion.
             let EntityRef::Stored(id) = target else {
                 return;
             };
             let mut world = self.level_blocks();
-            let resistance = match world
+            let resistance = world
                 .context_ref()
                 .entities
                 .get(id)
-                .map(|entity| &entity.kind)
-            {
-                Some(EntityKind::Mob(mob)) => {
-                    Some(mob.living.attributes.value(names::KNOCKBACK_RESISTANCE))
-                }
-                _ => None,
-            };
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => {
+                        Some(mob.living.attributes.value(names::KNOCKBACK_RESISTANCE))
+                    }
+                    EntityKind::Static(stored)
+                        if plank_game::entity::static_entity::armor_stand::is_armor_stand(
+                            entity,
+                        ) =>
+                    {
+                        stored
+                            .attributes(entity.base.type_id)
+                            .map(|map| map.value(names::KNOCKBACK_RESISTANCE))
+                    }
+                    _ => None,
+                });
             let Some(resistance) = resistance else {
                 return;
             };
