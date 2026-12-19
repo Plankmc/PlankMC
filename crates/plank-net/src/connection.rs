@@ -60,6 +60,11 @@ const PACKET_WINDOW: Duration = Duration::from_secs(7);
 /// is full the reader waits instead of reading more from the socket (backpressure), so one
 /// connection can never fill the game thread's inbox.
 const INBOUND_QUEUE_CAPACITY: usize = 512;
+/// How long the socket is still drained (and discarded) after the writer closed it: the
+/// reader has already stopped forwarding, but dropping the read half at once would close
+/// the socket while the client may still be writing its last replies, and the resulting
+/// reset can destroy the disconnect packet it has not read yet.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 /// One connection's packet counter: a window opens at the first packet and lasts
 /// [`PACKET_WINDOW`]; the packets after [`MAX_PACKETS_PER_WINDOW`] in it are refused.
@@ -1519,6 +1524,21 @@ async fn play_phase(
     // waited for below. On a panic the guard still runs while unwinding.
     drop(leave);
     let _ = writer_task.await;
+    if stop.is_stopped() {
+        // Forwarding has stopped; drain the socket briefly (see `CLOSE_GRACE`) instead of
+        // dropping the read half onto whatever the client still sends.
+        let deadline = Instant::now() + CLOSE_GRACE;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, reader.read(&mut read_buf)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(_)) => {}
+            }
+        }
+    }
     result
 }
 
