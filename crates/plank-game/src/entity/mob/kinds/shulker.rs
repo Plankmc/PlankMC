@@ -456,6 +456,7 @@ impl ShulkerAttack {
 
     /// `tick` (see the module documentation).
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        // Peaceful difficulty stops the goal before the cooldown moves at all.
         if cx.mob.environment().difficulty == 0 {
             return;
         }
@@ -467,13 +468,8 @@ impl ShulkerAttack {
         let Some(facts) = cx.mob.living(target) else {
             return;
         };
-        let pos = cx.mob.base().pos;
-        let (dx, dy, dz) = (
-            facts.pos.x - pos.x,
-            facts.pos.y - pos.y,
-            facts.pos.z - pos.z,
-        );
-        if dx * dx + dy * dy + dz * dz >= SHOOT_RANGE_SQR {
+        // The distance is judged from the component offsets, x then y then z.
+        if squared_gap(cx.mob.base().pos, facts.pos) >= SHOOT_RANGE_SQR {
             cx.mob.set_target(None, TargetReason::Unknown);
             return;
         }
@@ -483,10 +479,23 @@ impl ShulkerAttack {
         self.attack_time = 20 + cx.mob.e().next_int(10) * 20 / 2;
         let axis = shulker_bullet::axis_of(shulker(cx.mob).attach_face);
         shulker_bullet::shoot(cx.mob, target, axis);
-        let pitch = (cx.mob.e().next_float() - cx.mob.e().next_float()) * 0.2 + 1.0;
-        if let Some(sound) = sound_id("minecraft:entity.shulker.shoot") {
-            cx.mob.sound(sound, 2.0, pitch);
-        }
+        play_shoot_sound(cx.mob);
+    }
+}
+
+/// The squared gap between `from` and `to`, summed from the x, y and z offsets in
+/// that order.
+fn squared_gap(from: Vec3, to: Vec3) -> f64 {
+    let (dx, dy, dz) = (to.x - from.x, to.y - from.y, to.z - from.z);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// The shot sound, its pitch drawn from two floats in order: the first minus the
+/// second, scaled, then offset.
+fn play_shoot_sound(cx: &mut MobCtx<'_>) {
+    let pitch = (cx.e().next_float() - cx.e().next_float()) * 0.2 + 1.0;
+    if let Some(sound) = sound_id("minecraft:entity.shulker.shoot") {
+        cx.sound(sound, 2.0, pitch);
     }
 }
 
