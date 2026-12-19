@@ -489,29 +489,26 @@ impl MoveTowardsRestriction {
     /// `canUse`: outside its home, a default random position towards the home's bottom
     /// centre (16, 7, within π/2).
     pub(crate) fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let block = cx.mob.base().block_pos();
-        if random_pos::is_within_home(cx.mob, block) {
+        let feet_block = cx.mob.base().block_pos();
+        if random_pos::is_within_home(cx.mob, feet_block) {
             return false;
         }
         let Some((home, _)) = cx.mob.mob().mob.home else {
             return false;
         };
-        let towards = Vec3::new(
-            f64::from(home.x) + 0.5,
-            f64::from(home.y),
-            f64::from(home.z) + 0.5,
-        );
-        let Some(pos) = random_pos::default_pos_towards(
+        let BlockPos { x, y, z } = home;
+        let home_bottom = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+        let Some(step_to_home) = random_pos::default_pos_towards(
             cx.mob,
             &*cx.nav,
             16,
             7,
-            towards,
+            home_bottom,
             std::f64::consts::FRAC_PI_2,
         ) else {
             return false;
         };
-        self.wanted = pos;
+        self.wanted = step_to_home;
         true
     }
 }
