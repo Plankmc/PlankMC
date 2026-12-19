@@ -414,7 +414,7 @@ async fn comparator_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.window("comparator", from, Style::QUIET, &cb_line);
     let answer = get_field(lab, BlockPos::new(0, -60, 10), "OutputSignal").await?;
     let output = answer
-        .rsplitn(2, ": ")
+        .rsplit(": ")
         .next()
         .and_then(|n| n.trim().parse::<i32>().ok())
         .with_context(|| format!("no comparator output in: {answer}"))?;
