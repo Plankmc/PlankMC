@@ -71,8 +71,10 @@ fn enchantment_of(
     })
 }
 
-/// `EnchantCommand.enchant`.
+/// `EnchantCommand.enchant`: the targets resolve first (an empty selector
+/// is the not-found error), then the enchantment, then the level check.
 fn enchant(context: &Context, exec: &mut Exec<'_>, level: i32) -> CommandOutcome {
+    let targets = targets(context, exec)?;
     let enchantment = enchantment_of(context)?;
     if level > enchantment.max_level {
         return Err(command_error_key_with(
@@ -83,7 +85,6 @@ fn enchant(context: &Context, exec: &mut Exec<'_>, level: i32) -> CommandOutcome
             ],
         ));
     }
-    let targets = targets(context, exec)?;
     let single = targets.len() == 1;
     let mut tracker: ResponseTracker<SelectorTarget> = ResponseTracker::new();
     for target in &targets {
@@ -468,6 +469,15 @@ mod tests {
             args(&chats[0]),
             ["enchantment.minecraft.unbreaking enchantment.level.2", "2"]
         );
+    }
+
+    /// The targets resolve before the level check: with no matching entity
+    /// the not-found error wins over the too-high level.
+    #[test]
+    fn missing_targets_beat_the_level_check() {
+        let mut server = server();
+        server.run("enchant @e[type=minecraft:zombie] minecraft:sharpness 10");
+        assert_eq!(server.only_key(), "argument.entity.notfound.entity");
     }
 
     /// A non-living single target is its own failure.

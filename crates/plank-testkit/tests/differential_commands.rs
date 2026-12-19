@@ -2477,6 +2477,7 @@ async fn commands_1_script(server: &Server) -> Report {
         "enchant Alpha minecraft:sharpness",
         "enchant @e[type=minecraft:oak_boat,limit=1] minecraft:sharpness",
         "enchant @a minecraft:unbreaking",
+        "enchant @e[type=minecraft:zombie,tag=scene_cow] minecraft:sharpness 10",
     ] {
         s.run("Alpha", command).await;
     }
