@@ -1379,3 +1379,36 @@ fn moved_wrongly_is_not_forgiven_by_an_overlapping_start() {
     assert_eq!(rig.pos(), rig.spawn);
 }
 
+/// #8: a vehicle move that stays overlapped with the same block it already touched is not
+/// refused for clipping; only a collision with something new counts.
+#[test]
+fn a_vehicle_grazing_the_same_block_is_not_corrected() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    // A wall column the horse's box already overlaps by a graze on its +x face.
+    let wall_x = (start.x + 0.65).floor() as i32;
+    for y in [start.y.floor() as i32, start.y.floor() as i32 + 1] {
+        rig.set_block(
+            BlockPos::new(wall_x, y, start.z.floor() as i32),
+            "minecraft:stone",
+        );
+    }
+    // Move away by half the graze: the new box still overlaps the wall it already touched.
+    let face = f64::from(wall_x);
+    let graze = (start.x + 0.7) - face;
+    assert!(graze > 0.01 && graze < 0.7, "graze {graze}");
+    let target = Vec3::new(start.x + graze / 2.0, start.y, start.z);
+    send_vehicle(&mut rig, target, true);
+    assert_eq!(
+        vehicle_corrections(&rig),
+        0,
+        "no correction for the same block"
+    );
+    let end = entity_pos(&rig, horse);
+    assert!(
+        (end.x - target.x).abs() < 1e-9,
+        "the horse moved to {end:?}, target {target:?}"
+    );
+}
+

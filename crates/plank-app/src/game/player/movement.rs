@@ -1778,17 +1778,43 @@ impl Player {
                 residual.y = 0.0;
             }
             let fail = residual.distance_squared(Vec3::ZERO) > MOVED_WRONGLY_THRESHOLD;
-            let new_box = world
-                .context_ref()
-                .entities
-                .get(root)
-                .map_or(old_box, |e| e.base.bounding_box());
-            let new_blocked = !plank_game::entity::physics::collide::no_collision(
-                world.as_dyn(),
-                &new_box,
-                &CollisionContext::empty(),
-            );
-            if fail || new_blocked {
+            // Paper's `hasNewCollision` (not any collision): the box at the moved
+            // position, against the vehicle's own collision context, checked only when
+            // the move collided or the box changed. A vehicle already touching a block
+            // may move within it; only a fresh touch refuses the move.
+            #[allow(clippy::float_cmp, reason = "Paper compares exactly")]
+            let did_collide = target != after;
+            let mut teleport_back = fail;
+            if !teleport_back {
+                let new_box = world
+                    .context_ref()
+                    .entities
+                    .get(root)
+                    .map_or(old_box, |e| e.base.bounding_box());
+                #[allow(clippy::float_cmp, reason = "Paper compares the boxes exactly")]
+                let box_changed = old_box != new_box;
+                if did_collide || box_changed {
+                    let context = world.context_ref().entities.get(root).map_or_else(
+                        CollisionContext::empty,
+                        |e| {
+                            let mut context = CollisionContext::of_entity(
+                                EntityRef::Stored(root),
+                                &e.base,
+                                false,
+                            );
+                            context.stands_on_lava =
+                                plank_game::entity::mob::kinds::strider::stands_on_lava(
+                                    world.as_dyn(),
+                                    root,
+                                );
+                            context
+                        },
+                    );
+                    teleport_back =
+                        physics::has_new_collision(world.as_dyn(), &context, &old_box, &new_box);
+                }
+            }
+            if teleport_back {
                 warn!(
                     "{} (vehicle {root}) moved wrongly! {}",
                     self.profile.name,
