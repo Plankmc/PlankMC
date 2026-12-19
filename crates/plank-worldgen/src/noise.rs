@@ -865,26 +865,19 @@ fn estimate_deviation(octaves: &[OctaveInfo]) -> f64 {
 /// `computeParityBaseAmplitude`.
 fn compute_parity_base_amplitude(base_octave: i32, amplitudes: &[f64]) -> f64 {
     let step_count = i32::try_from(amplitudes.len()).unwrap_or_default();
-    // With no fitted factor there is no old factor to ask for, so the answer falls
-    // back to one without touching it.
-    match fitted_parity_factor(base_octave, step_count, amplitudes) {
-        Some(fitted_factor) => {
-            compute_parity_normalization_factor(1.0, step_count, amplitudes) / fitted_factor
-        }
-        None => 1.0,
-    }
-}
-
-/// The normalization factor fitted to the built octaves, when it is not zero: the
-/// magnitudes of the octave amplitudes add up in list order, and that sum is fitted.
-fn fitted_parity_factor(base_octave: i32, step_count: i32, amplitudes: &[f64]) -> Option<f64> {
     let fitted = build_octaves(base_octave, 1.0, step_count, true, amplitudes);
+    // The amplitudes add up in list order; the fitted factor comes from that sum.
     let mut summed = 0.0;
     for octave in &fitted {
         summed += octave.amplitude.abs();
     }
-    let factor = compute_normalization_factor(summed, &fitted);
-    (factor != 0.0).then_some(factor)
+    let fitted_factor = compute_normalization_factor(summed, &fitted);
+    if fitted_factor == 0.0 {
+        return 1.0;
+    }
+    // The guard runs first: with no fitted factor there is no old factor to ask for.
+    let legacy_factor = compute_parity_normalization_factor(1.0, step_count, amplitudes);
+    legacy_factor / fitted_factor
 }
 
 /// `computeParityNormalizationFactor`.
@@ -978,10 +971,19 @@ impl BlendedNoise {
         let main_y = limit_y / self.y_factor;
         // Stacks are built minimum limit, maximum limit, then main, so their random
         // draws happen in that order.
-        let [low_limit, high_limit] = limit_stack_pair(random, limit_y);
         FbmSet {
-            min_limit: Arc::new(low_limit),
-            max_limit: Arc::new(high_limit),
+            min_limit: Arc::new(create_fbm(
+                random,
+                LIMIT_FIRST_OCTAVE,
+                limit_y,
+                LIMIT_FACTOR,
+            )),
+            max_limit: Arc::new(create_fbm(
+                random,
+                LIMIT_FIRST_OCTAVE,
+                limit_y,
+                LIMIT_FACTOR,
+            )),
             main: Arc::new(create_fbm(random, MAIN_FIRST_OCTAVE, main_y, MAIN_FACTOR)),
         }
     }
@@ -1027,15 +1029,6 @@ pub struct FbmSet {
     min_limit: Arc<NoiseStack>,
     max_limit: Arc<NoiseStack>,
     main: Arc<NoiseStack>,
-}
-
-/// The two limit stacks of a blended set: identical first octave, scale and factor,
-/// built in array order so the lower limit draws its random numbers first.
-fn limit_stack_pair(random: &mut Random, smear_scale_y: f64) -> [NoiseStack; 2] {
-    [
-        create_fbm(random, LIMIT_FIRST_OCTAVE, smear_scale_y, LIMIT_FACTOR),
-        create_fbm(random, LIMIT_FIRST_OCTAVE, smear_scale_y, LIMIT_FACTOR),
-    ]
 }
 
 /// `createFbm`: a stack of smeared perlin octaves from the highest frequency down.
