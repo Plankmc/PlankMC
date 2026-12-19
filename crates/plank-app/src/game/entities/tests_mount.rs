@@ -124,7 +124,6 @@ fn dismount_sends_one_empty_set_passengers() {
         state.tick(Instant::now());
     }
     let sent = set_passengers(&recorder);
-    eprintln!("probe dismount packets: {sent:?}");
     let for_chicken: Vec<_> = sent.iter().filter(|p| p.vehicle.0 == chicken).collect();
     assert_eq!(for_chicken.len(), 1, "{sent:?}");
     assert!(for_chicken[0].passengers.is_empty(), "{sent:?}");
