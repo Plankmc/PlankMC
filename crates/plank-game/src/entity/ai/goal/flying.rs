@@ -90,7 +90,7 @@ fn climb_turn(
     max_turn: f32,
     pi_divisor: f64,
 ) -> Option<(f32, f32)> {
-    if rise.abs() > 1.0e-5 || horizontal.abs() > 1.0e-5 {
+    if rise.abs() > f64::from(1.0e-5_f32) || horizontal.abs() > f64::from(1.0e-5_f32) {
         let wanted_pitch =
             -((crate::util::mth::atan2(rise, horizontal) * 180.0 / pi_divisor) as f32);
         let turned = rotlerp(current_pitch, wanted_pitch, max_turn);
@@ -188,7 +188,7 @@ pub fn flying_move_tick_with(
         moves,
         max_turn,
         f64::from(std::f32::consts::PI),
-        2.500_000_3e-7,
+        f64::from(2.500_000_3e-7_f32),
         HorizontalSpan::RootOfSquares,
     );
     match plan {
@@ -935,4 +935,70 @@ impl FollowMob {
 fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
     let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
     dx * dx + dy * dy + dz * dz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::Harness;
+
+    /// The official tiny-target limit is `2.5000003E-7F` compared as a double, not
+    /// the plain double literal (which is larger): a squared gap between the two is no
+    /// tiny target, so the tick turns toward it and sets the pace.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the pace narrows the same way"
+    )]
+    fn tiny_target_limit_is_the_widened_single_precision_constant() {
+        let widened = f64::from(2.500_000_3e-7_f32);
+        let plain = 2.500_000_3e-7_f64;
+        let span = 5.000_000_29e-4;
+        assert!(
+            span * span > widened && span * span < plain,
+            "{:e}",
+            span * span
+        );
+
+        let mut h = Harness::new("minecraft:allay", Vec3::new(0.0, 64.0, 0.0));
+        let flying_speed = h.mob(|cx| cx.attribute("minecraft:flying_speed"));
+        let mut moves = MoveControl::default();
+        moves.set_wanted_position(span, 64.0, 0.0, 1.0);
+        let (yaw, body) = h.mob(|cx| {
+            cx.base_mut().yaw = 12.0;
+            flying_move_tick_with(cx, &mut moves, ALLAY_MAX_TURN, true);
+            (cx.base().yaw, cx.mob().mob.body)
+        });
+        assert_eq!(
+            yaw.to_bits(),
+            rotlerp(12.0, -90.0, 90.0).to_bits(),
+            "the heading turns 90 degrees toward -90"
+        );
+        let pace = flying_speed as f32;
+        assert_eq!(body.speed.to_bits(), pace.to_bits());
+        assert_eq!(body.zza.to_bits(), pace.to_bits());
+        assert_eq!(body.yya.to_bits(), (-pace).to_bits());
+    }
+
+    /// The official climb test is `1.0E-5F` compared as a double, not the plain double
+    /// literal (which is larger): a gap between the two turns the pitch.
+    #[test]
+    fn climb_threshold_is_the_widened_single_precision_constant() {
+        let widened = f64::from(1.0e-5_f32);
+        let plain = 1.0e-5_f64;
+        let horizontal = (widened + plain) / 2.0;
+        assert!(horizontal > widened && horizontal < plain);
+        let turned = climb_turn(
+            0.0,
+            5.0e-6,
+            horizontal,
+            1.0,
+            20.0,
+            f64::from(std::f32::consts::PI),
+        );
+        let (pitch, vertical_input) =
+            turned.expect("a gap above the widened float turns the pitch");
+        assert_ne!(pitch, 0.0);
+        assert_eq!(vertical_input, 1.0);
+    }
 }

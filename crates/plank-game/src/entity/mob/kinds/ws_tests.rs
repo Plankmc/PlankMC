@@ -1045,3 +1045,35 @@ fn gates_a_powered_wither_refuses_ice_balls() {
         assert!(!hurt(&mut h, &source, 10.0), "powered: no ice ball");
     });
 }
+
+/// `FlyingMoveControl.tick` divides by the float pi widened to double, not the double
+/// pi: this gap's heading rounds to a different float under the double divisor.
+#[test]
+fn the_move_control_divides_by_the_widened_float_pi() {
+    use crate::entity::ai::control::{JumpControl, MoveControl, rotlerp};
+    use crate::util::mth::atan2;
+
+    let (x, z) = (0.3142, 1.026);
+    let heading = |pi: f64| {
+        let wanted = (atan2(z, x) * 180.0 / pi) as f32 - 90.0;
+        rotlerp(0.0, wanted, 90.0)
+    };
+    let official = heading(f64::from(std::f32::consts::PI));
+    let plain = heading(std::f64::consts::PI);
+    assert_ne!(
+        official.to_bits(),
+        plain.to_bits(),
+        "the gap must distinguish the divisors"
+    );
+
+    let mut h = Harness::new("minecraft:wither", Vec3::new(0.0, 64.0, 0.0));
+    let mut moves = MoveControl::default();
+    let mut jump = JumpControl::default();
+    moves.set_wanted_position(x, 64.0, z, 1.0);
+    let yaw = h.mob(|cx| {
+        cx.base_mut().yaw = 0.0;
+        move_control_tick(cx, &mut moves, &mut jump, false);
+        cx.base().yaw
+    });
+    assert_eq!(yaw.to_bits(), official.to_bits());
+}
