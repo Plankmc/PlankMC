@@ -613,11 +613,10 @@ fn custom_stat_objective_adds_and_reads() {
                 state.scoreboard.board.objective("blockedstat").is_some(),
                 "{version}: {answer}"
             );
+            // No blocked-shield award yet: like vanilla, the unset stat score is an error,
+            // not a stored 0.
             let answer = console(&mut state, "scoreboard players get Alex blockedstat");
-            assert!(
-                answer.contains('0') && answer.contains("[blockedstat]"),
-                "{version}: {answer}"
-            );
+            assert!(answer.contains("none is set"), "{version}: {answer}");
         });
     }
 }
