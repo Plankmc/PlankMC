@@ -765,33 +765,52 @@ fn tend_nectar_clock_and_anger(cx: &mut crate::entity::ai::AiCx<'_, '_>, state: 
     anger::update_persistent_anger(cx.mob, false);
 }
 
-/// `aiStep`'s server tail: the stay-out and locate cooldowns, the rolling flag and the hive
-/// validation every 20 ticks.
+/// `aiStep`'s server tail: ease the three countdowns, refresh the rolling
+/// flag, and every twentieth tick drop a hive position that stopped holding a
+/// hive.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let Some(data) = bee_data(cx) else {
+    let Some(state) = bee_data(cx) else {
         return;
     };
+    ease_bee_countdowns(cx, &state);
+    refresh_rolling_flag(cx, &state);
+    drop_hive_when_due(cx, &state);
+}
+
+/// Ease the stay-out and both locate countdowns by one tick, never below zero,
+/// written back in that field order.
+fn ease_bee_countdowns(cx: &mut MobCtx<'_>, state: &BeeData) {
+    let stay_out = (state.stay_out_of_hive_countdown - 1).max(0);
+    let hive_wait = (state.remaining_cooldown_before_locating_new_hive - 1).max(0);
+    let flower_wait = (state.remaining_cooldown_before_locating_new_flower - 1).max(0);
     set_bee_fields(cx, |data| {
-        data.stay_out_of_hive_countdown = (data.stay_out_of_hive_countdown - 1).max(0);
-        data.remaining_cooldown_before_locating_new_hive =
-            (data.remaining_cooldown_before_locating_new_hive - 1).max(0);
-        data.remaining_cooldown_before_locating_new_flower =
-            (data.remaining_cooldown_before_locating_new_flower - 1).max(0);
+        data.stay_out_of_hive_countdown = stay_out;
+        data.remaining_cooldown_before_locating_new_hive = hive_wait;
+        data.remaining_cooldown_before_locating_new_flower = flower_wait;
     });
+}
+
+/// The rolling flag is set exactly while the bee is angry, has not stung, and
+/// its target stands within two blocks.
+fn refresh_rolling_flag(cx: &mut MobCtx<'_>, state: &BeeData) {
     let angry = anger::is_angry(cx);
     let target_close = cx.target().is_some_and(|target| {
         cx.living(target)
             .is_some_and(|facts| dist_sqr(cx.base().pos, facts.pos) < 4.0)
     });
-    let rolling = angry && !data.has_stung && target_close;
+    let rolling = angry && !state.has_stung && target_close;
     set_bee_fields(cx, |data| data.rolling = rolling);
-    let tick_count = cx.base().tick_count;
-    if tick_count % 20 == 0 {
-        let pos = cx.base().pos;
-        let valid = is_hive_valid(cx.world.as_dyn_mut(), pos, data.hive_pos);
-        if !valid {
-            set_bee_fields(cx, |data| data.hive_pos = None);
-        }
+}
+
+/// On every twentieth tick, forget the remembered hive when it no longer
+/// holds a valid hive.
+fn drop_hive_when_due(cx: &mut MobCtx<'_>, state: &BeeData) {
+    if cx.base().tick_count % 20 != 0 {
+        return;
+    }
+    let pos = cx.base().pos;
+    if !is_hive_valid(cx.world.as_dyn_mut(), pos, state.hive_pos) {
+        set_bee_fields(cx, |data| data.hive_pos = None);
     }
 }
 
