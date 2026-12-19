@@ -477,7 +477,11 @@ impl SpeleothemCluster {
     /// the centre, falling to zero at the outermost reach, and holding the
     /// nearer endpoint outside that reach. The mapped value keeps its
     /// endpoint precedence as written.
-    #[allow(clippy::cast_precision_loss, reason = "the mean is read as a float")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the mean is read as a float"
+    )]
     fn centre_biased_mean(&self, east: i32, north: i32, tallest: i32) -> f32 {
         let centre_distance = f64::from(east.abs() + north.abs());
         let outer_reach = f64::from(self.max_distance_from_center_affecting_height_bias);
@@ -1323,6 +1327,7 @@ mod tests {
     /// and placement, and the third-step chance likewise; a failed chance
     /// skips the rest of that direction. Placements and the tail pin it.
     #[test]
+    #[allow(clippy::type_complexity, reason = "the pinned case table")]
     fn base_patch_spreads_outward_in_direction_order() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let cases: [(f32, f32, f32, i64, &[(i32, i32, i32)], i64); 3] = [
@@ -1395,7 +1400,11 @@ mod tests {
     /// The refined placement options (floor only, ceiling only, no water) get
     /// their own rows under the later build.
     #[test]
-    #[allow(clippy::too_many_lines, reason = "the pinned case table")]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::type_complexity,
+        reason = "the pinned case table"
+    )]
     fn cluster_column_draws_pool_chance_thickness_and_heights_in_order() {
         plank_mojang::testing::install_templates().expect("official server jar");
         // version, placement options, wetness chance, seed, tail, region hash, state counts
@@ -1698,6 +1707,7 @@ mod tests {
     /// recomputed per step, and building stops only after leaving stone onto
     /// base stone. Placements and the tail pin it, with and without wind.
     #[test]
+    #[allow(clippy::type_complexity, reason = "the pinned case table")]
     fn laying_a_column_thins_walks_and_stops_after_base_stone() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let cases: [(Wind, &[(i32, i32, i32)], i64); 2] = [
