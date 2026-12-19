@@ -311,6 +311,17 @@ impl StoreTarget {
         };
         match self {
             Self::Score { names, objective } => {
+                // `ScoreAccess.set` refuses read-only objectives by throwing; the
+                // dispatcher reports it after the command (see `run_chain`).
+                let read_only = state
+                    .scoreboard
+                    .board
+                    .objective(objective)
+                    .is_some_and(|o| state.scoreboard.criteria_read_only(&o.criteria));
+                if read_only {
+                    state.store_readonly_error = true;
+                    return;
+                }
                 for name in names.clone() {
                     let packet = {
                         let board = state.scoreboard_change();
@@ -325,7 +336,7 @@ impl StoreTarget {
                         }
                     };
                     if let Some(packet) = packet {
-                        state.broadcast_scoreboard(&packet);
+                        state.broadcast_score(&packet);
                     }
                 }
             }

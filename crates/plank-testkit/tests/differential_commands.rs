@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use plank_config::PlankConfig;
@@ -48,8 +49,9 @@ use plank_protocol::decode_exact;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
-    CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelParticles, PlayerChat,
-    PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera, SetPassengers, ShowDialog,
+    CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelParticles, NumberFormat,
+    PlayerChat, PlayerLookAt, PlayerPosition, PlayerRotation, ResetScore, SetCamera,
+    SetDisplayObjective, SetObjective, SetPassengers, SetPlayerTeam, SetScore, ShowDialog,
     SwingAnimation, TickingState, TickingStep, Waypoint,
 };
 use plank_testkit::client::{Captured, JoinTrace, Kicked, Session, SystemMessage};
@@ -287,6 +289,31 @@ impl Server {
 // ---------------------------------------------------------------------------------------------
 // Canonical renderings
 // ---------------------------------------------------------------------------------------------
+
+/// An optional text component as canonical SNBT (`~` when absent).
+fn opt_text(component: &Option<plank_types::TextComponent>) -> String {
+    component.as_ref().map_or_else(
+        || "~".to_owned(),
+        |c| canon(&plank_protocol::text::to_nbt(c)),
+    )
+}
+
+/// An optional number format (`~` when absent).
+fn opt_format(format: &Option<NumberFormat>) -> String {
+    match format {
+        None => "~".to_owned(),
+        Some(NumberFormat::Blank) => "blank".to_owned(),
+        Some(NumberFormat::Styled(style)) => {
+            format!(
+                "styled {}",
+                canon(&plank_protocol::text::style_to_nbt(style))
+            )
+        }
+        Some(NumberFormat::Fixed(text)) => {
+            format!("fixed {}", canon(&plank_protocol::text::to_nbt(text)))
+        }
+    }
+}
 
 /// A text component (network NBT) as canonical SNBT: compound keys sorted, `{text: "x"}` and
 /// the `{"": x}` wrapper of mixed lists written as their content.
@@ -639,6 +666,65 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
         cb::PLAYER_INFO_UPDATE if body.first() == Some(&0x04) => {
             format!("player_info_update {}", hex(body))
         }
+        cb::SET_SCORE => match decode_exact::<SetScore>(body) {
+            Ok(s) => format!(
+                "set_score {} {} {} display {} format {}",
+                s.owner,
+                s.objective,
+                s.value.0,
+                opt_text(&s.display_name),
+                opt_format(&s.number_format)
+            ),
+            Err(e) => format!("set_score <{e}>"),
+        },
+        cb::RESET_SCORE => match decode_exact::<ResetScore>(body) {
+            Ok(s) => format!(
+                "reset_score {} {}",
+                s.owner,
+                s.objective.as_deref().unwrap_or("~")
+            ),
+            Err(e) => format!("reset_score <{e}>"),
+        },
+        cb::SET_OBJECTIVE => match decode_exact::<SetObjective>(body) {
+            Ok(s) => format!(
+                "set_objective {:?} {} display {} render {:?} format {}",
+                s.mode,
+                s.name,
+                opt_text(&s.display_name),
+                s.render_type,
+                opt_format(&s.number_format)
+            ),
+            Err(e) => format!("set_objective <{e}>"),
+        },
+        cb::SET_DISPLAY_OBJECTIVE => match decode_exact::<SetDisplayObjective>(body) {
+            Ok(s) => format!("set_display_objective {:?} {}", s.slot, s.objective),
+            Err(e) => format!("set_display_objective <{e}>"),
+        },
+        cb::SET_PLAYER_TEAM => match decode_exact::<SetPlayerTeam>(body) {
+            Ok(s) => {
+                let params = s.parameters.as_ref().map_or_else(
+                    || "~".to_owned(),
+                    |p| {
+                        format!(
+                            "display {} ff {} see {} tag {} coll {} color {:?} prefix {} suffix {}",
+                            canon(&plank_protocol::text::to_nbt(&p.display_name)),
+                            p.friendly_fire,
+                            p.see_friendly_invisibles,
+                            p.nametag_visibility,
+                            p.collision_rule,
+                            p.color.map(|c| c.0),
+                            canon(&plank_protocol::text::to_nbt(&p.prefix)),
+                            canon(&plank_protocol::text::to_nbt(&p.suffix))
+                        )
+                    },
+                );
+                format!(
+                    "set_player_team {:?} {} params {} players {:?}",
+                    s.mode, s.team, params, s.players
+                )
+            }
+            Err(e) => format!("set_player_team <{e}>"),
+        },
         _ => return None,
     };
     Some(line)
@@ -2918,4 +3004,545 @@ fn commands_2_differential() {
         );
     }
     compare("commands_2_differential", &all, KNOWN_2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 5: the scoreboard and map-maker commands against Paper (package scoreboard-2)
+// ---------------------------------------------------------------------------------------------
+
+/// One script for the scoreboard package: selector filters, score holders over every entity,
+/// stored results, trigger, components, criteria, relations, dimension scaling, eye heights
+/// and the failing-modifier store probes. Answers stored through `execute store ... storage`
+/// are read back with `data get` so the values themselves are compared.
+async fn scoreboard_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    // Lift both players so they land on the surface (the flat spawn sits inside blocks).
+    s.quietly("tp @a ~ ~20 ~");
+    for command in [
+        "scoreboard objectives add points dummy",
+        "scoreboard objectives add stage dummy",
+        "scoreboard objectives add menu trigger",
+        "scoreboard objectives add deaths deathCount",
+        "scoreboard objectives add kills totalKillCount",
+        "scoreboard objectives add pk playerKillCount",
+        "scoreboard objectives add hp health",
+        "scoreboard objectives add redkills teamkill.red",
+        "scoreboard objectives add kbtd killedByTeam.blue",
+        "team add red",
+        "team modify red color red",
+        "team add blue",
+        "team modify blue color blue",
+        "team join red Alpha",
+        "team join blue Bravo",
+        "scoreboard players set Alpha stage 3",
+        "scoreboard players set Alpha points 5",
+        "bossbar add test:bar Test",
+        "summon minecraft:armor_stand 0 -60 0 {Tags:[\"timer\"]}",
+        "data modify storage test:store msg set value \"hello\"",
+    ] {
+        s.quietly(command);
+    }
+    // Selector filters over teams, scores, NBT and advancements.
+    for command in [
+        "execute as @a[team=red] run say team-red",
+        "execute as @a[team=!red] run say team-notred",
+        "execute as @a[scores={stage=3}] run say stage3",
+        "execute as @a[scores={stage=5}] run say stage5",
+        "execute as @e[type=minecraft:armor_stand,scores={stage=3}] run say stand3",
+        "scoreboard players set @e[type=minecraft:armor_stand] stage 3",
+        "execute as @e[type=minecraft:armor_stand,scores={stage=3}] run say stand3",
+        "execute as @e[nbt={OnGround:1b}] run say grounded",
+        "execute as @a[advancements={minecraft:story/root=false}] run say notrooted",
+        "execute as @a[advancements={minecraft:story/root=true}] run say rooted",
+    ] {
+        s.rcon(command).await;
+    }
+    // Score holders: entities by selector and @s, fake players, the tracked wildcard.
+    s.rcon("execute as @e[type=minecraft:armor_stand] run scoreboard players set @s points 7")
+        .await;
+    s.rcon("execute store result storage test:store got int 1 run scoreboard players get @e[type=minecraft:armor_stand,limit=1] points")
+        .await;
+    s.rcon("data get storage test:store got").await;
+    s.rcon("execute store result storage test:store hp int 1 run scoreboard players get Bravo hp")
+        .await;
+    s.rcon("data get storage test:store hp").await;
+    s.rcon("scoreboard players set #counter points 11").await;
+    s.rcon("scoreboard players reset *").await;
+    s.rcon("execute store result storage test:store got int 1 run scoreboard players get #counter points")
+        .await;
+    s.rcon("data get storage test:store got").await;
+    // Stored results: get, set, add, remove, operation and the boss bar.
+    s.quietly("scoreboard players set Alpha points 5");
+    s.quietly("scoreboard players set Bravo points 9");
+    for command in [
+        "execute store result storage test:store r int 1 run scoreboard players get Alpha points",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run scoreboard players set @a points 7",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run scoreboard players add Alpha points 3",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run scoreboard players remove Alpha points 4",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run scoreboard players operation Alpha points = Bravo points",
+        "data get storage test:store r",
+        "bossbar set test:bar value 42",
+        "execute store result storage test:store r int 1 run bossbar get test:bar value",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run bossbar get test:bar max",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run bossbar get test:bar visible",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run bossbar get test:bar players",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run bossbar set test:bar value 9",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run bossbar set test:bar max 33",
+        "data get storage test:store r",
+        "execute store result storage test:store r int 1 run bossbar set test:bar players Alpha",
+        "data get storage test:store r",
+        "bossbar get test:bar players",
+    ] {
+        s.rcon(command).await;
+    }
+    // Score packets keep the per-score display name and number format.
+    for command in [
+        "scoreboard players display name Alpha points {\"text\":\"Al\"}",
+        "scoreboard players display numberformat Alpha points fixed {\"text\":\"pts\"}",
+        "scoreboard players set Alpha points 8",
+        "execute store result score Alpha points run setblock 1 -60 1 minecraft:stone",
+    ] {
+        s.rcon(command).await;
+    }
+    // Trigger: unprimed, enable, add 1, add, set.
+    for command in [
+        "execute as Alpha run trigger menu",
+        "scoreboard players enable Alpha menu",
+        "execute as Alpha run trigger menu",
+        "execute store result storage test:store r int 1 run scoreboard players get Alpha menu",
+        "data get storage test:store r",
+        "execute as Alpha run trigger menu",
+        "scoreboard players enable Alpha menu",
+        "execute as Alpha run trigger menu add 4",
+        "execute store result storage test:store r int 1 run scoreboard players get Alpha menu",
+        "data get storage test:store r",
+    ] {
+        s.rcon(command).await;
+    }
+    // Text components: score, nbt, keybind, object and selector, plus /say over entities.
+    s.quietly("summon minecraft:villager 2 -60 0");
+    for command in [
+        "tellraw @a {\"score\":{\"name\":\"Alpha\",\"objective\":\"points\"}}",
+        "execute as Alpha run tellraw @s {\"score\":{\"name\":\"@s\",\"objective\":\"points\"}}",
+        "tellraw @a {\"nbt\":\"msg\",\"storage\":\"test:store\"}",
+        "tellraw @a {\"keybind\":\"key.jump\"}",
+        "tellraw @a {\"object\":\"atlas\",\"sprite\":\"minecraft:stone\"}",
+        "tellraw @a {\"selector\":\"@e[type=minecraft:villager]\"}",
+        "say @e[type=minecraft:villager] hello",
+    ] {
+        s.rcon(command).await;
+    }
+    // Relations: owner (wolf only), origin (the arrow), attacker (the zombie both ways).
+    let alpha_words = {
+        let uuid = offline_uuid("Alpha");
+        let value = uuid.as_u128();
+        format!(
+            "[I;{},{},{},{}]",
+            (value >> 96) as i32,
+            (value >> 64) as i32,
+            (value >> 32) as i32,
+            value as i32
+        )
+    };
+    s.quietly(&format!(
+        "summon minecraft:wolf 3 -60 0 {{Owner:{alpha_words}}}"
+    ));
+    s.quietly(&format!(
+        "summon minecraft:pig 4 -60 0 {{Owner:{alpha_words}}}"
+    ));
+    s.quietly(&format!(
+        "summon minecraft:arrow 5 -60 0 {{Owner:{alpha_words}}}"
+    ));
+    s.quietly("summon minecraft:zombie 6 -60 0");
+    for command in [
+        "execute as @e[type=minecraft:wolf] on owner run scoreboard players set @s points 3",
+        "execute as @e[type=minecraft:pig] on owner run scoreboard players set @s points 9",
+        "execute as @e[type=minecraft:arrow] on origin run scoreboard players set @s points 4",
+        "damage @e[type=minecraft:zombie,limit=1] 1 minecraft:generic by Alpha",
+        "execute as @e[type=minecraft:zombie,limit=1] on attacker run scoreboard players set @s points 5",
+        "damage Alpha 1 minecraft:generic by @e[type=minecraft:zombie,limit=1]",
+        "execute as Alpha on attacker run scoreboard players set @s points 6",
+    ] {
+        s.rcon(command).await;
+    }
+    // Dimension scaling and eye heights.
+    for command in [
+        "execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone",
+        "execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in",
+        "execute in minecraft:the_nether if block 72 -59 72 minecraft:stone run say scaled-not",
+        "summon minecraft:armor_stand 0 -59.7 0 {Tags:[\"eyes\"]}",
+        "execute as @e[tag=eyes] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
+        "execute if block 0 -58 0 minecraft:stone run say stand-eyes",
+        "execute as @e[tag=eyes] at @s anchored feet run setblock ^ ^ ^ minecraft:dirt",
+        "execute if block 0 -60 0 minecraft:dirt run say stand-feet",
+    ] {
+        s.rcon(command).await;
+    }
+    // Criteria: read-only refusal, then a death: deathCount, kills, player kills, team kills.
+    s.quietly("effect give @a minecraft:instant_health 1 10");
+    s.rcon("scoreboard players set Alpha hp 3").await;
+    s.rcon("execute store result score Alpha hp run setblock 2 -60 2 minecraft:stone")
+        .await;
+    s.rcon("execute store result storage test:store r int 1 run scoreboard players get Alpha hp")
+        .await;
+    s.rcon("data get storage test:store r").await;
+    s.rcon("damage Alpha 9999 minecraft:generic by Bravo").await;
+    for (objective, holder) in [
+        ("deaths", "Alpha"),
+        ("kills", "Bravo"),
+        ("pk", "Bravo"),
+        ("redkills", "Bravo"),
+        ("kbtd", "Alpha"),
+        ("hp", "Alpha"),
+    ] {
+        s.rcon(&format!(
+            "execute store result storage test:store r int 1 run scoreboard players get {holder} {objective}"
+        ))
+        .await;
+        s.rcon("data get storage test:store r").await;
+    }
+    // Failing forked modifiers around a store: what does the stored score become?
+    for command in [
+        "scoreboard players set #a points 5",
+        "execute store success score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone",
+        "execute store result storage test:store r int 1 run scoreboard players get #a points",
+        "data get storage test:store r",
+        "scoreboard players set #a points 5",
+        "execute store result score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone",
+        "execute store result storage test:store r int 1 run scoreboard players get #a points",
+        "data get storage test:store r",
+        "scoreboard players set #a points 5",
+        "execute store success score #a points run execute as @e[name=NoSuchEntityXYZ] run setblock 0 -60 0 minecraft:stone",
+        "execute store result storage test:store r int 1 run scoreboard players get #a points",
+        "data get storage test:store r",
+        "scoreboard players set #a points 5",
+        "execute store success score #a points in minecraft:nowhere run setblock 0 -60 0 minecraft:stone",
+        "execute store result storage test:store r int 1 run scoreboard players get #a points",
+        "data get storage test:store r",
+        "scoreboard players set #a points 5",
+        "execute store success score #a points run execute as @a run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone",
+        "execute store result storage test:store r int 1 run scoreboard players get #a points",
+        "data get storage test:store r",
+        "scoreboard players set #a points 5",
+        "execute in minecraft:nowhere store success score #a points run setblock 0 -60 0 minecraft:stone",
+        "execute store result storage test:store r int 1 run scoreboard players get #a points",
+        "data get storage test:store r",
+    ] {
+        s.rcon(command).await;
+    }
+    s.finish().await
+}
+
+/// Paper and Plank differences of [`scoreboard_differential`].
+const KNOWN_SB: &[Known] = &[
+    Known {
+        label: "rcon: execute as @e[type=minecraft:armor_stand,scores={stage=3}] run say stand3 @Alpha #2",
+        paper: Expect::Has("stand3"),
+        plank: Expect::Has("stand3"),
+        why: "the stand says stand3 on both; its hover carries each server's random entity UUID",
+    },
+    Known {
+        label: "rcon: execute as @e[type=minecraft:armor_stand,scores={stage=3}] run say stand3 @Bravo #2",
+        paper: Expect::Has("stand3"),
+        plank: Expect::Has("stand3"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Alpha",
+        paper: Expect::Has("grounded"),
+        plank: Expect::Has("grounded"),
+        why: "every grounded entity says it on both; the entity order and UUIDs differ",
+    },
+    Known {
+        label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Bravo",
+        paper: Expect::Has("grounded"),
+        plank: Expect::Has("grounded"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: tellraw @a {\"selector\":\"@e[type=minecraft:villager]\"} @Alpha",
+        paper: Expect::Has("entity.minecraft.villager"),
+        plank: Expect::Has("entity.minecraft.villager"),
+        why: "the villager's display name resolves on both; its hover carries each server's \
+              random entity UUID and Plank's name has no profession suffix",
+    },
+    Known {
+        label: "rcon: tellraw @a {\"selector\":\"@e[type=minecraft:villager]\"} @Bravo",
+        paper: Expect::Has("entity.minecraft.villager"),
+        plank: Expect::Has("entity.minecraft.villager"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: say @e[type=minecraft:villager] hello @Alpha",
+        paper: Expect::Has("hello"),
+        plank: Expect::Has("hello"),
+        why: "the villager says hello on both; its hover carries each server's random entity UUID",
+    },
+    Known {
+        label: "rcon: say @e[type=minecraft:villager] hello @Bravo",
+        paper: Expect::Has("hello"),
+        plank: Expect::Has("hello"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
+        paper: Expect::Has("death.attack.generic"),
+        plank: Expect::Has("death.attack.generic"),
+        why: "the death message agrees on the key; Paper styles the victim's name red with \
+              an empty root, Plank sends the plain display name",
+    },
+    Known {
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
+        paper: Expect::Has("death.attack.generic"),
+        plank: Expect::Has("death.attack.generic"),
+        why: "as above, on Bravo",
+    },
+];
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn scoreboard_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(scoreboard_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("scoreboard_differential", &all, KNOWN_SB);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 6: scoreboard.dat round trip — a file Paper writes loads in Plank, and the file
+// Plank writes loads back in Paper, field for field.
+// ---------------------------------------------------------------------------------------------
+
+/// Copies a directory tree (the testkit's own worlds included).
+fn copy_tree_local(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree_local(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The `data` compound of a world's `data/scoreboard.dat`, and its lists sorted by their
+/// canonical form (the two servers do not promise an entry order).
+fn board_parts(world: &Path) -> (String, String, String, BTreeMap<String, String>) {
+    let root = plank_anvil::nbt_file::read_gzip_nbt(&world.join("data/minecraft/scoreboard.dat"))
+        .expect("scoreboard.dat reads")
+        .expect("scoreboard.dat exists");
+    let data = root.compound("data").expect("the data compound").clone();
+    let sorted = |key: &str| {
+        let mut rows: Vec<String> = data
+            .list(key)
+            .unwrap_or_default()
+            .iter()
+            .map(canon)
+            .collect();
+        rows.sort();
+        rows.join("\n")
+    };
+    let scores: BTreeMap<String, String> = data
+        .list("PlayerScores")
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            let compound = match entry {
+                Tag::Compound(c) => c,
+                _ => panic!("score entry is a compound"),
+            };
+            let key = format!(
+                "{}:{}",
+                compound.string("Objective").unwrap_or_default(),
+                compound.string("Name").unwrap_or_default()
+            );
+            (key, canon(entry))
+        })
+        .collect();
+    (
+        sorted("Objectives"),
+        sorted("Teams"),
+        canon(&Tag::Compound(
+            data.compound("DisplaySlots").cloned().unwrap_or_default(),
+        )),
+        scores,
+    )
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn scoreboard_dat_round_trip() {
+    log_to_stdout();
+    let base = tempfile::tempdir().unwrap();
+    let setup = [
+        "scoreboard objectives add points dummy {\"text\":\"Points\"}",
+        "scoreboard objectives modify points rendertype hearts",
+        "scoreboard objectives modify points displayautoupdate true",
+        "scoreboard objectives setdisplay sidebar points",
+        "scoreboard players set Alpha points 7",
+        "scoreboard players set #counter points 3",
+        "scoreboard players display name Alpha points {\"text\":\"Al\"}",
+        "scoreboard players display numberformat Alpha points fixed {\"text\":\"pts\"}",
+        "scoreboard objectives add menu trigger",
+        "scoreboard players enable Alpha menu",
+        "team add red",
+        "team modify red color red",
+        "team modify red prefix {\"text\":\"[R] \"}",
+        "team modify red suffix {\"text\":\"!\"}",
+        "team modify red friendlyFire false",
+        "team modify red collisionRule never",
+        "team modify red seeFriendlyInvisibles false",
+        "team modify red nametagVisibility hideForOtherTeams",
+        "team join red Alpha",
+        "team join red #counter",
+    ];
+    // Paper writes the board.
+    let paper_home = base.path().join("paperhome");
+    let paper = ThrowawayPaper::start_with(
+        &paper_home,
+        &PaperProps::flat(VIEW_DISTANCE),
+        &ThrowawayExtras::default(),
+    )
+    .unwrap();
+    let mut paper_rcon = paper
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .unwrap();
+    for command in setup {
+        let answer = paper_rcon.command(command).unwrap();
+        assert!(
+            !answer.contains("Unknown") && !answer.contains("Incorrect"),
+            "{command}: {answer}"
+        );
+    }
+    paper_rcon.command("save-all flush").unwrap();
+    let paper_world = base.path().join("paperworld");
+    paper.stop_and_copy_world(&paper_world).unwrap();
+    let (objectives, teams, slots, scores) = board_parts(&paper_world);
+    assert!(objectives.contains("points"), "Paper saved the objective");
+    assert!(
+        teams.contains("TeamColor"),
+        "Paper saved the team color: {teams}"
+    );
+    assert_eq!(
+        scores
+            .get("points:Alpha")
+            .map(|s| s.contains("\"Score\": 7")),
+        Some(true)
+    );
+
+    // Plank reads it, changes one score and saves.
+    let world = TempWorld::copy_from(&paper_world).unwrap();
+    let mut settings = reference_settings();
+    settings.view_distance = VIEW_DISTANCE;
+    settings.simulation_distance = VIEW_DISTANCE;
+    let config = reference_world(world.path());
+    let mut launch =
+        launch_config_with(&world, settings, config, None, PlankConfig::default()).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    let server = start_plank_launch(world, launch).unwrap();
+    let mut rcon = RconTarget::new(server.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD)
+        .wait_ready(Duration::from_secs(60))
+        .unwrap();
+    let answer = rcon.command("scoreboard players get Alpha points").unwrap();
+    assert!(answer.contains('7'), "Plank read Alpha's score: {answer}");
+    let answer = rcon
+        .command("scoreboard players get #counter points")
+        .unwrap();
+    assert!(
+        answer.contains('3'),
+        "Plank read #counter's score: {answer}"
+    );
+    let answer = rcon.command("team list red").unwrap();
+    assert!(
+        answer.contains("Alpha") && answer.contains("#counter"),
+        "Plank read the team: {answer}"
+    );
+    rcon.command("scoreboard players set Alpha points 8")
+        .unwrap();
+    rcon.command("save-all").unwrap();
+    let plank_world = server.shutdown().path().to_path_buf();
+    let (objectives2, teams2, slots2, scores2) = board_parts(&plank_world);
+    assert_eq!(objectives2, objectives, "objectives field for field");
+    assert_eq!(teams2, teams, "teams field for field");
+    assert_eq!(slots2, slots, "display slots field for field");
+    assert_eq!(
+        scores2
+            .get("points:Alpha")
+            .map(|s| s.contains("\"Score\": 8")),
+        Some(true),
+        "Plank wrote the new score"
+    );
+    assert_eq!(
+        scores2.get("points:#counter"),
+        scores.get("points:#counter"),
+        "the untouched score is field for field the same"
+    );
+    assert_eq!(
+        scores2.get("menu:Alpha"),
+        scores.get("menu:Alpha"),
+        "the unlocked trigger score kept its Locked flag"
+    );
+
+    // Paper reads Plank's file back and saves it again unchanged.
+    let paper_home2 = base.path().join("paperhome2");
+    std::fs::create_dir_all(&paper_home2).unwrap();
+    copy_tree_local(&plank_world, &paper_home2.join("world")).unwrap();
+    let paper = ThrowawayPaper::start_with(
+        &paper_home2,
+        &PaperProps::flat(VIEW_DISTANCE),
+        &ThrowawayExtras::default(),
+    )
+    .unwrap();
+    let mut paper_rcon = paper
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .unwrap();
+    let answer = paper_rcon
+        .command("scoreboard players get Alpha points")
+        .unwrap();
+    assert!(answer.contains('8'), "Paper read Plank's score: {answer}");
+    let answer = paper_rcon.command("team list red").unwrap();
+    assert!(
+        answer.contains("Alpha") && answer.contains("#counter"),
+        "Paper read Plank's team: {answer}"
+    );
+    paper_rcon.command("save-all flush").unwrap();
+    let paper_world2 = base.path().join("paperworld2");
+    paper.stop_and_copy_world(&paper_world2).unwrap();
+    let (objectives3, teams3, slots3, scores3) = board_parts(&paper_world2);
+    assert_eq!(
+        objectives3, objectives2,
+        "objectives after the second round trip"
+    );
+    assert_eq!(teams3, teams2, "teams after the second round trip");
+    assert_eq!(slots3, slots2, "display slots after the second round trip");
+    assert_eq!(scores3, scores2, "scores after the second round trip");
 }

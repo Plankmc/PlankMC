@@ -47,6 +47,14 @@ impl Default for ScoreboardState {
 }
 
 impl ScoreboardState {
+    /// Whether `criteria` is read-only (a per-tick criterion or a statistic criterion).
+    pub(crate) fn criteria_read_only(&self, criteria: &str) -> bool {
+        self.criteria
+            .get(criteria)
+            .is_some_and(|criterion| criterion.read_only)
+            || plank_game::stat::StatKey::from_criteria_name(criteria).is_some()
+    }
+
     /// The board from its stored `data` compound (`None`: no file).
     pub(crate) fn from_saved(data: Option<&plank_nbt::Compound>) -> Self {
         let mut state = Self::default();
@@ -71,29 +79,28 @@ impl ScoreboardState {
         &mut self.board
     }
 
-    /// Sends the whole board to a joining player, in vanilla's order: objectives, scores,
-    /// display slots, then teams.
+    /// Sends the tracked board to a joining player (`ServerScoreboard`'s start-tracking
+    /// packets per tracked objective, then every team).
     pub(crate) fn send_all(&self, player: &mut Player) {
-        for objective in self
-            .board
-            .objective_names()
-            .filter_map(|n| self.board.objective(n))
-        {
-            player.send(&set_objective_add(objective));
-        }
-        for objective in self.board.objective_names() {
-            for holder in self.board.score_holders(objective) {
-                if let Some(score) = self.board.score(objective, holder) {
-                    player.send(&score_packet(holder, objective, score));
+        for name in self.board.objective_names() {
+            if !objective_is_tracked(&self.board, name) {
+                continue;
+            }
+            if let Some(objective) = self.board.objective(name) {
+                player.send(&set_objective_add(objective));
+            }
+            for slot in DisplaySlot::all() {
+                if self.board.display(slot) == Some(name) {
+                    player.send(&SetDisplayObjective {
+                        slot: packet_slot(slot),
+                        objective: name.to_owned(),
+                    });
                 }
             }
-        }
-        for slot in DisplaySlot::all() {
-            if let Some(objective) = self.board.display(slot) {
-                player.send(&SetDisplayObjective {
-                    slot: packet_slot(slot),
-                    objective: objective.to_owned(),
-                });
+            for holder in self.board.score_holders(name) {
+                if let Some(score) = self.board.score(name, holder) {
+                    player.send(&score_packet(holder, name, score));
+                }
             }
         }
         for team in self.board.team_names().filter_map(|n| self.board.team(n)) {
@@ -248,6 +255,19 @@ pub(crate) fn format_score_value(
             component
         }
     }
+}
+
+/// How many display slots show `objective` (an objective is tracked while this is positive,
+/// `ServerScoreboard.trackedObjectives`).
+pub(crate) fn objective_display_count(board: &Scoreboard, objective: &str) -> usize {
+    DisplaySlot::all()
+        .filter(|slot| board.display(*slot) == Some(objective))
+        .count()
+}
+
+/// Whether any display slot shows `objective`.
+pub(crate) fn objective_is_tracked(board: &Scoreboard, objective: &str) -> bool {
+    objective_display_count(board, objective) > 0
 }
 
 /// The packet adding players to a team.
@@ -716,7 +736,7 @@ impl ServerState {
             }
         }
         for packet in &packets {
-            self.broadcast_scoreboard(packet);
+            self.broadcast_score(packet);
         }
     }
 
@@ -755,7 +775,7 @@ impl ServerState {
             }
         }
         for packet in &packets {
-            self.broadcast_scoreboard(packet);
+            self.broadcast_score(packet);
         }
     }
 
@@ -824,7 +844,78 @@ impl ServerState {
             }
         }
         for packet in &packets {
+            self.broadcast_score(packet);
+        }
+    }
+
+    /// Whether `objective` is tracked (shown in a display slot); only tracked objectives'
+    /// changes are broadcast (`ServerScoreboard.trackedObjectives`).
+    pub(in crate::game) fn objective_is_tracked(&self, objective: &str) -> bool {
+        objective_is_tracked(&self.scoreboard.board, objective)
+    }
+
+    /// Whether any objective is tracked.
+    pub(in crate::game) fn any_objective_tracked(&self) -> bool {
+        DisplaySlot::all().any(|slot| self.scoreboard.board.display(slot).is_some())
+    }
+
+    /// Broadcasts a score change, but only for a tracked objective (`onScoreChanged`).
+    pub(in crate::game) fn broadcast_score(&mut self, packet: &SetScore) {
+        if self.objective_is_tracked(&packet.objective) {
             self.broadcast_scoreboard(packet);
+        }
+    }
+
+    /// Broadcasts an objective change, but only for a tracked objective
+    /// (`onObjectiveChanged`).
+    pub(in crate::game) fn broadcast_objective_change(&mut self, objective: &Objective) {
+        if self.objective_is_tracked(&objective.name) {
+            self.broadcast_scoreboard(&set_objective_change(objective));
+        }
+    }
+
+    /// `ServerScoreboard.startTrackingObjective`: the objective's add packet, its display
+    /// packets and every score it holds, to every player.
+    pub(in crate::game) fn start_tracking_objective(&mut self, name: &str) {
+        let Some(objective) = self.scoreboard.board.objective(name).cloned() else {
+            return;
+        };
+        self.broadcast_scoreboard(&set_objective_add(&objective));
+        let slots: Vec<DisplaySlot> = DisplaySlot::all()
+            .filter(|slot| self.scoreboard.board.display(*slot) == Some(name))
+            .collect();
+        for slot in slots {
+            self.broadcast_scoreboard(&SetDisplayObjective {
+                slot: packet_slot(slot),
+                objective: name.to_owned(),
+            });
+        }
+        let holders: Vec<String> = self
+            .scoreboard
+            .board
+            .score_holders(name)
+            .map(str::to_owned)
+            .collect();
+        for holder in holders {
+            if let Some(score) = self.scoreboard.board.score(name, &holder) {
+                let packet = score_packet(&holder, name, score);
+                self.broadcast_scoreboard(&packet);
+            }
+        }
+    }
+
+    /// `ServerScoreboard.stopTrackingObjective`: the objective's remove packet and the
+    /// display packets of the slots still showing it (none after its slots were cleared).
+    pub(in crate::game) fn stop_tracking_objective(&mut self, name: &str) {
+        self.broadcast_scoreboard(&set_objective_remove(name));
+        let slots: Vec<DisplaySlot> = DisplaySlot::all()
+            .filter(|slot| self.scoreboard.board.display(*slot) == Some(name))
+            .collect();
+        for slot in slots {
+            self.broadcast_scoreboard(&SetDisplayObjective {
+                slot: packet_slot(slot),
+                objective: name.to_owned(),
+            });
         }
     }
 

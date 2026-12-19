@@ -107,7 +107,7 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
         }
     };
     let packet = crate::game::scoreboard::score_packet(&name, &objective, score);
-    exec.state().broadcast_scoreboard(&packet);
+    exec.state().broadcast_score(&packet);
     let message = match mode {
         Mode::Simple => {
             TextComponent::translatable("commands.trigger.simple.success", vec![formatted])
