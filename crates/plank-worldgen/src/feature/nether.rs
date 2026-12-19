@@ -394,6 +394,65 @@ impl ProjectedRandomPatchySquare {
     }
 }
 
+impl ProjectedRandomPatchySquare {
+    /// The thinning roll for one square cell. Draw order matters: one bounded
+    /// draw per cell, taken before the cell is kept or skipped.
+    fn cell_survives_the_thinning(
+        random: &mut Random,
+        roll_bound: i32,
+        corner_weight: i32,
+    ) -> bool {
+        random.next_int_bounded(roll_bound) < roll_bound - corner_weight
+    }
+
+    /// Drops a start cell through the open cells below it, at most the
+    /// projection limit of cells (and at least one when the cell below is open).
+    fn landing_cell_below(&self, level: &FeatureLevel<'_>, start: BlockPos) -> BlockPos {
+        let mut landing = start;
+        for _ in 0..self.max_projection_height.max(1) {
+            if !self.project_through.test(level, offset(landing, 0, -1, 0)) {
+                break;
+            }
+            landing = offset(landing, 0, -1, 0);
+        }
+        landing
+    }
+
+    /// Projects one kept cell and sets the provider state at its landing cell.
+    fn stamp_one_projected_cell(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+        east: i32,
+        south: i32,
+    ) {
+        let landing = self.landing_cell_below(level, offset(origin, east, 0, south));
+        if let Some(state) = self.block.optional_state(level, random, landing) {
+            level.set_block(landing, state, UPDATE_CLIENTS);
+        }
+    }
+
+    /// Scans the square in row order, thinning corner cells out by weight.
+    fn scan_the_patchy_square(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) {
+        let span = self.size.sample(random);
+        let roll_bound = span.wrapping_mul(span).wrapping_add(1);
+        let cells = (-span..=span).flat_map(|east| (-span..=span).map(move |south| (east, south)));
+        for (east, south) in cells {
+            let corner_weight = east.abs() * south.abs();
+            if !Self::cell_survives_the_thinning(random, roll_bound, corner_weight) {
+                continue;
+            }
+            self.stamp_one_projected_cell(level, random, origin, east, south);
+        }
+    }
+}
+
 impl Placer for ProjectedRandomPatchySquare {
     fn place(
         &self,
@@ -402,28 +461,7 @@ impl Placer for ProjectedRandomPatchySquare {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let size = self.size.sample(random);
-        let bound = size.wrapping_mul(size).wrapping_add(1);
-        for dx in -size..=size {
-            for dz in -size..=size {
-                let probability = dx.abs() * dz.abs();
-                if random.next_int_bounded(bound) >= bound - probability {
-                    continue;
-                }
-                let mut base = offset(origin, dx, 0, dz);
-                let mut drop = self.max_projection_height;
-                while self.project_through.test(level, offset(base, 0, -1, 0)) {
-                    base = offset(base, 0, -1, 0);
-                    drop -= 1;
-                    if drop <= 0 {
-                        break;
-                    }
-                }
-                if let Some(state) = self.block.optional_state(level, random, base) {
-                    level.set_block(base, state, UPDATE_CLIENTS);
-                }
-            }
-        }
+        self.scan_the_patchy_square(level, random, origin);
         true
     }
 }
