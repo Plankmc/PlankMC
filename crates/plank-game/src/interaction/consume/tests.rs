@@ -819,3 +819,96 @@ fn eat_volume_follows_next_boolean() {
         );
     }
 }
+
+/// `PotionContents.applyToLivingEntity` passes the drinking player as source and owner,
+/// so a drunk Harming is `indirectMagic(player, player)`: with pvp off the drinker
+/// cannot harm even themselves; with pvp on the damage is theirs (killer and death
+/// message included).
+#[test]
+fn a_drunk_harming_potion_uses_the_drinker_as_attacker() {
+    use plank_items::components::potion::PotionContents;
+    use plank_items::registry::Ref;
+
+    fn drinker(pvp: bool) -> (LivingState, Ctx<'static>) {
+        // The ctx borrows nothing: the world is leaked for the test's scope.
+        let world: &'static mut MemoryWorld = Box::leak(Box::new(MemoryWorld::new()));
+        world.add_player(PlayerFacts::standing(ID, Vec3::new(0.5, 0.0, 0.5)));
+        world.context().rules.pvp = pvp;
+        let ctx = Ctx {
+            world,
+            main: ItemStack::EMPTY,
+            off: ItemStack::EMPTY,
+            empty: ItemStack::EMPTY,
+            abilities: Abilities::default(),
+            events: LivingEvents::new(),
+            silent: false,
+            kind: "minecraft:player",
+        };
+        (LivingState::new_player(), ctx)
+    }
+
+    let contents = PotionContents {
+        potion: Ref::from_name("minecraft:harming"),
+        ..PotionContents::default()
+    };
+    let (mut state, mut ctx) = drinker(false);
+    drink_potion(&mut state, &mut ctx, &contents);
+    assert_eq!(
+        state.health, 20.0,
+        "pvp off: the drinker cannot harm themselves"
+    );
+
+    let (mut state, mut ctx) = drinker(true);
+    drink_potion(&mut state, &mut ctx, &contents);
+    assert_eq!(state.health, 14.0, "pvp on: 6 of instant damage");
+    let (source, _) = state.last_damage.expect("the harm is remembered");
+    assert_eq!(source.kind, "minecraft:indirect_magic");
+    assert_eq!(source.causing, Some(EntityRef::Player(ID)));
+    assert_eq!(source.direct, Some(EntityRef::Player(ID)));
+}
+
+/// Every applier copies a component effect through the copy constructor, which keeps
+/// only the details: a custom effect's `hidden_effect` chain is not applied (both
+/// versions).
+#[test]
+fn a_copied_component_effect_drops_its_hidden_chain() {
+    use plank_items::components::potion::{
+        EffectDetails, MobEffectInstance as ComponentEffect, PotionContents,
+    };
+    use plank_items::registry::Ref;
+
+    let details =
+        |duration: i32, amplifier: i32, hidden: Option<Box<EffectDetails>>| EffectDetails {
+            amplifier,
+            duration,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            hidden_effect: hidden,
+        };
+    let contents = PotionContents {
+        custom_effects: vec![ComponentEffect {
+            effect: Ref::from_name("minecraft:speed").unwrap(),
+            details: details(100, 1, Some(Box::new(details(1_000, 0, None)))),
+        }],
+        ..PotionContents::default()
+    };
+    let world: &'static mut MemoryWorld = Box::leak(Box::new(MemoryWorld::new()));
+    world.add_player(PlayerFacts::standing(ID, Vec3::new(0.5, 0.0, 0.5)));
+    let mut ctx = Ctx {
+        world,
+        main: ItemStack::EMPTY,
+        off: ItemStack::EMPTY,
+        empty: ItemStack::EMPTY,
+        abilities: Abilities::default(),
+        events: LivingEvents::new(),
+        silent: false,
+        kind: "minecraft:player",
+    };
+    let mut state = LivingState::new_player();
+    drink_potion(&mut state, &mut ctx, &contents);
+    let speed = effect_id("minecraft:speed");
+    let applied = state.effects.get(speed).expect("speed applied");
+    assert_eq!((applied.duration, applied.amplifier), (100, 1));
+    assert!(applied.hidden.is_none(), "the hidden chain is dropped");
+}
