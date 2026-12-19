@@ -34,9 +34,9 @@ use crate::differential_mobs::{
 };
 
 /// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
-async fn vehicle_pos(lab: &mut Lab<'_>) -> Result<[f64; 3]> {
+async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
     let answer = lab
-        .cmd("execute at @a[name=Alpha] run data get entity @e[tag=m,sort=nearest,distance=..60,limit=1] Pos")
+        .cmd(&format!("execute at @a[name=Alpha] run data get entity @e[tag={tag},sort=nearest,distance=..60,limit=1] Pos"))
         .await?;
     answer_pos(&answer).with_context(|| format!("the vehicle position: {answer:?}"))
 }
@@ -54,9 +54,13 @@ async fn ride_long(
     settle: u32,
     track_y: bool,
 ) -> Result<()> {
+    let tag = format!("rt_{label}");
+    let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
     lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
     lab.steps("rider back at the lane", 3).await?;
-    let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
+    let vehicle = lab
+        .summon(&format!("ride_{label}"), label, at, &nbt)
+        .await?;
     lab.steps("settle vehicle", settle).await?;
     let mount_from = lab.s.records().len();
     lab.interact("mount vehicle", &vehicle).await?;
@@ -65,7 +69,7 @@ async fn ride_long(
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
         .filter(|l| l.contains("passenger"))
         .collect();
-    let mut start = vehicle_pos(lab).await?;
+    let mut start = vehicle_pos(lab, &tag).await?;
     anyhow::ensure!(
         passenger_lines.iter().any(|l| l.contains("@Alpha")),
         "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}"
@@ -82,19 +86,19 @@ async fn ride_long(
         )
         .await?;
         if i == 1 {
-            first_pos = Some(vehicle_pos(lab).await?);
+            first_pos = Some(vehicle_pos(lab, &tag).await?);
         }
         if track_y {
             // The boat sinks slowly toward its floating depth; aim each packet at
             // the depth it has now so the replay residual stays small. The read's
             // own tick is the tick between packets (an extra step would let the
             // submerged-boat ejection counter reach its limit mid-ride).
-            start[1] = vehicle_pos(lab).await?[1];
+            start[1] = vehicle_pos(lab, &tag).await?[1];
         } else {
             lab.steps(&format!("ride tick {i}"), 1).await?;
         }
     }
-    let end = vehicle_pos(lab).await?;
+    let end = vehicle_pos(lab, &tag).await?;
     let corrections = (from..lab.s.records().len())
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
         .filter(|l| l.contains("move_vehicle"))
@@ -114,7 +118,7 @@ async fn ride_long(
         Style::QUIET,
         &vehicle_line,
     );
-    lab.cmd("kill @e[tag=m]").await?;
+    lab.cmd(&format!("kill @e[tag={tag}]")).await?;
     lab.steps("vehicle cleared", 4).await?;
     Ok(())
 }
@@ -436,7 +440,7 @@ fn summons() {
             lab.steps("nbt tick", 3).await?;
             lab.window("vehicle nbt summons", from, Style::QUIET, &vehicle_line);
 
-            lab.cmd("kill @e[tag=m]").await?;
+            lab.cmd(&format!("kill @e[tag={tag}]")).await?;
             lab.steps("clear", 22).await?;
             let from_bare = lab.s.records().len();
             for (i, (label, kind, _)) in KINDS.iter().enumerate() {
