@@ -420,6 +420,14 @@ struct Delta {
     skirt_size: IntProvider,
 }
 
+/// How one ring spot of the pool walk ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolVisit {
+    BeyondCutoff,
+    Stamped,
+    Missed,
+}
+
 impl Delta {
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         Ok(Self {
@@ -462,10 +470,44 @@ impl Delta {
         (east_span, south_span)
     }
 
-    /// Walks the disc in Manhattan ring order, stopping at the first spot past the
-    /// cutoff distance. Placement order matters: a spot's skirt block lands before
-    /// its core block is even considered, and the core's own clearance test reads
+    /// One ring spot's verdict in the pool walk.
+    ///
+    /// Placement order matters inside a spot: its skirt block lands before its
+    /// core block is even considered, and the core's own clearance test reads
     /// the level after that skirt placement.
+    fn stamp_spot(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        origin: BlockPos,
+        spot: BlockPos,
+        skirt: (i32, i32, bool),
+        cutoff: i32,
+    ) -> PoolVisit {
+        if manhattan(spot, origin) > cutoff {
+            return PoolVisit::BeyondCutoff;
+        }
+        if !self.is_clear(level, spot) {
+            return PoolVisit::Missed;
+        }
+        let mut stamped = false;
+        if skirt.2 {
+            stamped = true;
+            level.set_block(spot, self.skirt, UPDATE_ALL);
+        }
+        let core_spot = offset(spot, skirt.0, 0, skirt.1);
+        if self.is_clear(level, core_spot) {
+            stamped = true;
+            level.set_block(core_spot, self.core, UPDATE_ALL);
+        }
+        if stamped {
+            PoolVisit::Stamped
+        } else {
+            PoolVisit::Missed
+        }
+    }
+
+    /// Walks the disc in Manhattan ring order, stopping at the first spot past
+    /// the cutoff distance.
     fn stamp_pool(
         &self,
         level: &mut FeatureLevel<'_>,
@@ -477,20 +519,10 @@ impl Delta {
         let mut stamped_any = false;
         let ring = ManhattanBox::new(origin, spans.0, 0, spans.1);
         for spot in ring {
-            if manhattan(spot, origin) > cutoff {
-                break;
-            }
-            if !self.is_clear(level, spot) {
-                continue;
-            }
-            if skirt.2 {
-                stamped_any = true;
-                level.set_block(spot, self.skirt, UPDATE_ALL);
-            }
-            let core_spot = offset(spot, skirt.0, 0, skirt.1);
-            if self.is_clear(level, core_spot) {
-                stamped_any = true;
-                level.set_block(core_spot, self.core, UPDATE_ALL);
+            match self.stamp_spot(level, origin, spot, skirt, cutoff) {
+                PoolVisit::BeyondCutoff => break,
+                PoolVisit::Stamped => stamped_any = true,
+                PoolVisit::Missed => {}
             }
         }
         stamped_any
