@@ -269,25 +269,26 @@ impl LlamaFollowCaravanGoal {
     /// `canContinueToUse`: the head alive and the chain rooted in a leash; far away speeds up.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let me = cx.mob.id;
-        let Some(head) = read_llama(&*cx.mob.world, me, LlamaData::caravan_head).flatten() else {
+        let Some(leader) = read_llama(&*cx.mob.world, me, LlamaData::caravan_head).flatten() else {
             return false;
         };
-        let Some(head_facts) = cx.mob.living(EntityRef::Stored(head)) else {
+        let Some(leader_facts) = cx.mob.living(EntityRef::Stored(leader)) else {
             return false;
         };
-        if !head_facts.alive || !first_is_leashed(&*cx.mob.world, me, 0) {
+        if !leader_facts.alive || !first_is_leashed(&*cx.mob.world, me, 0) {
             return false;
         }
-        let dist = dist_sqr(cx.mob.base().pos, head_facts.pos);
-        if dist > 676.0 {
-            if self.speed <= 3.0 {
+        let gap_sqr = dist_sqr(cx.mob.base().pos, leader_facts.pos);
+        // Farther than 26 blocks from the leader: a slow follower speeds up once and
+        // is allowed to keep following while the check counter runs down.
+        match (gap_sqr > 26.0 * 26.0, self.speed <= 3.0) {
+            (true, true) => {
                 self.speed *= 1.2;
                 self.dist_check_counter = 40;
                 return true;
             }
-            if self.dist_check_counter == 0 {
-                return false;
-            }
+            (true, false) if self.dist_check_counter == 0 => return false,
+            _ => {}
         }
         if self.dist_check_counter > 0 {
             self.dist_check_counter -= 1;
