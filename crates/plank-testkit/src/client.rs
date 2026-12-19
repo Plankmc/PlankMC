@@ -2062,8 +2062,7 @@ impl Session {
         loop {
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                eprintln!("settle timed out; last signal packet: {last_signal:?}");
-                return Ok(false);
+                anyhow::bail!("not quiet within {max:?}; last signal packet {last_signal:?}");
             }
             let window = quiet.min(deadline - now);
             // Only the packets added since the last check are looked at.
