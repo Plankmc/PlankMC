@@ -624,26 +624,36 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
-        // M12: the other levels the world stores, in vanilla's order.
+        state.load_saved_levels(other_levels, &info, &tuning, debug_blocks);
+        state
+    }
+
+    /// M12: the other levels the world stores, in vanilla's order, then the locator bar
+    /// from the stored rule. Split out of [`Self::with_admin`], which only builds the
+    /// overworld state.
+    fn load_saved_levels(
+        &mut self,
+        other_levels: Vec<(LevelId, Arc<dyn plank_ports::ChunkGenerator>)>,
+        info: &plank_ports::WorldInfo,
+        tuning: &crate::StorageTuning,
+        debug_blocks: Option<plank_world::DebugBlocks>,
+    ) {
         for (level, generator) in other_levels {
             if level == LevelId::OVERWORLD || info.generator_of(level).is_none() {
                 warn!("Ignoring a generator for level {level:?}, which the world does not store");
                 continue;
             }
-            let view_distance = state.settings.view_distance;
-            let Some(mut world) = World::new(level, &info, generator, view_distance, &tuning)
-            else {
+            let view_distance = self.settings.view_distance;
+            let Some(mut world) = World::new(level, info, generator, view_distance, tuning) else {
                 warn!("Level {level:?} has no dimension type; it is not loaded");
                 continue;
             };
-            world.chunks.set_light_settings(state.settings.light);
+            world.chunks.set_light_settings(self.settings.light);
             world.set_debug(debug_blocks);
-            state.add_level(world);
+            self.add_level(world);
         }
-        // The locator bar starts from the stored rule.
-        let bar = state.world.level_state.rules().get_bool("locator_bar");
-        state.tracking.set_locator_bar(bar, &mut state.players);
-        state
+        let bar = self.world.level_state.rules().get_bool("locator_bar");
+        self.tracking.set_locator_bar(bar, &mut self.players);
     }
 
     /// Starts the generation workers (ADR 0004) when a level's generator is slow
