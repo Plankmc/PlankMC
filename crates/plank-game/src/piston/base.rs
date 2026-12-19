@@ -110,15 +110,22 @@ pub fn set_placed_by(
 /// its position runs `checkIfExtend` (a retracted base landing does).
 pub fn on_place(
     world: &mut dyn BlockWorld,
-    state: u16,
-    pos: BlockPos,
-    old_state: u16,
-    moved_by_piston: bool,
+    placed_state: u16,
+    piston_pos: BlockPos,
+    previous_state: u16,
+    pushed_by_piston: bool,
 ) {
-    let _ = moved_by_piston;
-    if block_id(old_state) != block_id(state) && world.block_entity(pos).is_none() {
-        check_if_extend(world, state, pos);
+    let _ = pushed_by_piston;
+    // A state change of the same piston block is not a placement; only a genuinely new
+    // block, and only when nothing already lives at its position, runs the extend check
+    // (the block-entity test is reached only after the new-block test passes).
+    if block_id(previous_state) == block_id(placed_state) {
+        return;
     }
+    if world.block_entity(piston_pos).is_some() {
+        return;
+    }
+    check_if_extend(world, placed_state, piston_pos);
 }
 
 /// `neighborChanged` (pistons): `checkIfExtend`.
