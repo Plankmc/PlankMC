@@ -100,6 +100,7 @@ impl Harness {
             None,
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         out
@@ -225,6 +226,7 @@ fn m11e_me_selection_hint_prefers_its_offer() {
             external: None,
             local_changed: false,
             local_notifications: 0,
+            random: None,
         };
         menu.logic
             .as_merchant()
@@ -277,6 +279,7 @@ fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
             external: None,
             local_changed: false,
             local_notifications: 0,
+            random: None,
         };
         menu.logic
             .as_merchant()
@@ -326,6 +329,7 @@ fn m11e_me_quick_move_result_checks_capacity_then_defers() {
             external: None,
             local_changed: false,
             local_notifications: 0,
+            random: None,
         };
         menu.logic
             .as_merchant()
@@ -402,6 +406,7 @@ fn m11e_me_dry_run_move_sees_the_capacity() {
         external: None,
         local_changed: false,
         local_notifications: 0,
+        random: None,
     };
     assert!(can_move_item_stack_to(
         &menu.core,

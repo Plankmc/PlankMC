@@ -289,6 +289,7 @@ mod tests {
             None,
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert_eq!(
@@ -304,6 +305,7 @@ mod tests {
             None,
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert_eq!(
@@ -327,6 +329,7 @@ mod tests {
             Some(&mut chest),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(chest[0].is_empty());
@@ -358,6 +361,7 @@ mod tests {
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                random: None,
             };
             logic.quick_move_stack(core, &mut access, &player(), hotbar, &mut out)
         };
@@ -392,6 +396,7 @@ mod tests {
             None,
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(inventory.stack(0).unwrap().is_empty());

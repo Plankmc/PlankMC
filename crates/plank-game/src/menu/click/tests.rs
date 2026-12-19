@@ -44,6 +44,8 @@ struct Harness {
     inv: PlayerInventory,
     player: PlayerState,
     chest: Vec<ItemSlot>,
+    /// The level random of a click.
+    random: crate::loot::random::LegacyRandom,
 }
 
 impl Harness {
@@ -58,6 +60,7 @@ impl Harness {
                 levels: 0,
             },
             chest: vec![ItemSlot::Empty; 27],
+            random: crate::loot::random::LegacyRandom::new(0),
         };
         h.join();
         h
@@ -114,6 +117,7 @@ impl Harness {
             external,
             &self.player,
             true,
+            &mut self.random,
             &mut out,
         );
         out
@@ -273,8 +277,15 @@ fn wrong_container_id_is_ignored() {
         carried: HashedStackRef::default(),
     };
     let mut out = MenuOutput::default();
-    h.menus
-        .handle_click(&click, &mut h.inv, None, &h.player, true, &mut out);
+    h.menus.handle_click(
+        &click,
+        &mut h.inv,
+        None,
+        &h.player,
+        true,
+        &mut h.random,
+        &mut out,
+    );
     assert!(out.packets.is_empty());
     assert_eq!(h.inv.stack(9).unwrap(), item("stone", 10));
 }
@@ -983,6 +994,7 @@ fn changes_of(
             external: Some(&mut *contents),
             local_changed: false,
             local_notifications: 0,
+            random: None,
         };
         super::do_click(
             core,
@@ -1277,7 +1289,7 @@ fn bundle_insert_and_remove_play_their_sounds() {
     assert!(out.sounds[0].except_player);
     assert!(matches!(
         out.sounds[0].pitch,
-        super::super::MenuPitch::Random { base: 0.8, .. }
+        super::super::MenuPitch::Fixed(pitch) if (0.8..1.2).contains(&pitch)
     ));
 
     // A full bundle refuses the rest: the insert-fail sound at 1.0, fixed.
@@ -1298,6 +1310,35 @@ fn bundle_insert_and_remove_play_their_sounds() {
     assert_eq!(bundle_sounds(&out), ["minecraft:item.bundle.remove_one"]);
     assert_eq!(out.sounds[0].volume, 0.8);
     assert!(out.sounds[0].except_player);
+}
+
+#[test]
+fn bundle_sounds_draw_their_pitch_from_the_level_random_at_the_click() {
+    use crate::loot::random::RandomSource as _;
+
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    let mut expected = h.random.clone();
+    let pitch = 0.8 + expected.next_float() * 0.4;
+    let out = h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(
+        out.sounds[0].pitch,
+        super::super::MenuPitch::Fixed(pitch),
+        "the pitch is 0.8 + nextFloat * 0.4 from the level random"
+    );
+    // Exactly one draw, and it happened during the click: the harness random is that far on.
+    assert_eq!(h.random, expected);
+    // The fail sound is fixed and draws nothing.
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("stone", 64)]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    let before = h.random.clone();
+    let out = h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(out.sounds[0].pitch, super::super::MenuPitch::Fixed(1.0));
+    assert_eq!(h.random, before, "the fail sound draws nothing");
 }
 
 #[test]

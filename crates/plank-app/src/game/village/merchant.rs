@@ -616,6 +616,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             external: None,
             local_changed: false,
             local_notifications: 0,
+            random: None,
         };
         let Some(merchant) = menu.logic.as_merchant() else {
             return;
@@ -984,6 +985,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                random: None,
             };
             let merchant = menu.logic.as_merchant()?;
             merchant.complete_trade(
@@ -1207,6 +1209,7 @@ pub(crate) fn sync_live_offers(
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                random: None,
             };
             let Some(merchant) = menu.logic.as_merchant() else {
                 return false;

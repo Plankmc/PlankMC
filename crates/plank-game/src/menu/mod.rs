@@ -328,6 +328,9 @@ pub struct Access<'a> {
     /// and explicit `Slot.setChanged`): menus that send their whole state on each notification
     /// repeat it that many times.
     pub local_notifications: u32,
+    /// The level random of a click (`Entity.level().getRandom()`), where a menu sound's
+    /// pitch is drawn as vanilla draws it; `None` off the click path.
+    pub random: Option<&'a mut dyn crate::loot::random::RandomSource>,
 }
 
 impl Access<'_> {
@@ -957,7 +960,8 @@ pub(crate) fn shorten<'a>(
 
 /// Splits a menu into its core, logic and an [`Access`] over its storages.
 macro_rules! split {
-    ($menu:expr, $inventory:expr, $external:expr) => {{
+    ($menu:expr, $inventory:expr, $external:expr) => {{ $crate::menu::split!($menu, $inventory, $external, None) }};
+    ($menu:expr, $inventory:expr, $external:expr, $random:expr) => {{
         let $crate::menu::Menu { core, local, logic } = $menu;
         (
             core,
@@ -968,6 +972,7 @@ macro_rules! split {
                 external: $crate::menu::shorten($external),
                 local_changed: false,
                 local_notifications: 0,
+                random: $random,
             },
         )
     }};

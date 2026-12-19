@@ -63,6 +63,7 @@ mod tests {
             Some(&mut contents),
             &player,
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(contents.is_empty());
@@ -73,6 +74,7 @@ mod tests {
             Some(&mut contents),
             &player,
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert_eq!(

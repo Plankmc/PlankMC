@@ -79,7 +79,9 @@ pub struct Click {
 
 impl PlayerMenus {
     /// Handles a `container_click` for the container menu. `still_valid` is the open menu's
-    /// `stillValid` (always true for window 0); `external` is the open menu's external storage.
+    /// `stillValid` (always true for window 0); `external` is the open menu's external storage;
+    /// `random` is the level random (`Entity.level().getRandom()`), drawn by the bundle sounds.
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_click(
         &mut self,
         click: &Click,
@@ -87,6 +89,7 @@ impl PlayerMenus {
         external: Option<&mut dyn Storage>,
         player: &PlayerState,
         still_valid: bool,
+        random: &mut dyn crate::loot::random::RandomSource,
         out: &mut MenuOutput,
     ) {
         let PlayerMenus {
@@ -105,6 +108,7 @@ impl PlayerMenus {
                 external,
                 player,
                 still_valid,
+                random,
                 out,
             ),
             None => handle(
@@ -116,6 +120,7 @@ impl PlayerMenus {
                 None,
                 player,
                 still_valid,
+                random,
                 out,
             ),
         }
@@ -187,6 +192,7 @@ fn handle(
     external: Option<&mut dyn Storage>,
     player: &PlayerState,
     still_valid: bool,
+    random: &mut dyn crate::loot::random::RandomSource,
     out: &mut MenuOutput,
 ) {
     if menu.core.container_id != click.container_id || !still_valid {
@@ -203,7 +209,7 @@ fn handle(
     }
     let other_menu = window0.is_some();
     let from = out.packets.len();
-    let (core, logic, mut access) = split!(menu, inventory, external);
+    let (core, logic, mut access) = split!(menu, inventory, external, Some(random));
     let mut off_hand_slot = |core: &mut MenuCore, access: &Access<'_>| match window0.as_deref_mut()
     {
         Some(window0) => off_hand_packet(window0, access.inventory),
@@ -704,17 +710,40 @@ const BUNDLE_INSERT: &str = "minecraft:item.bundle.insert";
 const BUNDLE_INSERT_FAIL: &str = "minecraft:item.bundle.insert_fail";
 const BUNDLE_REMOVE_ONE: &str = "minecraft:item.bundle.remove_one";
 
-/// The pitch of a bundle sound: `0.8 + nextFloat × 0.4` from the level random.
-const fn bundle_random_pitch() -> MenuPitch {
-    MenuPitch::Random {
-        base: 0.8,
-        spread: 0.4,
-    }
-}
+/// The pitch of a bundle sound: `0.8 + nextFloat × 0.4` from the level random, drawn when
+/// vanilla plays the sound (inside the click), or the fixed `1.0` of the fail sound.
+const BUNDLE_PITCH_BASE: f32 = 0.8;
+const BUNDLE_PITCH_SPREAD: f32 = 0.4;
 
 /// Queues a bundle sound at the acting player (`Entity.playSound`), heard by everyone but the
-/// player itself (`Player.playSound` passes itself as the excepted entity).
-fn bundle_sound(out: &mut MenuOutput, name: &str, volume: f32, pitch: MenuPitch) {
+/// player itself (`Player.playSound` passes itself as the excepted entity). A random pitch is
+/// drawn here, at the point vanilla draws it, from the click's level random.
+fn bundle_sound(
+    out: &mut MenuOutput,
+    access: &mut Access<'_>,
+    name: &str,
+    volume: f32,
+    random_pitch: bool,
+) {
+    let pitch = if random_pitch {
+        match access.random.as_deref_mut() {
+            Some(random) => {
+                MenuPitch::Fixed(BUNDLE_PITCH_BASE + random.next_float() * BUNDLE_PITCH_SPREAD)
+            }
+            None => {
+                debug_assert!(
+                    false,
+                    "a bundle sound is played from a click, which has the level random"
+                );
+                MenuPitch::Random {
+                    base: BUNDLE_PITCH_BASE,
+                    spread: BUNDLE_PITCH_SPREAD,
+                }
+            }
+        }
+    } else {
+        MenuPitch::Fixed(1.0)
+    };
     let Some(sound) = Ref::<SoundEvents>::from_name(name) else {
         return;
     };
@@ -768,9 +797,9 @@ fn bundle_stacked_on_other(
         let max = contents.max_insertable(&other);
         let mut taken = safe_take(core, logic, access, player, out, index, other.count(), max);
         if contents.try_insert(&mut taken) > 0 {
-            bundle_sound(out, BUNDLE_INSERT, 0.8, bundle_random_pitch());
+            bundle_sound(out, access, BUNDLE_INSERT, 0.8, true);
         } else {
-            bundle_sound(out, BUNDLE_INSERT_FAIL, 1.0, MenuPitch::Fixed(1.0));
+            bundle_sound(out, access, BUNDLE_INSERT_FAIL, 1.0, false);
         }
         set_bundle_contents(&mut core.carried, contents.to_contents());
         access.set_changed(slot);
@@ -780,7 +809,7 @@ fn bundle_stacked_on_other(
         if let Some(removed) = contents.remove_one() {
             let mut remainder = safe_insert(access, slot, removed, i32::MAX, out);
             if remainder.is_empty() {
-                bundle_sound(out, BUNDLE_REMOVE_ONE, 0.8, bundle_random_pitch());
+                bundle_sound(out, access, BUNDLE_REMOVE_ONE, 0.8, true);
             } else {
                 contents.try_insert(&mut remainder);
             }
@@ -819,9 +848,9 @@ fn bundle_other_stacked_on_me(
     let mut contents = MutableBundle::from_contents(&contents);
     if primary && !core.carried.is_empty() {
         if slot.allow_modification(&clicked, player) && contents.try_insert(&mut core.carried) > 0 {
-            bundle_sound(out, BUNDLE_INSERT, 0.8, bundle_random_pitch());
+            bundle_sound(out, access, BUNDLE_INSERT, 0.8, true);
         } else {
-            bundle_sound(out, BUNDLE_INSERT_FAIL, 1.0, MenuPitch::Fixed(1.0));
+            bundle_sound(out, access, BUNDLE_INSERT_FAIL, 1.0, false);
         }
         set_bundle_contents(&mut clicked, contents.to_contents());
         access.put(slot, clicked);
@@ -832,7 +861,7 @@ fn bundle_other_stacked_on_me(
         if slot.allow_modification(&clicked, player)
             && let Some(removed) = contents.remove_one()
         {
-            bundle_sound(out, BUNDLE_REMOVE_ONE, 0.8, bundle_random_pitch());
+            bundle_sound(out, access, BUNDLE_REMOVE_ONE, 0.8, true);
             core.carried = removed;
         }
         set_bundle_contents(&mut clicked, contents.to_contents());

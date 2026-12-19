@@ -208,16 +208,21 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     let mut out = MenuOutput::default();
     let mark = state.outbox_len();
     // A container menu lends its storage and validity (M7 W4-M).
-    containers::with_menus(state, connection, |menus, items, external, still_valid| {
-        menus.handle_click(
-            &click,
-            items,
-            external,
-            &player_state,
-            still_valid,
-            &mut out,
-        );
-    });
+    containers::with_menus_random(
+        state,
+        connection,
+        |menus, items, external, still_valid, random| {
+            menus.handle_click(
+                &click,
+                items,
+                external,
+                &player_state,
+                still_valid,
+                random,
+                &mut out,
+            );
+        },
+    );
     // The block entity's `setChanged` calls reach the comparators inside the click, so their
     // neighbour updates go out before the click's slot updates.
     state.drain_phase_outbox(mark);

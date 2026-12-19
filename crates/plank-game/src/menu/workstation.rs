@@ -538,6 +538,7 @@ pub(crate) mod harness {
                 None,
                 &self.player,
                 true,
+                &mut crate::loot::random::LegacyRandom::new(0),
                 &mut out,
             );
             out
