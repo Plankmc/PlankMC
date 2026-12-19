@@ -154,6 +154,18 @@ impl CommandWorld for StateWorld<'_> {
         Some(self.state.command_storage().get(id))
     }
 
+    /// `BlockDataSource.getData`: the block entity's saved compound at the position
+    /// (with its `id`/`x`/`y`/`z` metadata), empty where the chunk is not loaded or
+    /// the block has no block entity. The chunk store holds every live block entity's
+    /// saved form, so the read-only view answers it directly.
+    fn block_data(&self, pos: plank_types::BlockPos) -> Option<plank_nbt::Compound> {
+        let chunk = self.state.world.chunks.get(pos.chunk())?;
+        chunk
+            .block_entities()
+            .get(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
+            .map(|entity| entity.nbt.clone())
+    }
+
     fn random_below(&self, bound: usize) -> usize {
         if bound <= 1 {
             return 0;

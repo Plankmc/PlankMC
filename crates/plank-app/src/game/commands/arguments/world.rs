@@ -225,6 +225,9 @@ pub struct TestWorld {
     pub formatted_scores: BTreeMap<(String, String), TextComponent>,
     /// Command storage compounds by id, for `nbt` text components.
     pub storage_data: BTreeMap<String, plank_nbt::Compound>,
+    /// Block entity compounds by absolute position, for `nbt` text components with a
+    /// block source.
+    pub block_data: BTreeMap<(i32, i32, i32), plank_nbt::Compound>,
     /// Extra levels besides the overworld.
     pub extra_levels: Vec<(Identifier, LevelId)>,
     /// State of the random source (a linear congruential generator).
@@ -264,6 +267,10 @@ impl CommandWorld for TestWorld {
 
     fn storage_data(&self, id: &Identifier) -> Option<plank_nbt::Compound> {
         self.storage_data.get(&id.to_string()).cloned()
+    }
+
+    fn block_data(&self, pos: plank_types::BlockPos) -> Option<plank_nbt::Compound> {
+        self.block_data.get(&(pos.x, pos.y, pos.z)).cloned()
     }
 
     fn random_below(&self, bound: usize) -> usize {

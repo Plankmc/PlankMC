@@ -285,6 +285,38 @@ fn score_nbt_keybind_and_object_contents() {
             .to_plain_string(),
         "\"hello\""
     );
+    // A block source reads the block entity's compound at the coordinates the same way.
+    scored.block_data = BTreeMap::from([(
+        (5, 64, 5),
+        plank_nbt::Compound::new().with("msg", "hi").with(
+            "styled",
+            plank_nbt::Tag::Compound(plank_nbt::Compound::new().with("text", "yo")),
+        ),
+    )]);
+    let from_block = component("{nbt:\"msg\",block:\"5 64 5\"}");
+    assert_eq!(
+        from_block
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        "\"hi\""
+    );
+    let block_interpreted = component("{nbt:\"styled\",block:\"5 64 5\",interpret:true}");
+    assert_eq!(
+        block_interpreted
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        "yo"
+    );
+    let from_nowhere = component("{nbt:\"msg\",block:\"6 64 5\"}");
+    assert_eq!(
+        from_nowhere
+            .resolve(&console(), &scored)
+            .unwrap()
+            .to_plain_string(),
+        ""
+    );
     // `interpret` and `plain` together are rejected at parse time.
     let (key, _, _) = failure(
         &ComponentArgument,

@@ -714,6 +714,94 @@ fn tellraw_sends_the_resolved_component() {
     assert_eq!(chats(&alpha), [TextComponent::text("all")]);
 }
 
+/// An `nbt` component with a block source reads the block entity at the coordinates
+/// (`BlockDataSource`): the path's values, `interpret` parsing them as components and
+/// the separator joining several, exactly as the entity and storage sources do.
+#[test]
+fn tellraw_resolves_nbt_block_components() {
+    let (mut state, storage, rx) = state(2);
+    let alpha = join(&mut state, &storage, &rx, 1, "Alpha");
+    let bravo = join(&mut state, &storage, &rx, 2, "Bravo");
+    op(&mut state, "Alpha");
+    op(&mut state, "Bravo");
+    clear(&alpha);
+    clear(&bravo);
+    // Tick until the spawn chunk (and its block entities) is loaded.
+    command(&mut state, 1, "forceload add 0 0");
+    clear(&alpha);
+    for _ in 0..10 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    clear(&alpha);
+    clear(&bravo);
+    command(&mut state, 1, "setblock 2 -60 0 minecraft:command_block");
+    clear(&alpha);
+    clear(&bravo);
+    command(
+        &mut state,
+        1,
+        r#"data merge block 2 -60 0 {Command:"block-words",Words:["one","two"]}"#,
+    );
+    command(&mut state, 1, "data get block 2 -60 0 Command");
+    assert!(
+        lines(&alpha)
+            .iter()
+            .any(|line| line.contains("block-words")),
+        "the merge landed: {:?}",
+        lines(&alpha)
+    );
+    clear(&alpha);
+    clear(&bravo);
+    command(
+        &mut state,
+        1,
+        r#"tellraw Bravo {nbt:"Command",block:"2 -60 0"}"#,
+    );
+    // The tag visitor quotes a string value (rich styling), as for the other sources.
+    assert_eq!(lines(&bravo), ["\"block-words\""]);
+    clear(&bravo);
+    // `interpret` parses a compound value as a component; a string value stays
+    // literal text (the component codec's string arm), JSON braces and all.
+    command(
+        &mut state,
+        1,
+        r#"data merge block 2 -60 0 {Custom:{text:"interpreted"},Command:'{"text":"raw"}'}"#,
+    );
+    clear(&bravo);
+    command(
+        &mut state,
+        1,
+        r#"tellraw Bravo {nbt:"Custom",block:"2 -60 0",interpret:true}"#,
+    );
+    assert_eq!(chats(&bravo), [TextComponent::text("interpreted")]);
+    clear(&bravo);
+    command(
+        &mut state,
+        1,
+        r#"tellraw Bravo {nbt:"Command",block:"2 -60 0",interpret:true}"#,
+    );
+    assert_eq!(chats(&bravo), [TextComponent::text("{\"text\":\"raw\"}")]);
+    clear(&bravo);
+    // Several values join with the separator.
+    command(
+        &mut state,
+        1,
+        r#"tellraw Bravo {nbt:"Words[]",block:"2 -60 0",separator:{text:"|"}}"#,
+    );
+    assert_eq!(lines(&bravo), ["\"one\"|\"two\""]);
+    // A position without a block entity reads empty.
+    clear(&bravo);
+    clear(&alpha);
+    command(
+        &mut state,
+        1,
+        r#"tellraw Bravo {nbt:"Command",block:"2 -60 2"}"#,
+    );
+    assert_eq!(lines(&bravo), [""]);
+    assert!(chats(&alpha).is_empty(), "no feedback");
+}
+
 #[test]
 fn title_sends_the_packets_and_tracks_responses() {
     let (mut state, alpha, bravo) = two_ops();
