@@ -144,20 +144,29 @@ fn ageable_mut(world: &mut dyn BlockWorld, id: i32) -> Option<&mut super::state:
 /// `ageUp(seconds, forced)`: the age grows by `seconds × 20` up to 0; a forced age-up
 /// remembers the gain in `forcedAge` and starts the 40-tick particle timer; reaching 0 sets
 /// the age to the forced age.
-pub fn age_up(cx: &mut MobCtx<'_>, seconds: i32, forced: bool) {
-    let old = age(cx.mob());
-    let new = (old + seconds * 20).min(0);
-    let delta = new - old;
-    set_age(cx.world, cx.id, new);
-    if forced && let Some(ageable) = ageable_mut(cx.world, cx.id) {
-        ageable.forced_age += delta;
+pub fn age_up(cx: &mut MobCtx<'_>, grow_seconds: i32, forced_growth: bool) {
+    let starting_age = age(cx.mob());
+    // The ceiling comes first: growth never carries a baby past adulthood, and only
+    // the growth that fits under it is what a forced age-up remembers.
+    let capped_age = (starting_age + grow_seconds * 20).min(0);
+    let fitting_growth = capped_age - starting_age;
+    if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
+        set_age_of(entity, capped_age);
+    }
+    // Only a forced growth-up is remembered, and only a stopped timer restarts.
+    if forced_growth && let Some(ageable) = ageable_mut(cx.world, cx.id) {
+        ageable.forced_age += fitting_growth;
         if ageable.forced_age_timer == 0 {
             ageable.forced_age_timer = FORCED_AGE_PARTICLE_TICKS;
         }
     }
+    // Reaching adulthood hands the age over to the remembered forced age, read now
+    // that the accumulation above has landed.
     if age(cx.mob()) == 0 {
-        let forced_age = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
-        set_age(cx.world, cx.id, forced_age);
+        let remembered_age = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
+        if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
+            set_age_of(entity, remembered_age);
+        }
     }
 }
 
