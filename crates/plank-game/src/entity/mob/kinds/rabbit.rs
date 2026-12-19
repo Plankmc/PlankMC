@@ -810,33 +810,48 @@ fn jump_snapshot(world: &dyn BlockWorld, id: i32) -> Option<JumpSnapshot> {
     reason = "the AI option is forwarded through the jump chain by value"
 )]
 pub fn jump_from_ground(world: &mut dyn BlockWorld, id: i32, ai: Option<&mut MobAi>) -> bool {
-    let Some(snap) = jump_snapshot(world.as_dyn(), id) else {
+    let Some(pre_jump) = jump_snapshot(world.as_dyn(), id) else {
         return false;
     };
-    let factor = travel::block_jump_factor(world.as_dyn(), snap.pos, &snap.bounding_box);
-    let base = base_jump_power(
-        snap.next_jump_speed,
-        snap.pos.y,
-        snap.width,
-        snap.horizontal_collision,
-        snap.jumping,
+    let surface_factor =
+        travel::block_jump_factor(world.as_dyn(), pre_jump.pos, &pre_jump.bounding_box);
+    let base_power = base_jump_power(
+        pre_jump.next_jump_speed,
+        pre_jump.pos.y,
+        pre_jump.width,
+        pre_jump.horizontal_collision,
+        pre_jump.jumping,
         ai.as_deref(),
     );
-    let power = jump_power(base, snap.jump_strength, factor, snap.jump_boost);
-    let mut after = travel::jump_from_ground(snap.motion, power, snap.yaw, snap.sprinting);
-    if snap.next_jump_speed > 0.0 {
-        let horizontal = after.x * after.x + after.z * after.z;
-        if horizontal < 0.01 {
-            let height = if snap.baby {
+    let hop_power = jump_power(
+        base_power,
+        pre_jump.jump_strength,
+        surface_factor,
+        pre_jump.jump_boost,
+    );
+    let mut launched =
+        travel::jump_from_ground(pre_jump.motion, hop_power, pre_jump.yaw, pre_jump.sprinting);
+    // A slow hop that launched without sideways motion gets a forward push on top,
+    // half as tall for a baby as for an adult.
+    let sideways_sqr = launched.x * launched.x + launched.z * launched.z;
+    launched = match (pre_jump.next_jump_speed > 0.0, sideways_sqr < 0.01) {
+        (true, true) => {
+            let push_height = if pre_jump.baby {
                 BABY_JUMP_HEIGHT
             } else {
                 ADULT_JUMP_HEIGHT
             };
-            after = travel::move_relative(after, 0.1, Vec3::new(0.0, height, 1.0), snap.yaw);
+            travel::move_relative(
+                launched,
+                0.1,
+                Vec3::new(0.0, push_height, 1.0),
+                pre_jump.yaw,
+            )
         }
-    }
+        _ => launched,
+    };
     if let Some(entity) = world.context().entities.get_mut(id) {
-        entity.base.motion = after;
+        entity.base.motion = launched;
         entity.base.needs_sync = true;
     }
     world
