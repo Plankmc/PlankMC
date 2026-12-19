@@ -146,26 +146,26 @@ impl MultifaceSpreader {
     pub fn get_spread_from_face_toward_direction(
         &self,
         world: &dyn BlockWorld,
-        state: u16,
-        pos: BlockPos,
-        starting_face: Direction,
-        spread_direction: Direction,
+        source_state: u16,
+        source_pos: BlockPos,
+        origin_face: Direction,
+        step_direction: Direction,
     ) -> Option<SpreadPos> {
-        if state::axis(spread_direction) == state::axis(starting_face) {
+        // The axis check comes first, then whether the source may spread from the
+        // origin face at all; the spread kinds are tried in their stored order and
+        // the first landing that accepts a vein wins.
+        if state::axis(step_direction) == state::axis(origin_face) {
             return None;
         }
-        if !(is_other_block_valid_as_source(state)
-            || has_face(state, starting_face) && !has_face(state, spread_direction))
-        {
+        let source_ready = is_other_block_valid_as_source(source_state)
+            || has_face(source_state, origin_face) && !has_face(source_state, step_direction);
+        if !source_ready {
             return None;
         }
-        for spread_type in self.spread_types {
-            let spread_pos = spread_type.spread_pos(pos, spread_direction, starting_face);
-            if can_spread_into(world, pos, spread_pos) {
-                return Some(spread_pos);
-            }
-        }
-        None
+        self.spread_types
+            .iter()
+            .map(|kind| kind.spread_pos(source_pos, step_direction, origin_face))
+            .find(|landing| can_spread_into(world, source_pos, *landing))
     }
 
     /// `spreadToFace`: places the vein at the spread position.
