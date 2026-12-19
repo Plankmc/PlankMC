@@ -750,31 +750,30 @@ impl SeekShelterGoal {
         "SeekShelterGoal"
     }
 
-    /// The interval-gated daytime search: while the interval runs it only counts
-    /// down; once it lapses it resets, and the day-and-sky chain decides, with the
-    /// hiding-place search last.
-    fn interval_out_shelter_search(&mut self, cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
-        if self.interval > 0 {
-            self.interval -= 1;
-            return false;
-        }
-        self.interval = 100;
-        is_bright_outside(cx.mob)
-            && can_see_sky(cx.mob.world.as_dyn(), pos)
-            && self.set_wanted_pos(cx)
-    }
-
-    /// Awake and targetless to begin with: a thunderstorm under the sky searches for
-    /// a hiding place at once, before the interval branch is reached at all.
+    /// Awake and targetless to begin with, then matched on thunder and interval:
+    /// a thunderstorm under the sky searches at once, a running interval only
+    /// counts down, and a lapsed one resets before the bright-and-sky chain, with
+    /// the hiding-place search last.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if fox(cx.mob).is_some_and(|data| data.sleeping()) || cx.mob.target().is_some() {
             return false;
         }
         let pos = cx.mob.base().block_pos();
-        if cx.mob.environment().thundering && can_see_sky(cx.mob.world.as_dyn(), pos) {
-            return self.set_wanted_pos(cx);
+        let storm_overhead =
+            cx.mob.environment().thundering && can_see_sky(cx.mob.world.as_dyn(), pos);
+        match (storm_overhead, self.interval > 0) {
+            (true, _) => self.set_wanted_pos(cx),
+            (_, true) => {
+                self.interval -= 1;
+                false
+            }
+            (false, false) => {
+                self.interval = 100;
+                is_bright_outside(cx.mob)
+                    && can_see_sky(cx.mob.world.as_dyn(), pos)
+                    && self.set_wanted_pos(cx)
+            }
         }
-        self.interval_out_shelter_search(cx, pos)
     }
 
     /// `FleeSunGoal.setWantedPos`: ten tries of `E` offsets (x and z -10..9, y -3..2) for a
