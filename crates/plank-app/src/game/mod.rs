@@ -103,6 +103,13 @@ const OVERLOADED_THRESHOLD: Duration = Duration::from_secs(1);
 /// `MinecraftServer.OVERLOADED_WARNING_INTERVAL_NANOS` (plus 100 ticks) between warnings.
 const OVERLOADED_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 
+/// The smallest interval between the full saves that follow panics while handling a
+/// message. The player behind a panic is always kicked and removed (their quit path
+/// saves them); only the world-wide save is rate-limited, so repeated panics from
+/// reconnecting connections cannot force a full save each time. Paper only kicks the
+/// player on a packet-handling exception.
+const PANIC_SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// The kick text for a player whose data file exists but cannot be read (R61). It is a
 /// literal, not a translation key: no vanilla key says "try again later".
 const DATA_UNAVAILABLE_MESSAGE: &str =
@@ -226,7 +233,7 @@ impl GameLoop {
                     Ok(message) => {
                         // A panic while handling one message must not lose the world: the
                         // player behind it is disconnected (their quit path saves them) and
-                        // everything else is saved before the loop continues.
+                        // everything else is saved (rate-limited) before the loop continues.
                         let suspect = match &message {
                             Inbound::Packet { connection, .. } | Inbound::Leave { connection } => {
                                 Some(*connection)
@@ -407,6 +414,8 @@ pub(crate) struct ServerState {
     held_respawns: FxHashMap<ConnectionId, Option<i32>>,
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
+    /// When the last panic-triggered full save ran (`None` before the first panic).
+    last_panic_save: Option<Instant>,
     /// Counts players dropping right after joining (`game::join_guard`).
     join_guard: join_guard::JoinLoopGuard,
     /// The tab list latency broadcast timer (D14).
@@ -527,6 +536,7 @@ impl ServerState {
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,
             ),
+            last_panic_save: None,
             join_guard: join_guard::JoinLoopGuard::default(),
             storage,
             settings,
@@ -2012,7 +2022,9 @@ impl ServerState {
 
     /// Recovers after a panic while handling one inbound message: the player behind it is
     /// disconnected (their quit path saves them) and everything is saved, so the loop can
-    /// continue. A second panic during the recovery is logged, never propagated.
+    /// continue. The full save runs at most once per [`PANIC_SAVE_INTERVAL`]; a panic
+    /// inside the interval still kicks its player but saves nothing again. A second panic
+    /// during the recovery is logged, never propagated.
     fn recover_from_panic(
         &mut self,
         payload: &(dyn std::any::Any + Send),
@@ -2030,7 +2042,16 @@ impl ServerState {
                 }
                 self.remove(connection, "Internal error");
             }
-            commands::builtin::save_everything(self);
+            let now = Instant::now();
+            let due = self
+                .last_panic_save
+                .is_none_or(|last| now.saturating_duration_since(last) >= PANIC_SAVE_INTERVAL);
+            if due {
+                self.last_panic_save = Some(now);
+                commands::builtin::save_everything(self);
+            } else {
+                warn!("Skipping the panic save: the last one is less than a minute old");
+            }
         }));
         if recovered.is_err() {
             error!(

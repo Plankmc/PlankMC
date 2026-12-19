@@ -1540,3 +1540,49 @@ fn a_sleeping_player_reloads_in_their_bed() {
     assert_eq!(player.sleep_counter(), 0);
     assert_eq!(format!("{:?}", player.pose()), "Sleeping");
 }
+
+/// After a panic while handling a message the player behind it is kicked and removed
+/// (their quit path saves them), and the full save that follows a panic happens at most
+/// once per interval: a second panic right after must not save the world again.
+#[test]
+fn panic_recovery_kicks_the_player_and_rate_limits_the_save() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let level_saves = |storage: &MemoryStorage| {
+        storage
+            .requests()
+            .iter()
+            .filter(|request| matches!(request, Request::SaveLevel(_)))
+            .count()
+    };
+    let before = level_saves(&storage);
+
+    state.recover_from_panic(&"boom", Some(1));
+    assert!(
+        !state.players.contains_key(&1),
+        "the player behind the panic is removed"
+    );
+    assert_eq!(
+        level_saves(&storage),
+        before + 1,
+        "the first panic saves everything"
+    );
+
+    state.recover_from_panic(&"boom again", None);
+    assert_eq!(
+        level_saves(&storage),
+        before + 1,
+        "a second panic inside the interval saves nothing again"
+    );
+
+    // Once the interval has passed, a panic saves again.
+    state.last_panic_save = Some(
+        Instant::now()
+            .checked_sub(PANIC_SAVE_INTERVAL)
+            .unwrap()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap(),
+    );
+    state.recover_from_panic(&"boom later", None);
+    assert_eq!(level_saves(&storage), before + 2);
+}
