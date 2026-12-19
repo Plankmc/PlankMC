@@ -769,6 +769,10 @@ impl GamePlayers<'_> {
                     volume,
                     pitch,
                 } => send_sound(self.players, None, &sound(id, source, pos, volume, pitch)),
+                // The use tick's bundle drops are the game loop's
+                // (`ServerState::apply_living_events`); this port runs hurt and change
+                // events only.
+                LivingEvent::DropItem { .. } => {}
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),

@@ -365,6 +365,59 @@ fn opening_a_chest_follows_paper_order_and_the_lid_event_repeats() {
 }
 
 #[test]
+fn bundle_selection_packet_stays_in_the_open_chest() {
+    use plank_items::components::container::BundleContents;
+    use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
+
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    let templates: Vec<ItemStackTemplate> =
+        [stack("minecraft:dirt", 10), stack("minecraft:stone", 5)]
+            .iter()
+            .filter_map(ItemStackTemplate::from_stack)
+            .collect();
+    let mut bundle = stack("minecraft:bundle", 1);
+    bundle.set(
+        ComponentType::BUNDLE_CONTENTS,
+        ComponentValue::BundleContents(Arc::new(BundleContents::new(templates))),
+    );
+    {
+        let mut world = game.state.level_blocks();
+        plank_game::block_entity::with_live(&mut world, pos, |_, live| {
+            live.contents_mut()
+                .unwrap()
+                .set(0, ItemSlot::from_stack(bundle));
+        });
+    }
+    assert!(game.use_block(ALEX, pos));
+    game.take(ALEX);
+    // The client scrolls to the second entry: the server answers nothing.
+    game.packet(
+        ALEX,
+        play::Serverbound::BundleItemSelected(play::BundleItemSelected {
+            slot_id: VarInt(0),
+            selected_item_index: VarInt(1),
+        }),
+    );
+    assert!(game.take(ALEX).is_empty());
+    // The stored bundle keeps the selection.
+    let mut world = game.state.level_blocks();
+    let selected = plank_game::block_entity::with_live(&mut world, pos, |_, live| {
+        let ItemSlot::Stack(bundle) = live.contents().unwrap().get(0) else {
+            panic!("the bundle stays");
+        };
+        let Some(ComponentValue::BundleContents(contents)) =
+            bundle.get(ComponentType::BUNDLE_CONTENTS)
+        else {
+            panic!("the contents stay");
+        };
+        contents.selected()
+    });
+    assert_eq!(selected, Some(1));
+}
+
+#[test]
 fn opening_while_open_sends_no_close_and_the_old_chest_closes_at_its_recheck() {
     let mut game = Game::new();
     let chest = game.base;
