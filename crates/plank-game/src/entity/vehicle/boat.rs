@@ -9,11 +9,14 @@
 //!    [`BoatStatus::InWater`]; else the ground friction decides `OnLand` (above zero) or
 //!    `InAir`.
 //! 2. Under water the out-of-control counter grows and ejects the passengers at 60.
-//! 3. The rider's input (the controlling player) fills the four keys; a boat whose first
-//!    passenger is not a player has its paddles cleared.
-//! 4. [`float_boat`] applies the gravity, the friction and the buoyancy of the medium.
-//! 5. [`control_boat`] turns and accelerates from the input.
-//! 6. The motion is moved through `Entity.move` ([`crate::entity::physics::movement`]) and the
+//! 3. A boat a player controls is client-authoritative: the server skips the rest of
+//!    this list, zeroes the motion and the turn, and the client moves the boat instead
+//!    (reported with `move_vehicle`).
+//! 4. Otherwise the rider's input (the controlling player) fills the four keys; a boat
+//!    whose first passenger is not a player has its paddles cleared.
+//! 5. [`float_boat`] applies the gravity, the friction and the buoyancy of the medium.
+//! 6. [`control_boat`] turns and accelerates from the input.
+//! 7. The motion is moved through `Entity.move` ([`crate::entity::physics::movement`]) and the
 //!    block contact pass runs on the recorded movement.
 //!
 //! # Fall distance
@@ -688,12 +691,37 @@ fn move_facts(no_gravity: bool) -> MoveFacts {
 // =============================================================================================
 
 /// The family tick of a boat, run by [`super::tick::tick`] after the hurt and damage decay.
+///
+/// A boat a player controls is client-authoritative (`isLocalInstanceAuthoritative` is
+/// false on the server): the server does not float, steer or move it — the client does
+/// and reports the result with `move_vehicle` — and its motion and turn are zeroed.
+/// Every other boat runs the whole authoritative branch here.
 pub fn tick(cx: &mut VehicleCtx<'_>) {
     status_step(cx);
-    read_rider_input(cx);
-    fluid_and_float(cx);
-    control_boat(cx.world, cx.id);
-    move_step(cx);
+    if riding::controlling_player(cx.world, &*cx.players, cx.id).is_some() {
+        // `Entity.baseTick`'s fluid interaction still runs (in `super.tick()`).
+        crate::entity::physics::fluid::update_fluid_state(
+            cx.world,
+            crate::entity::EntityRef::Stored(cx.id),
+        );
+        if let Some(base) = cx
+            .world
+            .context()
+            .entities
+            .get_mut(cx.id)
+            .map(|e| &mut e.base)
+        {
+            base.motion = Vec3::ZERO;
+        }
+        if let Some(data) = boat_mut(cx.world, cx.id) {
+            data.delta_rotation = 0.0;
+        }
+    } else {
+        read_rider_input(cx);
+        fluid_and_float(cx);
+        control_boat(cx.world, cx.id);
+        move_step(cx);
+    }
     bubble_step(cx);
     paddle_step(cx);
     push_and_board(cx);
