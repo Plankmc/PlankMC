@@ -619,19 +619,9 @@ pub fn post_tick(world: &mut dyn BlockWorld, id: i32) {
 
 /// `AbstractFish.aiStep`'s flop, before the living `aiStep` (see the module documentation).
 pub fn flop(cx: &mut MobCtx<'_>) {
-    // Only a stranded fish flops: out of the water, on the ground and pressed
-    // down by a vertical collision. Anything else keeps its motion and draws.
-    let stranded = {
-        let base = cx.base();
-        !base.physics.in_water && base.on_ground && base.vertical_collision
-    };
-    if !stranded {
+    let Some(launch) = flop_impulse(cx) else {
         return;
-    }
-    // Draw order matters: the sideways drift is drawn before the forward one.
-    let sideways = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
-    let forward = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
-    let launch = Vec3::new(f64::from(sideways), f64::from(0.4_f32), f64::from(forward));
+    };
     let base = cx.base_mut();
     let current = base.motion;
     base.motion = Vec3::new(
@@ -643,6 +633,24 @@ pub fn flop(cx: &mut MobCtx<'_>) {
     base.needs_sync = true;
     let sound = flop_sound(&cx.mob().species);
     make_sound(cx, sound);
+}
+
+/// The launch velocity of a stranded fish's flop, or `None` when the fish is not
+/// stranded (in the water, airborne, or without a vertical collision) and so
+/// keeps its motion and spends no draws. Draw order matters: the sideways drift
+/// is drawn before the forward one.
+fn flop_impulse(cx: &mut MobCtx<'_>) -> Option<Vec3> {
+    let base = cx.base();
+    if base.physics.in_water || !base.on_ground || !base.vertical_collision {
+        return None;
+    }
+    let sideways = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    let forward = (cx.e().next_float() * 2.0 - 1.0) * 0.05;
+    Some(Vec3::new(
+        f64::from(sideways),
+        f64::from(0.4_f32),
+        f64::from(forward),
+    ))
 }
 
 /// `makeSound(sound)`: the voice pitch is drawn first, then the sound plays at volume 1
