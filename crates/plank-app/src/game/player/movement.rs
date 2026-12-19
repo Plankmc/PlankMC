@@ -20,8 +20,7 @@
 //!
 //! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
 //! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not ported:
-//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`), the
-//! post-impulse grace (wind charges and the mace, M10b) and riptide (M10b).
+//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`).
 //!
 //! M10b (design B31): a gliding player's moves are checked against 300 squared blocks a move
 //! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
@@ -585,9 +584,12 @@ impl Player {
         // lateral shortfall counts.
         let (wrong_x, wrong_z) = (target.x - moved_to.x, target.z - moved_to.z);
         let wrongly = wrong_x * wrong_x + wrong_z * wrong_z;
+        // `!isInPostImpulseGraceTime`: within the grace after a wind charge, a mace
+        // smash or a short impulse (Lunge, Wind Burst) a replay mismatch is accepted.
         let moved_wrongly = wrongly > MOVED_WRONGLY_THRESHOLD
             && self.game_mode != GameMode::Creative
-            && self.game_mode != GameMode::Spectator;
+            && self.game_mode != GameMode::Spectator
+            && self.living.impulse.grace <= 0;
         if moved_wrongly {
             warn!("{} moved wrongly!", self.profile.name);
         }

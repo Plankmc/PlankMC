@@ -1412,3 +1412,25 @@ fn a_vehicle_grazing_the_same_block_is_not_corrected() {
     );
 }
 
+/// #9: during the post-impulse grace (wind charge, mace smash) a move the replay cannot
+/// match exactly is accepted instead of "moved wrongly".
+#[test]
+fn post_impulse_grace_allows_a_moved_wrongly_move() {
+    let mut rig = Rig::new();
+    let spawn = rig.spawn;
+    rig.player()
+        .living
+        .impulse
+        .set(spawn, plank_game::living::impulse::IMPACT_GRACE);
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = Vec3::new(0.25, 0.05, 0.25);
+    let target = rig.offset(0.4, 0.0, 0.0);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(
+        rig.positions().len(),
+        1,
+        "no teleport back during the grace"
+    );
+    assert_eq!(rig.pos(), target);
+}
+
