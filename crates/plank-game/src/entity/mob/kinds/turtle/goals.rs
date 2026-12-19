@@ -812,6 +812,15 @@ impl GoHome {
         "TurtleGoHomeGoal"
     }
 
+    /// Draws for the eggless trip home: the 700 draw, then the 64-block home test.
+    fn eggless_home_draw(mob: &mut MobCtx<'_>, home_pos: BlockPos) -> bool {
+        // Draw order matters: the home test is made only when the draw wins.
+        if mob.e().next_int(reduced_tick_delay(700)) != 0 {
+            return false;
+        }
+        !closer(home_pos, mob.base().pos, 64.0)
+    }
+
     /// `canUse`: an adult with an egg, or one in every 700 draws that is far from home;
     /// Paper's `TurtleGoHomeEvent` can veto it.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
@@ -821,22 +830,18 @@ impl GoHome {
         let Some(turtle) = data(cx.mob) else {
             return false;
         };
-        let can = if turtle.has_egg {
-            true
-        } else {
-            let draw = cx.mob.e().next_int(reduced_tick_delay(700));
-            draw == 0 && !closer(turtle.home_pos, cx.mob.base().pos, 64.0)
-        };
-        if !can {
+        if !turtle.has_egg && !Self::eggless_home_draw(cx.mob, turtle.home_pos) {
             return false;
         }
+        // Paper's veto: a cancelled go-home event refuses the goal.
         let event = TurtleGoHome { entity: cx.mob.id };
         let hooks = cx.mob.hooks();
         let scope = cx.mob.world.context_ref().hook_scope();
-        !matches!(
+        let cancelled = matches!(
             hooks.ask(|hooks| hooks.turtle_go_home(scope, &event)),
             Decision::Cancel
-        )
+        );
+        !cancelled
     }
 
     /// `start`: going home, not stuck, no tries.
