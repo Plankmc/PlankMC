@@ -28,6 +28,7 @@ struct Ctx<'a> {
     empty: ItemStack,
     abilities: Abilities,
     events: LivingEvents,
+    silent: bool,
 }
 
 impl LivingCtx for Ctx<'_> {
@@ -49,6 +50,10 @@ impl LivingCtx for Ctx<'_> {
 
     fn abilities(&self) -> Abilities {
         self.abilities
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -117,6 +122,7 @@ impl Eating {
             empty: ItemStack::EMPTY,
             abilities: self.abilities,
             events: LivingEvents::new(),
+            silent: false,
         };
         use_state::updating_using_item(&mut self.state, &mut ctx);
         self.main = ctx.main;
@@ -188,10 +194,23 @@ fn eat_cadence_after_7_every_4() {
 }
 
 /// D30, S15: the completion tick: entity event 9 to the eater, the last use-tick sound, the
-/// neutral consume sound (volume 1), Paper's immediate `set_health` from the eating, the burp
-/// (volume 0.5, everyone); +5 food and 6 saturation; one bread less; the using flag cleared.
+/// consume sound through the user (volume 1; neutral in 26.3), Paper's immediate `set_health`
+/// from the eating, the burp (volume 0.5, everyone); +5 food and 6 saturation; one bread
+/// less; the using flag cleared.
 #[test]
 fn eat_completion_order() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            eat_completion_order_in(version);
+        });
+    }
+}
+
+fn eat_completion_order_in(version: plank_data::GameVersion) {
+    use plank_data::GameVersion;
+
     let mut bread = Eating::new(hungry(), stack("bread", 4));
     bread.start();
     let ticks = bread.run();
@@ -222,9 +241,21 @@ fn eat_completion_order() {
                 source,
                 volume,
                 ..
+            }
+            | LivingEvent::LevelSound {
+                sound,
+                source,
+                volume,
+                ..
             } => format!(
                 "{} {source:?} {volume}",
-                if *sound == eat { "eat" } else { "?" }
+                if *sound == eat {
+                    "eat"
+                } else if *sound == burp {
+                    "burp"
+                } else {
+                    "?"
+                }
             ),
             LivingEvent::HealthSync => "set_health".to_owned(),
             other => format!("{other:?}"),
@@ -232,12 +263,17 @@ fn eat_completion_order() {
         .collect();
     assert_eq!(shape[0], "event 9");
     assert!(shape[1].starts_with("eat players") && shape[1].ends_with("others_only=true"));
+    let (eat_expect, burp_expect) = if version == GameVersion::V26_4 {
+        ("eat Players 1", "burp players 0.5 others_only=false")
+    } else {
+        ("eat Neutral 1", "burp Players 0.5")
+    };
     assert_eq!(
         shape[2..],
         [
-            "eat Neutral 1".to_owned(),
+            eat_expect.to_owned(),
             "set_health".to_owned(),
-            "burp players 0.5 others_only=false".to_owned(),
+            burp_expect.to_owned(),
         ]
     );
     assert_eq!(
@@ -489,6 +525,7 @@ fn a_missing_sound_draws_no_random_numbers() {
         empty: ItemStack::EMPTY,
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        silent: false,
     };
 
     // The use-tick sound.
@@ -526,5 +563,77 @@ fn a_missing_sound_draws_no_random_numbers() {
         ctx.world.context().entity_random.state(),
         expected.state(),
         "a present sound when eating draws its pitch"
+    );
+}
+
+/// `FoodProperties.onConsume`: 26.3 plays the consume sound (neutral) and the burp (players)
+/// through the level even for a silent user; 26.4 plays them through the user (its own
+/// source, nothing when silent) while still drawing both pitches.
+#[test]
+fn food_sounds_follow_the_users_silence_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let apple = stack("apple", 1);
+    let consumable = consumable(&apple).unwrap().as_ref().clone();
+    let food = food(&apple).unwrap().as_ref().clone();
+    let burp = named_sound(BURP).unwrap();
+
+    let run = |version: GameVersion, silent: bool| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.context().entity_random = JavaRandom::new(7);
+            let mut ctx = Ctx {
+                world: &mut world,
+                main: apple.clone(),
+                off: ItemStack::EMPTY,
+                empty: ItemStack::EMPTY,
+                abilities: Abilities::default(),
+                events: LivingEvents::new(),
+                silent,
+            };
+            let mut state = hungry();
+            let before = ctx.world.context().entity_random.clone();
+            eat_food(&mut state, &mut ctx, &consumable, &food);
+            let events = ctx.events.take();
+            let mut expected = before;
+            let _ = triangle(&mut expected, 1.0, 0.4);
+            let _ = expected.next_float();
+            assert_eq!(
+                ctx.world.context().entity_random.state(),
+                expected.state(),
+                "both pitches are drawn in either version"
+            );
+            events
+        })
+    };
+    let eat_sound = |events: &[LivingEvent]| {
+        events.iter().find_map(|event| match event {
+            LivingEvent::SourcedSound { sound, source, .. } => {
+                Some((*sound, format!("{source:?}")))
+            }
+            LivingEvent::LevelSound { sound, source, .. } => Some((*sound, format!("{source:?}"))),
+            _ => None,
+        })
+    };
+    let eat = named_sound("minecraft:entity.generic.eat").unwrap();
+    // 26.3: neutral through the level, burp through the level; silence changes nothing.
+    for events in [
+        run(GameVersion::V26_3, true),
+        run(GameVersion::V26_3, false),
+    ] {
+        assert_eq!(eat_sound(&events), Some((eat, "Neutral".to_owned())));
+        assert!(events.iter().any(|event| matches!(event,
+            LivingEvent::LevelSound { sound, .. } if *sound == burp)));
+    }
+    // 26.4: the user's own source; a silent user plays neither sound.
+    let events = run(GameVersion::V26_4, false);
+    assert_eq!(eat_sound(&events), Some((eat, "Players".to_owned())));
+    let events = run(GameVersion::V26_4, true);
+    assert!(eat_sound(&events).is_none(), "silent 26.4 eat: {events:?}");
+    assert!(
+        !events.iter().any(|event| matches!(event,
+            LivingEvent::Sound { sound, .. } | LivingEvent::LevelSound { sound, .. }
+                if *sound == burp)),
+        "silent 26.4 burp: {events:?}"
     );
 }

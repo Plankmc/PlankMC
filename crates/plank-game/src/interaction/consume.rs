@@ -9,9 +9,10 @@
 //!   0.5 or 1.0 at random, to the others only (the eater never hears them); one more in the
 //!   completion (`emitParticlesAndSounds`);
 //! - at completion, the listeners in order (potion contents, suspicious stew effects, food):
-//!   food plays the consumable's sound with the **neutral** source at volume 1 to everyone,
-//!   eats (Paper's hook: `set_health` at once, [`crate::living::LivingEvent::HealthSync`]) and
-//!   burps (player source, volume 0.5, to everyone); then `on_consume_effects`; the tick's own
+//!   food plays the consumable's sound at volume 1 to everyone (26.3: neutral through the
+//!   level; 26.4: through the user, silent users skipped), eats (Paper's hook: `set_health`
+//!   at once, [`crate::living::LivingEvent::HealthSync`]) and burps (player source, volume
+//!   0.5, to everyone); then `on_consume_effects`; the tick's own
 //!   `set_health` follows, so a golden apple's effects land between the two;
 //! - the stack shrinks by one (not for creative players), and `use_remainder` replaces an
 //!   emptied stack or is handed to the inventory ([`AfterUse::Give`]); chorus fruit's teleport
@@ -268,23 +269,40 @@ pub fn finish_consuming(
     result
 }
 
-/// `FoodProperties.onConsume`: the consume sound (neutral, volume 1, to everyone), the eat
-/// (Paper's immediate `set_health`), the burp.
+/// `FoodProperties.onConsume`: the consume sound (volume 1, everyone), the eat (Paper's
+/// immediate `set_health`), the burp. 26.3 plays both sounds through the level (neutral and
+/// players, even for a silent user); 26.4 plays them through the user (its own source,
+/// nothing when silent), pitches drawn either way.
 fn eat_food(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     consumable: &Consumable,
     food: &FoodProperties,
 ) {
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
     if let Some(holder) = consumable.sound.as_ref() {
         let pitch = triangle(&mut ctx.world().context().entity_random, 1.0, 0.4);
         if let Some(sound) = sound_id(holder) {
-            ctx.events().push(LivingEvent::SourcedSound {
-                sound,
-                source: SoundSource::Neutral,
-                volume: 1.0,
-                pitch,
-            });
+            if in_26_4 {
+                if !ctx.is_silent() {
+                    let source = ctx.sound_source();
+                    ctx.events().push(LivingEvent::SourcedSound {
+                        sound,
+                        source,
+                        volume: 1.0,
+                        pitch,
+                    });
+                }
+            } else {
+                let pos = ctx.position();
+                ctx.events().push(LivingEvent::LevelSound {
+                    sound,
+                    source: SoundSource::Neutral,
+                    pos,
+                    volume: 1.0,
+                    pitch,
+                });
+            }
         }
     }
     if !ctx.is_player() {
@@ -294,12 +312,25 @@ fn eat_food(
     food::flush_syncs(state, ctx);
     let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
     if let Some(sound) = named_sound(BURP) {
-        ctx.events().push(LivingEvent::Sound {
-            sound,
-            volume: 0.5,
-            pitch,
-            exclude_self: false,
-        });
+        if in_26_4 {
+            if !ctx.is_silent() {
+                ctx.events().push(LivingEvent::Sound {
+                    sound,
+                    volume: 0.5,
+                    pitch,
+                    exclude_self: false,
+                });
+            }
+        } else {
+            let pos = ctx.position();
+            ctx.events().push(LivingEvent::LevelSound {
+                sound,
+                source: SoundSource::Players,
+                pos,
+                volume: 0.5,
+                pitch,
+            });
+        }
     }
 }
 
