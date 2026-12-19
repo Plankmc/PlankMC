@@ -22,6 +22,7 @@ use super::{ProjectileKind, begin_tick, can_hit_entity, end_tick, get};
 use crate::entity::physics::{fluid, inside};
 use crate::entity::players::PlayerPort;
 use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 
 /// `LlamaSpit.getDefaultGravity`.
@@ -128,8 +129,25 @@ fn react(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, foun
                 if get(world.as_dyn(), target)
                     .is_some_and(|projectile| projectile.kind.is_redirectable()));
             super::throwable::hit_target(world, players, id, found, false);
-            if !deflects && living_owner(world.as_dyn(), players, id).is_some() {
-                super::throwable::hurt(world, players, id, entity_hit.entity, DAMAGE_TYPE, DAMAGE);
+            if !deflects
+                && let Some(owner) = living_owner(world.as_dyn(), players, id)
+                && super::throwable::hurt(
+                    world,
+                    players,
+                    id,
+                    entity_hit.entity,
+                    DAMAGE_TYPE,
+                    DAMAGE,
+                )
+            {
+                // `LlamaSpit.onHitEntity`: a hurt victim runs the post-attack effects.
+                let source = DamageSource {
+                    kind: DAMAGE_TYPE.to_owned(),
+                    direct: Some(EntityRef::Stored(id)),
+                    causing: Some(owner),
+                    position: None,
+                };
+                super::arrow::post_attack_effects(world, players, None, entity_hit.entity, &source);
             }
         }
         MoveHit::Block(_) => {
@@ -155,5 +173,119 @@ pub fn living_owner(
             .get(record)
             .filter(|entity| matches!(entity.kind, EntityKind::Mob(_)) && entity.base.is_alive())
             .map(|_| owner),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::players::NoPlayers;
+    use crate::entity::{Entity, EntityBase, add_fresh_entity, types};
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
+
+    fn test_world() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        let (min_y, height) = (world.min_y(), world.height());
+        world.context().entities.set_height(min_y, height);
+        world
+    }
+
+    fn spawn_spit(world: &mut MemoryWorld, pos: Vec3, motion: Vec3) -> i32 {
+        let type_id = types::type_id("minecraft:llama_spit").unwrap();
+        let info = types::info(type_id).unwrap();
+        let id = world.context().entity_ids.next();
+        let mut base = EntityBase::new(
+            id,
+            0x7000 + u128::from(id.unsigned_abs()),
+            type_id,
+            pos,
+            info.width,
+            info.height,
+        );
+        base.motion = motion;
+        add_fresh_entity(
+            world,
+            Entity {
+                base,
+                kind: EntityKind::Projectile(Box::new(
+                    crate::entity::projectile::Projectile::for_type("minecraft:llama_spit")
+                        .unwrap(),
+                )),
+            },
+        )
+    }
+
+    /// One spit owned by a llama hitting the chest cow: the cow's chestplate damage
+    /// and the llama's health afterwards.
+    fn spit_hit(seed: i64, thorns: bool) -> (i32, f32) {
+        let mut world = test_world();
+        world.seed_randoms(0, seed, 0);
+        let llama = world.add_mob("minecraft:llama", Vec3::new(-10.5, 64.0, 0.5));
+        let owner_uuid = world.context_ref().entities.get(llama).unwrap().base.uuid;
+        let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        let chest = if thorns {
+            crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+        } else {
+            crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+        };
+        match &mut world.context().entities.get_mut(cow).unwrap().kind {
+            EntityKind::Mob(mob) => {
+                mob.mob.equipment.set(
+                    plank_items::components::equippable::EquipmentSlot::Chest,
+                    chest,
+                );
+            }
+            _ => unreachable!(),
+        }
+        let id = spawn_spit(
+            &mut world,
+            Vec3::new(-2.5, 65.0, 0.5),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        crate::entity::projectile::get_mut(&mut world, id)
+            .unwrap()
+            .common
+            .owner = Some(owner_uuid);
+        let hit = MoveHit::Entity(crate::entity::projectile::hit::EntityHit {
+            entity: EntityRef::Stored(cow),
+            location: Vec3::new(0.0, 65.0, 0.5),
+        });
+        let mut players = NoPlayers;
+        react(&mut world, &mut players, id, &hit);
+        let wear = match &world.context_ref().entities.get(cow).unwrap().kind {
+            EntityKind::Mob(mob) => mob
+                .mob
+                .equipment
+                .get(plank_items::components::equippable::EquipmentSlot::Chest)
+                .damage(),
+            _ => unreachable!(),
+        };
+        let health = match &world.context_ref().entities.get(llama).unwrap().kind {
+            EntityKind::Mob(mob) => mob.living.health,
+            _ => unreachable!(),
+        };
+        (wear, health)
+    }
+
+    /// `LlamaSpit.onHitEntity` runs the victim's post-attack effects: Thorns wears the
+    /// cow's chestplate by 2 more and damages the spitting llama when it triggers.
+    #[test]
+    fn llama_spit_hit_triggers_thorns() {
+        let mut triggered = false;
+        for i in 0..200 {
+            let seed = i * 7_919 + 3;
+            let (thorns_wear, thorns_owner) = spit_hit(seed, true);
+            let (plain_wear, plain_owner) = spit_hit(seed, false);
+            if thorns_wear > plain_wear {
+                assert_eq!(thorns_wear - plain_wear, 2, "seed {seed}");
+                assert!(thorns_owner < plain_owner, "Thorns damages the llama");
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "Thorns triggers within 200 seeds");
     }
 }

@@ -42,7 +42,7 @@
 use super::*;
 use plank_game::attribute::map::AttributeMap;
 use plank_protocol::packets::play::{
-    PositionMoveRotation, ProjectilePower, SetPassengers, TeleportEntity,
+    PositionMoveRotation, ProjectilePower, SetEntityLink, SetPassengers, TeleportEntity,
 };
 
 // =============================================================================================
@@ -141,6 +141,9 @@ pub(in crate::game) struct Pairing {
     /// M11b (design D11): the entity's passengers: a change sends `set_passengers` to the
     /// viewers at the start of the next tracker pass.
     pub passengers: Vec<i32>,
+    /// The leash holder of a leashed entity (tracking review 1): every pairing ends with
+    /// `set_entity_link` to the holder, resolved to its entity id at pairing time.
+    pub leash_holder: Option<plank_game::entity::leash::Holder>,
 }
 
 impl Pairing {
@@ -258,6 +261,25 @@ pub(super) fn owner_entity_id(
         .or_else(|| owner_of(owner))
 }
 
+/// The holder id of a leash for `set_entity_link`: a player with that UUID in the level, any
+/// stored entity `owner_of` finds, or the knot entity at a block (`knot_of`).
+fn leash_dest_of(
+    holder: plank_game::entity::leash::Holder,
+    players: &FxHashMap<ConnectionId, Player>,
+    owner_of: &dyn Fn(u128) -> Option<i32>,
+    knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+) -> Option<i32> {
+    use plank_game::entity::leash::Holder;
+    match holder {
+        Holder::Entity(uuid) => players
+            .values()
+            .find(|p| p.uuid().as_u128() == uuid && !p.is_disconnected() && !p.body_removed())
+            .map(Player::entity_id)
+            .or_else(|| owner_of(uuid)),
+        Holder::Knot(pos) => knot_of(pos),
+    }
+}
+
 /// The values of `values` at the indices of `of` (the view's values the kind owns).
 fn at_indices(values: &[EntityDataItem], of: &[EntityDataItem]) -> Vec<EntityDataItem> {
     values
@@ -333,7 +355,12 @@ impl EntityTracker {
     /// `sendPairingData` as one bundle (`add_entity` at the current position, or the kind's
     /// spawn position, Paper patch 0031, with the last sent motion and the `add_entity` data
     /// `spawn_data`; then the tracked data values and the kind's pairing packets).
-    pub(super) fn pairing_bundle(&self, view: &EntityView, spawn_data: i32) -> Vec<Bytes> {
+    pub(super) fn pairing_bundle(
+        &self,
+        view: &EntityView,
+        spawn_data: i32,
+        leash_dest: Option<i32>,
+    ) -> Vec<Bytes> {
         let mut packets = Vec::with_capacity(4 + view.pairing.packets.len());
         packets.extend(encode(&BundleDelimiter));
         let at = view.pairing.spawn_pos.unwrap_or(view.pos);
@@ -357,6 +384,15 @@ impl EntityTracker {
             }));
         }
         packets.extend(view.pairing.packets.iter().cloned());
+        // `sendPairingData`'s last packet: the leash link of a leashed entity.
+        if let Some(dest) = leash_dest
+            && let Some(bytes) = encode(&SetEntityLink {
+                source: view.id,
+                dest,
+            })
+        {
+            packets.push(bytes);
+        }
         packets.extend(encode(&BundleDelimiter));
         packets
     }
@@ -403,6 +439,7 @@ impl EntityTracker {
         view: &EntityView,
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
+        knot_of: &dyn Fn(BlockPos) -> Option<i32>,
     ) {
         let mut ids: Vec<ConnectionId> = players.keys().copied().collect();
         ids.sort_unstable();
@@ -427,7 +464,11 @@ impl EntityTracker {
                 .owner
                 .and_then(|owner| owner_entity_id(players, owner_of, owner))
                 .unwrap_or(self.spawn_data);
-            let bundle = self.pairing_bundle(view, spawn_data);
+            let leash_dest = view
+                .pairing
+                .leash_holder
+                .and_then(|holder| leash_dest_of(holder, players, owner_of, knot_of));
+            let bundle = self.pairing_bundle(view, spawn_data, leash_dest);
             for id in added {
                 self.seen_by.insert(id);
                 self.force_resync = true;
@@ -749,19 +790,28 @@ impl Tracking {
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
+        knot_of: &dyn Fn(BlockPos) -> Option<i32>,
     ) {
         let mut tracker = EntityTracker::new(view, extras, self.level);
-        tracker.update_viewers(view, players, owner_of);
+        tracker.update_viewers(view, players, owner_of, knot_of);
         self.entities.insert(view.id, tracker);
     }
 
     /// Whether the tracker of `id` is on its item-frame map period (`ServerEntity.tickCount
-    /// % 10 == 0`, read before this tick's `sendChanges`): a framed map then updates for every
-    /// player of the level.
+    /// % 10 == 0`, read before this tick's `sendChanges`): a framed map then updates for the
+    /// frame's tracked players (Paper).
     pub(in crate::game) fn frame_map_due(&self, id: i32) -> bool {
         self.entities
             .get(&id)
             .is_some_and(|tracker| tracker.tick_count.is_multiple_of(ITEM_FRAME_DATA_PERIOD))
+    }
+
+    /// The viewers tracking the frame `id` (`trackedPlayers` in Paper's item frame branch):
+    /// the only players its map ticks for.
+    pub(in crate::game) fn frame_viewers(&self, id: i32) -> Vec<ConnectionId> {
+        self.entities.get(&id).map_or_else(Vec::new, |tracker| {
+            tracker.seen_by.iter().copied().collect()
+        })
     }
 
     /// `ChunkMap.removeEntity`: every viewer gets `remove_entities`.
@@ -801,11 +851,12 @@ impl Tracking {
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
+        knot_of: &dyn Fn(BlockPos) -> Option<i32>,
     ) -> bool {
         let Some(tracker) = self.entities.get_mut(&view.id) else {
             return false;
         };
-        tracker.update_viewers(view, players, owner_of);
+        tracker.update_viewers(view, players, owner_of, knot_of);
         tracker.send_changes(view, extras, players)
     }
 

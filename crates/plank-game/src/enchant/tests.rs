@@ -902,6 +902,36 @@ fn soul_speed_spawns_soul_particles() {
     assert!(super::effects::EntityEffect::decode(&bad).is_err());
 }
 
+/// `MovementPredicate.matches(Entity, …)` scales the known movement by 20 (blocks per
+/// second) before the speed checks: Soul Speed's `horizontal_speed min 1e-5` passes
+/// at 6e-7 blocks per tick (1.2e-5 per second) and fails at 4e-7 (8e-6 per second).
+#[test]
+fn movement_predicate_scales_by_twenty() {
+    let mut world = MemoryWorld::new();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), state("minecraft:soul_sand"));
+        }
+    }
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("soul_speed", 3)]),
+    )]);
+    let mut run = |per_tick: f64| {
+        let mut facts = walker(true, Vec3::new(0.5, 63.875, 0.5));
+        facts.known_movement = Vec3::new(per_tick, 0.0, 0.0);
+        facts.tick_count = 5;
+        let mut random = JavaRandom::new(53);
+        let mut level = JavaRandom::new(54);
+        super::location::run_tick_effects(&mut world, &facts, &boots, &mut level, &mut random)
+            .iter()
+            .filter(|outcome| matches!(outcome, EnchantOutcome::Particles { .. }))
+            .count()
+    };
+    assert_eq!(run(6.0e-7), 1, "1.2e-5 per second clears the 1e-5 minimum");
+    assert_eq!(run(4.0e-7), 0, "8e-6 per second stays below it");
+}
+
 /// `replace_block` and `set_block_properties` (`EnchantmentEntityEffect.apply`): the
 /// block at the affected position plus the offset is replaced when the predicate passes
 /// (then the trigger game event is emitted at the block centre by the entity), and a
@@ -1204,4 +1234,51 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
         assert!(run(Some("minecraft:cow"), true), "a mob, griefing on");
         assert!(run(None, false), "an armor stand is not a Mob");
     });
+}
+
+/// `EnchantmentHelper.processEquipmentDropChance`: the victim's equipment runs first
+/// (its `enchanted: victim` effects), then the attacker's, and only effects whose
+/// `affected` is the victim apply. With synthetic effects: victim multiply x2, then
+/// attacker add 0.03, on a 0.085 base: 0.085 x 2 + 0.03 = 0.20; the victim-side
+/// multiply aimed at the attacker is ignored.
+#[test]
+fn equipment_drop_chance_victim_first_and_affected_victim_only() {
+    fn synthetic(id: u32, drops: &str) -> super::registry::Enchantment {
+        let json = format!(
+            r#"{{"max_level":1,"slots":["any"],"supported_items":"minecraft:stick","effects":{{"minecraft:equipment_drops":[{drops}]}}}}"#
+        );
+        super::registry::Enchantment::decode(id, "minecraft:test", &json).unwrap()
+    }
+    let victim_times_two = synthetic(
+        900,
+        r#"{"enchanted":"victim","affected":"victim","effect":{"type":"minecraft:multiply","factor":2.0}}"#,
+    );
+    let victim_wrong_target = synthetic(
+        901,
+        r#"{"enchanted":"victim","affected":"attacker","effect":{"type":"minecraft:multiply","factor":10.0}}"#,
+    );
+    let attacker_add = synthetic(
+        902,
+        r#"{"enchanted":"attacker","affected":"victim","effect":{"type":"minecraft:add","value":0.03}}"#,
+    );
+    let victim_items = vec![
+        (EquipmentSlot::Chest, &victim_times_two, 1),
+        (EquipmentSlot::Legs, &victim_wrong_target, 1),
+    ];
+    let attacker_items = vec![(EquipmentSlot::Mainhand, &attacker_add, 1)];
+    let victim = EntityFacts::of_ref(EntityRef::Player(2));
+    let attacker = EntityFacts::of_ref(EntityRef::Player(1));
+    let source = melee();
+    let mut random = JavaRandom::new(0);
+    let chance = equipment_drop_chance_from(
+        0.085,
+        &victim_items,
+        Some(&attacker_items),
+        &victim,
+        Some(&attacker),
+        Some(&attacker),
+        &source,
+        &mut random,
+    );
+    assert!((chance - 0.20).abs() < 1e-6, "{chance}");
 }

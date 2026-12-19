@@ -32,13 +32,14 @@ use plank_protocol::ids_26_3::play::{clientbound as cb, serverbound as sb};
 use plank_protocol::packets::play::{
     AddEntity, Chat, EntityPositionSync, LastSeenUpdate, Login, MoveEntityPos, MoveEntityPosRot,
     PlayerChat, PlayerInfoRemove, PlayerInfoUpdate, PlayerPosition, PositionPath, RemoveEntities,
-    VecDelta, Waypoint, WaypointData, WaypointIcon, WaypointId, WaypointOperation,
+    SetEntityLink, SetPassengers, VecDelta, Waypoint, WaypointData, WaypointIcon, WaypointId,
+    WaypointOperation,
 };
 use plank_protocol::types::{BoundedString, LpVec3};
-use plank_testkit::client::{Captured, JoinTrace, Session, decode};
+use plank_testkit::client::{Captured, JoinTrace, Session, decode, operators_json};
 use plank_testkit::harness::{TempWorld, reference_settings, reference_world, start_plank_in};
 use plank_testkit::movement_cases::{self as cases, RelativeTeleport};
-use plank_testkit::paper::{PaperProps, ThrowawayPaper};
+use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
 use plank_types::offline_uuid;
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
@@ -891,4 +892,197 @@ fn movement_checks_match_paper() {
         &mut differences,
     );
     assert_no_differences(&differences);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Late joiner pairing (tracking review 1 and 2)
+// ---------------------------------------------------------------------------------------------
+
+/// A throwaway Paper like [`start_paper`], with Alpha seeded as an operator so the script
+/// can send commands from his client.
+fn start_paper_ops() -> ThrowawayPaper {
+    let empty = tempfile::tempdir().unwrap();
+    let extras =
+        ThrowawayExtras::default().file("ops.json", operators_json(&["Alpha"], 4).as_bytes());
+    let paper = ThrowawayPaper::start_with(
+        &empty.path().join("new"),
+        &PaperProps::flat(VIEW_DISTANCE),
+        &extras,
+    )
+    .unwrap();
+    for rule in [
+        "gamerule spawn_mobs false",
+        "gamerule spawn_monsters false",
+        "gamerule mob_drops false",
+        "gamerule respawn_radius 0",
+    ] {
+        paper.rcon(rule).unwrap();
+    }
+    paper.rcon("kill @e[type=!minecraft:player]").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    paper.rcon("kill @e[type=!minecraft:player]").unwrap();
+    paper
+}
+
+/// [`on_both`] with Alpha seeded as an operator on both servers.
+fn on_both_ops<F, T>(script: impl Fn(SocketAddr) -> F) -> (T, T)
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let paper = start_paper_ops();
+    let paper_out = runtime()
+        .block_on(script(paper.addr()))
+        .context("on Paper")
+        .unwrap();
+    drop(paper);
+    let plank_out = capture_logs(|| {
+        let world = TempWorld::empty().unwrap();
+        std::fs::write(
+            world.server_dir().join("ops.json"),
+            operators_json(&["Alpha"], 4),
+        )
+        .unwrap();
+        let config = reference_world(world.path());
+        let plank = start_plank_in(world, plank_settings(), config, None).unwrap();
+        let out = runtime().block_on(script(plank.local_addr()));
+        plank.shutdown();
+        out
+    })
+    .0
+    .context("on Plank")
+    .unwrap();
+    (paper_out, plank_out)
+}
+
+/// What the late joiner was told about the leash and the boat ride, in role terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LateFacts {
+    /// `set_entity_link` of the cow to Alpha reached Bravo.
+    leash: bool,
+    /// The boat's pairing bundle named Alpha as its passenger.
+    boat_pairing: bool,
+    /// Alpha's own pairing bundle named the boat as his vehicle.
+    player_pairing: bool,
+}
+
+/// Alpha leashes a cow to himself and rides a boat; Bravo joins afterwards and must still
+/// see the lead and the rider seated (pairing bundles carry both links).
+async fn late_joiner_pairing(addr: SocketAddr) -> Result<LateFacts> {
+    let mut alpha = Session::join_op(addr, "Alpha", 4).await?;
+    settle_chunks(&mut alpha).await?;
+    let spawn = spawn_of(alpha.trace())?;
+    alpha.run_command("gamemode creative Alpha").await?;
+    alpha
+        .run_command(&format!(
+            "summon minecraft:oak_boat {} {} {}",
+            spawn[0] + 2.5,
+            spawn[1],
+            spawn[2]
+        ))
+        .await?;
+    alpha
+        .run_command("ride Alpha mount @e[type=minecraft:oak_boat,limit=1,sort=nearest]")
+        .await?;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        reason = "the four big-endian quarters of a UUID as signed ints"
+    )]
+    let quarter = |shift: u32| ((offline_uuid("Alpha").as_u128() >> shift) as u32) as i32;
+    let ints = format!(
+        "[I;{},{},{},{}]",
+        quarter(96),
+        quarter(64),
+        quarter(32),
+        quarter(0)
+    );
+    alpha
+        .run_command(&format!(
+            "summon minecraft:cow {} {} {} {{PersistenceRequired:1b,Silent:1b,NoAI:1b,leash:{{UUID:{ints}}}}}",
+            spawn[0] - 2.5,
+            spawn[1],
+            spawn[2]
+        ))
+        .await?;
+    alpha.pump_for(Duration::from_secs(2)).await?;
+    let mut bravo = join_settled(addr, "Bravo").await?;
+    pump_both(
+        &mut alpha,
+        &mut bravo,
+        Duration::from_secs(2),
+        Duration::from_millis(100),
+    )
+    .await?;
+    let facts = late_facts(bravo.trace())?;
+    alpha.disconnect().await?;
+    Ok(facts)
+}
+
+fn late_facts(trace: &JoinTrace) -> Result<LateFacts> {
+    let packets = play(trace);
+    let alpha_uuid = offline_uuid("Alpha");
+    let find_add = |uuid: Option<Uuid>, type_name: &str| -> Result<Option<i32>> {
+        let wanted = i32::from(plank_data::entities::entity_type_id(type_name).unwrap());
+        for packet in &packets {
+            if packet.id == cb::ADD_ENTITY {
+                let add: AddEntity = decode(packet)?;
+                if uuid.is_some_and(|u| add.uuid == u) || add.entity_type.0 == wanted {
+                    return Ok(Some(add.entity_id.0));
+                }
+            }
+        }
+        Ok(None)
+    };
+    let alpha_id = find_add(Some(alpha_uuid), "minecraft:player")?.context("no Alpha")?;
+    let boat_id = find_add(None, "minecraft:oak_boat")?.context("no boat")?;
+    let cow_id = find_add(None, "minecraft:cow")?.context("no cow")?;
+    let leash = packets.iter().any(|packet| {
+        packet.id == cb::SET_ENTITY_LINK
+            && decode::<SetEntityLink>(packet)
+                .is_ok_and(|link| link.source == cow_id && link.dest == alpha_id)
+    });
+    // The bundles Bravo received, as packet lists between delimiter pairs.
+    let mut bundles: Vec<Vec<&Captured>> = Vec::new();
+    let mut current: Option<Vec<&Captured>> = None;
+    for packet in &packets {
+        if packet.id == cb::BUNDLE_DELIMITER {
+            match current.take() {
+                Some(bundle) => bundles.push(bundle),
+                None => current = Some(Vec::new()),
+            }
+        } else if let Some(bundle) = &mut current {
+            bundle.push(packet);
+        }
+    }
+    let bundle_link = |bundle: &[&Captured], paired: i32| -> bool {
+        let has_add = bundle.iter().any(|packet| {
+            packet.id == cb::ADD_ENTITY
+                && decode::<AddEntity>(packet).is_ok_and(|a| a.entity_id.0 == paired)
+        });
+        let has_link = bundle.iter().any(|packet| {
+            packet.id == cb::SET_PASSENGERS
+                && decode::<SetPassengers>(packet).is_ok_and(|sp| {
+                    sp.vehicle.0 == boat_id && sp.passengers.iter().map(|v| v.0).eq([alpha_id])
+                })
+        });
+        has_add && has_link
+    };
+    Ok(LateFacts {
+        leash,
+        boat_pairing: bundles.iter().any(|b| bundle_link(b, boat_id)),
+        player_pairing: bundles.iter().any(|b| bundle_link(b, alpha_id)),
+    })
+}
+
+#[test]
+fn late_joiner_pairing_matches_paper() {
+    let (paper, plank) = on_both_ops(late_joiner_pairing);
+    for (name, facts) in [("Paper", &paper), ("Plank", &plank)] {
+        assert!(
+            facts.leash && facts.boat_pairing && facts.player_pairing,
+            "{name}: the late joiner missed a pairing link: {facts:?}"
+        );
+    }
+    assert_eq!(paper, plank, "Paper and Plank pairing facts differ");
 }

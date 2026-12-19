@@ -995,10 +995,15 @@ impl GamePlayers<'_> {
     fn send_event(&mut self, world: &mut dyn BlockWorld, event: EntityEvent) {
         match event {
             EntityEvent::Spawned { id } => {
-                let Some((view, extras)) = world.context_ref().entities.get(id).and_then(tracked)
+                let Some((mut view, extras)) =
+                    world.context_ref().entities.get(id).and_then(tracked)
                 else {
                     return;
                 };
+                let range = super::effective_range(id, &world.context_ref().entities, self.players);
+                if range > view.range {
+                    view.range = range;
+                }
                 // The `add_entity` data of a projectile: its owner's id, any stored entity.
                 let owner_of = |uuid: u128| {
                     world
@@ -1008,9 +1013,17 @@ impl GamePlayers<'_> {
                         .find(|e| e.base.uuid == uuid && e.base.is_alive())
                         .map(plank_game::entity::Entity::id)
                 };
+                let knot_of = |pos: plank_types::BlockPos| {
+                    super::leash_knot_id(&world.context_ref().entities, pos)
+                };
                 if self.entities.store_tracked.insert(id) {
-                    self.tracking
-                        .add_entity_with(&view, &extras, self.players, &owner_of);
+                    self.tracking.add_entity_with(
+                        &view,
+                        &extras,
+                        self.players,
+                        &owner_of,
+                        &knot_of,
+                    );
                 }
             }
             EntityEvent::Removed { id, .. } => {

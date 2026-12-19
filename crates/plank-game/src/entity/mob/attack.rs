@@ -21,7 +21,7 @@ use crate::combat::attack::{weapon_damage, yaw_direction};
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::effects::{PostAttackEffect, PostAttackTarget};
 use crate::enchant::location::facts_from_world;
-use crate::enchant::{EQUIPMENT_ORDER, modify_damage_with, post_attack_with};
+use crate::enchant::{EQUIPMENT_ORDER, modify_damage_with};
 use crate::entity::players::PlayerChange;
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::{Decision, EntityCombust};
@@ -211,7 +211,8 @@ fn hurt_weapon(cx: &mut MobCtx<'_>, weapon: &ItemStack) {
 
 /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`: the weapon's effects enchanted by
 /// the attacker (Fire Aspect) and the victim's equipment's (Thorns), applied to whom they
-/// name. Wind Burst's explosion and item damage are not applied to mob attackers.
+/// name. `change_item_damage` wears the item its effect names (Thorns' piece is the
+/// victim's); Wind Burst's explosion is not applied to mob attackers.
 pub(crate) fn post_attack(
     cx: &mut MobCtx<'_>,
     target: EntityRef,
@@ -230,26 +231,19 @@ pub(crate) fn post_attack(
                 .map_or(ItemStack::EMPTY, |(_, stack)| stack.clone())
         })
         .collect();
-    // The requirements draw from the level random, the effects from the entity random.
+    // The requirements draw from the level random, the effects from the entity
+    // random, applied as they are drawn (`Enchantment.doPostAttack`): the stream
+    // goes back into the world around each application, so a hurt's own draws
+    // (its voice pitch) land between this effect's draws and the next one's.
     let mut entity_random =
         std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
     let mut level_random = cx.world.context().random.clone();
-    let effects = post_attack_with(
-        weapon,
-        &victim_equipment,
-        victim.as_ref(),
-        attacker.as_ref(),
-        source,
-        &mut crate::enchant::value::SourceRandom(&mut level_random),
-        &mut entity_random,
-    );
-    cx.world.context().random = level_random;
-    cx.world.context().entity_random = entity_random;
-    let resolve = |who: PostAttackTarget| match who {
-        PostAttackTarget::Victim => target,
-        PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
-    };
-    for effect in effects {
+    let mut apply_effect = |effect: PostAttackEffect, random: &mut JavaRandom| {
+        cx.world.context().entity_random = std::mem::replace(random, JavaRandom::new(0));
+        let resolve = |who: PostAttackTarget| match who {
+            PostAttackTarget::Victim => target,
+            PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
+        };
         match effect {
             PostAttackEffect::Ignite {
                 target: who,
@@ -293,7 +287,71 @@ pub(crate) fn post_attack(
                     }
                 }
             }
-            PostAttackEffect::ChangeItemDamage { .. } | PostAttackEffect::Explode { .. } => {}
+            PostAttackEffect::ChangeItemDamage {
+                amount,
+                owner,
+                slot,
+            } => {
+                damage_equipment(cx, resolve(owner), slot, amount);
+            }
+            PostAttackEffect::Explode { .. } => {}
+        }
+        *random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    };
+    crate::enchant::post_attack_streaming(
+        weapon,
+        &victim_equipment,
+        victim.as_ref(),
+        attacker.as_ref(),
+        source,
+        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut entity_random,
+        &mut apply_effect,
+    );
+    cx.world.context().random = level_random;
+    cx.world.context().entity_random = entity_random;
+}
+
+/// `change_item_damage` of a mob melee's post-attack effects on `entity`'s `slot`: a
+/// player's through the port, a mob's own equipment through Unbreaking (a broken piece
+/// leaves the slot). The owner is the item's holder — for Thorns the victim, not the
+/// attacking mob.
+fn damage_equipment(cx: &mut MobCtx<'_>, entity: EntityRef, slot: EquipmentSlot, amount: i32) {
+    if amount == 0 {
+        return;
+    }
+    match entity {
+        EntityRef::Player(player) => {
+            cx.players.apply(
+                &mut *cx.world,
+                player,
+                PlayerChange::DamageEquipment { slot, amount },
+            );
+        }
+        EntityRef::Stored(record) => {
+            let Some(mut stack) = cx
+                .world
+                .context_ref()
+                .entities
+                .get(record)
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => Some(mob.mob.equipment.get(slot).clone()),
+                    _ => None,
+                })
+            else {
+                return;
+            };
+            let outcome = hurt_and_break(&mut stack, amount, false, &mut cx.world.context().random);
+            if outcome != crate::inventory::durability::Durability::Unchanged
+                && let Some(EntityKind::Mob(mob)) = cx
+                    .world
+                    .context()
+                    .entities
+                    .get_mut(record)
+                    .map(|entity| &mut entity.kind)
+            {
+                mob.mob.equipment.set(slot, stack);
+            }
         }
     }
 }
@@ -695,5 +753,183 @@ mod tests {
         *world.memory_players_mut() = players;
         assert!(hurt);
         assert!(world.living(1).unwrap().health < 20.0);
+    }
+
+    /// Two Thorns pieces apply in the official interleaved order: the first piece's
+    /// damage is dealt (its hurt draws the voice pitch from the entity random)
+    /// before the second piece's damage float is drawn. The prediction replays that
+    /// order piecewise from the plain hit's post-hurt random states; the batched
+    /// order (both floats first) predicts a different total on the searched seed.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one seeded trace per order")]
+    fn two_thorns_pieces_apply_between_each_other() {
+        use crate::enchant::effects::PostAttackEffect;
+        use crate::enchant::value::SourceRandom;
+
+        let plain_hit = |seed: i64, thorns: bool| {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            world.seed_randoms(0, seed, 0);
+            let both = ["minecraft:diamond_chestplate", "minecraft:diamond_leggings"];
+            for (slot, item) in [
+                (EquipmentSlot::Chest, both[0]),
+                (EquipmentSlot::Legs, both[1]),
+            ] {
+                let piece = if thorns {
+                    tool(item, &[("thorns", 3)])
+                } else {
+                    tool(item, &[])
+                };
+                mob_mut(&mut world, v).mob.equipment.set(slot, piece);
+            }
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            let health = health(&mut world, a);
+            let entity_random = world.context().entity_random.clone();
+            let level_random = world.context().random.clone();
+            (health, entity_random, level_random, a, v)
+        };
+        let mut source = DamageSource::of("minecraft:mob_attack");
+        for i in 0..2000 {
+            let seed = i * 7_919 + 11;
+            let (_plain_health, entity_random, level_random, a, _v) = plain_hit(seed, false);
+            source.direct = Some(EntityRef::Stored(a));
+            source.causing = Some(EntityRef::Stored(a));
+            let chest = tool("minecraft:diamond_chestplate", &[("thorns", 3)]);
+            let legs = tool("minecraft:diamond_leggings", &[("thorns", 3)]);
+            let empty = ItemStack::EMPTY;
+            // Batched: both pieces drawn in one pass.
+            let batched_amounts: Vec<f32> = {
+                let mut eq = vec![empty.clone(); 8];
+                eq[EQUIPMENT_ORDER
+                    .iter()
+                    .position(|s| *s == EquipmentSlot::Chest)
+                    .unwrap()] = chest.clone();
+                eq[EQUIPMENT_ORDER
+                    .iter()
+                    .position(|s| *s == EquipmentSlot::Legs)
+                    .unwrap()] = legs.clone();
+                let mut level = level_random.clone();
+                let mut entity = entity_random.clone();
+                crate::enchant::post_attack_with(
+                    &empty,
+                    &eq,
+                    None,
+                    None,
+                    &source,
+                    &mut SourceRandom(&mut level),
+                    &mut entity,
+                )
+                .iter()
+                .filter_map(|effect| match effect {
+                    PostAttackEffect::DamageEntity { amount, .. } => Some(*amount),
+                    _ => None,
+                })
+                .collect()
+            };
+            if batched_amounts.len() != 2 {
+                continue;
+            }
+            // Interleaved, measured: each piece's hurt replays in a scratch world
+            // between the two draws, so the stream offsets and the zombie's armour
+            // and invulnerability window are the pipeline's own, not modelled here.
+            let hurt_amounts = |world: &mut MemoryWorld, za: i32, zv: i32, amounts: &[f32]| {
+                for amount in amounts {
+                    let mut thorns = DamageSource::of("minecraft:thorns");
+                    thorns.direct = Some(EntityRef::Stored(zv));
+                    thorns.causing = Some(EntityRef::Stored(zv));
+                    crate::entity::physics::inside::hurt_stored(world, za, &thorns, *amount);
+                }
+            };
+            let interleaved_health = {
+                let (mut scratch, za, zv) = arena("minecraft:zombie", "minecraft:cow");
+                scratch.context().entity_random = entity_random.clone();
+                let mut level = level_random.clone();
+                let mut outcome = None;
+                let mut amounts = Vec::new();
+                for piece in [&legs, &chest] {
+                    let mut eq = vec![empty.clone(); 8];
+                    eq[EQUIPMENT_ORDER
+                        .iter()
+                        .position(|s| *s == EquipmentSlot::Chest)
+                        .unwrap()] = piece.clone();
+                    let mut entity = scratch.context().entity_random.clone();
+                    let effects = crate::enchant::post_attack_with(
+                        &empty,
+                        &eq,
+                        None,
+                        None,
+                        &source,
+                        &mut SourceRandom(&mut level),
+                        &mut entity,
+                    );
+                    scratch.context().entity_random = entity;
+                    match effects.iter().find_map(|effect| match effect {
+                        PostAttackEffect::DamageEntity { amount, .. } => Some(*amount),
+                        _ => None,
+                    }) {
+                        Some(amount) => {
+                            amounts.push(amount);
+                            hurt_amounts(&mut scratch, za, zv, &[amount]);
+                        }
+                        None => break,
+                    }
+                }
+                if amounts.len() == 2 {
+                    outcome = Some(health(&mut scratch, za));
+                }
+                outcome
+            };
+            let batched_health = {
+                let (mut scratch, za, zv) = arena("minecraft:zombie", "minecraft:cow");
+                hurt_amounts(&mut scratch, za, zv, &batched_amounts);
+                health(&mut scratch, za)
+            };
+            let Some(predicted) = interleaved_health else {
+                continue;
+            };
+            if (predicted - batched_health).abs() < 1e-4 {
+                continue;
+            }
+            // The searched seed separates the orders: the real hit must land the
+            // interleaved total.
+            let (health, ..) = plain_hit(seed, true);
+            assert!(
+                (health - predicted).abs() < 1e-3,
+                "seed {seed}: attacker health {health}, interleaved predicts {predicted} \
+                 (batched would be {batched_health}) amounts batched={batched_amounts:?}"
+            );
+            return;
+        }
+        panic!("no seed separating batched from interleaved thorns draws");
+    }
+
+    /// Thorns on the victim's armour wears the piece by 2 when it triggers against a
+    /// mob's melee attack (`change_item_damage`, through Unbreaking): the effect's
+    /// owner is the victim, not the attacking mob.
+    #[test]
+    fn thorns_wears_the_victim_armour_on_mob_melee() {
+        let mut triggered = false;
+        for i in 0..200 {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            world.seed_randoms(0, i * 7_919, 0);
+            let chest = tool("minecraft:diamond_chestplate", &[("thorns", 3)]);
+            mob_mut(&mut world, v)
+                .mob
+                .equipment
+                .set(EquipmentSlot::Chest, chest);
+            let attacker_before = health(&mut world, a);
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            if health(&mut world, a) < attacker_before {
+                triggered = true;
+                let worn = mob_mut(&mut world, v)
+                    .mob
+                    .equipment
+                    .get(EquipmentSlot::Chest)
+                    .clone();
+                // One durability from the hit itself, two from Thorns' change_item_damage.
+                assert_eq!(worn.damage(), 3, "the thorns piece wears by 2 more");
+                break;
+            }
+        }
+        assert!(triggered, "Thorns III triggers within 200 seeds");
     }
 }

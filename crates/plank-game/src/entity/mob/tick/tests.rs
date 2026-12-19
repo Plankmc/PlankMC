@@ -1120,3 +1120,90 @@ fn mob_with_soul_speed_boots_gets_the_modifier_and_particles() {
         .count();
     assert_eq!(bursts, 1, "one soul burst on the periodic tick");
 }
+
+/// A mob's Soul Speed modifier follows its boots: picked up (equipped) while standing on
+/// soul sand it activates without a block change, and removed with the boots.
+#[test]
+fn mob_soul_speed_modifier_follows_equipping_and_removing_the_boots() {
+    let mut world = MemoryWorld::new();
+    let sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), sand);
+        }
+    }
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let has = |world: &MemoryWorld| {
+        mob(world, cow).living.attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet",
+        )
+    };
+    // Bare feet tick to settle in the block, then the boots go on.
+    world.step(1);
+    assert!(!has(&world));
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(EquipmentSlot::Feet, boots);
+        }
+        _ => unreachable!(),
+    }
+    world.step(1);
+    assert!(has(&world), "equipping activates Soul Speed at once");
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(EquipmentSlot::Feet, ItemStack::EMPTY);
+        }
+        _ => unreachable!(),
+    }
+    world.step(1);
+    assert!(!has(&world), "removing the boots deactivates Soul Speed");
+}
+
+/// A mob landing reruns its location-based enchantment effects
+/// (`checkFallDamage`'s `onChangedBlock`), even inside the same block: a Frost
+/// Walker cow already settled in its block refreezes on landing.
+#[test]
+fn mob_landing_reruns_location_effects() {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(BlockPos::new(x, 63, z), water);
+        }
+    }
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("frost_walker", 2)]);
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+        m.mob.equipment.set(EquipmentSlot::Feet, boots.clone());
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    // The cow has already run its location effects in this block.
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => mob.mob.last_block = Some(BlockPos::new(0, 64, 0)),
+        _ => unreachable!(),
+    }
+    land_from(&mut world, cow, 2.0);
+    let frosted = plank_data::blocks::default_state("minecraft:frosted_ice").unwrap();
+    assert_eq!(
+        world.state(BlockPos::new(0, 63, 0)),
+        frosted,
+        "the landing froze the water under the cow"
+    );
+}

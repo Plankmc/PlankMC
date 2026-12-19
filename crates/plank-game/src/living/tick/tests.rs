@@ -23,6 +23,7 @@ struct Ctx<'a> {
     equipment: Vec<ItemStack>,
     abilities: Abilities,
     events: LivingEvents,
+    known_movement: Vec3,
 }
 
 impl LivingCtx for Ctx<'_> {
@@ -46,6 +47,10 @@ impl LivingCtx for Ctx<'_> {
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
     }
+
+    fn known_movement(&self) -> Vec3 {
+        self.known_movement
+    }
 }
 
 struct Rig {
@@ -55,6 +60,7 @@ struct Rig {
     equipment: Vec<ItemStack>,
     abilities: Abilities,
     input: TickInput,
+    known_movement: Vec3,
 }
 
 impl Rig {
@@ -68,6 +74,7 @@ impl Rig {
             equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
             abilities: Abilities::default(),
             input: TickInput::standing(feet),
+            known_movement: Vec3::ZERO,
         }
     }
 
@@ -80,6 +87,7 @@ impl Rig {
             equipment: self.equipment.clone(),
             abilities: self.abilities,
             events: LivingEvents::new(),
+            known_movement: self.known_movement,
         };
         let report = player_tick(&mut self.state, &mut self.body, &mut ctx, &self.input);
         (report, ctx.events.take())
@@ -140,6 +148,7 @@ fn living_tick_order() {
             TickStep::HurtTime,
             TickStep::Effects,
             TickStep::UseItem,
+            TickStep::EquipmentChanges,
             TickStep::CombatRecheck,
             TickStep::PeacefulRegeneration,
             TickStep::FallResets,
@@ -651,6 +660,7 @@ fn mv_b2_a_player_fall_with_may_fly_does_nothing() {
             ..Abilities::default()
         },
         events: LivingEvents::new(),
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(
@@ -677,6 +687,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0).0, 6);
@@ -697,6 +708,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(1.9);
     let _ = cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
@@ -723,6 +735,7 @@ fn mv_b2_a_refused_player_fall_hurt_plays_no_fall_sounds() {
             equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
             abilities: Abilities::default(),
             events: LivingEvents::new(),
+            known_movement: Vec3::ZERO,
         };
         let mut fall = FallDamage::plain(10.0);
         assert_eq!(
@@ -757,6 +770,7 @@ fn mv_b2_player_fall_sounds_come_after_the_hurt() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(10.0);
     assert_eq!(
@@ -829,6 +843,7 @@ fn fire_melts_frozen_players_only_in_26_4() {
                 equipment: rig.equipment.clone(),
                 abilities: rig.abilities,
                 events: LivingEvents::new(),
+                known_movement: Vec3::ZERO,
             };
             super::tick_freezing(
                 &mut rig.state,
@@ -846,4 +861,118 @@ fn fire_melts_frozen_players_only_in_26_4() {
             assert_eq!(rig.state.ticks_frozen, expected, "{version:?}");
         });
     }
+}
+
+/// Soul Speed's location modifiers follow the boots, not the block: equipping the boots
+/// while standing still on soul sand activates them at once (`collectEquipmentChanges`
+/// runs the new slot's location effects), and taking them off removes them even though
+/// the player never leaves the block.
+#[test]
+fn soul_speed_modifier_follows_equipping_and_removing_the_boots() {
+    let feet = Vec3::new(0.5, 1.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    let has = |rig: &Rig| {
+        rig.state.attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet",
+        )
+    };
+    // Bare feet: a tick to settle in the block.
+    rig.tick();
+    assert!(!has(&rig));
+    // Boots on, same block: the modifier is active after the tick.
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let feet_index = EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Feet)
+        .unwrap();
+    rig.equipment[feet_index] = boots;
+    rig.tick();
+    assert!(has(&rig), "equipping activates Soul Speed at once");
+    assert!(rig.state.attributes.has_modifier(
+        "minecraft:movement_efficiency",
+        "minecraft:enchantment.soul_speed/feet"
+    ));
+    // Boots off, same block: both modifiers leave with the item.
+    rig.equipment[feet_index] = ItemStack::EMPTY;
+    rig.tick();
+    assert!(!has(&rig), "removing the boots deactivates Soul Speed");
+    assert!(!rig.state.attributes.has_modifier(
+        "minecraft:movement_efficiency",
+        "minecraft:enchantment.soul_speed/feet"
+    ));
+}
+
+/// Soul Speed's tick particles for a player: the facts carry the player's known
+/// movement (the last accepted move's delta), so a moving player in Soul Speed boots
+/// on soul sand sheds a soul particle every fifth tick, as a mob does.
+#[test]
+fn soul_speed_player_sheds_particles_while_moving() {
+    let feet = Vec3::new(0.5, 1.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let feet_index = EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Feet)
+        .unwrap();
+    rig.equipment[feet_index] = boots;
+    rig.known_movement = Vec3::new(0.2, 0.0, 0.0);
+    rig.world.context().events.drain().for_each(drop);
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let soul = crate::world::events::Particle::Simple(
+        plank_items::registry::id_of("minecraft:particle_type", "minecraft:soul").unwrap(),
+    );
+    let bursts = rig
+        .world
+        .context()
+        .events
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::world::events::WorldEvent::Particles {
+                    particle,
+                    count: 0,
+                    ..
+                } if *particle == soul
+            )
+        })
+        .count();
+    assert_eq!(bursts, 2, "one soul burst every fifth tick while moving");
+
+    // Standing still (no known movement): no particles.
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    rig.equipment[feet_index] =
+        crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    rig.world.context().events.drain().for_each(drop);
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let bursts = rig
+        .world
+        .context()
+        .events
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::world::events::WorldEvent::Particles {
+                    particle,
+                    count: 0,
+                    ..
+                } if *particle == soul
+            )
+        })
+        .count();
+    assert_eq!(bursts, 0, "a standing player sheds no soul particles");
 }

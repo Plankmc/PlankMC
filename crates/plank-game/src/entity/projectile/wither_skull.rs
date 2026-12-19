@@ -9,8 +9,8 @@
 //! skull overrides only `getInertia`), never burning.
 //!
 //! **Hits**: an entity hit takes `wither_skull` 8 (direct the skull, causing its owner); a
-//! victim that survives runs no post-attack effects; a killed one heals the living owner 5. A
-//! hurt living victim then gets Wither (amplifier 1: 10 seconds on normal, 40 on hard). Any
+//! victim that survives the hurt runs the post-attack effects, a killed one heals the living
+//! owner 5. A hurt living victim then gets Wither (amplifier 1: 10 seconds on normal, 40 on hard). Any
 //! hit explodes at the skull's position, power 1, no fire, the mob block interaction, then
 //! discards the skull; the explosion's damage source is `minecraft:player_explosion` with the
 //! skull direct and its owner causing when there is an owner (vanilla's
@@ -246,7 +246,13 @@ fn on_hit_entity(
         return;
     }
     let alive = victim_alive(world.as_dyn(), players, victim);
-    if !alive {
+    if alive {
+        // `WitherSkull.onHitEntity`: a surviving victim of a living owner's skull runs
+        // the post-attack effects.
+        if owner.is_some_and(|owner| is_living(world.as_dyn(), owner)) {
+            super::arrow::post_attack_effects(world, players, None, victim, &source);
+        }
+    } else {
         heal_owner(world, owner);
     }
     if is_living(world.as_dyn(), victim) {
@@ -421,4 +427,111 @@ pub fn decode(stored: &Compound, skull: &mut WitherSkullState) {
 pub fn encode(out: &mut Compound, skull: &WitherSkullState) {
     out.insert("acceleration_power", skull.acceleration_power);
     out.insert("dangerous", skull.dangerous);
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::players::NoPlayers;
+    use crate::entity::{Entity, EntityBase, add_fresh_entity, types};
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
+
+    fn test_world() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        let (min_y, height) = (world.min_y(), world.height());
+        world.context().entities.set_height(min_y, height);
+        world
+    }
+
+    fn spawn_skull(world: &mut MemoryWorld, pos: Vec3, motion: Vec3) -> i32 {
+        let type_id = types::type_id("minecraft:wither_skull").unwrap();
+        let info = types::info(type_id).unwrap();
+        let id = world.context().entity_ids.next();
+        let mut base = EntityBase::new(
+            id,
+            0x7000 + u128::from(id.unsigned_abs()),
+            type_id,
+            pos,
+            info.width,
+            info.height,
+        );
+        base.motion = motion;
+        add_fresh_entity(
+            world,
+            Entity {
+                base,
+                kind: EntityKind::Projectile(Box::new(
+                    crate::entity::projectile::Projectile::for_type("minecraft:wither_skull")
+                        .unwrap(),
+                )),
+            },
+        )
+    }
+
+    /// One skull owned by a blaze hitting the chest cow: the cow's chestplate damage
+    /// and the blaze's health afterwards.
+    fn skull_hit(seed: i64, thorns: bool) -> (i32, f32) {
+        let mut world = test_world();
+        world.seed_randoms(0, seed, 0);
+        let blaze = world.add_mob("minecraft:blaze", Vec3::new(-10.5, 64.0, 0.5));
+        let owner_uuid = world.context_ref().entities.get(blaze).unwrap().base.uuid;
+        let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        let chest = if thorns {
+            crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+        } else {
+            crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+        };
+        match &mut world.context().entities.get_mut(cow).unwrap().kind {
+            EntityKind::Mob(mob) => {
+                mob.mob.equipment.set(
+                    plank_items::components::equippable::EquipmentSlot::Chest,
+                    chest,
+                );
+            }
+            _ => unreachable!(),
+        }
+        let id = spawn_skull(
+            &mut world,
+            Vec3::new(-2.5, 65.0, 0.5),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        get_mut(&mut world, id).unwrap().common.owner = Some(owner_uuid);
+        let mut players = NoPlayers;
+        on_hit_entity(&mut world, &mut players, id, EntityRef::Stored(cow));
+        let wear = match &world.context_ref().entities.get(cow).unwrap().kind {
+            EntityKind::Mob(mob) => mob
+                .mob
+                .equipment
+                .get(plank_items::components::equippable::EquipmentSlot::Chest)
+                .damage(),
+            _ => unreachable!(),
+        };
+        let health = match &world.context_ref().entities.get(blaze).unwrap().kind {
+            EntityKind::Mob(mob) => mob.living.health,
+            _ => unreachable!(),
+        };
+        (wear, health)
+    }
+
+    /// `WitherSkull.onHitEntity` runs the surviving victim's post-attack effects:
+    /// Thorns wears the cow's chestplate by 2 more and damages the owning blaze.
+    #[test]
+    fn wither_skull_hit_triggers_thorns() {
+        let mut triggered = false;
+        for i in 0..200 {
+            let seed = i * 7_919 + 3;
+            let (thorns_wear, thorns_owner) = skull_hit(seed, true);
+            let (plain_wear, plain_owner) = skull_hit(seed, false);
+            if thorns_wear > plain_wear {
+                assert_eq!(thorns_wear - plain_wear, 2, "seed {seed}");
+                assert!(thorns_owner < plain_owner, "Thorns damages the blaze");
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "Thorns triggers within 200 seeds");
+    }
 }

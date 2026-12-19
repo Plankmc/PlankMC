@@ -424,8 +424,14 @@ pub(crate) fn broadcast_latency(players: &mut FxHashMap<ConnectionId, Player>) {
 }
 
 /// `UPDATE_HAT` (action byte 0x80) to everyone after a client information packet toggled the
-/// player's hat layer (vanilla `handleClientInformation`).
-pub(crate) fn broadcast_hat(players: &mut FxHashMap<ConnectionId, Player>, changed: ConnectionId) {
+/// player's hat layer (vanilla `handleClientInformation`'s `broadcastAll`): every player of
+/// every level, the ones set aside while the sender's level is worked on included
+/// (tracking review 7).
+pub(crate) fn broadcast_hat(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    away: &mut FxHashMap<ConnectionId, Player>,
+    changed: ConnectionId,
+) {
     let Some(entry) = players.get(&changed).map(Player::info_entry) else {
         return;
     };
@@ -435,7 +441,7 @@ pub(crate) fn broadcast_hat(players: &mut FxHashMap<ConnectionId, Player>, chang
     }) else {
         return;
     };
-    for player in players.values_mut() {
+    for player in players.values_mut().chain(away.values_mut()) {
         player.send_bytes(&packet);
     }
 }

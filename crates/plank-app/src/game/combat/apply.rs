@@ -798,8 +798,8 @@ impl ServerState {
     /// level random (a mob has no infinite materials; Unbreaking applies), the changed stack
     /// written back to its slot (the equipment update follows in the entity phase). A stack
     /// that breaks runs `onEquippedItemBroken` (`LivingEntity` 3898-3911): the slot's break
-    /// entity event goes out and the item's effects leave (its attribute modifiers at once;
-    /// a mob keeps no location-based enchantment state to stop).
+    /// entity event goes out and the item's effects leave (its attribute modifiers and its
+    /// active location-based effects at once).
     fn damage_mob_equipment(&mut self, id: i32, slot: EquipmentSlot, amount: i32) {
         if amount == 0 {
             return;
@@ -927,115 +927,129 @@ impl ServerState {
         attacker_facts.fall_flying = self.is_fall_flying(connection);
         let attacker_pos = attacker_facts.pos;
         // The requirements draw from the level random, the effects (Bane's roll included)
-        // from the entity random.
-        let mut entity_random = self.block_changes.context.entity_random.clone();
-        let effects = {
-            let mut level_random = SourceRandom(self.interaction.level_random());
-            plank_game::enchant::post_attack_with(
-                &weapon,
-                &equipment,
-                Some(&facts),
-                Some(&attacker_facts),
-                source,
-                &mut level_random,
-                &mut entity_random,
-            )
-        };
-        self.block_changes.context.entity_random = entity_random;
-        let entity_of = |who: PostAttackTarget| match who {
-            PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
-                EntityRef::Player(attacker_id)
-            }
-            PostAttackTarget::Victim => target,
-        };
-        for effect in effects {
-            match effect {
-                PostAttackEffect::Ignite { target, seconds } => {
-                    // `igniteForSeconds`: `Mth.floor(seconds × 20)` ticks.
-                    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor")]
-                    let ticks = (seconds * 20.0).floor() as i32;
-                    match entity_of(target) {
-                        EntityRef::Player(id) => self.ignite_player(id, ticks),
-                        EntityRef::Stored(id) => self.ignite_mob(id, ticks),
+        // from the entity random, applied as they are drawn: the stream goes back
+        // into the world around each application, so a hurt's own draws land
+        // between this effect's draws and the next one's.
+        let mut entity_random = std::mem::replace(
+            &mut self.block_changes.context.entity_random,
+            plank_game::util::java_random::JavaRandom::new(0),
+        );
+        let mut level_random = self.interaction.level_random().clone();
+        let mut apply_effect =
+            |effect: PostAttackEffect, random: &mut plank_game::util::java_random::JavaRandom| {
+                self.block_changes.context.entity_random =
+                    std::mem::replace(random, plank_game::util::java_random::JavaRandom::new(0));
+                let entity_of = |who: PostAttackTarget| match who {
+                    PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
+                        EntityRef::Player(attacker_id)
                     }
-                }
-                PostAttackEffect::DamageEntity {
-                    target,
-                    kind,
-                    amount,
-                    owner,
-                } => {
-                    let owner = entity_of(owner);
-                    let source = DamageSource {
+                    PostAttackTarget::Victim => target,
+                };
+                match effect {
+                    PostAttackEffect::Ignite { target, seconds } => {
+                        // `igniteForSeconds`: `Mth.floor(seconds × 20)` ticks.
+                        #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor")]
+                        let ticks = (seconds * 20.0).floor() as i32;
+                        match entity_of(target) {
+                            EntityRef::Player(id) => self.ignite_player(id, ticks),
+                            EntityRef::Stored(id) => self.ignite_mob(id, ticks),
+                        }
+                    }
+                    PostAttackEffect::DamageEntity {
+                        target,
                         kind,
-                        direct: Some(owner),
-                        causing: Some(owner),
-                        position: None,
-                    };
-                    match entity_of(target) {
-                        EntityRef::Player(id) => self.hurt_player(id, &source, amount),
-                        EntityRef::Stored(id) => {
-                            self.hurt_mob(id, &source, amount);
-                        }
-                    }
-                }
-                PostAttackEffect::ChangeItemDamage {
-                    amount,
-                    owner,
-                    slot,
-                } => match entity_of(owner) {
-                    EntityRef::Player(id) => {
-                        if let Some(owner) = self.connection_of(id) {
-                            self.damage_equipment(owner, slot, amount);
-                        }
-                    }
-                    // A mob's own armour wears too (M11a: the victim's Thorns).
-                    EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
-                },
-                PostAttackEffect::MobEffect {
-                    target,
-                    effect,
-                    duration,
-                    amplifier,
-                } => {
-                    let instance = plank_game::living::effects::MobEffectInstance::new(
-                        effect, duration, amplifier,
-                    );
-                    match entity_of(target) {
-                        EntityRef::Player(id) => {
-                            if let Some(victim) = self.connection_of(id) {
-                                let _ = self.with_living(victim, |state, ctx| {
-                                    plank_game::living::effects::add_effect(state, ctx, instance);
-                                });
+                        amount,
+                        owner,
+                    } => {
+                        let owner = entity_of(owner);
+                        let source = DamageSource {
+                            kind,
+                            direct: Some(owner),
+                            causing: Some(owner),
+                            position: None,
+                        };
+                        match entity_of(target) {
+                            EntityRef::Player(id) => self.hurt_player(id, &source, amount),
+                            EntityRef::Stored(id) => {
+                                self.hurt_mob(id, &source, amount);
                             }
                         }
-                        EntityRef::Stored(id) => {
-                            plank_game::entity::mob::living::give_effect(
-                                &mut self.level_blocks(),
-                                id,
-                                instance,
-                            );
-                            self.drain_entity_events();
+                    }
+                    PostAttackEffect::ChangeItemDamage {
+                        amount,
+                        owner,
+                        slot,
+                    } => match entity_of(owner) {
+                        EntityRef::Player(id) => {
+                            if let Some(owner) = self.connection_of(id) {
+                                self.damage_equipment(owner, slot, amount);
+                            }
+                        }
+                        // A mob's own armour wears too (M11a: the victim's Thorns).
+                        EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
+                    },
+                    PostAttackEffect::MobEffect {
+                        target,
+                        effect,
+                        duration,
+                        amplifier,
+                    } => {
+                        let instance = plank_game::living::effects::MobEffectInstance::new(
+                            effect, duration, amplifier,
+                        );
+                        match entity_of(target) {
+                            EntityRef::Player(id) => {
+                                if let Some(victim) = self.connection_of(id) {
+                                    let _ = self.with_living(victim, |state, ctx| {
+                                        plank_game::living::effects::add_effect(
+                                            state, ctx, instance,
+                                        );
+                                    });
+                                }
+                            }
+                            EntityRef::Stored(id) => {
+                                plank_game::entity::mob::living::give_effect(
+                                    &mut self.level_blocks(),
+                                    id,
+                                    instance,
+                                );
+                                self.drain_entity_events();
+                            }
+                        }
+                    }
+                    // B44: Wind Burst's burst, run from the attacker's next living tick.
+                    PostAttackEffect::Explode {
+                        target: affected,
+                        effect,
+                        level,
+                    } => {
+                        let (entity, pos) = match affected {
+                            PostAttackTarget::Victim => (target, victim_pos),
+                            _ => (EntityRef::Player(attacker_id), attacker_pos),
+                        };
+                        let params = effect.params(level, entity, pos);
+                        if let Some(player) = self.players.get_mut(&connection) {
+                            mace::queue_explosion(player.living_mut(), params);
                         }
                     }
                 }
-                // B44: Wind Burst's burst, run from the attacker's next living tick.
-                PostAttackEffect::Explode {
-                    target: affected,
-                    effect,
-                    level,
-                } => {
-                    let (entity, pos) = match affected {
-                        PostAttackTarget::Victim => (target, victim_pos),
-                        _ => (EntityRef::Player(attacker_id), attacker_pos),
-                    };
-                    let params = effect.params(level, entity, pos);
-                    if let Some(player) = self.players.get_mut(&connection) {
-                        mace::queue_explosion(player.living_mut(), params);
-                    }
-                }
-            }
-        }
+                *random = std::mem::replace(
+                    &mut self.block_changes.context.entity_random,
+                    plank_game::util::java_random::JavaRandom::new(0),
+                );
+            };
+        plank_game::enchant::post_attack_streaming(
+            &weapon,
+            &equipment,
+            Some(&facts),
+            Some(&attacker_facts),
+            source,
+            &mut SourceRandom(&mut level_random),
+            &mut entity_random,
+            &mut apply_effect,
+        );
+        *self.interaction.level_random() = level_random;
+        self.block_changes.context.entity_random = entity_random;
     }
 
     /// M11a: the enchantment facts of the mob `id` (its type, position, flags, non-empty

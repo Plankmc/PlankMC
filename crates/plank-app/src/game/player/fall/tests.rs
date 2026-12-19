@@ -4,7 +4,8 @@
 #![allow(
     clippy::float_cmp,
     clippy::unwrap_used,
-    reason = "exact values in tests"
+    clippy::cast_possible_truncation,
+    reason = "exact values in tests; test positions are small"
 )]
 
 use std::time::Instant;
@@ -535,4 +536,53 @@ fn a_rider_fall_is_capped_by_the_impulse() {
     }
     assert_eq!(before - state.players[&1].living().health, 3.0);
     assert_eq!(state.players[&1].living().impulse.impact, None);
+}
+
+/// A landing runs the location-based enchantment effects (`checkFallDamage`'s
+/// `onChangedBlock`), even inside the same block: a Frost Walker player who jumps in
+/// place refreezes the water beside the landing spot.
+#[test]
+fn landing_refreezes_frost_walker_water() {
+    use std::collections::BTreeMap;
+
+    use plank_game::world::BlockWorld;
+    use plank_items::components::records::Enchantments;
+    use plank_items::registry::{Enchantments as EnchantmentRegistry, Ref};
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let (mut state, spawn) = joined();
+    let bx = spawn.x.floor() as i32;
+    let by = spawn.y.floor() as i32;
+    let bz = spawn.z.floor() as i32;
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    let pond = BlockPos::new(bx + 2, by - 1, bz);
+    state
+        .level_blocks()
+        .set_block_default(pond, water, plank_game::world::flags::UpdateFlags::ALL);
+    // Frost Walker II boots on the feet.
+    let mut boots = ItemStack::of(ItemId::from_name("minecraft:diamond_boots").unwrap(), 1);
+    let levels: BTreeMap<Ref<EnchantmentRegistry>, i32> =
+        [(Ref::from_name("minecraft:frost_walker").unwrap(), 2)]
+            .into_iter()
+            .collect();
+    boots.set(
+        ComponentType::ENCHANTMENTS,
+        ComponentValue::Enchantments(std::sync::Arc::new(Enchantments { levels })),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(36, boots);
+    // Jump in place and land in the same block.
+    move_to(&mut state, spawn, spawn.y + 1.0, false);
+    move_to(&mut state, spawn, spawn.y, true);
+    let frosted = plank_data::blocks::default_state("minecraft:frosted_ice").unwrap();
+    assert_eq!(
+        state.level_blocks().state(pond),
+        frosted,
+        "the landing froze the pond beside the player"
+    );
 }
