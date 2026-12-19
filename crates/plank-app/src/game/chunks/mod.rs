@@ -1598,6 +1598,110 @@ impl ChunkManager {
         }
     }
 
+    /// Loads or generates the chunk at `pos` on the spot, for a command that must
+    /// read its terrain now (official `ServerLevel.getBlockState` loads or
+    /// generates the chunk it reads): `true` when the chunk is `Ready`
+    /// afterwards. A holder already on its way (loading, generating, or a
+    /// retrogen step) is left to the tick pipeline and answers `false`. The
+    /// ensured chunk carries no ticket, so it unloads on the usual delay unless
+    /// a player's tickets take it meanwhile.
+    pub(in crate::game) fn ensure_ready(
+        &mut self,
+        pos: ChunkPos,
+        storage: &dyn WorldStorage,
+        generator: &dyn ChunkGenerator,
+        now: u64,
+    ) -> bool {
+        if self.get(pos).is_some() {
+            return true;
+        }
+        if self.holders.contains_key(&pos) {
+            return false;
+        }
+        let epoch = self.epoch();
+        let mut holder = ChunkHolder::queued(epoch);
+        holder.state = HolderState::Loading { doomed: false };
+        self.holders.insert(pos, holder);
+        self.in_flight += 1;
+        let key = ChunkKey::new(self.level, pos);
+        let (result, entities, poi) = storage.load_chunk_blocking(key);
+        self.on_loaded_with_records(pos, result, entities, poi, now);
+        if self.get(pos).is_some() {
+            self.schedule_ensured_unload(pos, now);
+            return true;
+        }
+        // The load left a generation owed (missing or proto): make it now,
+        // through the pool's turn order when there is one, mirroring
+        // [`Self::run_generation`].
+        let generating = matches!(
+            self.holders.get(&pos).map(|h| &h.state),
+            Some(HolderState::Generating { retrogen: None, .. })
+        );
+        if !generating {
+            return false;
+        }
+        self.generation.retain(|at| *at != pos);
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            return false;
+        };
+        let HolderState::Generating {
+            persistence,
+            intent,
+            carry,
+            retrogen: _,
+        } = std::mem::replace(&mut holder.state, HolderState::Queued)
+        else {
+            return false;
+        };
+        let persistence = if persistence == Persistence::Persistent && !generator.persistent() {
+            Persistence::Volatile(VolatileReason::NotReproducible)
+        } else {
+            persistence
+        };
+        let chunk = match self.generation_pool.as_mut() {
+            Some(pool) => pool.submit_blocking(ChunkKey::new(self.level, pos), self.dimension),
+            None => Some(Box::new(generator.generate(pos, self.dimension))),
+        };
+        if let Some(chunk) = chunk {
+            self.finish_generation(
+                pos,
+                persistence,
+                intent,
+                carry.as_deref(),
+                *chunk,
+                now,
+                true,
+            );
+            self.schedule_ensured_unload(pos, now);
+            true
+        } else {
+            if let Some(holder) = self.holders.get_mut(&pos) {
+                holder.state = HolderState::Generating {
+                    persistence,
+                    intent,
+                    carry,
+                    retrogen: None,
+                };
+            }
+            self.generation.push_back(pos);
+            false
+        }
+    }
+
+    /// Schedules the delayed unload of a ticketless ensured chunk, as
+    /// [`Self::remove_ref`] does when a holder's last ticket goes.
+    fn schedule_ensured_unload(&mut self, pos: ChunkPos, now: u64) {
+        if let Some(holder) = self.holders.get(&pos)
+            && holder.refs == 0
+        {
+            self.unloads.push_back(Scheduled {
+                due: now.saturating_add(self.tuning.chunk_unload_delay_ticks),
+                pos,
+                epoch: holder.unload_epoch,
+            });
+        }
+    }
+
     /// The level's dimension type.
     pub fn dimension(&self) -> &'static DimensionType {
         self.dimension

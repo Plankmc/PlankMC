@@ -462,6 +462,26 @@ pub trait WorldStorage: Send + Sync {
     /// [`IoCompletion::ChunkLoaded`].
     fn load_chunk(&self, key: ChunkKey);
 
+    /// Loads a chunk, its entities and its POI record on the calling thread, the
+    /// synchronous counterpart of [`WorldStorage::load_chunk`] (vanilla's
+    /// `ServerChunkCache.getChunk` blocking read, used where a command must read
+    /// the terrain of a chunk that is not loaded yet). The answer is the same one
+    /// the asynchronous load would complete with, including every queued save
+    /// ahead of it (read-your-writes). The default answers `Missing` for all
+    /// three parts: a storage that cannot answer synchronously is read as
+    /// holding nothing, so the caller generates the chunk instead.
+    fn load_chunk_blocking(
+        &self,
+        key: ChunkKey,
+    ) -> (ChunkLoadResult, EntityLoadResult, PoiLoadResult) {
+        let _ = key;
+        (
+            ChunkLoadResult::Missing,
+            EntityLoadResult::Missing,
+            PoiLoadResult::Missing,
+        )
+    }
+
     /// Saves a chunk and returns the request's number; completes only on failure
     /// ([`IoCompletion::ChunkSaveFailed`]), which carries that number.
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64;

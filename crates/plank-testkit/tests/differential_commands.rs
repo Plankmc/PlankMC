@@ -2474,6 +2474,13 @@ async fn commands_1_script(server: &Server) -> Report {
         true,
     )
     .await;
+    // A wide range, mostly outside the loaded chunks: the candidates' chunks
+    // are loaded or generated to read their top block, on both servers.
+    s.rcon_masked(
+        "spreadplayers 0 0 1 300 false @e[type=minecraft:cow,tag=spread_cow]",
+        true,
+    )
+    .await;
     s.finish().await
 }
 

@@ -774,6 +774,26 @@ impl WorldStorage for MemoryStorage {
         }
     }
 
+    fn load_chunk_blocking(
+        &self,
+        key: ChunkKey,
+    ) -> (ChunkLoadResult, EntityLoadResult, PoiLoadResult) {
+        let mut state = self.state();
+        state.requests.push(Request::LoadChunk(key));
+        if state.shut_down {
+            return (
+                ChunkLoadResult::Missing,
+                EntityLoadResult::Missing,
+                PoiLoadResult::Missing,
+            );
+        }
+        (
+            state.read_chunk(key),
+            state.read_entities(key),
+            state.read_poi(key),
+        )
+    }
+
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
         let mut state = self.state();
         let request = state.next_request();
