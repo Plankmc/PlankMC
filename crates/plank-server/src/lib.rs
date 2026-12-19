@@ -192,19 +192,23 @@ impl LaunchConfig {
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::from_parts(props, icon, server_dir, PlankConfig::default())
     }
 
     /// Maps vanilla `server.properties` and `plank.toml` onto Plank's settings. `icon` is the
     /// PNG bytes of `server-icon.png`, if present; `server_dir` is the folder the world folder
     /// (`level-name`) is relative to.
+    ///
+    /// Fails when `server-ip` is neither empty, an IP literal nor a resolvable host name:
+    /// vanilla resolves the value with a host-name lookup and refuses to start when it cannot
+    /// be resolved, instead of listening on every interface.
     pub fn from_parts(
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
         plank: PlankConfig,
-    ) -> Self {
+    ) -> Result<Self> {
         let seed = props.seed(|| {
             // A random seed: 64 bits of a v4 UUID are as good as any other source here.
             let bytes = uuid::Uuid::new_v4().into_bytes();
@@ -212,16 +216,11 @@ impl LaunchConfig {
             first.copy_from_slice(&bytes[..8]);
             i64::from_le_bytes(first)
         });
-        let ip: IpAddr = props
-            .server_ip
-            .parse()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let ip = resolve_bind_ip(&props.server_ip)
+            .with_context(|| format!("resolving server-ip `{}`", props.server_ip))?;
         // `rcon.ip` already falls back to `server-ip` when absent; an empty value is all
-        // interfaces, as in the official listener.
-        let rcon_ip: IpAddr = props
-            .rcon_ip
-            .parse()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        // interfaces, as in the official listener. An unresolvable RCON address only disables
+        // RCON (vanilla warns and continues), handled where the listener is built below.
         let settings = ServerSettings {
             motd: TextComponent::text(props.motd.clone()),
             max_players: props.max_players,
@@ -281,10 +280,23 @@ impl LaunchConfig {
                 warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
                 None
             }
-            (true, port) => Some(RconSettings {
-                bind: SocketAddr::new(rcon_ip, port),
-                password: props.rcon_password.clone(),
-            }),
+            (true, port) => match resolve_bind_ip(&props.rcon_ip) {
+                Ok(rcon_ip) => Some(RconSettings {
+                    bind: SocketAddr::new(rcon_ip, port),
+                    password: props.rcon_password.clone(),
+                }),
+                Err(error) => {
+                    // Vanilla resolves the RCON address inside its listener's try block: a
+                    // failure warns and disables RCON, and the server still starts.
+                    let shown = if props.rcon_ip.is_empty() {
+                        "0.0.0.0"
+                    } else {
+                        props.rcon_ip.as_str()
+                    };
+                    warn!("Unable to initialise RCON on {shown}:{port}: {error}");
+                    None
+                }
+            },
         };
         let world = WorldConfig {
             level_name: props.level_name.clone(),
@@ -300,7 +312,7 @@ impl LaunchConfig {
             allow_end: plank.levels.allow_end,
             ..WorldConfig::new(server_dir.join(&props.level_name))
         };
-        Self {
+        Ok(Self {
             settings,
             net,
             plank,
@@ -308,7 +320,7 @@ impl LaunchConfig {
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
-        }
+        })
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
@@ -323,7 +335,37 @@ impl LaunchConfig {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
         let icon = std::fs::read(dir.join("server-icon.png")).ok();
         let plank = PlankConfig::load_with_env(dir, env)?;
-        Ok(Self::from_parts(&props, icon.as_deref(), dir, plank))
+        Self::from_parts(&props, icon.as_deref(), dir, plank)
+    }
+}
+
+/// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
+/// lookup does: empty is every interface, an IP literal is itself, and any other text is a
+/// host name resolved through the system resolver (the first answer wins, as in Java). An
+/// unresolvable name is an error; the caller decides whether that refuses the start
+/// (`server-ip`) or only disables RCON (`rcon.ip`).
+fn resolve_bind_ip(text: &str) -> Result<IpAddr> {
+    use std::net::ToSocketAddrs;
+    resolve_bind_ip_with(text, |host, port| (host, port).to_socket_addrs())
+}
+
+/// [`resolve_bind_ip`] with an injected resolver, so tests never depend on DNS.
+fn resolve_bind_ip_with(
+    text: &str,
+    resolve: impl FnOnce(&str, u16) -> std::io::Result<std::vec::IntoIter<SocketAddr>>,
+) -> Result<IpAddr> {
+    if text.is_empty() {
+        return Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    if let Ok(ip) = text.parse() {
+        return Ok(ip);
+    }
+    match resolve(text, 0) {
+        Ok(mut addrs) => addrs
+            .next()
+            .map(|addr| addr.ip())
+            .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses")),
+        Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
     }
 }
 
@@ -1423,6 +1465,75 @@ mod tests {
     }
 
     #[test]
+    fn server_ip_hostname_binds_the_resolved_loopback_not_every_interface() {
+        // Vanilla resolves `server-ip` as a host name (`InetAddress.getByName`): `localhost`
+        // binds loopback only, never every interface.
+        let mut props = Properties::default();
+        props.set("server-ip", "localhost");
+        let config = LaunchConfig::from_properties(
+            &ServerProperties::from_properties(&props).unwrap(),
+            None,
+            Path::new("srv"),
+        )
+        .unwrap();
+        assert!(
+            config.net.bind.ip().is_loopback(),
+            "server-ip=localhost must bind loopback, got {}",
+            config.net.bind.ip()
+        );
+    }
+
+    #[test]
+    fn bind_ip_resolution_matches_the_host_name_lookup() {
+        let no_dns = |_: &str, _: u16| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such host",
+            ))
+        };
+        let one = |_: &str, port: u16| {
+            Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))].into_iter())
+        };
+        // Empty is every interface; a literal is itself (the resolver is not consulted).
+        assert_eq!(
+            resolve_bind_ip_with("", no_dns).unwrap(),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            resolve_bind_ip_with("192.0.2.7", no_dns).unwrap(),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))
+        );
+        // A host name takes the resolver's first answer.
+        assert_eq!(
+            resolve_bind_ip_with("localhost", one).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        assert!(resolve_bind_ip_with("256.256.256.256", no_dns).is_err());
+    }
+
+    #[test]
+    fn unresolvable_server_ip_refuses_the_start() {
+        let mut props = Properties::default();
+        props.set("server-ip", "256.256.256.256");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        assert!(LaunchConfig::from_properties(&parsed, None, Path::new("srv")).is_err());
+    }
+
+    #[test]
+    fn unresolvable_rcon_ip_only_disables_rcon() {
+        let mut props = Properties::default();
+        props.set("enable-rcon", "true");
+        props.set("rcon.password", "pw");
+        props.set("rcon.ip", "256.256.256.256");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
+        assert!(
+            config.rcon.is_none(),
+            "RCON alone is disabled, the server starts"
+        );
+    }
+
+    #[test]
     fn rcon_properties() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let mut props = Properties::default();
@@ -1432,6 +1543,7 @@ mod tests {
                 None,
                 Path::new("srv"),
             )
+            .unwrap()
         };
         assert!(parse(&props).rcon.is_none());
         assert_eq!(parse(&props).admin_dir.as_deref(), Some(Path::new("srv")));
@@ -1490,6 +1602,7 @@ mod tests {
                 None,
                 dir.path(),
             )
+            .unwrap()
             .rcon
             .expect("RCON enabled");
             assert_eq!(rcon.bind.ip(), expected, "rcon.ip={rcon_ip}");
@@ -1557,7 +1670,7 @@ mod tests {
         props.set("generator-settings", r#"{"layers":[]}"#);
         props.set("region-file-compression", "lz4");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, server_dir);
+        let config = LaunchConfig::from_properties(&parsed, None, server_dir).unwrap();
         assert_eq!(config.world.dir, server_dir.join("my world"));
         assert_eq!(config.world.level_name, "my world");
         assert_eq!(config.world.level_type, "minecraft:flat");
@@ -1571,7 +1684,7 @@ mod tests {
         props.set("plank-pregen-radius", "4");
         props.set("region-file-compression", "bogus");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, server_dir);
+        let config = LaunchConfig::from_properties(&parsed, None, server_dir).unwrap();
         assert_eq!(config.world.pregen_radius, 4);
         assert_eq!(config.world.compression, RegionCompression::Zlib);
     }
@@ -1602,7 +1715,7 @@ mod tests {
     fn from_properties_uses_the_default_plank_config() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let parsed = ServerProperties::from_properties(&Properties::default()).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
         assert_eq!(config.plank, PlankConfig::default());
         assert_eq!(config.settings.proxy_online_mode, parsed.online_mode);
     }
@@ -1615,7 +1728,8 @@ mod tests {
         props.set("accepts-transfers", "TRUE");
         let parsed = ServerProperties::from_properties(&props).unwrap();
         let plank = plank_config((true, false, "secret"), (true, false));
-        let config = LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone());
+        let config =
+            LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone()).unwrap();
         assert_eq!(config.plank, plank);
         assert!(config.net.prevent_proxy_connections);
         assert!(config.net.accepts_transfers);
@@ -1647,7 +1761,8 @@ mod tests {
                                     None,
                                     Path::new("srv"),
                                     plank,
-                                );
+                                )
+                                .unwrap();
                                 let effective_velocity = velocity_enabled && !secret.is_empty();
                                 let expected = online_mode
                                     || (bungee_enabled && bungee_online)
