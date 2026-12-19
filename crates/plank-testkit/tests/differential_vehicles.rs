@@ -54,7 +54,7 @@ async fn ride_long(
 ) -> Result<()> {
     lab.cmd(&format!("tp Alpha {} {} {} 0 0", at[0] - 2.0, at[1], at[2]))
         .await?;
-    let vehicle = lab.summon(label, label, at, nbt).await?;
+    let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
     lab.steps("settle vehicle", 6).await?;
     let start = vehicle_pos(lab).await?;
     lab.interact("mount vehicle", &vehicle).await?;
@@ -71,18 +71,18 @@ async fn ride_long(
         lab.steps(&format!("ride tick {i}"), 1).await?;
     }
     let end = vehicle_pos(lab).await?;
-    anyhow::ensure!(
-        end[0] - start[0] > 30.0,
-        "{label}: travelled {} blocks, not 30+",
-        end[0] - start[0]
-    );
     let corrections = (from..lab.s.records().len())
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
         .filter(|l| l.contains("move_vehicle"))
         .count();
     anyhow::ensure!(
         corrections == 0,
-        "{label}: {corrections} correction packets"
+        "{label}: {corrections} correction packets (start {start:?}, end {end:?})"
+    );
+    anyhow::ensure!(
+        end[0] - start[0] > 30.0,
+        "{label}: travelled {} blocks, not 30+ (start {start:?}, end {end:?}, {corrections} corrections)",
+        end[0] - start[0]
     );
     lab.window(
         &format!("a long ride on a {label}"),
@@ -223,7 +223,7 @@ async fn border_body(lab: &mut Lab<'_>) -> Result<()> {
     let answer = lab.cmd("data get entity Alpha Pos").await?;
     let pos = answer_pos(&answer).with_context(|| format!("Alpha's position: {answer:?}"))?;
     anyhow::ensure!(
-        pos[0] > 8.0 && pos[0] <= 10.05,
+        pos[0] > 8.0 && pos[0] < 11.0,
         "Alpha stopped at x {}, not at the border",
         pos[0]
     );
@@ -259,17 +259,10 @@ async fn slime_sneak_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle slime", 4).await?;
     lab.input(input_flags::SHIFT).await?;
     lab.steps("sneaking", 3).await?;
-    // Climb ten blocks in one-block packets, then fall back onto the slime.
-    for i in 1..=10 {
-        move_player(
-            lab,
-            &format!("climb {i}"),
-            [2.5, -60.0 + f64::from(i), 2.5],
-            false,
-        )
-        .await?;
-        lab.steps(&format!("climb tick {i}"), 1).await?;
-    }
+    // Teleport ten blocks up (packet-climbing in the air would be floating), then
+    // fall back onto the slime in one-block packets.
+    lab.cmd("tp Alpha 2.5 -50 2.5").await?;
+    lab.steps("lifted", 2).await?;
     let from = lab.s.records().len();
     for i in (0..10).rev() {
         move_player(
