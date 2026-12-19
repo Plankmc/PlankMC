@@ -661,3 +661,82 @@ fn m11d_seam_vehicle_kinds_from_names() {
         }
     );
 }
+
+// =============================================================================================
+// The leash tick
+// =============================================================================================
+
+/// The vehicle `id`'s leash data.
+fn vehicle_leash(world: &MemoryWorld, id: i32) -> Option<crate::entity::leash::LeashData> {
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle");
+    };
+    vehicle.leash.clone()
+}
+
+/// Stores the vehicle `id`'s leash data.
+fn set_vehicle_leash(
+    world: &mut MemoryWorld,
+    id: i32,
+    data: Option<crate::entity::leash::LeashData>,
+) {
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+        panic!("a vehicle");
+    };
+    vehicle.leash = data;
+}
+
+/// The lead stacks among the dropped item entities.
+fn dropped_leads(world: &MemoryWorld) -> usize {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Item(item) => item.stack().item().name() == "minecraft:lead",
+            _ => false,
+        })
+        .count()
+}
+
+/// A leashed boat runs the same `Leashable.tickLeash` path as a mob: a saved holder resolves on
+/// its first tick (the leash data is the vehicle's), the elastic pull moves the boat, and a
+/// holder beyond the snap distance breaks the leash with a lead drop.
+#[test]
+fn m11d_seam_vehicle_runs_the_leash_tick() {
+    use crate::entity::leash::LeashData;
+
+    let (mut world, id) = boat_world();
+    let holder = world.add_mob("minecraft:chicken", Vec3::new(10.5, -60.0, 0.5));
+    let uuid = world.context_ref().entities.get(holder).unwrap().base.uuid;
+    let saved = Tag::Compound(Compound::new().with("UUID", crate::entity::item::uuid_tag(uuid)));
+    // As after a reload: the leash comes back from its saved tag, unresolved.
+    set_vehicle_leash(&mut world, id, Some(LeashData::from_tag(&saved)));
+    assert!(
+        !vehicle_leash(&world, id).unwrap().is_resolved(),
+        "a loaded leash starts unresolved"
+    );
+
+    world.step(1);
+    assert!(
+        vehicle_leash(&world, id).unwrap().is_resolved(),
+        "the vehicle tick resolves its leash holder"
+    );
+    let motion = world.context_ref().entities.get(id).unwrap().base.motion;
+    assert!(
+        motion.x > 0.0,
+        "the elastic pull towards the holder: {motion:?}"
+    );
+
+    // Beyond the snap distance the lead breaks (and drops under the entity-drops rule).
+    world.context().entities.get_mut(holder).unwrap().base.pos = Vec3::new(40.5, -60.0, 0.5);
+    world.context().entities.moved(holder);
+    world.step(1);
+    assert!(
+        vehicle_leash(&world, id).is_none(),
+        "the snapped leash is gone"
+    );
+    assert_eq!(dropped_leads(&world), 1, "the lead is dropped");
+}
