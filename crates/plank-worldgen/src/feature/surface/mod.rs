@@ -112,7 +112,7 @@ fn is_air(state: u16) -> bool {
 // ---------------------------------------------------------------------------------------------
 // freeze_top_layer
 
-/// `SnowAndFreezeFeature`: over the 16×16 columns from the origin, freezes the water below the
+/// Freeze top layer: over the 16×16 columns from the origin, freezes the water below the
 /// `MOTION_BLOCKING` surface and lays snow on it where the biome allows, marking snowy blocks.
 #[derive(Debug)]
 struct FreezeTopLayer;
@@ -125,32 +125,48 @@ impl Placer for FreezeTopLayer {
         origin: BlockPos,
     ) -> bool {
         let level = &mut *context.level;
-        let known = known();
-        for dx in 0..16 {
-            for dz in 0..16 {
-                let x = origin.x + dx;
-                let z = origin.z + dz;
-                let y = level.height_at(HeightmapKind::MotionBlocking, x, z);
-                let top = BlockPos::new(x, y, z);
-                let below = offset(top, 0, -1, 0);
-                let biome = level.biome(top);
-                if should_freeze(level, biome, below) {
-                    level.set_block(below, known.ice, UPDATE_CLIENTS);
-                }
-                if snow_can_settle(level, biome, top) {
-                    level.set_block(top, known.snow, UPDATE_CLIENTS);
-                    let below_state = level.block(below);
-                    if property(below_state, "snowy").is_some() {
-                        level.set_block(
-                            below,
-                            with_property(below_state, "snowy", "true"),
-                            UPDATE_CLIENTS,
-                        );
-                    }
-                }
+        for along_x in 0..16 {
+            for along_z in 0..16 {
+                let column_top = BlockPos::new(origin.x + along_x, origin.y, origin.z + along_z);
+                let top = level.heightmap_pos(HeightmapKind::MotionBlocking, column_top);
+                freeze_and_snow_column(level, top);
             }
         }
         true
+    }
+}
+
+/// Works one surface column: freeze first, then snow, in that order. The biome is
+/// read once for the column and serves both tests.
+fn freeze_and_snow_column(level: &mut FeatureLevel<'_>, top: BlockPos) {
+    let below = offset(top, 0, -1, 0);
+    let biome = level.biome(top);
+    freeze_column_below(level, biome, below);
+    snow_column_top(level, biome, top, below);
+}
+
+/// Freezes the block below the surface when the biome is cold enough there and it
+/// holds water.
+fn freeze_column_below(level: &mut FeatureLevel<'_>, biome: u32, below: BlockPos) {
+    if should_freeze(level, biome, below) {
+        level.set_block(below, known().ice, UPDATE_CLIENTS);
+    }
+}
+
+/// Lays snow on the surface when it can settle there, and marks the block below as
+/// snowy when it carries that property.
+fn snow_column_top(level: &mut FeatureLevel<'_>, biome: u32, top: BlockPos, below: BlockPos) {
+    if !snow_can_settle(level, biome, top) {
+        return;
+    }
+    level.set_block(top, known().snow, UPDATE_CLIENTS);
+    let below_state = level.block(below);
+    if property(below_state, "snowy").is_some() {
+        level.set_block(
+            below,
+            with_property(below_state, "snowy", "true"),
+            UPDATE_CLIENTS,
+        );
     }
 }
 
