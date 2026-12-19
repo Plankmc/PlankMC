@@ -1238,19 +1238,23 @@ fn can_pathfind_to_target(cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
 /// `addUnreachableTargetToMemory`: the target appended (the oldest dropped at 5), kept for
 /// 100 ticks.
 fn add_unreachable_target(memories: &mut Memories, target: EntityRef) {
-    let mut unreachable = memories
-        .entities(MemoryId::UnreachableTongueTargets)
-        .to_vec();
-    let should_add = !unreachable.contains(&target);
-    if unreachable.len() == MAX_UNREACHABLE_TONGUE_TARGETS && should_add {
-        unreachable.remove(0);
-    }
-    if should_add {
-        unreachable.push(target);
+    let remembered = memories.entities(MemoryId::UnreachableTongueTargets);
+    // Membership comes first: an already remembered target changes nothing but
+    // the expiry. A newcomer at the cap pushes the oldest entry out; the next
+    // list is built from the old one, then written back with its expiry.
+    let already_remembered = remembered.contains(&target);
+    let drop_oldest = remembered.len() == MAX_UNREACHABLE_TONGUE_TARGETS && !already_remembered;
+    let mut next_list: Vec<EntityRef> = remembered
+        .iter()
+        .copied()
+        .skip(usize::from(drop_oldest))
+        .collect();
+    if !already_remembered {
+        next_list.push(target);
     }
     memories.set_with_expiry(
         MemoryId::UnreachableTongueTargets,
-        MemoryValue::Entities(unreachable),
+        MemoryValue::Entities(next_list),
         UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION,
     );
 }
