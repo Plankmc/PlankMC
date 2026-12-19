@@ -967,56 +967,84 @@ impl GeneRandom for SharedRandom<'_> {
     }
 }
 
-/// `Panda.setGeneFromParents(parent1, parent2)` on the child: one boolean picks which parent
-/// gives the main gene and one which gives the hidden gene, each parent's pick another
-/// boolean (from that parent's random), then the two 1-in-32 mutations of the child's random.
+/// The child's gene pair from its parents: one boolean picks which parent gives
+/// the main gene and one which gives the hidden gene, each parent's pick another
+/// boolean (from that parent's random), then the two 1-in-32 mutations of the
+/// child's random.
 pub fn set_gene_from_parents(
-    random: &mut dyn GeneRandom,
-    child: &mut Mob,
-    parent1: (Gene, Gene),
-    parent2: Option<(Gene, Gene)>,
+    streams: &mut dyn GeneRandom,
+    child_mob: &mut Mob,
+    first_pair: (Gene, Gene),
+    second_pair: Option<(Gene, Gene)>,
 ) {
-    fn one_of(random: &mut JavaRandom, genes: (Gene, Gene)) -> Gene {
-        if random.next_boolean() {
-            genes.0
-        } else {
-            genes.1
-        }
+    mix_child_genes(streams, child_mob, first_pair, second_pair);
+}
+
+/// One parent's pick between its two genes, by one boolean from its random.
+fn pick_one_from_pair(source: &mut JavaRandom, pair: (Gene, Gene)) -> Gene {
+    if source.next_boolean() {
+        pair.0
+    } else {
+        pair.1
     }
-    let branch = random.child().next_boolean();
-    let (mut main, mut hidden) = match parent2 {
-        None => {
-            if branch {
-                let picked = one_of(random.parent(0), parent1);
-                (picked, Gene::from_draw(random.child().next_int(16)))
-            } else {
-                let fresh = Gene::from_draw(random.child().next_int(16));
-                (fresh, one_of(random.parent(0), parent1))
-            }
+}
+
+/// The opening pair before any mutation. Draw order matters: the branch boolean
+/// is already spent by the caller, then the main side draws before the hidden
+/// side in every row, and a fresh gene is drawn only where a parent is absent,
+/// exactly where its place in the pair puts it in the stream.
+fn draw_initial_pair(
+    streams: &mut dyn GeneRandom,
+    branch_flag: bool,
+    first_pair: (Gene, Gene),
+    second_pair: Option<(Gene, Gene)>,
+) -> (Gene, Gene) {
+    match (second_pair, branch_flag) {
+        (None, true) => {
+            let chosen = pick_one_from_pair(streams.parent(0), first_pair);
+            (chosen, Gene::from_draw(streams.child().next_int(16)))
         }
-        Some(parent2) => {
-            if branch {
-                (
-                    one_of(random.parent(0), parent1),
-                    one_of(random.parent(1), parent2),
-                )
-            } else {
-                (
-                    one_of(random.parent(1), parent2),
-                    one_of(random.parent(0), parent1),
-                )
-            }
+        (None, false) => {
+            let fresh = Gene::from_draw(streams.child().next_int(16));
+            (fresh, pick_one_from_pair(streams.parent(0), first_pair))
         }
-    };
-    if random.child().next_int(32) == 0 {
-        main = Gene::from_draw(random.child().next_int(16));
+        (Some(other_pair), true) => (
+            pick_one_from_pair(streams.parent(0), first_pair),
+            pick_one_from_pair(streams.parent(1), other_pair),
+        ),
+        (Some(other_pair), false) => (
+            pick_one_from_pair(streams.parent(1), other_pair),
+            pick_one_from_pair(streams.parent(0), first_pair),
+        ),
     }
-    if random.child().next_int(32) == 0 {
-        hidden = Gene::from_draw(random.child().next_int(16));
+}
+
+/// A 1-in-32 roll from the child's random: only a zero redraws the gene, with a
+/// fresh draw, and the roll is spent either way.
+fn maybe_redraw_after_mutation_roll(child_stream: &mut JavaRandom, current: Gene) -> Gene {
+    if child_stream.next_int(32) == 0 {
+        Gene::from_draw(child_stream.next_int(16))
+    } else {
+        current
     }
-    if let Species::Panda(data) = &mut child.species {
-        data.main_gene = main;
-        data.hidden_gene = hidden;
+}
+
+/// Mix the child's pair: the branch boolean first, then the opening pair, then
+/// the main mutation roll before the hidden one, and the result written in.
+fn mix_child_genes(
+    streams: &mut dyn GeneRandom,
+    child_mob: &mut Mob,
+    first_pair: (Gene, Gene),
+    second_pair: Option<(Gene, Gene)>,
+) {
+    let branch_flag = streams.child().next_boolean();
+    let (mut leading_gene, mut trailing_gene) =
+        draw_initial_pair(streams, branch_flag, first_pair, second_pair);
+    leading_gene = maybe_redraw_after_mutation_roll(streams.child(), leading_gene);
+    trailing_gene = maybe_redraw_after_mutation_roll(streams.child(), trailing_gene);
+    if let Species::Panda(child_posture) = &mut child_mob.species {
+        child_posture.main_gene = leading_gene;
+        child_posture.hidden_gene = trailing_gene;
     }
 }
 
