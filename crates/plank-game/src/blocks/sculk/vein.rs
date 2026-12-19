@@ -451,6 +451,34 @@ impl SculkBehaviour for SculkVeinBehaviour {
     }
 }
 
+/// Turns the support behind one vein face into sculk: writes the block, pushes entities
+/// up, plays the spread sound, spreads veins from the new block, then discharges the
+/// neighbouring veins on every side except the way back to the growing vein.
+fn convert_support_to_sculk(
+    world: &mut dyn BlockWorld,
+    support_cell: BlockPos,
+    support_state: u16,
+    toward_support: Direction,
+    is_world_gen: bool,
+    random: &mut LegacyRandom,
+) {
+    let fresh_sculk = state::default_of(SCULK).unwrap_or(0);
+    world.set_block_default(support_cell, fresh_sculk, UpdateFlags::ALL);
+    crate::entity::push_up::push_entities_up(world, support_state, fresh_sculk, support_cell);
+    play_spread_sound(world, support_cell);
+    let _ = MultifaceSpreader::VEIN.spread_all(world, fresh_sculk, support_cell, is_world_gen);
+    for side in Direction::ALL {
+        if side == toward_support.opposite() {
+            continue;
+        }
+        let beside_cell = relative(support_cell, side);
+        let beside_state = world.state(beside_cell);
+        if name(beside_state) == SCULK_VEIN {
+            on_discharged(world, beside_state, beside_cell, random);
+        }
+    }
+}
+
 /// `SculkVeinBlock.attemptPlaceSculk`: turns a support of one of the vein's faces into sculk.
 fn attempt_place_sculk(
     spreader: &super::SculkSpreader,
@@ -458,37 +486,26 @@ fn attempt_place_sculk(
     pos: BlockPos,
     random: &mut LegacyRandom,
 ) -> bool {
-    let state = world.state(pos);
-    for support in shuffled(&Direction::ALL, random) {
-        if !has_face(state, support) {
+    // The face order is shuffled up front; the first faced support that may be
+    // replaced is converted and the charge step is done.
+    let vein_state = world.state(pos);
+    for face in shuffled(&Direction::ALL, random) {
+        if !has_face(vein_state, face) {
             continue;
         }
-        let support_pos = relative(pos, support);
-        let support_state = world.state(support_pos);
+        let support_cell = relative(pos, face);
+        let support_state = world.state(support_cell);
         if !super::spreader::is_replaceable(support_state, spreader) {
             continue;
         }
-        let default_sculk = state::default_of(SCULK).unwrap_or(0);
-        world.set_block_default(support_pos, default_sculk, UpdateFlags::ALL);
-        crate::entity::push_up::push_entities_up(world, support_state, default_sculk, support_pos);
-        play_spread_sound(world, support_pos);
-        let _ = MultifaceSpreader::VEIN.spread_all(
+        convert_support_to_sculk(
             world,
-            default_sculk,
-            support_pos,
+            support_cell,
+            support_state,
+            face,
             spreader.is_world_generation,
+            random,
         );
-        let skip = support.opposite();
-        for vein_blocks in Direction::ALL {
-            if vein_blocks == skip {
-                continue;
-            }
-            let vein_pos = relative(support_pos, vein_blocks);
-            let possible_vein_block = world.state(vein_pos);
-            if name(possible_vein_block) == SCULK_VEIN {
-                on_discharged(world, possible_vein_block, vein_pos, random);
-            }
-        }
         return true;
     }
     false
