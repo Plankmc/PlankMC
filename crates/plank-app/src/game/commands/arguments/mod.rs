@@ -888,6 +888,11 @@ mod tests {
             ("minecraft:heightmap", wire_of(&HeightmapTypeArgument)),
             ("minecraft:loot_modifier", wire_of(&LootModifierArgument)),
             ("minecraft:loot_predicate", wire_of(&LootPredicateArgument)),
+            (
+                "minecraft:loot_table",
+                wire_of(&LootTableArgument::fishing()),
+            ),
+            ("minecraft:item_slot", wire_of(&SlotArgument)),
             ("minecraft:slot_source", wire_of(&SlotSourceArgument)),
             (
                 "minecraft:context_float_provider",
@@ -954,6 +959,7 @@ mod tests {
                 "minecraft:slot_source"
                     | "minecraft:loot_modifier"
                     | "minecraft:loot_predicate"
+                    | "minecraft:loot_table"
                     | "minecraft:context_float_provider"
                     | "minecraft:context_int_provider"
             );
