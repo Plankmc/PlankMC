@@ -162,6 +162,18 @@ pub struct MeleeAttackGoal {
     pub attack_interval: i32,
 }
 
+/// Why the chase course is retraced on this tick, if it is.
+enum RepathTrigger {
+    /// The course stands: no retrace this tick.
+    HoldCourse,
+    /// No course has been laid yet.
+    FreshCourse,
+    /// The quarry shifted a block or more off the laid course.
+    QuarryShifted,
+    /// The standing quarry won the small chance roll.
+    ChanceRoll,
+}
+
 impl MeleeAttackGoal {
     /// `new MeleeAttackGoal(mob, speed, followingTargetEvenIfNotSeen)` of the given variant.
     pub fn new(kind: MeleeKind, speed: f64, follow_unseen: bool) -> Self {
@@ -311,33 +323,71 @@ impl MeleeAttackGoal {
         }
     }
 
-    fn tick_target(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
-        let Some(facts) = cx.mob.living(target) else {
+    fn tick_target(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef) {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
         self.ticks_until_repath = (self.ticks_until_repath - 1).max(0);
-        let sees = self.follow_unseen || cx.sensing.has_line_of_sight(cx.mob, target);
-        if sees && self.ticks_until_repath <= 0 {
-            let never = self.pathed_target == Vec3::ZERO;
-            let moved = dist_sqr(facts.pos, self.pathed_target) >= 1.0;
-            if never || moved || cx.mob.e().next_float() < 0.05 {
-                self.pathed_target = facts.pos;
-                self.ticks_until_repath = 4 + cx.mob.e().next_int(7);
-                let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-                if dist > 1024.0 {
-                    self.ticks_until_repath += 10;
-                } else if dist > 256.0 {
-                    self.ticks_until_repath += 5;
-                }
-                if !cx.nav.move_to_entity_reach(cx.mob, target, 0, self.speed) {
-                    self.ticks_until_repath += 15;
-                }
-                self.ticks_until_repath = adjusted_tick_delay(true, self.ticks_until_repath);
+        self.refresh_course_if_due(cx, quarry, quarry_facts.pos);
+        self.ticks_until_attack = (self.ticks_until_attack - 1).max(0);
+        self.check_and_perform_attack(cx, quarry);
+    }
+
+    /// The repath phase: only a seen quarry (or one followed unseen) whose pause
+    /// has run out can trigger a fresh course.
+    fn refresh_course_if_due(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        quarry: EntityRef,
+        quarry_ground: Vec3,
+    ) {
+        let sight_flag = self.follow_unseen || cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if !sight_flag || self.ticks_until_repath > 0 {
+            return;
+        }
+        match self.repath_trigger(cx, quarry_ground) {
+            RepathTrigger::HoldCourse => {}
+            RepathTrigger::FreshCourse
+            | RepathTrigger::QuarryShifted
+            | RepathTrigger::ChanceRoll => {
+                self.retrace_course(cx, quarry, quarry_ground);
             }
         }
-        self.ticks_until_attack = (self.ticks_until_attack - 1).max(0);
-        self.check_and_perform_attack(cx, target);
+    }
+
+    /// Why the course is retraced, if it is. Draw order matters: the chance is
+    /// rolled only on a known course whose quarry stood still.
+    fn repath_trigger(&self, cx: &mut AiCx<'_, '_>, quarry_ground: Vec3) -> RepathTrigger {
+        if self.pathed_target == Vec3::ZERO {
+            return RepathTrigger::FreshCourse;
+        }
+        if dist_sqr(quarry_ground, self.pathed_target) >= 1.0 {
+            return RepathTrigger::QuarryShifted;
+        }
+        if cx.mob.e().next_float() < 0.05 {
+            RepathTrigger::ChanceRoll
+        } else {
+            RepathTrigger::HoldCourse
+        }
+    }
+
+    /// Retraces the course to the quarry: the snapshot is stored first, then the
+    /// interval is drawn, the pause grows with the gap, and only then is the new
+    /// course handed to the navigation.
+    fn retrace_course(&mut self, cx: &mut AiCx<'_, '_>, quarry: EntityRef, quarry_ground: Vec3) {
+        self.pathed_target = quarry_ground;
+        self.ticks_until_repath = 4 + cx.mob.e().next_int(7);
+        let gap_sqr = dist_sqr(cx.mob.base().pos, quarry_ground);
+        match gap_sqr {
+            gap if gap > 1024.0 => self.ticks_until_repath += 10,
+            gap if gap > 256.0 => self.ticks_until_repath += 5,
+            _ => {}
+        }
+        if !cx.nav.move_to_entity_reach(cx.mob, quarry, 0, self.speed) {
+            self.ticks_until_repath += 15;
+        }
+        self.ticks_until_repath = adjusted_tick_delay(true, self.ticks_until_repath);
     }
 
     /// `checkAndPerformAttack`: when the cooldown is over, the target in melee range and in
