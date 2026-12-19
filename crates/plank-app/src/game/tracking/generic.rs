@@ -798,12 +798,20 @@ impl Tracking {
     }
 
     /// Whether the tracker of `id` is on its item-frame map period (`ServerEntity.tickCount
-    /// % 10 == 0`, read before this tick's `sendChanges`): a framed map then updates for every
-    /// player of the level.
+    /// % 10 == 0`, read before this tick's `sendChanges`): a framed map then updates for the
+    /// frame's tracked players (Paper).
     pub(in crate::game) fn frame_map_due(&self, id: i32) -> bool {
         self.entities
             .get(&id)
             .is_some_and(|tracker| tracker.tick_count.is_multiple_of(ITEM_FRAME_DATA_PERIOD))
+    }
+
+    /// The viewers tracking the frame `id` (`trackedPlayers` in Paper's item frame branch):
+    /// the only players its map ticks for.
+    pub(in crate::game) fn frame_viewers(&self, id: i32) -> Vec<ConnectionId> {
+        self.entities.get(&id).map_or_else(Vec::new, |tracker| {
+            tracker.seen_by.iter().copied().collect()
+        })
     }
 
     /// `ChunkMap.removeEntity`: every viewer gets `remove_entities`.

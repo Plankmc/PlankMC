@@ -2403,3 +2403,67 @@ fn a_riding_player_sends_rotation_only_and_a_sync_after_dismounting() {
         "the first update after dismounting is a full position sync ({syncs})"
     );
 }
+
+#[test]
+fn a_framed_map_updates_only_the_players_tracking_the_frame() {
+    // Paper ticks a framed map for the frame's tracked players only (and skips frames
+    // nobody tracks); a far player of the same level must not become a carrier of the map.
+    use plank_game::entity::EntityKind;
+    use plank_game::map::MapData;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let mut game = game(10);
+    let _alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([108.5, -60.0, 8.5], true)), 10);
+    game.walk(1, Vec3::new(8.5, -60.0, 8.5), true);
+    game.walk(2, Vec3::new(108.5, -60.0, 8.5), true);
+    game.ticks(10);
+    let alpha_id = game.entity_id(1);
+    let block = BlockPos::new(2, -60, 1);
+    let mut map = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    map.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    let frame = game
+        .state
+        .summon_entity("minecraft:item_frame", Vec3::new(2.5, -60.0, 1.5), None)
+        .unwrap();
+    {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(frame)
+            .unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            panic!("a static entity");
+        };
+        stored.raw.insert("Facing", plank_nbt::Tag::Byte(3));
+        stored.raw.insert(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![block.x, block.y, block.z]),
+        );
+        stored.set_frame_item(&map);
+    }
+    let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
+    game.state
+        .world
+        .maps
+        .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
+    game.ticks(12);
+    let viewers: Vec<u64> = game
+        .state
+        .world
+        .maps
+        .get(7)
+        .unwrap()
+        .runtime
+        .viewers()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(
+        viewers,
+        vec![u64::from(alpha_id.cast_unsigned())],
+        "only the player tracking the frame carries its map"
+    );
+}

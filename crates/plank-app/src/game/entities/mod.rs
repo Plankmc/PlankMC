@@ -881,8 +881,8 @@ impl ServerState {
             }
             dirty.sort_by_key(|item| item.index);
             extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
-            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for every
-            // player of the level (`MapItemSavedData.tickCarriedBy` with the frame).
+            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for the
+            // players tracking the frame (`MapItemSavedData.tickCarriedBy` with the frame).
             if self.tracking.frame_map_due(id)
                 && let EntityKind::Static(stored) = &entity.kind
                 && stored
@@ -941,14 +941,11 @@ impl ServerState {
                 mob_view::keep_dirty_attributes(entity, &names);
             }
         }
-        if !frame_map_ticks.is_empty() {
-            let mut connections: Vec<plank_ports::ConnectionId> =
-                self.players.keys().copied().collect();
-            connections.sort_unstable();
-            for (stack, pos, rotation, entity_id) in frame_map_ticks {
-                for connection in &connections {
-                    self.map_ticked_in_frame(*connection, &stack, pos, rotation, entity_id);
-                }
+        // Paper: a framed map ticks for the frame's tracked players only (a frame nobody
+        // tracks ticks for nobody); tracking review 8.
+        for (stack, pos, rotation, entity_id) in frame_map_ticks {
+            for connection in self.tracking.frame_viewers(entity_id) {
+                self.map_ticked_in_frame(connection, &stack, pos, rotation, entity_id);
             }
         }
     }
