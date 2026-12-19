@@ -219,23 +219,29 @@ fn try_spawn(world: &mut dyn BlockWorld, siege: &Siege) -> bool {
     spawn::add_mob(world, entity, SpawnReason::VillageInvasion).is_some()
 }
 
-/// `VillageSiege.findRandomSpawnPos`: ten attempts around `pos` (x drawn before z, the
-/// world-surface height) whose position is in a village and passes the monster spawn rules.
-fn find_random_spawn_pos(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Vec3> {
-    let zombie_type = type_id("minecraft:zombie")?;
-    for _ in 0..SPAWN_ATTEMPTS {
+/// `VillageSiege.findRandomSpawnPos`: ten attempts around `around` (each draws x before
+/// z, then takes the world-surface height) until one lands in a village and passes the
+/// monster spawn rules.
+fn find_random_spawn_pos(world: &mut dyn BlockWorld, around: BlockPos) -> Option<Vec3> {
+    let zombie_kind = type_id("minecraft:zombie")?;
+    for _attempt in 0..SPAWN_ATTEMPTS {
         let random = &mut world.context().random;
-        let x = pos.x + random.next_int_bounded(16) - SPAWN_SPREAD;
-        let z = pos.z + random.next_int_bounded(16) - SPAWN_SPREAD;
-        let y = height(world.as_dyn(), x, z);
-        let offset = BlockPos::new(x, y, z);
-        if is_village(world, offset)
-            && zombie::check_monster_spawn_rules(world, zombie_type, offset)
+        // Draw order matters: x first, then z, and the height only after both.
+        let candidate_x = around.x + random.next_int_bounded(16) - SPAWN_SPREAD;
+        let candidate_z = around.z + random.next_int_bounded(16) - SPAWN_SPREAD;
+        let candidate = BlockPos::new(
+            candidate_x,
+            height(world.as_dyn(), candidate_x, candidate_z),
+            candidate_z,
+        );
+        // The village test comes first and short-circuits the spawn rules.
+        if is_village(world, candidate)
+            && zombie::check_monster_spawn_rules(world, zombie_kind, candidate)
         {
             return Some(Vec3::new(
-                f64::from(x) + 0.5,
-                f64::from(y),
-                f64::from(z) + 0.5,
+                f64::from(candidate.x) + 0.5,
+                f64::from(candidate.y),
+                f64::from(candidate.z) + 0.5,
             ));
         }
     }
