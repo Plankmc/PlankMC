@@ -20,8 +20,8 @@
 //!
 //! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
 //! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not ported:
-//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`), the
-//! post-impulse grace (wind charges and the mace, M10b) and riptide (M10b).
+//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`) and
+//! the sneaking edge back-off (see `docs/known-differences.md`).
 //!
 //! M10b (design B31): a gliding player's moves are checked against 300 squared blocks a move
 //! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
@@ -958,7 +958,8 @@ impl Player {
     /// `entity.player.swim` and posts `swim` (M10b FX4). No emission at all while flying or
     /// sneaking on the ground (`Player.getMovementEmission`), and a swimming player makes no
     /// step. Not ported: the amethyst chime and the carpet and snow combinations (the block
-    /// above the step). `swim_motion` is the motion after a travel's move in water.
+    /// above the step; see `docs/known-differences.md`). `swim_motion` is the motion after a
+    /// travel's move in water.
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's emission method, step by step"

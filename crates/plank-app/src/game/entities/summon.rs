@@ -38,7 +38,7 @@ use super::super::ServerState;
 /// Why a summon failed (`commands.summon.failed`, `.uuid`, `.invalidPosition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SummonError {
-    /// The type cannot be summoned (or is not simulated yet).
+    /// The type cannot be summoned.
     Failed,
     /// The UUID is taken.
     DuplicateUuid,

@@ -12,8 +12,8 @@
 //!   an ally.
 //! - **`canAttack`** ([`can_attack`]): never a baby villager (a villager or a wandering
 //!   trader that is a baby), else `Mob.canAttack`.
-//! - **`RaiderOpenDoorGoal`** opens doors only during an active raid; raids are not
-//!   simulated, so it never starts (its goal is IP's stub, which never starts either).
+//! - **`RaiderOpenDoorGoal`** opens doors only during an active raid; its goal is a stub
+//!   that never starts (a known difference, see `docs/known-differences.md`).
 
 use super::super::MobCtx;
 use crate::entity::ai::LivingFacts;

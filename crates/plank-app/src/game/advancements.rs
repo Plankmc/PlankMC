@@ -2112,7 +2112,6 @@ pub(crate) fn set_criterion(
 
 /// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
 /// Returns how many criteria changed.
-#[allow(dead_code, reason = "the /advancement command is not ported yet")]
 pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: bool) -> i32 {
     let manager = AdvancementManager::vanilla();
     let Some(advancement) = manager.get(a) else {

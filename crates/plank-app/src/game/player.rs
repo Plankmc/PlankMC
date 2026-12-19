@@ -182,8 +182,7 @@ pub(crate) struct Player {
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
-    /// The living state (M10 D22). W0: a fresh player's; PL (W2) loads it from the player's
-    /// file and moves its keys out of `raw` in one go.
+    /// The living state (M10 D22), loaded from the player's file and saved back.
     living: plank_game::living::LivingState,
     /// The ender pearls the player owns (M10b B22, `player/pearls.rs`).
     pearls: pearls::PlayerPearls,

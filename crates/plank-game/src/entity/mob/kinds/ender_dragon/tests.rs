@@ -1189,7 +1189,7 @@ fn m11c2_de_strafe_path_ends_at_the_player() {
 }
 
 /// The strafe ends: the dragon dives at the player, lines up and goes back to the holding
-/// pattern (the fireball entity itself is not simulated).
+/// pattern (one dragon fireball is spawned by the shot).
 #[test]
 fn m11c2_de_strafe_returns_to_holding() {
     let (mut world, id) = strafe_world();
