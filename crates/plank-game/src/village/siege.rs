@@ -138,33 +138,39 @@ pub fn siege_tick(world: &mut dyn BlockWorld, spawn_enemies: bool, siege: &mut S
     i32::from(try_spawn(world, siege))
 }
 
+/// Tries the setup angles from a village centre, recording each attempt's spawn centre.
+fn try_setup_angles(world: &mut dyn BlockWorld, siege: &mut Siege, centre: BlockPos) {
+    for _attempt in 0..SETUP_ATTEMPTS {
+        // One angle draw per attempt, taken before both of its offsets.
+        let turn = world.context().random.next_float() * std::f32::consts::TAU;
+        // `Mth.cos`/`Mth.sin` are the sine table, then `Mth.floor` of the float product.
+        let along = floor_f32(crate::util::mth::cos(turn) * SPAWN_DISTANCE);
+        let across = floor_f32(crate::util::mth::sin(turn) * SPAWN_DISTANCE);
+        siege.spawn = BlockPos::new(centre.x + along, centre.y, centre.z + across);
+        if find_random_spawn_pos(world, siege.spawn).is_some() {
+            siege.next_spawn_time = 0;
+            siege.zombies_to_spawn = ZOMBIES_TO_SPAWN;
+            break;
+        }
+    }
+}
+
 /// `VillageSiege.tryToSetupSiege`: the first player in a village whose spawn search finds a
 /// position starts tonight's siege; true once an eligible player was found (even when all
 /// ten angles fail, as in the source), false when there is none.
 fn try_to_setup_siege(world: &mut dyn BlockWorld, siege: &mut Siege) -> bool {
-    let players = world.players().to_vec();
-    for player in players {
-        if player.spectator {
+    for candidate in world.players().to_vec() {
+        if candidate.spectator {
             continue;
         }
-        let center = player_block(player);
-        if !is_village(world, center)
-            || biome_in_tag(world, center, "minecraft:without_zombie_sieges")
+        let player_pos = player_block(candidate);
+        if !is_village(world, player_pos)
+            || biome_in_tag(world, player_pos, "minecraft:without_zombie_sieges")
         {
             continue;
         }
-        for _ in 0..SETUP_ATTEMPTS {
-            let angle = world.context().random.next_float() * std::f32::consts::TAU;
-            // `Mth.cos`/`Mth.sin` are the sine table, then `Mth.floor` of the float product.
-            let x = center.x + floor_f32(crate::util::mth::cos(angle) * SPAWN_DISTANCE);
-            let z = center.z + floor_f32(crate::util::mth::sin(angle) * SPAWN_DISTANCE);
-            siege.spawn = BlockPos::new(x, center.y, z);
-            if find_random_spawn_pos(world, siege.spawn).is_some() {
-                siege.next_spawn_time = 0;
-                siege.zombies_to_spawn = ZOMBIES_TO_SPAWN;
-                break;
-            }
-        }
+        try_setup_angles(world, siege, player_pos);
+        // The first eligible player ends the search, even when every angle failed.
         return true;
     }
     false
