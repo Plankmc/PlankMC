@@ -77,7 +77,7 @@ sound (281).
   `spawnFluidParticle` (262-265). These are not honey writes, but the level-random
   draws sit in the same stream as the honey draw.
 * `aiStep` (452-470) decrements the stay-out and locate counters and validates the
-  hive every 20 ticks; `customServerAiStep` (397-... ) counts the no-nectar ticks.
+  hive every 20 ticks; `customServerAiStep` counts the no-nectar ticks (Bee.java:374-397).
 * `wantsToEnterHive` (334-342): stay-out countdown zero, not pollinating, not
   stung, no target, and nectar, tiredness or `BEES_STAY_IN_HIVE`; and the hive is
   not near fire.
@@ -241,3 +241,62 @@ Plank files: `crates/plank-game/src/block_entity/beehive.rs` (the hive),
   `m11d_be_flower_search_scans_the_whole_box` (a flower at Manhattan 10 is
   found) and `m11d_be_flower_search_follows_the_manhattan_order` (a farther but
   earlier-visited flower is chosen over a nearer one).
+
+## 3. The farm observation: what can differ
+
+The farm scenario (`crates/plank-worldlab/scenarios/mobs/farm.txt`) places one
+`bee_nest[facing=north,honey_level=0]` in a 9x9 flower field and summons three
+bees, then runs 300 s (6000 ticks) from time 6000 and reads the nest's full block
+state every 5 s. A few Plank runs ended at `honey_level=5` while the official
+runs stayed lower.
+
+* **The metric sits near its ceiling.** A delivery needs a full cycle: find a
+  flower, pollinate for at least 400 ticks, return, enter, stay 2400 ticks, leave.
+  A bee therefore delivers at most about twice in 6000 ticks, and three bees at
+  most about six times. Starting from 0, reaching 5 needs five deliveries (four
+  with one 1-in-100 +2). Whether a run reaches 5 is decided by a few ticks of
+  timing, not by a large behavioural gap.
+* **It is not a judged difference.** The mob comparator tests a scalar's mean
+  over the runs with three pooled standard deviations plus a floor
+  (`mobs.rs`, `compare_metrics`). A `states` count is 0 or 1 per run and uses
+  `count_floor` (2), so even 10/10 against 0/10 could not be flagged; 2/10
+  against 0/10 gives Fisher p = 1. The line is a note.
+* **The bee randoms are not shared.** Each official entity owns its own
+  `RandomSource` (Entity.java:254, created independently per entity), while
+  Plank has one level entity random for every entity draw (design D3/D12). The
+  honey increment itself uses the level random, but the timing of every delivery
+  is decided by the bee randoms, so per-run equality of the honey level is not
+  attainable by construction.
+* **The differences found can only move it slightly.** Paper's failed-release
+  back-off can make Paper later after rain or night (Plank earlier). The missing
+  nectar particle shifts the level-random sequence without a direction. The
+  flower-search bug (fixed here) changed which flower is chosen and how quickly a
+  flower is found, which moves the delivery times too. None of them makes Plank
+  systematically faster in a way that would explain 2/10 against lower without
+  more samples.
+
+### The measurement proposed
+
+* **Statistics.** Give the honey level a judged metric instead of a raw 0/1 state
+  count: record the nest's honey level per snapshot and compare the pooled
+  distribution with the KS test the comparator already applies to distributions,
+  or raise the scenario to 30 runs so a presence test on "reached 5" has power.
+  The current `states` scalar cannot fail, so it cannot answer the question.
+* **A deterministic hive scenario.** A hive-only world-lab scenario (a nest with
+  scripted occupants, day/night and rain toggles, no bees) where the honey level
+  after N ticks must be equal in every run would pin the increment, the 1-in-100
+  draw, the 2400/600 waits and the save/reload path exactly, leaving the bee
+  behaviour to the statistical tests.
+* **Both versions.** The honey paths are identical between 26.3 and 26.4, so a
+  farm difference between the versions comes from the bee AI or the randoms,
+  not from the hive; running the same scenario on both versions separates them.
+
+### Tests for this audit
+
+* `m11d_be_flower_search_scans_the_whole_box` and
+  `m11d_be_flower_search_follows_the_manhattan_order`: red before the fix
+  (the flower at Manhattan 10 was not found; the nearer flower was taken over the
+  earlier-visited one), green after.
+* `m11d_be_a_reload_between_ticks_adds_no_honey`: green from the start (a reload
+  keeps the counters; the honey grows once).
+* `m11d_be_hive_digest_matches_the_oracle` stays green after the fix.
