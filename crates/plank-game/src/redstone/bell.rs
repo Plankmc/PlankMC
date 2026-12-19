@@ -240,6 +240,8 @@ mod tests {
     #[test]
     fn bell_rings_when_clicked_on_a_ringing_side() {
         let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
         let bell = p(0, 0, 0);
         let state = sw("bell", &[("attachment", "floor"), ("facing", "north")]);
         set(&mut world, bell, state);
@@ -266,6 +268,10 @@ mod tests {
         );
         assert!(world.context_ref().block_events.is_empty());
         assert!(world.game_events().is_empty());
+        assert!(
+            awards.log.lock().unwrap().is_empty(),
+            "no ring, no statistic"
+        );
         assert_eq!(
             use_without_item(&mut world, &who, state, &click(Direction::South, 0.8)),
             InteractionResult::Success(SwingSource::Client)
@@ -273,6 +279,11 @@ mod tests {
         assert_eq!(
             world.context_ref().block_events.records(),
             [ring(bell, Direction::South)]
+        );
+        // `BellBlock.onHit`: the player's ring counts bell_ring once.
+        assert_eq!(
+            awards.log.lock().unwrap().as_slice(),
+            ["stat:7:minecraft:bell_ring:1"]
         );
         // GX: the ring posts `block_change` with the player.
         let posts = world.take_game_events();
