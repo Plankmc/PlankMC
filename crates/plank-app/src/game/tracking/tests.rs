@@ -2241,3 +2241,52 @@ fn a_vehicle_is_seen_at_its_riders_range() {
         "the boat stays visible at its rider's 128-block range"
     );
 }
+
+#[test]
+fn a_gliding_player_sends_his_motion_to_the_viewers() {
+    // Viewers see a gliding player's banking from the motion packets alone (vanilla sends
+    // the motion of a fall-flying living entity with every tracker update).
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([10.5, -40.0, 8.5], false)), 10);
+    game.walk(1, Vec3::new(8.5, -60.0, 8.5), true);
+    game.ticks(3);
+    assert_eq!(game.state.tracking.viewers(2), vec![1]);
+    let elytra = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:elytra").unwrap(),
+        1,
+    );
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set(
+            plank_game::inventory::player::SLOT_CHEST,
+            plank_items::ItemSlot::from_stack(elytra),
+        );
+    game.send(
+        2,
+        Serverbound::PlayerCommand(PlayerCommand {
+            entity_id: VarInt(game.entity_id(2)),
+            action: VarInt(player_command_action::START_FALL_FLYING),
+            data: VarInt(0),
+        }),
+    );
+    assert!(game.player(2).is_fall_flying(), "Bravo is gliding");
+    let bravo_id = game.entity_id(2);
+    let mark = packets(&alpha).len();
+    game.ticks(4);
+    let motions = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SET_ENTITY_MOTION)
+        .map(|(_, body)| plank_protocol::decode_exact::<SetEntityMotion>(&body).unwrap())
+        .filter(|motion| motion.entity_id.0 == bravo_id)
+        .count();
+    assert!(
+        motions >= 1,
+        "the gliding player's motion reaches the viewers ({motions} packets)"
+    );
+}

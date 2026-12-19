@@ -626,10 +626,12 @@ impl Tracking {
                     tracked.last_pitch = pitch_packed;
                 }
             }
-            // `hasImpulse` (a knockback, M10 D37 amendment) or `needsSync` (a bed's zero
-            // motion, a load): the motion to the viewers only, when it moved away from the
-            // last one sent this way (or stopped).
-            if impulse || needs_sync {
+            // `hasImpulse` (a knockback, M10 D37 amendment), `needsSync` (a bed's zero
+            // motion, a load) or a gliding player (tracking review 5: vanilla sends the
+            // motion of a fall-flying living entity with every update, and the client's
+            // roll and banking read it): the motion to the viewers only, when it moved away
+            // from the last one sent this way (or stopped).
+            if impulse || needs_sync || entity.is_fall_flying() {
                 let last = tracked.last_motion;
                 let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
                 let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
