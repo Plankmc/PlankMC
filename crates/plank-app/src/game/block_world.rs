@@ -343,6 +343,9 @@ fn rules(rules: &GameRules) -> Rules {
         raids: rules.get_bool("raids"),
         spawn_wardens: rules.get_bool("spawn_wardens"),
         show_advancement_messages: rules.get_bool("show_advancement_messages"),
+        // Paper's per-world setting, not a game rule: Paper's default (on) until a
+        // configuration surface exposes it.
+        cooldown_failed_beehive_releases: defaults.cooldown_failed_beehive_releases,
     }
 }
 

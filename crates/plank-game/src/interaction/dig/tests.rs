@@ -223,6 +223,7 @@ fn breaking_a_full_bee_nest_awards_its_trigger() {
                 entity_data: plank_nbt::Compound::new(),
                 ticks_in_hive: 0,
                 min_ticks_in_hive: 0,
+                exit_tick_counter: 0,
             })
             .collect();
     }

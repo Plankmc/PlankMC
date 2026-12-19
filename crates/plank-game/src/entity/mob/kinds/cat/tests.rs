@@ -247,8 +247,6 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
 
     // A full-health owned cat on its breeding cooldown, clicked with cod: the toggle
     // answers without using the item, so the hand keeps the cod.
-    use crate::interaction::use_on::SwingSource;
-
     edit(&mut h, |data| {
         data.tame.owner = Some(u128::from(PLAYER.cast_unsigned()));
         data.tame.tame = true;

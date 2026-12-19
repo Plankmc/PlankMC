@@ -1514,6 +1514,76 @@ fn m11d_be_ai_step_counters_rolling_and_periodic_hive_check() {
     );
 }
 
+/// `Bee.tick`'s falling nectar: a nectar bee under the crop limit draws one of its
+/// floats; a passing draw sheds one or two `falling_nectar` drips at its middle
+/// height, each placed by two level doubles. At the crop limit nothing is drawn.
+#[test]
+fn m11d_be_falling_nectar_particles_draw_from_both_randoms() {
+    use crate::world::events::{Particle, WorldEvent};
+
+    let seed = (0..1_000_000)
+        .find(|seed| crate::util::java_random::JavaRandom::new(*seed).next_float() < 0.05)
+        .expect("a passing float seed");
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(seed);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_nectar = true;
+            data.crops_grown_since_pollination = 0;
+        });
+    });
+    let height = h.mob(|cx| cx.base().height);
+    let base = h.mob(|cx| cx.base().pos);
+    h.mob(post_tick);
+    let falling = plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of("minecraft:falling_nectar"))
+        .unwrap();
+    let sent: Vec<(Particle, [f64; 3], i32)> = h
+        .world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::Particles {
+                particle,
+                pos,
+                count,
+                ..
+            } => Some((*particle, *pos, *count)),
+            _ => None,
+        })
+        .collect();
+    assert!((1..=2).contains(&sent.len()), "one or two drips: {sent:?}");
+    for (particle, pos, count) in &sent {
+        assert_eq!(*particle, Particle::Simple(falling));
+        assert_eq!(*count, 1);
+        assert!((pos[0] - base.x).abs() <= 0.3, "x within the bee: {pos:?}");
+        assert!((pos[2] - base.z).abs() <= 0.3, "z within the bee: {pos:?}");
+        assert_eq!(pos[1], base.y + f64::from(height) * 0.5);
+    }
+
+    // At ten grown crops the draw itself is skipped.
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(seed);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_nectar = true;
+            data.crops_grown_since_pollination = 10;
+        });
+    });
+    h.mob(post_tick);
+    assert!(
+        h.world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .all(|event| !matches!(event, WorldEvent::Particles { .. })),
+        "no drip at the crop limit"
+    );
+}
+
 /// Pollinate far from the flower: the tick counts, aims and returns before any
 /// draw or success; close in, the sound draw is spent but the stamp only moves
 /// past the sixty-tick spacing.

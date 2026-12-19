@@ -518,6 +518,11 @@ pub struct Rules {
     pub spawn_wardens: bool,
     /// `show_advancement_messages` (default on): completing an advancement is announced in chat.
     pub show_advancement_messages: bool,
+    /// Paper's `entities.behavior.cooldown-failed-beehive-releases` (default on): a hive
+    /// occupant whose release failed waits half its minimum again before trying to
+    /// leave. Not a game rule (the official game-rule table has no such entry); the
+    /// level setting carries Paper's default until a configuration surface exposes it.
+    pub cooldown_failed_beehive_releases: bool,
 }
 
 impl Default for Rules {
@@ -561,6 +566,7 @@ impl Default for Rules {
             raids: true,
             spawn_wardens: true,
             show_advancement_messages: true,
+            cooldown_failed_beehive_releases: true,
         }
     }
 }

@@ -363,6 +363,7 @@ fn m11d_be_occupant_codec_round_trips() {
             entity_data: data,
             ticks_in_hive: 12,
             min_ticks_in_hive: 2400,
+            exit_tick_counter: 12,
         }],
         saved_flower_pos: Some(BlockPos::new(3, 4, 5)),
     };
@@ -447,6 +448,86 @@ fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
     assert!(hive(&mut world, pos).stored.is_empty());
 }
 
+/// Paper's failed-release back-off (on by default): an occupant whose night release
+/// fails waits half its minimum again before the exit counter lets it try, even
+/// though its real ticks in the hive keep counting.
+#[test]
+fn failed_release_backs_off_to_half_the_minimum() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 18000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        let mut data = Compound::new();
+        data.insert("id", "minecraft:bee");
+        data.insert("NoAI", true);
+        hive.stored.push(Occupant {
+            entity_data: data,
+            ticks_in_hive: 11,
+            min_ticks_in_hive: 10,
+            exit_tick_counter: 11,
+        });
+    });
+    // The night tick tries and fails (the bees stay in).
+    ticker(&mut world, pos);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        1,
+        "still inside at night"
+    );
+    // Day returns: with the back-off (exit counter reset to 10 / 2 = 5) the bee
+    // waits six more ticks before the counter passes the minimum again.
+    world.context().environment.day_time = 1000;
+    for _ in 0..6 {
+        ticker(&mut world, pos);
+    }
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        1,
+        "the back-off holds the bee inside"
+    );
+    ticker(&mut world, pos);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        0,
+        "the seventh day tick releases it"
+    );
+
+    // With the setting off (the official server's behaviour) the failed night
+    // release retries on the first day tick.
+    let mut world = MemoryWorld::new();
+    world.context().rules.cooldown_failed_beehive_releases = false;
+    let pos = BlockPos::new(0, 64, 0);
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 18000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        let mut data = Compound::new();
+        data.insert("id", "minecraft:bee");
+        data.insert("NoAI", true);
+        hive.stored.push(Occupant {
+            entity_data: data,
+            ticks_in_hive: 11,
+            min_ticks_in_hive: 10,
+            exit_tick_counter: 11,
+        });
+    });
+    ticker(&mut world, pos);
+    world.context().environment.day_time = 1000;
+    ticker(&mut world, pos);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        0,
+        "without the back-off the first day tick releases it"
+    );
+}
+
 /// Summons a bee carrying nectar at `bee_pos`, stores it in the hive at `pos` and returns
 /// the bee's id.
 fn store_a_nectar_bee(world: &mut MemoryWorld, pos: BlockPos, bee_pos: Vec3) -> i32 {
@@ -509,6 +590,9 @@ fn m11d_be_hive_digest_matches_the_oracle() {
     let mut raining = false;
     for case in &CASES {
         let mut world = MemoryWorld::new();
+        // The oracle is the official server, where a failed release retries next
+        // tick: run it with Paper's back-off setting off, expectation unchanged.
+        world.context().rules.cooldown_failed_beehive_releases = false;
         let pos = BlockPos::new(ORIGIN.x + case.x, ORIGIN.y, ORIGIN.z + HIVE_Z);
         let state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
         world.set_block_default(pos, state, ORACLE_FLAGS);
@@ -565,6 +649,7 @@ fn m11d_be_hive_digest_matches_the_oracle() {
                                 entity_data: data,
                                 ticks_in_hive: ticks,
                                 min_ticks_in_hive: min,
+                                exit_tick_counter: ticks,
                             });
                         });
                     }

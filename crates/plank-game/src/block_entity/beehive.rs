@@ -103,6 +103,10 @@ pub struct Occupant {
     pub ticks_in_hive: i32,
     /// `min_ticks_in_hive`.
     pub min_ticks_in_hive: i32,
+    /// Paper's `BeeData.exitTickCounter` (not saved): the attempt counter the release
+    /// test reads. It starts at `ticks_in_hive` and is put back to half the minimum
+    /// after a failed release when the back-off setting is on.
+    pub exit_tick_counter: i32,
 }
 
 impl Occupant {
@@ -129,10 +133,14 @@ impl Occupant {
     fn from_tag(entry: &Compound) -> Option<Self> {
         let entity_data = entry.compound("entity_data")?;
         entity_data.string("id")?;
+        let ticks_in_hive = entry.int("ticks_in_hive")?;
         Some(Self {
             entity_data: entity_data.clone(),
-            ticks_in_hive: entry.int("ticks_in_hive")?,
+            ticks_in_hive,
             min_ticks_in_hive: entry.int("min_ticks_in_hive")?,
+            // The exit counter is saved nowhere: a loaded occupant starts it at its
+            // real ticks in the hive.
+            exit_tick_counter: ticks_in_hive,
         })
     }
 
@@ -420,15 +428,20 @@ fn set_release_data(ticks: i32, mob: &mut crate::entity::mob::Mob) {
 }
 
 /// `tickOccupants`: every stored occupant grows and, past its minimum, tries to leave.
+/// Paper's `BeeData.tick` advances both counters and reads the exit counter for the
+/// attempt; a failed attempt puts that counter back to half the minimum when the
+/// back-off setting is on (the real ticks keep counting, so the bee still ages).
 fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &mut BeehiveLive) {
+    let backoff = world.context_ref().rules.cooldown_failed_beehive_releases;
     let mut changed = false;
     let mut index = 0;
     while index < hive.stored.len() {
         let release = {
             let occupant = &mut hive.stored[index];
-            let old = occupant.ticks_in_hive;
             occupant.ticks_in_hive = occupant.ticks_in_hive.wrapping_add(1);
-            old > occupant.min_ticks_in_hive
+            let old_exit = occupant.exit_tick_counter;
+            occupant.exit_tick_counter = occupant.exit_tick_counter.wrapping_add(1);
+            old_exit > occupant.min_ticks_in_hive
         };
         if release {
             let occupant = hive.stored[index].clone();
@@ -449,6 +462,8 @@ fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &
                 changed = true;
                 hive.stored.remove(index);
                 continue;
+            } else if backoff {
+                hive.stored[index].exit_tick_counter = hive.stored[index].min_ticks_in_hive / 2;
             }
         }
         index += 1;
@@ -612,6 +627,7 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
     let occupant = Occupant {
         entity_data: data,
         ticks_in_hive: 0,
+        exit_tick_counter: 0,
         min_ticks_in_hive: if nectar {
             MIN_OCCUPATION_TICKS_NECTAR
         } else {
