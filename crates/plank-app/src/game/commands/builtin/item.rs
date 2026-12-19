@@ -780,7 +780,7 @@ fn set_entity_stack(entity: &mut Entity, id: i32, stack: ItemStack) -> bool {
 
 /// Runs `f` over a container block entity's storage at `pos` and commits the changes;
 /// `None` when the block has no container block entity.
-fn with_block_storage<R>(
+pub(super) fn with_block_storage<R>(
     state: &mut ServerState,
     pos: BlockPos,
     f: impl FnOnce(&mut dyn Storage) -> R,
@@ -949,6 +949,57 @@ fn write_slots(
     }
 }
 
+/// Sets one slot of `target` without broadcasting (`/loot replace entity`'s per-slot set;
+/// the caller broadcasts a player's changes once after the slots, like vanilla). A block
+/// target is not set here: `/loot replace block` works on the container itself.
+pub(super) fn set_target_slot(
+    state: &mut ServerState,
+    target: Target,
+    id: i32,
+    stack: ItemStack,
+) -> bool {
+    match target {
+        Target::Player(connection) => state
+            .players
+            .get_mut(&connection)
+            .is_some_and(|player| set_player_stack(player, id, stack)),
+        Target::Entity(entity, level) => state
+            .in_level(level, false, |state| {
+                let mut world = state.level_blocks();
+                unpack_vehicle(&mut world, entity, None);
+                let Some(entity) = world.context().entities.get_mut(entity) else {
+                    return false;
+                };
+                set_entity_stack(entity, id, stack)
+            })
+            .unwrap_or(false),
+        Target::Block(_) => false,
+    }
+}
+
+/// Broadcasts a player's slot changes after a `/loot replace entity` (the menu broadcast,
+/// the crafting result when a crafting slot changed, then the advancement announcements
+/// the broadcast completed, ahead of the command's feedback).
+pub(super) fn broadcast_player_changes(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    crafting: bool,
+) {
+    if let Some(inventory) = command_inventory(state, connection) {
+        inventory.broadcast_changes();
+        if crafting {
+            inventory.inventory_slots_changed();
+        }
+    }
+    let messages = state
+        .players
+        .get_mut(&connection)
+        .map_or_default(crate::game::player::Player::take_advancement_messages);
+    for message in messages {
+        crate::game::chat::broadcast_advancement(&mut state.players, message);
+    }
+}
+
 // =============================================================================================
 // Executors
 // =============================================================================================
@@ -1002,7 +1053,7 @@ fn no_such_element(id: String, registry: &str) -> CommandSyntaxError {
 }
 
 /// `commands.item.<kind>.not_a_container` (kind `target` or `source`).
-fn not_a_container(pos: BlockPos, source: bool) -> CommandSyntaxError {
+pub(super) fn not_a_container(pos: BlockPos, source: bool) -> CommandSyntaxError {
     command_error_key_with(
         if source {
             "commands.item.source.not_a_container"

@@ -148,6 +148,11 @@ impl EntityTables {
     pub fn errors(&self) -> &[String] {
         &self.errors
     }
+
+    /// The ids of the decoded tables, in no particular order.
+    pub fn ids(&self) -> Vec<String> {
+        self.by_id.keys().cloned().collect()
+    }
 }
 
 /// Every entity and gift table, decoded on first use.
@@ -277,6 +282,57 @@ pub fn roll(
     } else {
         let mut random = world.context().random.clone();
         let items = generate(&*world, table, params, origin, luck, &mut random);
+        world.context().random = random;
+        items
+    }
+}
+
+/// Rolls `table` once with the parameters a `/loot` source builds (`LootTable.getRandomItems`
+/// with no seed: the table's own sequence of the level, else the level random; luck 0). The
+/// context is a block roll's (`state`, `block_entity` at `block_entity_pos`, `tool`,
+/// `entity_present`) and, with `entity_roll`, an entity roll's over it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one loot context per source kind"
+)]
+pub fn roll_table(
+    world: &mut dyn BlockWorld,
+    table: &LootTable,
+    pos: BlockPos,
+    state: u16,
+    block_entity_pos: Option<BlockPos>,
+    tool: Option<&ItemStack>,
+    entity_present: bool,
+    entity_roll: Option<&EntityRoll<'_>>,
+) -> Vec<ItemStack> {
+    let run = |world: &dyn BlockWorld, random: &mut dyn super::random::RandomSource| {
+        let block_entity = block_entity_pos.and_then(|pos| world.block_entity(pos));
+        let ctx = LootContext {
+            world,
+            pos,
+            state,
+            block_entity,
+            tool,
+            entity_present,
+            luck: 0.0,
+            maps: world.exploration_maps(),
+        };
+        match entity_roll {
+            Some(params) => generate_entity(table, &ctx, params, random),
+            None => super::eval::generate(table, &ctx, random),
+        }
+    };
+    if let Some(sequence) = &table.random_sequence {
+        let mut sequences =
+            std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
+        let mut random = sequences.get(sequence).clone();
+        let items = run(world, &mut random);
+        *sequences.get(sequence) = random;
+        world.context().loot_sequences = sequences;
+        items
+    } else {
+        let mut random = world.context().random.clone();
+        let items = run(world, &mut random);
         world.context().random = random;
         items
     }

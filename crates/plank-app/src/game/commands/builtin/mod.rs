@@ -36,6 +36,7 @@ mod kill;
 mod list;
 mod locate;
 pub(super) mod lockstep;
+mod loot;
 mod me;
 mod msg;
 mod op;
@@ -112,6 +113,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     kill::register(registry);
     list::register(registry);
     locate::register(registry);
+    loot::register(registry);
     msg::register(registry);
     particle::register(registry);
     place::register(registry);

@@ -55,6 +55,55 @@ impl BlockTables {
     pub fn errors(&self) -> &[String] {
         &self.errors
     }
+
+    /// The block registry ids that have a decoded table.
+    pub fn blocks(&self) -> Vec<u32> {
+        self.by_block.keys().copied().collect()
+    }
+}
+
+/// The empty loot table (`minecraft:empty`): no pools, no drops.
+static EMPTY_TABLE: LootTable = LootTable {
+    pools: Vec::new(),
+    modifier: Vec::new(),
+    random_sequence: None,
+};
+
+/// The loot table `id` (`minecraft:loot_table` registry): an entity, gift, fishing or
+/// container table, a trial chamber table, a block table (`minecraft:blocks/<name>`), or the
+/// empty table. `None` for an id Plank does not ship.
+pub fn table_by_id(id: &str) -> Option<&'static LootTable> {
+    if id == "minecraft:empty" {
+        return Some(&EMPTY_TABLE);
+    }
+    if let Some(table) = entity::entity_tables().get(id) {
+        return Some(table);
+    }
+    if let Some(table) = trial_chamber::table(id) {
+        return Some(table);
+    }
+    let path = id.strip_prefix("minecraft:blocks/")?;
+    let block = plank_data::blocks::block_in_version(&format!("minecraft:{path}"))?;
+    let index = plank_data::blocks::block_index(block.default_state)?;
+    block_tables().get(u32::try_from(index).ok()?)
+}
+
+/// Every loot table id Plank ships, sorted (the `/loot` argument's suggestions).
+pub fn table_ids() -> Vec<String> {
+    let mut out = entity::entity_tables().ids();
+    out.push("minecraft:empty".to_owned());
+    out.extend(trial_chamber::ids());
+    let blocks = plank_data::registry::static_registry("minecraft:block");
+    for block in block_tables().blocks() {
+        if let Some(name) = blocks.and_then(|registry| registry.entry(block)) {
+            out.push(format!(
+                "minecraft:blocks/{}",
+                name.strip_prefix("minecraft:").unwrap_or(name)
+            ));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Every block table, decoded on first use.

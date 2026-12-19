@@ -112,7 +112,8 @@ pub use simple::{
 };
 pub use slot::{
     LootModifierArgument, LootModifierValue, LootPredicateArgument, LootPredicateValue,
-    SlotSourceArgument, SlotSourceValue, slot_range,
+    LootTableArgument, LootTableValue, SlotArgument, SlotSourceArgument, SlotSourceValue,
+    slot_range,
 };
 pub use suggest::{matches_sub_str, suggest_resources, suggest_strings};
 pub use world::{CommandWorld, PlayerView};
