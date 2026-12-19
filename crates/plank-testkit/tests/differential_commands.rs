@@ -2570,6 +2570,18 @@ async fn commands_1_script(server: &Server) -> Report {
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
+        label: "Alpha: /team add red @Alpha",
+        paper: Expect::Has("commands.team.add.success"),
+        plank: Expect::Has("commands.team.add.success"),
+        why: "Paper sends the team add packet twice (add, then a change with the same               parameters) when a team is created; the official server sends only the add,               as Plank does",
+    },
+    Known {
+        label: "Alpha: /team add red @Bravo",
+        paper: Expect::Has("set_player_team Add"),
+        plank: Expect::Has("set_player_team Add"),
+        why: "as above, on Bravo",
+    },
+    Known {
         label: "rcon: op Alpha @Alpha",
         paper: Expect::Has("entity_event 28 | system "),
         plank: Expect::Has("entity_event 28 | commands | system "),
@@ -3689,9 +3701,13 @@ async fn scoreboard_script(server: &Server) -> Report {
         "execute as @e[type=minecraft:arrow] on origin run scoreboard players set @s points 4",
         "damage @e[type=minecraft:husk,limit=1] 1 minecraft:generic by Alpha",
         "execute as @e[type=minecraft:husk,limit=1] on attacker run scoreboard players set @s points 5",
-        "damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1]",
-        "execute as Alpha on attacker run scoreboard players set @s points 6",
     ] {
+        s.rcon(command).await;
+    }
+    // No settle between the hurt and the relation: vanilla forgets the attacker after
+    // 100 ticks, and a settle can straddle that boundary.
+    s.quietly("damage Alpha 1 minecraft:generic by @e[type=minecraft:husk,limit=1]");
+    for command in ["execute as Alpha on attacker run scoreboard players set @s points 6"] {
         s.rcon(command).await;
     }
     // Dimension scaling and eye heights.
@@ -3920,14 +3936,6 @@ const KNOWN_SB: &[Known] = &[
         paper: Expect::HasOrLate("death.attack.mob"),
         plank: Expect::HasOrLate("death.attack.mob"),
         why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 answer",
-        paper: Expect::Is(""),
-        plank: Expect::Has("Set [points] for"),
-        why: "vanilla forgets the last attacker 100 ticks after the hurt; the settle \
-              between the damage step and this one straddles that boundary, so Paper's \
-              fork is empty while Plank (faster to settle) still has the husk",
     },
     Known {
         label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
