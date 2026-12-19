@@ -387,7 +387,7 @@ struct Facts {
 }
 
 /// An in-process Plank 26.4 with RCON on a fresh flat world (the reference settings and seed).
-fn start_plank_26_4(view_distance: u8) -> (PlankUnderTest, Rcon) {
+pub(crate) fn start_plank_26_4(view_distance: u8) -> (PlankUnderTest, Rcon) {
     let world = TempWorld::empty().unwrap();
     let mut settings = reference_settings();
     settings.view_distance = view_distance;
@@ -414,7 +414,7 @@ fn start_plank_26_4(view_distance: u8) -> (PlankUnderTest, Rcon) {
 
 /// A throwaway Paper 26.4 (fresh flat world, reference seed) with RCON, its runtime copied
 /// from the 26.4 reference container.
-fn start_paper_26_4(view_distance: u8) -> (ThrowawayPaper, Rcon) {
+pub(crate) fn start_paper_26_4(view_distance: u8) -> (ThrowawayPaper, Rcon) {
     ensure_paper_26_4().expect("the Paper 26.4 reference container (runtime source)");
     let world = TempWorld::empty().unwrap();
     let paper = ThrowawayPaper::start(world.path(), &paper_26_4_props(view_distance))

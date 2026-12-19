@@ -504,6 +504,69 @@ mod tests {
         }
     }
 
+    /// A pillager captain (patrol leader wearing the ominous banner, no raid) drops one
+    /// ominous bottle whose amplifier is the pillager sequence's first `uniform(0, 4)` draw;
+    /// a patrol leader without the banner, a banner wearer who does not lead, and a captain
+    /// in a raid drop none (`type_specific/raider` asks for `is_captain` and no raid).
+    #[test]
+    fn pillager_captain_drops_the_ominous_bottle() {
+        use plank_items::components::equippable::EquipmentSlot as Slot;
+        use plank_items::{ComponentType, ComponentValue};
+
+        fn pillager(world: &mut MemoryWorld, leader: bool, banner: bool, raid: Option<i32>) -> i32 {
+            let id = world.add_mob("minecraft:pillager", AT);
+            let data = mob(world, id);
+            let raider = data.species.raider_mut().unwrap();
+            raider.patrol_leader = leader;
+            raider.raid = raid;
+            if banner {
+                data.mob.equipment.set(
+                    Slot::Head,
+                    crate::entity::mob::kinds::illager::ominous_banner(),
+                );
+                data.mob.drop_chances.set(Slot::Head, 2.0);
+            }
+            hurt_by_player(world, id);
+            id
+        }
+
+        for seed in 0..5 {
+            let mut world = world(seed);
+            let id = pillager(&mut world, true, true, None);
+            let drops = capture(&mut world, id, &by_player(), None);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:ominous_bottle"),
+                1,
+                "seed {seed}"
+            );
+            let bottle = drops
+                .items
+                .iter()
+                .find(|s| s.item() == item("minecraft:ominous_bottle"))
+                .unwrap();
+            let expected = sequence(seed, "minecraft:entities/pillager").next_int_between(0, 4);
+            assert_eq!(
+                bottle.get(ComponentType::OMINOUS_BOTTLE_AMPLIFIER),
+                Some(&ComponentValue::Int(expected)),
+                "seed {seed}"
+            );
+        }
+        for (leader, banner, raid) in [
+            (false, true, None),
+            (true, false, None),
+            (true, true, Some(1)),
+        ] {
+            let mut world = world(0);
+            let id = pillager(&mut world, leader, banner, raid);
+            let drops = capture(&mut world, id, &by_player(), None);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:ominous_bottle"),
+                0,
+                "leader {leader} banner {banner} raid {raid:?}"
+            );
+        }
+    }
+
     /// An adult cow drops leather and beef; a burning one drops cooked beef (`furnace_smelt`);
     /// a baby drops nothing and gives no experience.
     #[test]
