@@ -927,40 +927,55 @@ impl TrunkPlacer {
         level: &mut FeatureLevel<'_>,
         sets: &mut TreeSets,
         random: &mut Random,
-        start: BlockPos,
-        end: BlockPos,
-        place: bool,
+        limb_base: BlockPos,
+        limb_tip: BlockPos,
+        laying: bool,
         tree: &Tree,
     ) -> bool {
-        if !place && start == end {
+        if !laying && limb_base == limb_tip {
             return true;
         }
-        let delta = BlockPos::new(end.x - start.x, end.y - start.y, end.z - start.z);
-        let steps = delta.x.abs().max(delta.y.abs().max(delta.z.abs()));
-        #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
-        let (dx, dy, dz) = (
-            delta.x as f32 / steps as f32,
-            delta.y as f32 / steps as f32,
-            delta.z as f32 / steps as f32,
-        );
-        for i in 0..=steps {
-            #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
-            let fi = i as f32;
-            let pos = off(
-                start,
-                floor_f(0.5f32 + fi * dx),
-                floor_f(0.5f32 + fi * dy),
-                floor_f(0.5f32 + fi * dz),
-            );
-            if place {
-                let axis = log_axis(start, pos);
-                self.place_log(level, sets, random, pos, tree, Some(axis));
-            } else if !self.is_free(level, pos) {
+        // Step order matters: in laying mode the log draws happen in path
+        // order; in checking mode the first blocked node stops the walk.
+        for node in limb_path(limb_base, limb_tip) {
+            if laying {
+                let log_direction = log_axis(limb_base, node);
+                self.place_log(level, sets, random, node, tree, Some(log_direction));
+            } else if !self.is_free(level, node) {
                 return false;
             }
         }
         true
     }
+}
+
+/// The positions along a limb, both ends included: the step count is the
+/// largest axis span, and each position is the interpolation at that step,
+/// offset by a half step and floored per axis.
+fn limb_path(limb_base: BlockPos, limb_tip: BlockPos) -> impl Iterator<Item = BlockPos> {
+    let span = (
+        limb_tip.x - limb_base.x,
+        limb_tip.y - limb_base.y,
+        limb_tip.z - limb_base.z,
+    );
+    let step_count = span.0.abs().max(span.1.abs().max(span.2.abs()));
+    // Per-axis float division, x then y then z.
+    #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
+    let slope = (
+        span.0 as f32 / step_count as f32,
+        span.1 as f32 / step_count as f32,
+        span.2 as f32 / step_count as f32,
+    );
+    (0..=step_count).map(move |step_index| {
+        #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
+        let along = step_index as f32;
+        off(
+            limb_base,
+            floor_f(0.5f32 + along * slope.0),
+            floor_f(0.5f32 + along * slope.1),
+            floor_f(0.5f32 + along * slope.2),
+        )
+    })
 }
 
 /// `FancyTrunkPlacer.getLogAxis`.
