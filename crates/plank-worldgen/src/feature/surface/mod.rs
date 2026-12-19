@@ -515,7 +515,7 @@ impl Placer for Iceberg {
                 }
             }
         }
-        smooth(level, origin, width, over, ellipse, ellipse_a);
+        prune_floating_ice(level, origin, width, over, ellipse, ellipse_a);
         for xo in -a..a {
             for zo in -a..a {
                 for y_off in (-under + 1..=-1).rev() {
@@ -749,8 +749,11 @@ fn radius_steep(random: &mut Random, y_off: i32, height: i32, width: i32) -> i32
     mth_ceil(scale / 2.0)
 }
 
-/// `smooth`: drops iceberg blocks over air (and the block above them) and thin spurs.
-fn smooth(
+/// Drops berg cells that lost their support: a cell over air goes together with the
+/// cell above it, and a berg cell with three or more open sides is a thin spur and
+/// goes on its own. Scan order matters (x, then z, then height) because clearing a
+/// cell changes what later cells read.
+fn prune_floating_ice(
     level: &mut FeatureLevel<'_>,
     origin: BlockPos,
     width: i32,
@@ -758,32 +761,49 @@ fn smooth(
     ellipse: bool,
     ellipse_a: i32,
 ) {
-    let known = known();
-    let a = if ellipse { ellipse_a } else { width / 2 };
-    for x in -a..=a {
-        for z in -a..=a {
+    let scan_half = if ellipse { ellipse_a } else { width / 2 };
+    for x in -scan_half..=scan_half {
+        for z in -scan_half..=scan_half {
             for y_off in 0..=height {
                 let pos = offset(origin, x, y_off, z);
-                let state = level.block(pos);
-                let iceberg = is_iceberg_state(state);
-                if !iceberg && block_index(state) != known.snow_layer_block {
-                    continue;
-                }
-                if is_air(level.block(offset(pos, 0, -1, 0))) {
-                    level.set_block(pos, known.air, UPDATE_ALL);
-                    level.set_block(offset(pos, 0, 1, 0), known.air, UPDATE_ALL);
-                } else if iceberg {
-                    let open = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                        .iter()
-                        .filter(|&&(dx, dz)| !is_iceberg_state(level.block(offset(pos, dx, 0, dz))))
-                        .count();
-                    if open >= 3 {
-                        level.set_block(pos, known.air, UPDATE_ALL);
-                    }
-                }
+                prune_unsupported_cell(level, pos);
             }
         }
     }
+}
+
+/// Prunes one scanned cell when it is berg material or a snow layer and either sits
+/// over air or sticks out as a spur. The below-air test runs before the spur test.
+fn prune_unsupported_cell(level: &mut FeatureLevel<'_>, pos: BlockPos) {
+    let state = level.block(pos);
+    if !ice_or_snow_layer(state) {
+        return;
+    }
+    if is_air(level.block(offset(pos, 0, -1, 0))) {
+        clear_cell_and_above(level, pos);
+    } else if is_iceberg_state(state) && open_side_count(level, pos) >= 3 {
+        level.set_block(pos, known().air, UPDATE_ALL);
+    }
+}
+
+/// Whether the cell is iceberg material or only a snow layer resting on it.
+fn ice_or_snow_layer(state: u16) -> bool {
+    is_iceberg_state(state) || block_index(state) == known().snow_layer_block
+}
+
+/// Clears a cell and the cell directly above it, in that order.
+fn clear_cell_and_above(level: &mut FeatureLevel<'_>, pos: BlockPos) {
+    let air = known().air;
+    level.set_block(pos, air, UPDATE_ALL);
+    level.set_block(offset(pos, 0, 1, 0), air, UPDATE_ALL);
+}
+
+/// How many of the cell's four horizontal neighbours are not iceberg material.
+fn open_side_count(level: &FeatureLevel<'_>, pos: BlockPos) -> usize {
+    [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        .iter()
+        .filter(|&&(dx, dz)| !is_iceberg_state(level.block(offset(pos, dx, 0, dz))))
+        .count()
 }
 
 /// `generateCutOut`: carves an elliptic notch into the iceberg, above and below the water.
