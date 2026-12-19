@@ -982,6 +982,7 @@ fn changes_of(
             external: Some(&mut *contents),
             local_changed: false,
             local_notifications: 0,
+            take_craft: crate::menu::TakeCraft::Removed,
         };
         super::do_click(
             core,

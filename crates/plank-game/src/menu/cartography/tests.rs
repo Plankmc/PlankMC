@@ -135,6 +135,22 @@ fn an_empty_map_copies_the_map_and_taking_uses_one_of_each() {
     assert!(h.local(SLOT_RESULT).is_empty());
 }
 
+/// The cartography result's `onTake` calls the item's craft post-processing (the map's new
+/// id), not the stack's crafted award: taking a result notes no `crafted` count.
+#[test]
+fn taking_the_result_notes_no_crafted_count() {
+    let book = crate::menu::crafting::CraftingContext::new(crate::recipe::book::RecipeBook::new(
+        crate::recipe::manager(),
+    ));
+    let mut h = harness_with_map(3, 0, true);
+    h.ctx.set_book(book.clone());
+    h.put(SLOT_MAP, map_stack(3));
+    h.put(SLOT_ADDITIONAL, stack("minecraft:map", 2));
+    h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
+    assert_eq!(h.carried().count(), 2);
+    assert!(book.lock().book.take_pending_results().is_empty());
+}
+
 #[test]
 fn a_map_without_saved_data_gives_no_result() {
     let mut h = harness();

@@ -104,6 +104,30 @@ fn a_mismatch_flags_the_recipe_error() {
     assert_eq!(h.data(), vec![1]);
 }
 
+/// `SmithingMenu.onTake` awards `crafted` by the stack it is handed: the result for a
+/// pickup, the remainder (empty) for a quick move.
+#[test]
+fn taking_the_result_notes_the_crafted_count() {
+    let book = crate::menu::crafting::CraftingContext::new(crate::recipe::book::RecipeBook::new(
+        crate::recipe::manager(),
+    ));
+    let ctx = WorkContext::new(0, false, 0, 1);
+    ctx.set_book(book.clone());
+    let mut h = Harness::new(new_menu(1, ctx.clone()), ctx, 0);
+    netherite_inputs(&mut h);
+    h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
+    let noted = book.lock().book.take_pending_results();
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0].item().name(), "minecraft:netherite_sword");
+    assert_eq!(noted[0].count(), 1);
+    // A shift-click of the whole result hands `onTake` the empty remainder: no count.
+    h.put(SLOT_BASE, stack("minecraft:diamond_sword", 1));
+    assert!(!h.local(SLOT_RESULT).is_empty());
+    h.click(SLOT_RESULT as i32, 0, ClickInput::QuickMove);
+    assert!(h.local(SLOT_RESULT).is_empty());
+    assert!(book.lock().book.take_pending_results().is_empty());
+}
+
 #[test]
 fn taking_uses_one_of_each_and_plays_the_event() {
     let mut h = harness();

@@ -207,11 +207,15 @@ impl MenuLogic for SmithingMenu {
         _core: &mut MenuCore,
         access: &mut Access<'_>,
         index: usize,
-        _taken: &ItemStack,
+        taken: &ItemStack,
         _out: &mut MenuOutput,
     ) {
         if index != SLOT_RESULT {
             return;
+        }
+        // `carried.onCraftedBy(player, carried.getCount())` for the stack handed to `onTake`.
+        if !taken.is_empty() {
+            self.ctx.note_result(taken.clone());
         }
         Self::shrink(access, SLOT_TEMPLATE);
         Self::shrink(access, SLOT_BASE);

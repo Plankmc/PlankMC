@@ -161,6 +161,8 @@ pub(crate) fn open(
         player.living().experience.seed,
         random_seed,
     );
+    // The menu's result takes award the `crafted` statistic into the player's book.
+    ctx.set_book(player.recipes().ctx.clone());
     let id = player.inventory_mut().menus.next_container_id();
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);

@@ -281,6 +281,21 @@ impl Storage for Vec<ItemSlot> {
     }
 }
 
+/// How the next result `onTake` counts its `crafted` statistic (vanilla's `ResultSlot`
+/// `removeCount`, which grows in `remove`, `onQuickCraft` and `onSwapCraft` and is spent by
+/// `checkTakeAchievements`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TakeCraft {
+    /// The take came through `Slot.remove` (`tryRemove`): the taken stack's count.
+    #[default]
+    Removed,
+    /// A number-key swap take: `onSwapCraft(count)` (only the empty-source branch passes the
+    /// target's count; the other swap branches pass 0).
+    Swap(i32),
+    /// A quick-move take: `onQuickCraft` counted what moved.
+    Quick(i32),
+}
+
 /// The storages a menu operation reads and writes.
 pub struct Access<'a> {
     /// The player's inventory.
@@ -296,6 +311,10 @@ pub struct Access<'a> {
     /// and explicit `Slot.setChanged`): menus that send their whole state on each notification
     /// repeat it that many times.
     pub local_notifications: u32,
+    /// How the next result `onTake` counts its `crafted` statistic (see [`TakeCraft`]); the
+    /// click engine sets it for swap takes, a menu's quick move for its own, and a result
+    /// menu that counts spends it (`std::mem::take`).
+    pub take_craft: TakeCraft,
 }
 
 impl Access<'_> {
@@ -912,6 +931,7 @@ macro_rules! split {
                 external: $crate::menu::shorten($external),
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: $crate::menu::TakeCraft::Removed,
             },
         )
     }};

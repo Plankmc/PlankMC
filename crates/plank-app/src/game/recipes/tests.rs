@@ -67,8 +67,8 @@ fn from_26_3<P: Decode + plank_protocol::version::VersionTranslate>(body: &[u8])
 
 struct Game {
     state: ServerState,
-    _storage: Arc<plank_ports::testing::MemoryStorage>,
-    _channel: Channel,
+    storage: Arc<plank_ports::testing::MemoryStorage>,
+    channel: Channel,
     client: Recorder,
 }
 
@@ -102,8 +102,8 @@ impl Game {
         assert!(state.players.contains_key(&ALEX));
         Self {
             state,
-            _storage: storage,
-            _channel: channel,
+            storage,
+            channel,
             client,
         }
     }
@@ -444,6 +444,27 @@ fn crafting_awards_go_out_with_the_click_before_its_slot_updates() {
     );
 }
 
+/// The `minecraft:crafted` statistic grows by the number of items taken, not by one per
+/// take (`ResultSlot.checkTakeAchievements` with the take's count).
+#[test]
+fn crafted_statistic_counts_the_items_taken() {
+    let mut game = Game::new();
+    let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, log);
+    pickup(&mut game, 36, 0);
+    pickup(&mut game, 1, 0);
+    pickup(&mut game, 0, 0);
+    let key =
+        plank_game::stat::StatKey::new(plank_game::stat::StatKind::Crafted, "minecraft:oak_planks");
+    assert_eq!(game.state.players[&ALEX].stats().get(&key), 4);
+}
+
 fn stack(name: &str, count: i32) -> ItemStack {
     ItemStack::of(
         ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
@@ -455,7 +476,7 @@ fn stack(name: &str, count: i32) -> ItemStack {
 fn ticks(game: &mut Game, count: usize) {
     for _ in 0..count {
         game.tick();
-        pump(&mut game.state, &game._storage, &game._channel);
+        pump(&mut game.state, &game.storage, &game.channel);
     }
 }
 

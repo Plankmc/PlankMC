@@ -26,7 +26,8 @@ use plank_items::{ComponentType, ComponentValue, ItemStack, ItemStackTemplate};
 
 use super::slot::Slot;
 use super::{
-    Access, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerMenus, PlayerState, Storage, split,
+    Access, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerMenus, PlayerState, Storage,
+    TakeCraft, split,
 };
 use crate::inventory::player::{ItemDrop, PlayerInventory, SLOT_OFFHAND};
 
@@ -779,7 +780,10 @@ fn swap(
                 .inventory
                 .set_stack(source_index, target_item.clone());
             access.put_by_player(&target, ItemStack::EMPTY, out);
+            // `onSwapCraft(target.getCount())` before `onTake`.
+            access.take_craft = TakeCraft::Swap(target_item.count());
             logic.on_take(core, access, index, &target_item, out);
+            access.take_craft = TakeCraft::Removed;
         }
     } else if target_item.is_empty() {
         if target.may_place(&source) {
@@ -799,7 +803,10 @@ fn swap(
             let part = source.split(max);
             access.inventory.set_stack(source_index, source);
             access.put_by_player(&target, part, out);
+            // No `onSwapCraft` in this branch: the count stays 0.
+            access.take_craft = TakeCraft::Swap(0);
             logic.on_take(core, access, index, &target_item, out);
+            access.take_craft = TakeCraft::Removed;
             let mut rest = target_item;
             if !access.inventory.add(&mut rest, player.creative) {
                 drop_stack(out, rest, true);
@@ -809,7 +816,9 @@ fn swap(
                 .inventory
                 .set_stack(source_index, target_item.clone());
             access.put_by_player(&target, source, out);
+            access.take_craft = TakeCraft::Swap(0);
             logic.on_take(core, access, index, &target_item, out);
+            access.take_craft = TakeCraft::Removed;
         }
     }
 }

@@ -141,6 +141,40 @@ fn shift_clicking_the_result_drops_what_does_not_fit() {
     assert!(out.drops[0].predicted);
 }
 
+/// The result slot's `onTake` awards `crafted` by the stack it is handed: the whole result
+/// for a pickup, the remainder for a quick move (which then drops that remainder).
+#[test]
+fn taking_the_result_notes_the_crafted_count() {
+    let book = crate::menu::crafting::CraftingContext::new(crate::recipe::book::RecipeBook::new(
+        crate::recipe::manager(),
+    ));
+    let ctx = WorkContext::new(0, false, 0, 1);
+    ctx.set_book(book.clone());
+    let mut h = Harness::new(new_menu(1, ctx.clone()), ctx, 0);
+    h.put(SLOT_INPUT, stack("minecraft:stone", 10));
+    let recipes = recipes_for(&stack("minecraft:stone", 1));
+    let slab = recipes
+        .iter()
+        .position(|r| r.item() == stack("minecraft:stone_slab", 1).item())
+        .expect("the slab recipe");
+    assert!(press(&mut h, slab as i32));
+    h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
+    assert_eq!(
+        book.lock().book.take_pending_results(),
+        [stack("minecraft:stone_slab", 2)]
+    );
+    // A shift-click that moves one of the two slabs: `onTake` gets the remainder.
+    for index in 0..36 {
+        h.give(index, stack("minecraft:dirt", 64));
+    }
+    h.give(8, stack("minecraft:stone_slab", 63));
+    h.click(SLOT_RESULT as i32, 0, ClickInput::QuickMove);
+    assert_eq!(
+        book.lock().book.take_pending_results(),
+        [stack("minecraft:stone_slab", 1)]
+    );
+}
+
 #[test]
 fn closing_returns_the_input() {
     let mut h = harness();

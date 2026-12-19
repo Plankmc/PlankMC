@@ -186,11 +186,15 @@ impl MenuLogic for StonecutterMenu {
         _core: &mut MenuCore,
         access: &mut Access<'_>,
         index: usize,
-        _taken: &ItemStack,
+        taken: &ItemStack,
         _out: &mut MenuOutput,
     ) {
         if index != SLOT_RESULT {
             return;
+        }
+        // `carried.onCraftedBy(player, carried.getCount())` for the stack handed to `onTake`.
+        if !taken.is_empty() {
+            self.ctx.note_result(taken.clone());
         }
         let mut input = local_stack(access, SLOT_INPUT);
         input.shrink(1);

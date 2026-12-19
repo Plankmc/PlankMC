@@ -608,6 +608,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: plank_game::menu::TakeCraft::Removed,
         };
         let Some(merchant) = menu.logic.as_merchant() else {
             return;
@@ -897,6 +898,7 @@ fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
 }
 
 /// Finishes a pending result take: the trade event, then the trade or Paper's cancel.
+#[allow(clippy::too_many_lines, reason = "one pending-trade sequence")]
 pub(crate) fn process_pending_trade(state: &mut ServerState, connection: ConnectionId) {
     let Some(session) = state.containers.merchants.get(connection).copied() else {
         return;
@@ -939,6 +941,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: plank_game::menu::TakeCraft::Removed,
             };
             let merchant = menu.logic.as_merchant()?;
             merchant.complete_trade(
