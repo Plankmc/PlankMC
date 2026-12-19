@@ -170,6 +170,29 @@ fn resolve(
     parsed.resolve(&source, &StateWorld::new(exec.state()))
 }
 
+/// `CustomBossEvent.getDisplayName`: the bar's name in square brackets, in its color,
+/// carrying a hover and insertion of its id.
+fn formatted_bar_name(id: &str, bar: &CustomBossBar) -> TextComponent {
+    use plank_types::text::{HoverEvent, NamedColor, TextColor};
+
+    let mut inner = bar.event.name().clone();
+    inner.style.insertion = Some(id.to_owned());
+    inner.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
+        id.to_owned(),
+    ))));
+    let mut formatted = TextComponent::translatable("chat.square_brackets", vec![inner]);
+    formatted.style.color = Some(TextColor::Named(match bar.event.color() {
+        BossBarColor::Pink => NamedColor::Red,
+        BossBarColor::Blue => NamedColor::Blue,
+        BossBarColor::Red => NamedColor::DarkRed,
+        BossBarColor::Green => NamedColor::Green,
+        BossBarColor::Yellow => NamedColor::Yellow,
+        BossBarColor::Purple => NamedColor::DarkBlue,
+        BossBarColor::White => NamedColor::White,
+    }));
+    formatted
+}
+
 fn unknown(id: &str) -> plank_brigadier::CommandSyntaxError {
     command_error_key_with(
         "commands.bossbar.unknown",
@@ -218,15 +241,14 @@ fn add(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
         BossBarColor::White,
         BossBarOverlay::Progress,
     );
+    let display = formatted_bar_name(id, &bar);
     exec.state().custom_bossbars.insert(id.to_owned(), bar);
+    let count = i32::try_from(exec.state().custom_bossbars.len()).unwrap_or(i32::MAX);
     exec.success(
-        TextComponent::translatable(
-            "commands.bossbar.create.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.create.success", vec![display]),
         true,
     );
-    Ok(1.into())
+    Ok(count.into())
 }
 
 fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
@@ -240,11 +262,12 @@ fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
     exec.success(
         TextComponent::translatable(
             "commands.bossbar.remove.success",
-            vec![TextComponent::text(id.to_owned())],
+            vec![formatted_bar_name(id, &bar)],
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().custom_bossbars.len()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 #[allow(
@@ -261,10 +284,20 @@ fn list(exec: &mut Exec<'_>) -> CommandOutcome {
         return Ok(0.into());
     }
     let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
+    let names = crate::game::commands::arguments::join_components(
+        exec.state()
+            .custom_bossbars
+            .iter()
+            .map(|(bar_id, bar)| formatted_bar_name(bar_id, bar))
+            .collect(),
+        &TextComponent::text(", ").color(plank_types::text::TextColor::Named(
+            plank_types::text::NamedColor::Gray,
+        )),
+    );
     exec.success(
         TextComponent::translatable_with(
             "commands.bossbar.list.bars.some",
-            vec![count.into(), TextComponent::text(ids.join(", ")).into()],
+            vec![count.into(), names.into()],
         ),
         false,
     );
@@ -272,51 +305,55 @@ fn list(exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
-    let message = {
+    let (message, value) = {
         let Some(bar) = exec.state().custom_bossbars.get(id) else {
             return Err(unknown(id));
         };
+        let display = formatted_bar_name(id, bar);
         match setting {
-            "max" => TextComponent::translatable_with(
-                "commands.bossbar.get.max",
-                vec![TextComponent::text(id.to_owned()).into(), bar.max.into()],
+            "max" => (
+                TextComponent::translatable_with(
+                    "commands.bossbar.get.max",
+                    vec![display.into(), bar.max.into()],
+                ),
+                bar.max,
             ),
-            "value" => TextComponent::translatable_with(
-                "commands.bossbar.get.value",
-                vec![TextComponent::text(id.to_owned()).into(), bar.value.into()],
+            "value" => (
+                TextComponent::translatable_with(
+                    "commands.bossbar.get.value",
+                    vec![display.into(), bar.value.into()],
+                ),
+                bar.value,
             ),
             "visible" => {
-                let key = if bar.event.visible() {
-                    "commands.bossbar.get.visible.visible"
+                let (key, visible) = if bar.event.visible() {
+                    ("commands.bossbar.get.visible.visible", 1)
                 } else {
-                    "commands.bossbar.get.visible.hidden"
+                    ("commands.bossbar.get.visible.hidden", 0)
                 };
-                TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())])
+                (TextComponent::translatable(key, vec![display]), visible)
             }
             "players" => {
-                if bar.event.players().is_empty() {
-                    TextComponent::translatable(
-                        "commands.bossbar.get.players.none",
-                        vec![TextComponent::text(id.to_owned())],
-                    )
+                let count = i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX);
+                let message = if bar.event.players().is_empty() {
+                    TextComponent::translatable("commands.bossbar.get.players.none", vec![display])
                 } else {
                     TextComponent::translatable_with(
                         "commands.bossbar.get.players.some",
                         vec![
-                            TextComponent::text(id.to_owned()).into(),
-                            i32::try_from(bar.event.players().len())
-                                .unwrap_or(i32::MAX)
-                                .into(),
+                            display.into(),
+                            count.into(),
                             TextComponent::text(format!("{:?}", bar.event.players())).into(),
                         ],
                     )
-                }
+                };
+                (message, count)
             }
-            _ => TextComponent::text(setting.to_owned()),
+            _ => (TextComponent::text(setting.to_owned()), 1),
         }
     };
-    exec.success(message, false);
-    Ok(1.into())
+    exec.success(message, true);
+    Ok(value.into())
 }
 
 fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
@@ -326,14 +363,13 @@ fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcom
         .remove(id)
         .ok_or_else(|| unknown(id))?;
     bar.event.set_name(name);
+    let display = formatted_bar_name(id, &bar);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(
-            "commands.bossbar.set.name.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.set.name.success", vec![display.clone()]),
+        0,
     )
 }
 
@@ -359,14 +395,13 @@ fn set_color(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
         ));
     }
     bar.event.set_color(color);
+    let display = formatted_bar_name(id, &bar);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(
-            "commands.bossbar.set.color.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.set.color.success", vec![display.clone()]),
+        0,
     )
 }
 
@@ -392,14 +427,13 @@ fn set_style(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
         ));
     }
     bar.event.set_overlay(style);
+    let display = formatted_bar_name(id, &bar);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(
-            "commands.bossbar.set.style.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.set.style.success", vec![display.clone()]),
+        0,
     )
 }
 
@@ -417,14 +451,16 @@ fn set_value(exec: &mut Exec<'_>, id: &str, value: i32) -> CommandOutcome {
         ));
     }
     bar.set_value(value);
+    let display = formatted_bar_name(id, &bar);
     finish(
         exec,
         id,
         bar,
         TextComponent::translatable_with(
             "commands.bossbar.set.value.success",
-            vec![TextComponent::text(id.to_owned()).into(), value.into()],
+            vec![display.into(), value.into()],
         ),
+        value,
     )
 }
 
@@ -442,14 +478,16 @@ fn set_max(exec: &mut Exec<'_>, id: &str, max: i32) -> CommandOutcome {
         ));
     }
     bar.set_max(max);
+    let display = formatted_bar_name(id, &bar);
     finish(
         exec,
         id,
         bar,
         TextComponent::translatable_with(
             "commands.bossbar.set.max.success",
-            vec![TextComponent::text(id.to_owned()).into(), max.into()],
+            vec![display.into(), max.into()],
         ),
+        max,
     )
 }
 
@@ -474,11 +512,13 @@ fn set_visible(exec: &mut Exec<'_>, id: &str, visible: bool) -> CommandOutcome {
     } else {
         "commands.bossbar.set.visible.success.hidden"
     };
+    let display = formatted_bar_name(id, &bar);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())]),
+        TextComponent::translatable(key, vec![display]),
+        0,
     )
 }
 
@@ -521,19 +561,20 @@ fn set_players(
     let message = if targets.is_empty() {
         TextComponent::translatable(
             "commands.bossbar.set.players.success.none",
-            vec![TextComponent::text(id.to_owned())],
+            vec![formatted_bar_name(id, &bar)],
         )
     } else {
         TextComponent::translatable_with(
             "commands.bossbar.set.players.success.some",
             vec![
-                TextComponent::text(id.to_owned()).into(),
+                formatted_bar_name(id, &bar).into(),
                 i32::try_from(targets.len()).unwrap_or(i32::MAX).into(),
                 TextComponent::text(join_names(targets)).into(),
             ],
         )
     };
-    finish(exec, id, bar, message)
+    let result = i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX);
+    finish(exec, id, bar, message, result)
 }
 
 fn join_names(targets: &[crate::game::commands::arguments::world::PlayerView]) -> String {
@@ -554,6 +595,7 @@ fn finish(
     id: &str,
     mut bar: CustomBossBar,
     message: TextComponent,
+    result: i32,
 ) -> CommandOutcome {
     {
         let state = exec.state();
@@ -561,5 +603,5 @@ fn finish(
         state.custom_bossbars.insert(id.to_owned(), bar);
     }
     exec.success(message, true);
-    Ok(1.into())
+    Ok(result.into())
 }

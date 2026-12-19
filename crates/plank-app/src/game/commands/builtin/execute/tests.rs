@@ -1073,6 +1073,59 @@ fn store_score_wildcard_snapshots_the_tracked_holders() {
 }
 
 #[test]
+fn scoreboard_and_bossbar_commands_return_their_values() {
+    let mut levels = levels();
+    let score = |levels: &Levels, holder: &str| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", holder)
+            .map(|score| score.value)
+    };
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("bossbar add test:bar Test");
+    levels.rcon("scoreboard players set Alex points 5");
+    levels.rcon("scoreboard players set Bravo points 3");
+    // `get` returns the score, and a missing score is an error (success 0 through a store).
+    levels.rcon("execute store result score #ret points run scoreboard players get Alex points");
+    assert_eq!(score(&levels, "#ret"), Some(5));
+    levels.rcon("scoreboard players set #ok points 5");
+    levels.rcon("execute store success score #ok points run scoreboard players get Nobody points");
+    assert_eq!(score(&levels, "#ok"), Some(0));
+    // `set` returns the value once per holder; `add` the sum of the new scores.
+    levels.rcon("execute store result score #ret points run scoreboard players set @a points 7");
+    assert_eq!(score(&levels, "#ret"), Some(14));
+    levels.rcon("execute store result score #ret points run scoreboard players add Alex points 3");
+    assert_eq!(score(&levels, "#ret"), Some(10));
+    levels
+        .rcon("execute store result score #ret points run scoreboard players remove Alex points 4");
+    assert_eq!(score(&levels, "#ret"), Some(6));
+    // `operation` returns the sum of the new target scores.
+    levels.rcon("scoreboard players set Bravo points 9");
+    levels.rcon(
+        "execute store result score #ret points run scoreboard players operation Alex points = Bravo points",
+    );
+    assert_eq!(score(&levels, "#ret"), Some(9));
+    // Boss bars: get returns the queried number, set value|max the new value.
+    levels.rcon("bossbar set test:bar value 42");
+    levels.rcon("execute store result score #ret points run bossbar get test:bar value");
+    assert_eq!(score(&levels, "#ret"), Some(42));
+    levels.rcon("execute store result score #ret points run bossbar get test:bar max");
+    assert_eq!(score(&levels, "#ret"), Some(100));
+    levels.rcon("execute store result score #ret points run bossbar get test:bar visible");
+    assert_eq!(score(&levels, "#ret"), Some(1));
+    levels.rcon("execute store result score #ret points run bossbar get test:bar players");
+    assert_eq!(score(&levels, "#ret"), Some(0));
+    levels.rcon("execute store result score #ret points run bossbar set test:bar value 9");
+    assert_eq!(score(&levels, "#ret"), Some(9));
+    levels.rcon("execute store result score #ret points run bossbar set test:bar max 33");
+    assert_eq!(score(&levels, "#ret"), Some(33));
+    levels.rcon("execute store result score #ret points run bossbar set test:bar players Alex");
+    assert_eq!(score(&levels, "#ret"), Some(1));
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");

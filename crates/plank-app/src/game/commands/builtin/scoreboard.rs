@@ -451,7 +451,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
             .suggests_shared(suggest_holders.clone())
             .then(
                 argument("objective", ObjectiveArgument).runs(registry, |context, exec| {
-                    let holders = holders(context, exec, "target")?;
+                    let holders = holders_with(context, exec, "target", false)?;
                     let objective = context.argument::<String>("objective")?.clone();
                     require_objective(exec.state(), &objective)?;
                     let formatted = exec
@@ -463,26 +463,34 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                             || TextComponent::text(objective.clone()),
                             formatted_objective_name,
                         );
-                    for holder in &holders {
-                        let score = exec
-                            .state()
-                            .scoreboard
-                            .board
-                            .score(&objective, &holder.name)
-                            .map_or(0, |score| score.value);
-                        exec.success(
-                            TextComponent::translatable_with(
-                                "commands.scoreboard.players.get.success",
-                                vec![
-                                    holder.display.clone().into(),
-                                    score.into(),
-                                    formatted.clone().into(),
-                                ],
-                            ),
-                            false,
-                        );
-                    }
-                    Ok(i32::try_from(holders.len()).unwrap_or(i32::MAX).into())
+                    let holder = &holders[0];
+                    let Some(score) = exec
+                        .state()
+                        .scoreboard
+                        .board
+                        .score(&objective, &holder.name)
+                        .map(|score| score.value)
+                    else {
+                        return Err(command_error_key_with(
+                            "commands.scoreboard.players.get.null",
+                            vec![
+                                TextComponent::text(objective).into(),
+                                holder.display.clone().into(),
+                            ],
+                        ));
+                    };
+                    exec.success(
+                        TextComponent::translatable_with(
+                            "commands.scoreboard.players.get.success",
+                            vec![
+                                holder.display.clone().into(),
+                                score.into(),
+                                formatted.into(),
+                            ],
+                        ),
+                        false,
+                    );
+                    Ok(score.into())
                 }),
             ),
     );
@@ -563,7 +571,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
             argument("target", ScoreHolderArgument::single())
                 .suggests_shared(suggest_holders.clone())
                 .runs(registry, |context, exec| {
-                    let holders = holders(context, exec, "target")?;
+                    let holders = holders_with(context, exec, "target", false)?;
                     list_scores(exec, &holders)
                 }),
         );
@@ -648,6 +656,17 @@ fn holders(
     exec: &mut Exec<'_>,
     name: &str,
 ) -> Result<Vec<ScoreHolderName>, plank_brigadier::CommandSyntaxError> {
+    holders_with(context, exec, name, true)
+}
+
+/// Like [`holders`] with the wildcard supplier vanilla's command uses: tracked players, or
+/// the empty supplier of `get` and `list <target>` (where `*` is an error).
+fn holders_with(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+    wildcard: bool,
+) -> Result<Vec<ScoreHolderName>, plank_brigadier::CommandSyntaxError> {
     let source = exec.source().clone();
     let state = exec.state();
     let entities = state.command_entities();
@@ -657,7 +676,7 @@ fn holders(
         &StateWorld::new(state),
         &entities,
         name,
-        true,
+        wildcard,
     )
 }
 
@@ -690,6 +709,9 @@ fn score_command(
                         let objective = context.argument::<String>("objective")?.clone();
                         let value = *context.argument::<i32>("score")?;
                         require_objective(exec.state(), &objective)?;
+                        // The tracker sums what vanilla tracks: the set value per holder for
+                        // `set`, the new score per holder for `add` and `remove`.
+                        let mut total = 0i32;
                         for holder in &holders {
                             let Some(score) = exec
                                 .state()
@@ -700,6 +722,8 @@ fn score_command(
                             };
                             apply(score, value);
                             let score = score.clone();
+                            total =
+                                total.wrapping_add(if name == "set" { value } else { score.value });
                             exec.state().broadcast_scoreboard(&SetScore {
                                 owner: holder.name.clone(),
                                 objective: objective.clone(),
@@ -734,7 +758,7 @@ fn score_command(
                             ),
                         };
                         exec.success(message, true);
-                        Ok(count.into())
+                        Ok(total.into())
                     },
                 )),
             ),
@@ -799,6 +823,8 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         .board
         .score(&source_objective, &source_holder.name)
         .map_or(0, |score| score.value);
+    // The tracker sums the new target scores.
+    let mut total = 0i32;
     for target in &targets {
         let Some(score) = exec
             .state()
@@ -841,6 +867,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
             }
         };
         let value = score.value;
+        total = total.wrapping_add(value);
         exec.state().broadcast_scoreboard(&SetScore {
             owner: target.name.clone(),
             objective: objective.clone(),
@@ -886,7 +913,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         ),
     };
     exec.success(message, true);
-    Ok(count.into())
+    Ok(total.into())
 }
 
 /// `scoreboard players display name`: sets (or clears) the display name of the holders'

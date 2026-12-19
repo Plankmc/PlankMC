@@ -103,7 +103,7 @@ pub use scoreboard::{
 };
 pub use selector::{
     Aabb, AdvancementCheck, EntitySelector, EntitySelectorParser, Order, SelectorPredicate,
-    join_names, wrap_degrees,
+    join_components, join_names, wrap_degrees,
 };
 pub use simple::{
     EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, HexColorArgument,

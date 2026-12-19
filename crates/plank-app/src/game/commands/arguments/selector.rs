@@ -831,10 +831,7 @@ pub fn join_names(players: &[PlayerView]) -> TextComponent {
 }
 
 /// `ComponentUtils.formatList(values, separator)`.
-pub(crate) fn join_components(
-    mut values: Vec<TextComponent>,
-    separator: &TextComponent,
-) -> TextComponent {
+pub fn join_components(mut values: Vec<TextComponent>, separator: &TextComponent) -> TextComponent {
     match values.len() {
         0 => TextComponent::text(""),
         1 => values.remove(0),
