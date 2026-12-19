@@ -34,9 +34,9 @@ use plank_types::{Difficulty, GameMode};
 use tracing::info;
 
 pub use plank_toml::{
-    AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LevelsConfig,
-    LightConfig, PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig, WorldCopyPolicy,
-    WorldSettings,
+    AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
+    DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetworkConfig, PlankConfig, ProxiesConfig,
+    TicksConfig, VelocityConfig, WorldCopyPolicy, WorldSettings,
 };
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};

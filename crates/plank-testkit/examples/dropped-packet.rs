@@ -135,6 +135,7 @@ async fn main() -> Result<()> {
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            connection_throttle: Duration::ZERO,
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
         },

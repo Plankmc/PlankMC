@@ -245,6 +245,9 @@ pub fn launch_config_with(
             accepts_transfers: false,
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            // The reference servers run with the throttle off (`connection-throttle: -1`,
+            // checked below), so the Plank side runs with it off too.
+            connection_throttle: Duration::ZERO,
             game_version: plank.world.game_version,
             allowed_connection_ids: String::new(),
         },

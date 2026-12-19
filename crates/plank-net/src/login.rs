@@ -508,6 +508,7 @@ mod tests {
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: timeout,
+            connection_throttle: Duration::ZERO,
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
         }

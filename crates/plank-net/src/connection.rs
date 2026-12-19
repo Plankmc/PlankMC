@@ -317,6 +317,42 @@ fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
     }))
 }
 
+/// Whether a login handshake from `peer` is inside the connection-throttle window.
+fn login_throttled(shared: &Shared, peer: SocketAddr) -> bool {
+    shared.throttle.check(peer.ip(), Instant::now())
+}
+
+/// The refusal reason for a login whose protocol version differs from the server's, or
+/// `None` when it matches. Measured against Paper 26.3 and Paper 26.4 (build 67): a client
+/// below the server is "outdated", every other mismatch "outdated server" (SPIGOT-7546).
+/// Paper 26.3 reads both texts from its configuration as plain sentences; Paper 26.4 sends
+/// the vanilla translation keys. Plank has no configuration keys yet, so 26.3 sends Paper's
+/// defaults.
+fn protocol_mismatch(
+    protocol: i32,
+    game_version: plank_data::GameVersion,
+) -> Option<TextComponent> {
+    if protocol == game_version.protocol() {
+        return None;
+    }
+    let outdated = protocol < game_version.protocol();
+    Some(match game_version {
+        plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
+            format!("Outdated client! Please use {}", game_version.name())
+        } else {
+            format!("Outdated server! I'm still on {}", game_version.name())
+        }),
+        plank_data::GameVersion::V26_4 => TextComponent::translatable(
+            if outdated {
+                "multiplayer.disconnect.outdated_client"
+            } else {
+                "multiplayer.disconnect.outdated_server"
+            },
+            vec![TextComponent::text(game_version.name())],
+        ),
+    })
+}
+
 /// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
@@ -387,29 +423,16 @@ pub(crate) async fn handle(
         }
         Intent::Login | Intent::Transfer => {
             conn.set_state(State::Login);
+            // Paper's connection throttle runs at the start of the login handshake, before
+            // the version check: a repeat login from one address inside the window is
+            // refused with the throttle message (its default text).
+            if login_throttled(&shared, peer) {
+                let reason =
+                    TextComponent::text("Connection throttled! Please wait before reconnecting.");
+                return login_disconnect(&mut conn, reason).await;
+            }
             let game_version = shared.settings.game_version;
-            if intention.protocol_version.0 != game_version.protocol() {
-                // Measured against Paper 26.3 and Paper 26.4 (build 67): a client below
-                // the server is "outdated", every other mismatch "outdated server"
-                // (SPIGOT-7546). Paper 26.3 reads both texts from its configuration as
-                // plain sentences; Paper 26.4 sends the vanilla translation keys. Plank
-                // has no configuration keys yet, so 26.3 sends Paper's defaults.
-                let outdated = intention.protocol_version.0 < game_version.protocol();
-                let reason = match game_version {
-                    plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
-                        format!("Outdated client! Please use {}", game_version.name())
-                    } else {
-                        format!("Outdated server! I'm still on {}", game_version.name())
-                    }),
-                    plank_data::GameVersion::V26_4 => TextComponent::translatable(
-                        if outdated {
-                            "multiplayer.disconnect.outdated_client"
-                        } else {
-                            "multiplayer.disconnect.outdated_server"
-                        },
-                        vec![TextComponent::text(game_version.name())],
-                    ),
-                };
+            if let Some(reason) = protocol_mismatch(intention.protocol_version.0, game_version) {
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {

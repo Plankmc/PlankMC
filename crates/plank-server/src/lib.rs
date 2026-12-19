@@ -269,6 +269,11 @@ impl LaunchConfig {
             accepts_transfers: props.accepts_transfers,
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            // `connection-throttle` in milliseconds (Paper's bukkit.yml semantics):
+            // zero or negative disables the throttle.
+            connection_throttle: Duration::from_millis(
+                u64::try_from(plank.network.connection_throttle).unwrap_or(0),
+            ),
             game_version: plank.world.game_version,
             allowed_connection_ids: props.allowed_connection_ids.clone(),
         };
@@ -1320,6 +1325,7 @@ mod tests {
                 accepts_transfers: false,
                 proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
+                connection_throttle: Duration::ZERO,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
             },

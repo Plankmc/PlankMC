@@ -28,6 +28,7 @@ mod proxy;
 pub mod rcon;
 mod sink;
 pub mod tap;
+mod throttle;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,6 +48,10 @@ use uuid::Uuid;
 
 /// The default slow-login deadline (vanilla and Paper: 30 seconds).
 pub const DEFAULT_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The default per-address login throttle window (Paper's `settings.connection-throttle`
+/// in `bukkit.yml`: 4000 ms; zero disables it).
+pub const DEFAULT_CONNECTION_THROTTLE: Duration = Duration::from_millis(4000);
 
 /// Concurrent session-server calls allowed, as in Paper (M5 design D4/D16).
 pub(crate) const AUTH_PERMITS: usize = 32;
@@ -79,6 +84,10 @@ pub struct NetSettings {
     pub proxy_protocol: bool,
     /// The slow-login deadline covering the login exchange.
     pub login_timeout: Duration,
+    /// The per-address login throttle window (Paper's `settings.connection-throttle`):
+    /// a login handshake from an address that logged in again inside the window is refused.
+    /// Zero disables it; loopback addresses are never throttled.
+    pub connection_throttle: Duration,
     /// The Minecraft release this server speaks: its protocol is accepted in the handshake
     /// and advertised in the status.
     pub game_version: GameVersion,
@@ -115,6 +124,8 @@ pub(crate) struct Shared {
     pub server_key: ServerKey,
     /// Bounds concurrent session-server calls; permits are held inside the blocking closure.
     pub auth_slots: Arc<Semaphore>,
+    /// The per-address login throttle over the listening socket.
+    pub(crate) throttle: throttle::ConnectionThrottle,
     /// Clientbound play packets the version adapter could not translate and dropped.
     pub(crate) dropped_packets: Arc<AtomicU64>,
 }
@@ -141,6 +152,7 @@ impl NetServer {
         info!("Generating keypair");
         let server_key = ServerKey::generate()?;
         let listener = TcpListener::bind(settings.bind).await?;
+        let throttle = throttle::ConnectionThrottle::new(settings.connection_throttle);
         Ok(Self {
             listener,
             shared: Arc::new(Shared {
@@ -149,6 +161,7 @@ impl NetServer {
                 session_id: Uuid::new_v4(),
                 server_key,
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
+                throttle,
                 dropped_packets: Arc::new(AtomicU64::new(0)),
             }),
             next_id: AtomicU64::new(1),

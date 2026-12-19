@@ -123,6 +123,7 @@ pub fn plank_server_gen(
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
+            connection_throttle: std::time::Duration::ZERO,
             allowed_connection_ids: String::new(),
         },
         plank: plank_config::PlankConfig {
