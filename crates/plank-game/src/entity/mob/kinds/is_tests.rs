@@ -749,6 +749,112 @@ fn illusioner_blindness_never_repeats_on_the_same_target() {
     assert!(!h.run(|cx| goal.can_use(cx)));
 }
 
+/// The fangs in spawn order (ascending ids): `(warmup, pos, yaw)`. The yaw is the
+/// rotation in degrees the spawn stored from the radian heading passed in.
+fn fangs_in_spawn_order(world: &MemoryWorld) -> Vec<(i32, Vec3, f32)> {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Fangs(f) => Some((f.warmup, e.base.pos, e.base.yaw)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn fangs_spawn_in_ring_then_line_order_with_exact_headings() {
+    // Close by (2 blocks east): the inner ring of five (delay 0), then the outer ring
+    // of eight (delay 3), each angle grouped as the cast computes it. The target is due
+    // east, so the heading the cast starts from is atan2(0, 2) = 0.
+    let (mut h, _zombie) = with_target("evoker", 2.0);
+    h.run(evoker::cast_fangs);
+    let got = fangs_in_spawn_order(&h.world);
+    assert_eq!(got.len(), 13, "five inner and eight outer fangs");
+    let toward = 0.0_f32;
+    let mut want: Vec<(i32, Vec3, f32)> = Vec::new();
+    for i in 0..5_i16 {
+        let angle = toward + f32::from(i) * std::f32::consts::PI * 0.4;
+        want.push((
+            0,
+            Vec3::new(
+                0.5 + f64::from(crate::util::mth::cos(angle)) * 1.5,
+                64.0,
+                0.5 + f64::from(crate::util::mth::sin(angle)) * 1.5,
+            ),
+            angle * (180.0 / std::f32::consts::PI),
+        ));
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "the outer ring offset")]
+    let fifth = (std::f64::consts::PI * 2.0 / 5.0) as f32;
+    for i in 0..8_i16 {
+        let angle = toward + f32::from(i) * std::f32::consts::PI * 2.0 / 8.0 + fifth;
+        want.push((
+            3,
+            Vec3::new(
+                0.5 + f64::from(crate::util::mth::cos(angle)) * 2.5,
+                64.0,
+                0.5 + f64::from(crate::util::mth::sin(angle)) * 2.5,
+            ),
+            angle * (180.0 / std::f32::consts::PI),
+        ));
+    }
+    for (g, w) in got.iter().zip(&want) {
+        assert_eq!(g.0, w.0, "ring delay in spawn order");
+        assert_eq!(g.1.x.to_bits(), w.1.x.to_bits(), "x on the ring");
+        assert_eq!(g.1.y.to_bits(), w.1.y.to_bits(), "y on the floor");
+        assert_eq!(g.1.z.to_bits(), w.1.z.to_bits(), "z on the ring");
+        assert_eq!(g.2.to_bits(), w.2.to_bits(), "stored yaw from the heading");
+    }
+
+    // Far (6 blocks east): a straight line of sixteen, delays 0..16 in order, each
+    // 1.25 blocks further along the heading.
+    let (mut h, _zombie) = with_target("evoker", 6.0);
+    h.run(evoker::cast_fangs);
+    let got = fangs_in_spawn_order(&h.world);
+    assert_eq!(got.len(), 16);
+    for (i, (delay, pos, yaw)) in got.iter().enumerate() {
+        let i32_i = i32::try_from(i).unwrap();
+        let reach = 1.25 * f64::from(i32::try_from(i).unwrap() + 1);
+        assert_eq!(*delay, i32_i, "the line's delays run in order");
+        assert_eq!(pos.x.to_bits(), (0.5 + reach).to_bits(), "line step {i}");
+        assert_eq!(
+            pos.z.to_bits(),
+            0.5_f64.to_bits(),
+            "line step {i} stays on the heading"
+        );
+        assert_eq!(
+            yaw.to_bits(),
+            0.0_f32.to_bits(),
+            "east heading stores a zero yaw"
+        );
+    }
+}
+
+#[test]
+fn the_summon_spell_draws_each_offset_pair_before_that_vex_life() {
+    // Seed 11, worked through the spawn draws: each vex draws its x offset, then its
+    // z offset, is built (a uuid and a yaw from the same stream) and finalised, and
+    // only then draws its life. The origins and lives below are that sequence's.
+    let (mut h, _zombie) = with_target("evoker", 6.0);
+    h.world.context().entity_random = crate::util::java_random::JavaRandom::new(11);
+    h.run(evoker::cast_summon);
+    let vexes = vexes_of(&h.world);
+    let got: Vec<(BlockPos, i32)> = vexes
+        .iter()
+        .map(|(_, origin, life, _)| (*origin, *life))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (BlockPos::new(1, 65, 1), 2260),
+            (BlockPos::new(1, 65, 0), 2360),
+            (BlockPos::new(2, 65, -1), 1760),
+        ]
+    );
+}
+
 #[test]
 fn illusioner_shoots_arrows_with_its_bow() {
     let (mut h, zombie) = with_target("illusioner", 8.0);
