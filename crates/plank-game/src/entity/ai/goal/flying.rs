@@ -11,6 +11,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::{Flags, LOOK, MOVE};
 use crate::entity::EntityRef;
+use crate::entity::ai::control::{MoveControl, MoveOperation, rotlerp};
 use crate::entity::ai::goal::animal::PanicGoal;
 use crate::entity::ai::goal::movement::RandomStrollGoal;
 use crate::entity::ai::goal::tame;
@@ -24,74 +25,175 @@ pub const PARROT_MAX_TURN: f32 = 10.0;
 /// The allay's move control's max turn, `FlyingMoveControl(mob, 20, true)`.
 pub const ALLAY_MAX_TURN: f32 = 20.0;
 
-/// `FlyingMoveControl.tick` on the mob: always handles the tick (vanilla's class replaces
-/// `MoveControl.tick` entirely). Gravity is off while moving and reset when idle unless the
-/// control hovers in place (the parrot does not, the allay does).
-pub fn flying_move_tick(
-    cx: &mut MobCtx<'_>,
-    moves: &mut super::super::control::MoveControl,
-    max_turn: f32,
-) {
+/// The flying tick on the mob: always handled here instead of by the default control.
+/// Gravity is off while moving and comes back when idle unless the control hovers in
+/// place (the parrot does not, the allay does).
+pub fn flying_move_tick(cx: &mut MobCtx<'_>, moves: &mut MoveControl, max_turn: f32) {
     flying_move_tick_with(cx, moves, max_turn, false);
 }
 
-/// [`flying_move_tick`] with the `hoversInPlace` flag: when it hovers, the idle branch keeps
-/// gravity off.
+/// How a control measures the horizontal span of its gap to the wanted point. The two
+/// forms can differ in the last bit, so each control keeps the measure it has always
+/// used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HorizontalSpan {
+    /// The square root of the summed squares of the components.
+    RootOfSquares,
+    /// The hypotenuse of the two components.
+    Hypotenuse,
+}
+
+/// One worked-out flight steer, before anything is written: the turned heading, the
+/// pace, and optionally the turned climb pitch with its vertical input.
+pub(crate) struct FlightSteerPlan {
+    /// The heading after the turn toward the wanted point.
+    pub heading: f32,
+    /// The pace (also the forward input for the controls that drive it).
+    pub pace: f32,
+    /// The turned pitch and the vertical input, when the climb is guided at all.
+    pub climb: Option<(f32, f32)>,
+}
+
+/// The heading facing along `gap`, turned from `current` by at most a quarter turn.
+/// The degree value narrows to a single-precision float before the quarter turn comes
+/// off; the divisor is the caller's own pinned form.
+#[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+fn heading_turn(current: f32, gap: Vec3, pi_divisor: f64) -> f32 {
+    let wanted = (crate::util::mth::atan2(gap.z, gap.x) * 180.0 / pi_divisor) as f32 - 90.0;
+    rotlerp(current, wanted, 90.0)
+}
+
+/// The pace for this tick: the speed modifier times the walking attribute on the
+/// ground, the flying attribute in the air, narrowed to a single-precision float after
+/// the product. The ground-contact choice is pinned.
+#[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+fn flight_pace(cx: &MobCtx<'_>, moves: &MoveControl) -> f32 {
+    let attribute = if cx.base().on_ground {
+        "minecraft:movement_speed"
+    } else {
+        "minecraft:flying_speed"
+    };
+    (moves.speed_modifier * cx.attribute(attribute)) as f32
+}
+
+/// The guided climb, when there is one: either gap component beyond the small
+/// threshold turns the pitch (by at most `max_turn`) toward the wanted point, and the
+/// vertical input takes the pace's sign from the vertical gap's sign. The wanted pitch
+/// is the negated narrowed degree value; the threshold test and the sign choice are
+/// pinned.
+#[allow(clippy::cast_possible_truncation, reason = "the narrowing is pinned")]
+fn climb_turn(
+    current_pitch: f32,
+    rise: f64,
+    horizontal: f64,
+    pace: f32,
+    max_turn: f32,
+    pi_divisor: f64,
+) -> Option<(f32, f32)> {
+    if rise.abs() > 1.0e-5 || horizontal.abs() > 1.0e-5 {
+        let wanted_pitch =
+            -((crate::util::mth::atan2(rise, horizontal) * 180.0 / pi_divisor) as f32);
+        let turned = rotlerp(current_pitch, wanted_pitch, max_turn);
+        let vertical_input = if rise > 0.0 { pace } else { -pace };
+        Some((turned, vertical_input))
+    } else {
+        None
+    }
+}
+
+/// Work out the steer toward the wanted point, or `None` when the squared gap is below
+/// the caller's tiny-distance limit (the caller then just clears the inputs). The
+/// limit and the pi divisor arrive in the caller's own pinned forms, and the heading
+/// is worked out before the pace is chosen. Writing the plan out is the caller's job,
+/// so each control keeps its own write order and side effects around it.
+pub(crate) fn plan_flight_steer(
+    cx: &MobCtx<'_>,
+    moves: &MoveControl,
+    max_turn: f32,
+    pi_divisor: f64,
+    tiny_span_sqr_limit: f64,
+    span_measure: HorizontalSpan,
+) -> Option<FlightSteerPlan> {
+    let here = cx.base().pos;
+    let there = moves.wanted;
+    let gap = Vec3::new(there.x - here.x, there.y - here.y, there.z - here.z);
+    let span_sqr = gap.x * gap.x + gap.y * gap.y + gap.z * gap.z;
+    if span_sqr < tiny_span_sqr_limit {
+        return None;
+    }
+    let heading = heading_turn(cx.base().yaw, gap, pi_divisor);
+    let pace = flight_pace(cx, moves);
+    let horizontal = match span_measure {
+        HorizontalSpan::RootOfSquares => (gap.x * gap.x + gap.z * gap.z).sqrt(),
+        HorizontalSpan::Hypotenuse => gap.x.hypot(gap.z),
+    };
+    let climb = climb_turn(
+        cx.base().pitch,
+        gap.y,
+        horizontal,
+        pace,
+        max_turn,
+        pi_divisor,
+    );
+    Some(FlightSteerPlan {
+        heading,
+        pace,
+        climb,
+    })
+}
+
+/// Clear the vertical and forward inputs (the idle and tiny-target endings shared by
+/// the flying controls).
+pub(crate) fn clear_flight_inputs(cx: &mut MobCtx<'_>) {
+    let body = &mut cx.mob_mut().mob.body;
+    body.yya = 0.0;
+    body.zza = 0.0;
+}
+
+/// Write a worked-out steer out: heading, pace, then the climb. `drives_forward`
+/// separates the controls that also feed the pace into the forward input from the one
+/// that never writes it.
+pub(crate) fn apply_flight_plan(cx: &mut MobCtx<'_>, plan: &FlightSteerPlan, drives_forward: bool) {
+    cx.base_mut().yaw = plan.heading;
+    cx.mob_mut().mob.body.speed = plan.pace;
+    if drives_forward {
+        cx.mob_mut().mob.body.zza = plan.pace;
+    }
+    if let Some((pitch, vertical_input)) = plan.climb {
+        cx.base_mut().pitch = pitch;
+        cx.mob_mut().mob.body.yya = vertical_input;
+    }
+}
+
+/// [`flying_move_tick`] with the hovering flag: when it hovers, the idle branch keeps
+/// gravity off. The operation is consumed and gravity is set before the gap is even
+/// measured.
 pub fn flying_move_tick_with(
     cx: &mut MobCtx<'_>,
-    moves: &mut super::super::control::MoveControl,
+    moves: &mut MoveControl,
     max_turn: f32,
     hovers_in_place: bool,
 ) {
-    use super::super::control::{MoveOperation, rotlerp};
-
     if moves.operation != MoveOperation::MoveTo {
         if !hovers_in_place {
             cx.base_mut().no_gravity = false;
         }
-        let body = &mut cx.mob_mut().mob.body;
-        body.yya = 0.0;
-        body.zza = 0.0;
+        clear_flight_inputs(cx);
         return;
     }
     moves.operation = MoveOperation::Wait;
     cx.base_mut().no_gravity = true;
-    let pos = cx.base().pos;
-    let wanted = moves.wanted;
-    let xd = wanted.x - pos.x;
-    let yd = wanted.y - pos.y;
-    let zd = wanted.z - pos.z;
-    let dd = xd * xd + yd * yd + zd * zd;
-    if dd < 2.500_000_3e-7 {
-        let body = &mut cx.mob_mut().mob.body;
-        body.yya = 0.0;
-        body.zza = 0.0;
-        return;
-    }
-    #[allow(clippy::cast_possible_truncation)] // vanilla's float cast
-    let target_yaw =
-        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
-    let yaw = rotlerp(cx.base().yaw, target_yaw, 90.0);
-    cx.base_mut().yaw = yaw;
-    let speed = if cx.base().on_ground {
-        moves.speed_modifier * cx.attribute("minecraft:movement_speed")
-    } else {
-        moves.speed_modifier * cx.attribute("minecraft:flying_speed")
-    };
-    #[allow(clippy::cast_possible_truncation)] // vanilla's float cast
-    let speed = speed as f32;
-    let body = &mut cx.mob_mut().mob.body;
-    // `Mob.setSpeed`: the speed and the forward impulse.
-    body.speed = speed;
-    body.zza = speed;
-    let sd = (xd * xd + zd * zd).sqrt();
-    if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
-        #[allow(clippy::cast_possible_truncation)] // vanilla's float cast
-        let target_pitch =
-            -((crate::util::mth::atan2(yd, sd) * 180.0 / f64::from(std::f32::consts::PI)) as f32);
-        let pitch = rotlerp(cx.base().pitch, target_pitch, max_turn);
-        cx.base_mut().pitch = pitch;
-        cx.mob_mut().mob.body.yya = if yd > 0.0 { speed } else { -speed };
+    let plan = plan_flight_steer(
+        cx,
+        moves,
+        max_turn,
+        f64::from(std::f32::consts::PI),
+        2.500_000_3e-7,
+        HorizontalSpan::RootOfSquares,
+    );
+    match plan {
+        Some(plan) => apply_flight_plan(cx, &plan, true),
+        None => clear_flight_inputs(cx),
     }
 }
 

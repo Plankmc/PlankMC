@@ -762,6 +762,87 @@ fn m11d_be_flying_move_control() {
     assert_eq!(cx.mob().mob.body.zza, 0.0);
 }
 
+/// On the ground the pace comes from the walking attribute and a target below takes the
+/// negative vertical input; a target at the bee's own position consumes the operation,
+/// sets flight gravity and clears the inputs without touching pace or yaw; the idle tick
+/// afterwards leaves gravity as it is.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "expected pace narrows the same way"
+)]
+fn m11d_be_flying_move_control_ground_pace_tiny_and_idle_gravity() {
+    use crate::entity::ai::control::{JumpControl, MoveControl};
+
+    let mut h = harness();
+    let walk = h.mob(|cx| cx.attribute("minecraft:movement_speed"));
+    h.mob(|cx| {
+        cx.base_mut().on_ground = true;
+    });
+    let mut moves = MoveControl::default();
+    let mut jump = JumpControl::default();
+    moves.set_wanted_position(0.5, 60.0, 0.5, 2.0);
+    let ran = h.mob(|cx| move_control_tick(cx, &mut moves, &mut jump, false));
+    assert!(ran);
+    let pace = (2.0 * walk) as f32;
+    let body = h.mob(|cx| cx.mob().mob.body);
+    assert_eq!(
+        body.speed.to_bits(),
+        pace.to_bits(),
+        "the ground pace drives it"
+    );
+    assert_eq!(body.zza.to_bits(), pace.to_bits());
+    assert_eq!(
+        body.yya.to_bits(),
+        (-pace).to_bits(),
+        "below takes the negative input"
+    );
+    h.mob(|cx| {
+        cx.base_mut().yaw = 12.0;
+        cx.base_mut().no_gravity = false;
+        let body = &mut cx.mob_mut().mob.body;
+        body.speed = 0.77;
+        body.zza = 0.55;
+        body.yya = 0.44;
+    });
+    moves.set_wanted_position(0.5, 64.0, 0.5, 3.0);
+    let ran = h.mob(|cx| move_control_tick(cx, &mut moves, &mut jump, false));
+    assert!(ran);
+    let state = h.mob(|cx| {
+        (
+            cx.base().yaw,
+            cx.base().no_gravity,
+            cx.mob().mob.body.speed,
+            cx.mob().mob.body.zza,
+            cx.mob().mob.body.yya,
+        )
+    });
+    assert_eq!(
+        state.0.to_bits(),
+        12.0_f32.to_bits(),
+        "the yaw is untouched"
+    );
+    assert!(state.1, "gravity is set before the tiny-target exit");
+    assert_eq!(
+        state.2.to_bits(),
+        0.77_f32.to_bits(),
+        "the pace is untouched"
+    );
+    assert_eq!(state.3, 0.0);
+    assert_eq!(state.4, 0.0);
+    // Idle now (the operation was consumed): the inputs stay clear, gravity untouched.
+    let ran = h.mob(|cx| move_control_tick(cx, &mut moves, &mut jump, false));
+    assert!(ran);
+    assert!(
+        h.mob(|cx| cx.base().no_gravity),
+        "the idle tick keeps gravity"
+    );
+    assert_eq!(
+        h.mob(|cx| cx.mob().mob.body.speed).to_bits(),
+        0.77_f32.to_bits()
+    );
+}
+
 // =============================================================================================
 // The flower-locate cooldown, in ticks
 // =============================================================================================

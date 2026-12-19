@@ -373,6 +373,15 @@ pub enum IoCompletion {
         /// Why.
         error: StorageError,
     },
+    /// A profile lookup for a pending `/fetchprofile` finished (the lookup ran on the
+    /// worker that produced this completion, never on the game thread); `token` is the
+    /// pending command's token, `result` the profile found, when there is one.
+    ProfileFetched {
+        /// The pending command's token.
+        token: u64,
+        /// The profile found.
+        result: Option<crate::ResolvedProfile>,
+    },
 }
 
 /// Receives storage completions (the driving side of the storage port).

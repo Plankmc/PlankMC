@@ -91,10 +91,10 @@ pub use nbt_pretty::to_pretty_component;
 pub use particle::ParticleArgument;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
-    FeatureArgument, IdentifierArgument, ProviderRef, ResourceArgument, ResourceKeyArgument,
-    ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef, ResourceRef,
-    StorageArgument, resource_exists,
+    ContextFloatProviderArgument, ContextIntProviderArgument, DialogArgument, DialogValue,
+    DimensionArgument, DimensionId, FeatureArgument, IdentifierArgument, ProviderRef,
+    ResourceArgument, ResourceKeyArgument, ResourceOrTagArgument, ResourceOrTagKeyArgument,
+    ResourceOrTagRef, ResourceRef, StorageArgument, registry_entries, resource_exists,
 };
 pub use scoreboard::{
     ObjectiveArgument, ObjectiveCriteriaArgument, OperationArgument, ScoreHolderArgument,
@@ -106,8 +106,9 @@ pub use selector::{
     join_names, wrap_degrees,
 };
 pub use simple::{
-    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, SwingAnimationArgument,
-    SwizzleArgument, TemplateMirrorArgument, TemplateRotationArgument, TimeArgument, UuidArgument,
+    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, HexColorArgument,
+    SwingAnimationArgument, SwizzleArgument, TemplateMirrorArgument, TemplateRotationArgument,
+    TimeArgument, UuidArgument,
 };
 pub use slot::{
     LootModifierArgument, LootModifierValue, LootPredicateArgument, LootPredicateValue,
@@ -896,6 +897,8 @@ mod tests {
                 wire_of(&ContextIntProviderArgument),
             ),
             ("minecraft:feature", wire_of(&FeatureArgument)),
+            ("minecraft:dialog", wire_of(&DialogArgument)),
+            ("minecraft:hex_color", wire_of(&HexColorArgument)),
             ("minecraft:uuid", wire_of(&UuidArgument)),
             ("minecraft:particle", wire_of(&ParticleArgument)),
             (

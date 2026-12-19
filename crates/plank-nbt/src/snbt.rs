@@ -84,6 +84,210 @@ pub struct SnbtError {
     pub cursor: usize,
 }
 
+/// A tag as text (`Tag.toString()` through vanilla's `StringTagVisitor`):
+/// compound entries sorted by key, keys unquoted when they match
+/// `[A-Za-z._]+[A-Za-z0-9._+-]*` and are not `true`/`false`, strings always
+/// quoted, numbers suffixed by type, arrays in their typed forms.
+pub fn tag_to_string(tag: &Tag) -> String {
+    let mut out = String::new();
+    write_tag(&mut out, tag);
+    out
+}
+
+fn write_tag(out: &mut String, tag: &Tag) {
+    match tag {
+        Tag::Byte(value) => {
+            out.push_str(&value.to_string());
+            out.push('b');
+        }
+        Tag::Short(value) => {
+            out.push_str(&value.to_string());
+            out.push('s');
+        }
+        Tag::Int(value) => out.push_str(&value.to_string()),
+        Tag::Long(value) => {
+            out.push_str(&value.to_string());
+            out.push('L');
+        }
+        Tag::Float(value) => {
+            out.push_str(&java_float(*value));
+            out.push('f');
+        }
+        Tag::Double(value) => {
+            out.push_str(&java_double(*value));
+            out.push('d');
+        }
+        Tag::ByteArray(values) => {
+            out.push_str("[B;");
+            for (i, value) in values.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&value.to_string());
+                out.push('B');
+            }
+            out.push(']');
+        }
+        Tag::IntArray(values) => {
+            out.push_str("[I;");
+            for (i, value) in values.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&value.to_string());
+            }
+            out.push(']');
+        }
+        Tag::LongArray(values) => {
+            out.push_str("[L;");
+            for (i, value) in values.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&value.to_string());
+                out.push('L');
+            }
+            out.push(']');
+        }
+        Tag::String(text) => write_quoted(out, text),
+        Tag::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_tag(out, item);
+            }
+            out.push(']');
+        }
+        Tag::Compound(compound) => {
+            let mut entries: Vec<(&str, &Tag)> = compound.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (i, (key, value)) in entries.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_key(out, key);
+                out.push(':');
+                write_tag(out, value);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// A compound key (`StringTagVisitor.handleKeyEscape`).
+fn write_key(out: &mut String, key: &str) {
+    let unquoted = !key.eq_ignore_ascii_case("true") && !key.eq_ignore_ascii_case("false") && {
+        let mut chars = key.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '.' || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    };
+    if unquoted {
+        out.push_str(key);
+    } else {
+        write_quoted(out, key);
+    }
+}
+
+/// A quoted string (`StringTag.quoteAndEscape`): the quote is the opposite
+/// of the first quote character seen, backslashes and control characters
+/// are escaped.
+fn write_quoted(out: &mut String, text: &str) {
+    let mut quote = '"';
+    for c in text.chars() {
+        if c == '"' || c == '\'' {
+            quote = if c == '"' { '\'' } else { '"' };
+            break;
+        }
+    }
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c < ' ' => {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                let code = c as u32;
+                out.push('\\');
+                out.push('x');
+                #[allow(clippy::cast_possible_truncation)]
+                let hi = (code >> 4) as u8;
+                #[allow(clippy::cast_possible_truncation)]
+                let lo = (code & 0xF) as u8;
+                out.push(char::from(HEX[usize::from(hi)]));
+                out.push(char::from(HEX[usize::from(lo)]));
+            }
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+}
+
+/// Java's `Float.toString` (shortest round-trip digits, plain notation for
+/// `10^-3 <= |v| < 10^7`, scientific outside it).
+fn java_float(value: f32) -> String {
+    java_float_format(f64::from(value), true)
+}
+
+/// Java's `Double.toString`.
+fn java_double(value: f64) -> String {
+    java_float_format(value, false)
+}
+
+fn java_float_format(value: f64, _float: bool) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0".to_owned()
+        } else {
+            "0.0".to_owned()
+        };
+    }
+    let magnitude = value.abs();
+    if (1e-3..1e7).contains(&magnitude) {
+        let plain = format!("{value}");
+        if plain.contains('.') {
+            plain
+        } else {
+            format!("{plain}.0")
+        }
+    } else {
+        // Rust's LowerExp gives the shortest digits; rebuild Java's mantissa.
+        let scientific = format!("{value:e}");
+        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+        let negative = mantissa.starts_with('-');
+        let digits: String = mantissa
+            .chars()
+            .filter(|c| *c != '.' && *c != '-')
+            .collect();
+        let mut chars = digits.chars();
+        let first = chars.next().unwrap_or('0');
+        let rest: String = chars.collect();
+        format!(
+            "{}{}.{}E{}",
+            if negative { "-" } else { "" },
+            first,
+            if rest.is_empty() { "0" } else { &rest },
+            exponent
+        )
+    }
+}
+
 /// Parses a whole SNBT document (vanilla's `TagParser.parseFully`): trailing whitespace is
 /// allowed, anything else after the value is [`SnbtErrorKind::TrailingData`].
 pub fn parse(input: &str) -> Result<Tag, SnbtError> {
@@ -1243,6 +1447,42 @@ mod tests {
 
     fn ok(input: &str) -> Tag {
         parse(input).unwrap_or_else(|e| panic!("{input}: {e:?}"))
+    }
+
+    #[test]
+    fn tags_print_like_vanilla() {
+        // Compound entries sorted by key; strings always quoted; typed arrays.
+        let mut compound = Compound::new();
+        compound.insert("name", "Alex");
+        compound.insert("id", Tag::IntArray(vec![1, -2, 3, -4]));
+        compound.insert("hp", Tag::Short(20));
+        compound.insert("big", 5_i64);
+        compound.insert("flag", Tag::Byte(1));
+        assert_eq!(
+            tag_to_string(&Tag::Compound(compound)),
+            "{big:5L,flag:1b,hp:20s,id:[I;1,-2,3,-4],name:\"Alex\"}"
+        );
+        assert_eq!(tag_to_string(&ok("[B;1b,-2B]")), "[B;1B,-2B]");
+        assert_eq!(tag_to_string(&ok("[L;1L,2L]")), "[L;1L,2L]");
+        assert_eq!(tag_to_string(&ok("[1,2]")), "[1,2]");
+        assert_eq!(tag_to_string(&ok("1.5f")), "1.5f");
+        assert_eq!(tag_to_string(&ok("1.5d")), "1.5d");
+        assert_eq!(tag_to_string(&ok("2.0f")), "2.0f");
+        // Keys that need quotes.
+        let mut keyed = Compound::new();
+        keyed.insert("true", 1i32);
+        keyed.insert("a b", 2i32);
+        keyed.insert("plain_key", 3i32);
+        assert_eq!(
+            tag_to_string(&Tag::Compound(keyed)),
+            "{\"a b\":2,plain_key:3,\"true\":1}"
+        );
+        // Quote choice follows the first quote character inside.
+        assert_eq!(tag_to_string(&Tag::String("it's".to_owned())), "\"it's\"");
+        assert_eq!(
+            tag_to_string(&Tag::String("say \"hi\"".to_owned())),
+            "'say \"hi\"'"
+        );
     }
 
     fn err(input: &str) -> (String, Vec<String>, usize) {

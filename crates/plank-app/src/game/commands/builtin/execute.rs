@@ -1,7 +1,7 @@
 //! `/execute` (level 2; vanilla `ExecuteCommand`): `run`, `as`, `at`, `positioned`,
 //! `rotated`, `anchored`, `align`, `facing`, `in`, `store`, `summon`, `on` and the `if`/`unless`
-//! conditions (block, biome, loaded, dimension, score, blocks, entity, data, items and
-//! predicate; `function` and `stopwatch` are not there).
+//! conditions (block, biome, loaded, dimension, score, blocks, entity, data, items,
+//! stopwatch and predicate; `function` is not there).
 //!
 //! Every subcommand is a Brigadier redirect back to the `execute` node, as in vanilla's tree,
 //! and `run` redirects to the root. The redirects that depend on the game (`as`, `at` and the
@@ -43,13 +43,13 @@ use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
     BlockPosArgument, BlockPredicate, BlockPredicateArgument, Coordinates, DimensionArgument,
-    DimensionId, EntityAnchorArgument, EntityArgument, EntitySelector, FloatRangeArgument,
-    HeightmapTypeArgument, IdentifierArgument, IntBounds, IntRangeArgument, ItemPredicate,
-    ItemPredicateArgument, LootPredicateArgument, LootPredicateValue, NbtPath, NbtPathArgument,
-    ObjectiveArgument, ResourceArgument, ResourceOrTagArgument, ResourceOrTagRef, ResourceRef,
-    RotationArgument, ScoreHolderArgument, ScoreHolderName, SlotSourceArgument, SlotSourceValue,
-    SwizzleArgument, Vec3Argument, command_error, score_holder_names, score_holder_suggestions,
-    suggest_resources,
+    DimensionId, DoubleBounds, EntityAnchorArgument, EntityArgument, EntitySelector,
+    FloatRangeArgument, HeightmapTypeArgument, IdentifierArgument, IntBounds, IntRangeArgument,
+    ItemPredicate, ItemPredicateArgument, LootPredicateArgument, LootPredicateValue, NbtPath,
+    NbtPathArgument, ObjectiveArgument, ResourceArgument, ResourceOrTagArgument, ResourceOrTagRef,
+    ResourceRef, RotationArgument, ScoreHolderArgument, ScoreHolderName, SlotSourceArgument,
+    SlotSourceValue, SwizzleArgument, Vec3Argument, command_error, score_holder_names,
+    score_holder_suggestions, suggest_resources,
 };
 use crate::game::commands::builtin::data::Target;
 use crate::game::commands::tree::named_provider;
@@ -1301,30 +1301,34 @@ fn conditionals(
             expected,
             super::item::Access::Entity,
         )));
+    // `if|unless stopwatch <id> <range>`: the elapsed seconds in the range
+    // (`ExecuteCommand.checkStopwatch`); a missing stopwatch is the
+    // `commands.stopwatch.does_not_exist` error, in the fork and at the end.
     let stopwatch = literal("stopwatch").then(
         argument("id", IdentifierArgument)
-            .suggests_shared(super::admin_common::suggest_from(|_| Vec::new()))
-            .then(
-                argument("range", FloatRangeArgument)
-                    .runs(registry, |context, _| {
-                        let id = context.argument::<Identifier>("id")?;
-                        Err(command_error_key_with(
+            .suggests_shared(super::admin_common::suggest_from(
+                |data: &super::admin_common::SuggestionData| data.stopwatches.clone(),
+            ))
+            .then(boolean_condition(
+                registry,
+                execute,
+                argument("range", FloatRangeArgument),
+                expected,
+                Arc::new(|context, exec| {
+                    let id = context.argument::<Identifier>("id")?.clone();
+                    let range = *context.argument::<DoubleBounds>("range")?;
+                    let state = exec.state();
+                    let Some(stopwatch) = state.stopwatches.get(&id.to_string()) else {
+                        return Err(command_error_key_with(
                             "commands.stopwatch.does_not_exist",
                             vec![TranslationArg::Component(TextComponent::text(
                                 id.to_string(),
                             ))],
-                        ))
-                    })
-                    .fork_game(registry, execute, |context, _| {
-                        let id = context.argument::<Identifier>("id")?;
-                        Err(command_error_key_with(
-                            "commands.stopwatch.does_not_exist",
-                            vec![TranslationArg::Component(TextComponent::text(
-                                id.to_string(),
-                            ))],
-                        ))
-                    }),
-            ),
+                        ));
+                    };
+                    Ok(range.matches(stopwatch.elapsed_seconds(crate::game::now_ms())))
+                }),
+            )),
     );
     let items = literal("items")
         .then(literal("entity").then(items_condition(

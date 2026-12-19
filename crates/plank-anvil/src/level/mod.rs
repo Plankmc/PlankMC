@@ -51,8 +51,8 @@ use crate::nbt_file;
 
 use saved_data::{
     CHUNK_TICKETS, CUSTOM_BOSS_EVENTS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES,
-    LEVEL_OVERRIDES, MAPS_INDEX, METADATA, RAIDS, SCOREBOARD, SavedDoc, WEATHER, WORLD_BORDER,
-    WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    LEVEL_OVERRIDES, MAPS_INDEX, METADATA, RAIDS, SCOREBOARD, STOPWATCHES, SavedDoc, WEATHER,
+    WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -99,6 +99,8 @@ pub(crate) struct LevelDocuments {
     scoreboard: GlobalDocument,
     /// The root `custom_boss_events` document (the custom boss bars).
     custom_boss_events: GlobalDocument,
+    /// The root `stopwatches` document.
+    stopwatches: GlobalDocument,
     /// The command storage documents at the world root, by namespace.
     command_storage: CommandStorageDocuments,
     /// The overworld's map documents and the map id counter.
@@ -701,6 +703,7 @@ impl LevelDocuments {
         self.border.apply_save(save);
         self.raids.apply_save(save);
         self.scoreboard.apply_save(save.scoreboard.as_deref());
+        self.stopwatches.apply_save(save.stopwatches.as_deref());
         if let Some(changes) = &save.command_storage {
             self.command_storage.apply_save(&self.paths, changes);
         }
@@ -848,6 +851,7 @@ impl LevelDocuments {
         record(self.raids.write());
         record(self.scoreboard.write());
         record(self.custom_boss_events.write());
+        record(self.stopwatches.write());
         record(self.command_storage.write());
         record(self.maps.write());
         record(write_level_dat(&self.paths, &self.level_dat));
@@ -1146,6 +1150,7 @@ pub(crate) fn read_level(
     let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
     let (scoreboard, stored_scoreboard) = GlobalDocument::read(paths, SCOREBOARD)?;
     let (custom_boss_events, stored_boss_events) = GlobalDocument::read(paths, CUSTOM_BOSS_EVENTS)?;
+    let (stopwatches, stored_stopwatches) = GlobalDocument::read(paths, STOPWATCHES)?;
     // 26.x keeps the boss bars as saved data; an older world still has them in level.dat.
     let stored_boss_events =
         stored_boss_events.or_else(|| level_data.compound("CustomBossEvents").cloned());
@@ -1180,6 +1185,7 @@ pub(crate) fn read_level(
         maps: stored_maps,
         last_map_id,
         custom_boss_events: stored_boss_events,
+        stopwatches: stored_stopwatches,
     };
     let documents = LevelDocuments {
         paths: paths.clone(),
@@ -1200,6 +1206,7 @@ pub(crate) fn read_level(
         raids,
         scoreboard,
         custom_boss_events,
+        stopwatches,
         command_storage,
         maps,
         others,

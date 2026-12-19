@@ -603,8 +603,93 @@ pub fn throw_trident(cx: &mut MobCtx<'_>, target: EntityRef) -> Option<i32> {
     added
 }
 
-/// `DrownedMoveControl.tick`: see the module documentation. Whether it ran instead of the
-/// default move control.
+/// Whether the drowned is on its swimming stroke: in the water and wanting to swim
+/// (searching for land, or its target is in the water). This test gates everything
+/// below, the lift included.
+fn swimming(cx: &MobCtx<'_>) -> bool {
+    let in_water = cx.base().physics.in_water;
+    wants_to_swim(cx.world.as_dyn(), cx.id) && in_water
+}
+
+/// The dry tick's extra sink, applied only while airborne; the horizontal motion is
+/// untouched.
+fn dry_sink(cx: &mut MobCtx<'_>) {
+    if !cx.base().on_ground {
+        let base = cx.base_mut();
+        base.motion = Vec3::new(base.motion.x, base.motion.y - 0.008, base.motion.z);
+    }
+}
+
+/// Whether the drowned rises this tick: its target is above it, or it is searching for
+/// land. The two are evaluated in that order.
+fn rises(cx: &MobCtx<'_>) -> bool {
+    let target_above = cx
+        .target()
+        .and_then(|target| cx.living(target))
+        .is_some_and(|facts| facts.pos.y > cx.base().pos.y);
+    let searching = data(cx.mob()).is_some_and(|data| data.searching_for_land);
+    target_above || searching
+}
+
+/// The small upward nudge of a rising tick.
+fn buoyant_nudge(cx: &mut MobCtx<'_>) {
+    let base = cx.base_mut();
+    base.motion = Vec3::new(base.motion.x, base.motion.y + 0.002, base.motion.z);
+}
+
+/// One swimming stroke, worked out before anything is written: the turned heading, the
+/// eased pace, the gap to the wanted point and the unit vertical share of that gap.
+struct SwimStroke {
+    heading: f32,
+    pace: f32,
+    gap: Vec3,
+    rise_share: f64,
+}
+
+/// Work out the stroke. The degree value narrows to a single-precision float before the
+/// quarter turn comes off, the pace goal narrows before the eighth easing, and the
+/// vertical share divides by the gap length: all pinned groupings.
+#[allow(clippy::cast_possible_truncation, reason = "the narrowings are pinned")]
+fn plan_stroke(cx: &MobCtx<'_>, moves: &MoveControl) -> SwimStroke {
+    let here = cx.base().pos;
+    let there = moves.wanted;
+    let gap = Vec3::new(there.x - here.x, there.y - here.y, there.z - here.z);
+    let span = (gap.x * gap.x + gap.y * gap.y + gap.z * gap.z).sqrt();
+    let rise_share = gap.y / span;
+    let wanted = (crate::util::mth::atan2(gap.z, gap.x) * 180.0 / f64::from(std::f32::consts::PI))
+        as f32
+        - 90.0;
+    let heading = rotlerp(cx.base().yaw, wanted, 90.0);
+    let goal = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
+    let current = cx.mob().mob.body.speed;
+    let pace = current + 0.125 * (goal - current);
+    SwimStroke {
+        heading,
+        pace,
+        gap,
+        rise_share,
+    }
+}
+
+/// Write the stroke out: heading and body yaw, pace, then the motion terms in order
+/// (raw horizontal gaps at 0.005, the normalised vertical at 0.1).
+fn apply_stroke(cx: &mut MobCtx<'_>, stroke: &SwimStroke) {
+    cx.base_mut().yaw = stroke.heading;
+    cx.mob_mut().mob.body.body_yaw = stroke.heading;
+    set_speed(cx, stroke.pace);
+    let pace = f64::from(stroke.pace);
+    let base = cx.base_mut();
+    base.motion = Vec3::new(
+        base.motion.x + pace * stroke.gap.x * 0.005,
+        base.motion.y + pace * stroke.rise_share * 0.1,
+        base.motion.z + pace * stroke.gap.z * 0.005,
+    );
+}
+
+/// The swimming move control (see the module documentation): whether it ran instead of
+/// the default move control. Dry, the drowned sinks a little and the default control
+/// takes over; swimming, the lift lands before the idle check, and a moving tick
+/// applies the stroke.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
@@ -612,53 +697,19 @@ pub fn move_control_tick(
     nav_done: bool,
 ) -> bool {
     let _ = jump;
-    let in_water = cx.base().physics.in_water;
-    if !(wants_to_swim(cx.world.as_dyn(), cx.id) && in_water) {
-        if !cx.base().on_ground {
-            let base = cx.base_mut();
-            base.motion = Vec3::new(base.motion.x, base.motion.y - 0.008, base.motion.z);
-        }
+    if !swimming(cx) {
+        dry_sink(cx);
         return false;
     }
-    let target_above = cx
-        .target()
-        .and_then(|target| cx.living(target))
-        .is_some_and(|facts| facts.pos.y > cx.base().pos.y);
-    let searching = data(cx.mob()).is_some_and(|data| data.searching_for_land);
-    if target_above || searching {
-        let base = cx.base_mut();
-        base.motion = Vec3::new(base.motion.x, base.motion.y + 0.002, base.motion.z);
+    if rises(cx) {
+        buoyant_nudge(cx);
     }
     if moves.operation != MoveOperation::MoveTo || nav_done {
         set_speed(cx, 0.0);
         return true;
     }
-    let pos = cx.base().pos;
-    let (xd, yd, zd) = (
-        moves.wanted.x - pos.x,
-        moves.wanted.y - pos.y,
-        moves.wanted.z - pos.z,
-    );
-    let dd = (xd * xd + yd * yd + zd * zd).sqrt();
-    let yd = yd / dd;
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
-    let wanted =
-        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
-    let yaw = rotlerp(cx.base().yaw, wanted, 90.0);
-    cx.base_mut().yaw = yaw;
-    cx.mob_mut().mob.body.body_yaw = yaw;
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let target = (moves.speed_modifier * cx.attribute("minecraft:movement_speed")) as f32;
-    let current = cx.mob().mob.body.speed;
-    let speed = current + 0.125 * (target - current);
-    set_speed(cx, speed);
-    let speed = f64::from(speed);
-    let base = cx.base_mut();
-    base.motion = Vec3::new(
-        base.motion.x + speed * xd * 0.005,
-        base.motion.y + speed * yd * 0.1,
-        base.motion.z + speed * zd * 0.005,
-    );
+    let stroke = plan_stroke(cx, moves);
+    apply_stroke(cx, &stroke);
     true
 }
 

@@ -393,6 +393,7 @@ mod tests {
         let discovery = discovery_for(&keys);
         let authority = ServicesKeys::start(AuthSettings {
             discovery_url: Some(discovery.url("/minecraft/client")),
+            profile_lookup_url: None,
         });
 
         assert!(wait_until(Duration::from_secs(2), || authority.available()));
@@ -426,6 +427,7 @@ mod tests {
             // regression that accepts a bad set after this point fails this test.
             let authority = ServicesKeys::start_handle(AuthSettings {
                 discovery_url: Some(discovery.url("/minecraft/client")),
+                profile_lookup_url: None,
             });
 
             assert!(wait_until(Duration::from_secs(2), || authority.attempts() >= 1));
@@ -442,6 +444,7 @@ mod tests {
         (
             AuthSettings {
                 discovery_url: Some(discovery.url("/minecraft/client")),
+                profile_lookup_url: None,
             },
             discovery,
         )
@@ -578,6 +581,7 @@ mod tests {
         let discovery = discovery_for(&keys);
         let authority = ServicesKeys::start(AuthSettings {
             discovery_url: Some(discovery.url("/minecraft/client")),
+            profile_lookup_url: None,
         });
         assert!(wait_until(Duration::from_secs(2), || authority.available()));
 

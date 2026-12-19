@@ -128,11 +128,9 @@ struct Target {
 
 impl Target {
     fn name(&self) -> TranslationArg {
-        let name = match &self.target {
-            SelectorTarget::Player(player) => player.name.clone(),
-            SelectorTarget::Entity(entity) => entity.name.clone(),
-        };
-        TextComponent::text(name).into()
+        // Vanilla's feedback display name (the entity hover for a mob, the
+        // tell-click name for a player), not the plain name.
+        self.target.display_name().clone().into()
     }
 
     /// `getAttributeDescription`: the attribute's translatable name.
