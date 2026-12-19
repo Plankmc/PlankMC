@@ -615,6 +615,39 @@ mod tests {
     }
 
     #[test]
+    fn structure_ai14_land_away_on_the_spot_draws_east_then_north() {
+        // Standing exactly on the avoided point: the search direction comes from
+        // two next_double draws, eastward first. A second world seeded the same
+        // whose avoided point sits opposite those two draws must search the same.
+        let mut world = floor_world();
+        let (id, nav) = add(&mut world, "zombie");
+        world.seed_randoms(42, 0, 0);
+        let on_the_spot = run(&mut world, id, |cx| {
+            land_pos_away(cx, &nav, (0.0, 5.0), 0, Vec3::new(0.5, 1.0, 0.5))
+        });
+        let mut drawn = JavaRandom::new(42);
+        let east = drawn.next_double() - 0.5;
+        let north = drawn.next_double() - 0.5;
+        let mut world = floor_world();
+        let (id, nav) = add(&mut world, "zombie");
+        world.seed_randoms(42, 0, 0);
+        // Burn the same two draws so the search draws line up.
+        world.context().entity_random.next_double();
+        world.context().entity_random.next_double();
+        let opposite = run(&mut world, id, |cx| {
+            land_pos_away(
+                cx,
+                &nav,
+                (0.0, 5.0),
+                0,
+                Vec3::new(0.5 - east, 1.0, 0.5 - north),
+            )
+        });
+        assert!(on_the_spot.is_some());
+        assert_eq!(on_the_spot, opposite);
+    }
+
+    #[test]
     fn walk_target_values_follow_light_and_grass() {
         let mut world = floor_world();
         world.put(BlockPos::new(3, 0, 3), st("grass_block"));

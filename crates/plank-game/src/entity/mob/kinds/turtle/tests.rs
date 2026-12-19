@@ -365,6 +365,61 @@ fn m11d_tt_move_control_slows_on_land_and_floats_in_water() {
 }
 
 #[test]
+fn structure_ai14_turtle_move_control_pins_its_float_order() {
+    let mut h = harness();
+    let mut moves = MoveControl {
+        wanted: Vec3::new(28.5, 70.0, 16.5),
+        speed_modifier: 1.25,
+        operation: crate::entity::ai::control::MoveOperation::MoveTo,
+        ..MoveControl::default()
+    };
+    h.mob(|cx| {
+        let base = cx.base_mut();
+        base.on_ground = false;
+        base.physics.in_water = false;
+        base.motion = Vec3::ZERO;
+        base.yaw = 10.0;
+    });
+    let movement_speed = h.mob(|cx| cx.attribute("minecraft:movement_speed"));
+    h.mob(|cx| move_control(cx, &mut moves, false));
+    // The wanted offset is (20, 6, 8); each step below keeps the operation order
+    // the move control uses: span, normalised rise, yaw cast, turn, speed cast,
+    // easing, then the lift.
+    let span = (20.0_f64 * 20.0 + 6.0 * 6.0 + 8.0 * 8.0).sqrt();
+    let rise_share = 6.0 / span;
+    #[allow(clippy::cast_possible_truncation, reason = "the pinned cast")]
+    let wanted_yaw = (crate::util::mth::atan2(8.0, 20.0) * 180.0 / f64::from(std::f32::consts::PI))
+        as f32
+        - 90.0;
+    let expected_yaw = crate::entity::ai::control::rotlerp(10.0, wanted_yaw, 90.0);
+    #[allow(clippy::cast_possible_truncation, reason = "the pinned cast")]
+    let target_speed = (1.25 * movement_speed) as f32;
+    let expected_speed = 0.125 * target_speed;
+    let expected_lift = f64::from(expected_speed) * rise_share * 0.1;
+    assert_eq!(h.mob(|cx| cx.base().yaw), expected_yaw);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.body_yaw), expected_yaw);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.speed), expected_speed);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.zza), expected_speed);
+    assert_eq!(h.mob(|cx| cx.base().motion.y), expected_lift);
+
+    // A wanted point at the turtle itself stops the turn without touching the yaw.
+    let mut tiny = MoveControl {
+        wanted: AT,
+        speed_modifier: 1.25,
+        operation: crate::entity::ai::control::MoveOperation::MoveTo,
+        ..MoveControl::default()
+    };
+    h.mob(|cx| {
+        cx.mob_mut().mob.body.speed = 1.0;
+        cx.base_mut().yaw = 33.0;
+    });
+    h.mob(|cx| move_control(cx, &mut tiny, false));
+    assert_eq!(h.mob(|cx| cx.base().yaw), 33.0);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.speed), 0.0);
+    assert_eq!(h.mob(|cx| cx.mob().mob.body.zza), 0.0);
+}
+
+#[test]
 fn m11d_tt_scute_drops_when_a_baby_grows() {
     let mut h = harness();
     let id = h.id;
