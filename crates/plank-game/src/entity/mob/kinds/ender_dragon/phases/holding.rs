@@ -7,7 +7,7 @@
 
 use crate::entity::mob::kinds::ender_dragon::flight::DragonPath;
 use crate::entity::mob::kinds::ender_dragon::phases::{
-    DragonPhase, PhaseCx, PhaseOutcome, nearest_player_to,
+    DragonFightLink, DragonPhase, PhaseCx, PhaseOutcome, nearest_player_to,
 };
 
 /// The holding pattern's fields.
@@ -88,9 +88,15 @@ impl HoldingPhase {
         None
     }
 
-    /// The berth after the nearest slot: the direction draw flips the sense before the
-    /// single step, and the wrap differs with a live fight link.
+    /// The berth after the nearest slot: step from it, then wrap the choice.
     fn pick_following_berth(&mut self, cx: &mut PhaseCx<'_>) -> (usize, usize) {
+        let (nearest_slot, stepped) = self.step_from_nearest(cx);
+        (nearest_slot, Self::wrap_berth_choice(stepped, cx.fight))
+    }
+
+    /// Step from the nearest slot: the direction draw flips the sense (and jumps half
+    /// the ring) before the single step in the resulting sense.
+    fn step_from_nearest(&mut self, cx: &mut PhaseCx<'_>) -> (usize, i32) {
         let nearest_slot = cx.find_closest_node();
         let mut berth_choice = i32::try_from(nearest_slot).unwrap_or(12);
         if cx.random().next_int(8) == 0 {
@@ -102,7 +108,12 @@ impl HoldingPhase {
         } else {
             berth_choice = berth_choice.wrapping_sub(1);
         }
-        if cx.fight.is_some_and(|link| link.alive_crystals >= 0) {
+        (nearest_slot, berth_choice)
+    }
+
+    /// Wrap the stepped choice onto the ring; the shape differs with a live fight link.
+    fn wrap_berth_choice(mut berth_choice: i32, link: Option<DragonFightLink>) -> usize {
+        if link.is_some_and(|fight| fight.alive_crystals >= 0) {
             berth_choice %= 12;
             if berth_choice < 0 {
                 berth_choice += 12;
@@ -112,8 +123,7 @@ impl HoldingPhase {
             berth_choice &= 7;
             berth_choice += 12;
         }
-        let berth = usize::try_from(berth_choice).unwrap_or(12);
-        (nearest_slot, berth)
+        usize::try_from(berth_choice).unwrap_or(12)
     }
 
     /// `navigateToNextPathNode`.
