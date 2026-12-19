@@ -570,6 +570,7 @@ struct VeinColumnSpans {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::manual_midpoint,
     clippy::too_many_arguments
 )]
 fn lay_out_vein_spheres(
