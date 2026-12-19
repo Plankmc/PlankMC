@@ -15,11 +15,20 @@ pub const DEFAULT_DROP_CHANCE: f32 = 0.085;
 /// (`setGuaranteedDrop` sets 2.0).
 pub const PRESERVED_DROP_CHANCE: f32 = 1.0;
 
-/// `detectEquipmentUpdates`' attribute part for `mob` (ZS): every slot whose stack differs
+/// `detectEquipmentUpdates`' attribute part for `entity` (ZS): every slot whose stack differs
 /// from the one applied last takes the old stack's item modifiers off and puts the new
 /// one's on (a broken stack gives none), so worn armour reaches the attributes (and their
-/// pairing and sync) like vanilla's first tick after an equip.
-pub fn apply_attribute_changes(mob: &mut super::Mob) {
+/// pairing and sync) like vanilla's first tick after an equip. A `minecraft:scale` change
+/// refreshes the box at once (`LivingEntity.onAttributeUpdated`); `true` when it did.
+pub fn apply_attribute_changes(entity: &mut crate::entity::Entity) -> bool {
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        return false;
+    };
+    let type_id = entity.base.type_id;
+    let before = mob
+        .living
+        .attributes
+        .value(crate::attribute::definitions::names::SCALE);
     for (index, current) in mob.mob.equipment.0.iter().enumerate() {
         let applied = &mut mob.mob.applied_equipment.0[index];
         if current == applied {
@@ -33,6 +42,21 @@ pub fn apply_attribute_changes(mob: &mut super::Mob) {
         );
         *applied = current.clone();
     }
+    let scale = mob
+        .living
+        .attributes
+        .value(crate::attribute::definitions::names::SCALE);
+    if scale.to_bits() == before.to_bits() {
+        return false;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla narrows the attribute value to a float"
+    )]
+    let (width, height) = super::box_dimensions_at(mob, type_id, scale as f32);
+    entity.base.width = width;
+    entity.base.height = height;
+    true
 }
 
 /// `EquipmentSlot` in declaration order (the index of [`Equipment`]).

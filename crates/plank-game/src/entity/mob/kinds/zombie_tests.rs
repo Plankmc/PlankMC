@@ -554,7 +554,9 @@ fn worn_armour_reaches_the_attributes() {
         .set(EquipmentSlot::Head, helmet);
     spawn::on_added(&mut world, id);
     assert_eq!(mob(&world, id).living.attributes.value(names::ARMOR), base);
-    crate::entity::mob::equipment::apply_attribute_changes(mob_mut(&mut world, id));
+    crate::entity::mob::equipment::apply_attribute_changes(
+        world.context().entities.get_mut(id).unwrap(),
+    );
     let attributes = &mob(&world, id).living.attributes;
     assert_eq!(attributes.value(names::ARMOR), base + 2.0);
     assert!(attributes.has_attribute(names::ARMOR_TOUGHNESS));
@@ -562,6 +564,8 @@ fn worn_armour_reaches_the_attributes() {
         .mob
         .equipment
         .set(EquipmentSlot::Head, plank_items::ItemStack::EMPTY);
-    crate::entity::mob::equipment::apply_attribute_changes(mob_mut(&mut world, id));
+    crate::entity::mob::equipment::apply_attribute_changes(
+        world.context().entities.get_mut(id).unwrap(),
+    );
     assert_eq!(mob(&world, id).living.attributes.value(names::ARMOR), base);
 }

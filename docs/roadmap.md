@@ -82,7 +82,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   projectiles do not handle sleeping owners. Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
-  `/data merge` and equipment changes, item frame maps (the marker goes with the
+  `/data merge`, equipment changes and `/attribute`, item frame maps (the marker goes with the
   frame on every removal and chunk unload), `entity_data` on frames and paintings,
   the `sleep_in_bed` statistic, the effect factor on dig speed and the saved world
   border work; archaeology brushing, chiseled bookshelves and decorated pots by hand

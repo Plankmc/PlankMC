@@ -4,7 +4,8 @@
 //! `NoBasePlate`, `Marker`, `Invisible`, `DisabledSlots`, `Pose`, `Health` and the equipment
 //! (`equipment`, or the older `HandItems`/`ArmorItems`, which the first change converts).
 //!
-//! * Dimensions ([`dimensions`]): 0.5 by 1.975, half of it when small, nothing for a marker.
+//! * Dimensions ([`dimensions`], [`scaled_dimensions`]): 0.5 by 1.975, half of it when
+//!   small, nothing for a marker, all times the `minecraft:scale` attribute.
 //! * Interaction ([`interact`]): the slot a click falls on by its height on the stand, the
 //!   slot an item wears in, the disabled-slot bits (taking at +8, putting at +16), arms needed
 //!   for the hands, creative players copying an item onto an empty slot, and the swap with the
@@ -36,6 +37,9 @@ use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, SoundSource, WorldEvent};
 use crate::world::game_event::GameEvent;
+
+#[cfg(test)]
+mod tests;
 
 /// `ArmorStand.WOBBLE_TIME`: a second hit within this many ticks of the first breaks it.
 pub const WOBBLE_TIME: i64 = 5;
@@ -92,14 +96,52 @@ pub fn dimensions(type_id: i32, raw: &Compound) -> (f32, f32) {
     }
 }
 
+/// `LivingEntity.getScale` of the stored stand: its `minecraft:scale` attribute (the
+/// definition clamps it to 0.0625..=16), 1 when its type has no attribute supplier.
+pub fn get_scale(stored: &StaticEntity, type_id: i32) -> f32 {
+    stored.attributes(type_id).map_or(1.0, |map| {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla narrows the attribute value to a float"
+        )]
+        let scale = map.value(crate::attribute::definitions::names::SCALE) as f32;
+        scale
+    })
+}
+
+/// `LivingEntity.getDimensions`: the default box ([`dimensions`]) scaled by
+/// [`get_scale`].
+pub fn scaled_dimensions(type_id: i32, stored: &StaticEntity) -> (f32, f32) {
+    let (width, height) = dimensions(type_id, &stored.raw);
+    let scale = get_scale(stored, type_id);
+    (width * scale, height * scale)
+}
+
 /// Sets the box of a stand record after it was decoded or its flags changed
 /// (`refreshDimensions`).
 pub fn apply_dimensions(base: &mut crate::entity::EntityBase, stored: &StaticEntity) {
     if stored.kind() == Some(StaticKind::ArmorStand) {
-        let (width, height) = dimensions(base.type_id, &stored.raw);
+        let (width, height) = scaled_dimensions(base.type_id, stored);
         base.width = width;
         base.height = height;
     }
+}
+
+/// [`apply_dimensions`] on the stored stand `id`, with its index entry updated.
+pub fn refresh_dimensions_world(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let EntityKind::Static(stored) = &entity.kind else {
+        return;
+    };
+    if stored.kind() != Some(StaticKind::ArmorStand) {
+        return;
+    }
+    let (width, height) = scaled_dimensions(entity.base.type_id, stored);
+    entity.base.width = width;
+    entity.base.height = height;
+    world.context().entities.moved(id);
 }
 
 /// Whether the stand has physics (`hasPhysics`): not a marker, with gravity.

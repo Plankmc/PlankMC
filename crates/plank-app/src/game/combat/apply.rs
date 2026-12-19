@@ -788,8 +788,12 @@ impl ServerState {
             return;
         }
         // The item's attribute modifiers leave now instead of at the next tick's equipment
-        // check (`stopLocationBasedEffects`' attribute part).
-        plank_game::entity::mob::equipment::apply_attribute_changes(mob);
+        // check (`stopLocationBasedEffects`' attribute part); a scale change refreshes the
+        // box at once (`LivingEntity.onAttributeUpdated`).
+        let refreshed = plank_game::entity::mob::equipment::apply_attribute_changes(entity);
+        if refreshed {
+            self.block_changes.context.entities.moved(id);
+        }
         // `onEquippedItemBroken`: the slot's break entity event, sent at once.
         self.block_changes
             .context
