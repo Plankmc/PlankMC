@@ -2080,7 +2080,10 @@ impl Session {
                 })
                 .await?;
             if !busy {
-                return Ok(window == quiet);
+                if window < quiet {
+                    anyhow::bail!("not quiet within {max:?}; last signal packet {last_signal:?}");
+                }
+                return Ok(true);
             }
         }
     }
