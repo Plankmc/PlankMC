@@ -546,28 +546,20 @@ impl SleepGoal {
         self.can_sleep(cx)
     }
 
-    /// The daytime shelter: bright outside, sheltered, nothing alertable around, and
-    /// not standing in powder snow. The tests run in that order and stop at the
-    /// first refusal.
-    fn bright_sheltered_quiet(mob: &MobCtx<'_>) -> bool {
-        if !is_bright_outside(mob) {
-            return false;
-        }
-        if !has_shelter(mob) || alertable(mob) {
-            return false;
-        }
-        // The inside pass's powder-snow flag on the entity, not the feet block.
-        !mob.base().in_powder_snow
-    }
-
-    /// The countdown runs first, spending one tick of it whenever it is still
-    /// positive; only an exhausted countdown reaches the daytime shelter tests.
+    /// One condition, once the countdown is spent: bright outside, sheltered,
+    /// nothing alertable around, and not in powder snow, in that order. A positive
+    /// countdown alone spends itself and refuses.
     fn can_sleep(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if self.countdown > 0 {
             self.countdown -= 1;
             return false;
         }
-        Self::bright_sheltered_quiet(cx.mob)
+        // The powder-snow term is the inside pass's flag on the entity, not the
+        // block at the feet.
+        is_bright_outside(cx.mob)
+            && has_shelter(cx.mob)
+            && !alertable(cx.mob)
+            && !cx.mob.base().in_powder_snow
     }
 
     /// `isInterruptable`.
