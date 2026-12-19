@@ -1265,6 +1265,7 @@ pub(crate) fn refresh_prices_after_witnessed_kill(
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: plank_game::menu::TakeCraft::Removed,
         };
         let Some(merchant_menu) = menu.logic.as_merchant() else {
             return false;
