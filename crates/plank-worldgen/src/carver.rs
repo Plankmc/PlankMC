@@ -1003,3 +1003,207 @@ fn float(object: &Map<String, Value>, name: &str) -> Result<f32, CarverError> {
         .map(|value| value as f32)
         .ok_or_else(|| error(format!("carver field '{name}' must be a number")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// The carved-cell count and a position-sensitive hash of a mask, in storage order.
+    fn mask_fingerprint(mask: &CarvingMask) -> (usize, u64) {
+        let mut carved = 0usize;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &bit in &mask.bits {
+            if bit {
+                carved += 1;
+            }
+            hash ^= u64::from(bit);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+        (carved, hash)
+    }
+
+    #[test]
+    fn ellipsoid_visits_columns_in_axis_order_top_down() {
+        // The mask only records final bits, so the visit order of the stamp is only
+        // visible through the skip test: pin the sequence it is asked about. Draw-free,
+        // but the visit order across the outer, middle and inner axes is pinned here.
+        let mut mask = CarvingMask::new(0, 20);
+        let seen: RefCell<Vec<(i32, i32, i32)>> = RefCell::new(Vec::new());
+        carve_ellipsoid(
+            ChunkPos::new(0, 0),
+            8.0,
+            10.0,
+            8.0,
+            2.0,
+            2.0,
+            &mut mask,
+            |side, up, along, block_y| {
+                seen.borrow_mut()
+                    .push(((side * 4.0) as i32, (along * 4.0) as i32, block_y));
+                let _ = up;
+                false
+            },
+        );
+        // Columns whose normalised offsets pass the ellipse test, in visit order:
+        // outer axis ascending, middle axis ascending, inner axis descending.
+        let columns = [
+            (-3, -1),
+            (-3, 1),
+            (-1, -3),
+            (-1, -1),
+            (-1, 1),
+            (-1, 3),
+            (1, -3),
+            (1, -1),
+            (1, 1),
+            (1, 3),
+            (3, -1),
+            (3, 1),
+        ];
+        let mut expected = Vec::new();
+        for &(side, along) in &columns {
+            for block_y in (8..=13).rev() {
+                expected.push((side, along, block_y));
+            }
+        }
+        assert_eq!(*seen.borrow(), expected);
+
+        // A centre far from the chunk stamps nothing and asks nothing.
+        let mut far_mask = CarvingMask::new(0, 20);
+        let far_seen: RefCell<Vec<(i32, i32, i32)>> = RefCell::new(Vec::new());
+        carve_ellipsoid(
+            ChunkPos::new(0, 0),
+            100.0,
+            10.0,
+            8.0,
+            2.0,
+            2.0,
+            &mut far_mask,
+            |side, _up, along, block_y| {
+                far_seen
+                    .borrow_mut()
+                    .push(((side * 4.0) as i32, (along * 4.0) as i32, block_y));
+                false
+            },
+        );
+        assert!(far_seen.borrow().is_empty());
+        assert_eq!(mask_fingerprint(&far_mask).0, 0);
+    }
+
+    #[test]
+    fn cave_tunnel_mask_is_pinned() {
+        // Pins the per-step draw sequence, the fork order (left fork fully before the
+        // right one) and the carve order of one winding tunnel.
+        let mut mask = CarvingMask::new(-8, 40);
+        cave_tunnel(
+            ChunkPos::new(0, 0),
+            4242,
+            8.0,
+            10.0,
+            8.0,
+            1.3,
+            0.7,
+            2.5,
+            0.7,
+            0.05,
+            0,
+            60,
+            1.2,
+            -0.5,
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (647, 15_979_558_932_789_551_328));
+
+        let mut mask = CarvingMask::new(-8, 40);
+        cave_tunnel(
+            ChunkPos::new(0, 0),
+            999,
+            8.0,
+            10.0,
+            8.0,
+            1.1,
+            1.0,
+            0.8,
+            2.0,
+            -0.04,
+            0,
+            40,
+            1.0,
+            0.0,
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (53, 16_049_439_665_033_344_376));
+    }
+
+    #[test]
+    fn cave_system_mask_is_pinned() {
+        // Pins the per-cave draw order (position, radius factors, room gate, tunnel
+        // settings and the tunnel seed draw) of a whole cave system.
+        let generator = crate::density::NoiseGenerator::new(0, "minecraft:overworld").unwrap();
+        let cave = Cave {
+            probability: 1.0,
+            y: HeightProvider {
+                min: VerticalAnchor::Absolute(8),
+                max: VerticalAnchor::Absolute(20),
+            },
+            count: IntProvider { min: 2, max: 3 },
+            thickness: FloatProvider::Uniform(0.5, 2.0),
+            weird_thickness_bias: true,
+            room_vertical_radius_multiplier: FloatProvider::Uniform(1.0, 2.0),
+            horizontal_radius_multiplier: FloatProvider::Uniform(0.8, 1.4),
+            vertical_radius_multiplier: FloatProvider::Uniform(0.6, 1.2),
+            start_vertical_radius_multiplier: FloatProvider::Uniform(0.5, 1.5),
+            floor_level: FloatProvider::Constant(-0.5),
+        };
+        let mut mask = CarvingMask::new(-8, 40);
+        let mut random = Random::legacy(777);
+        cave.carve(
+            &mut random,
+            ChunkPos::new(0, 0),
+            ChunkPos::new(0, 0),
+            generator.settings(),
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (982, 17_171_444_669_986_016_997));
+    }
+
+    #[test]
+    fn canyon_tunnel_mask_is_pinned() {
+        // Pins the width-profile draws, the per-step radius/rotation draws and the
+        // carve order of one canyon passage.
+        let generator = crate::density::NoiseGenerator::new(0, "minecraft:overworld").unwrap();
+        let canyon = Canyon {
+            probability: 1.0,
+            y: HeightProvider {
+                min: VerticalAnchor::Absolute(8),
+                max: VerticalAnchor::Absolute(20),
+            },
+            vertical_rotation: FloatProvider::Constant(0.0),
+            distance_factor: FloatProvider::Constant(1.0),
+            thickness: FloatProvider::Uniform(1.0, 3.0),
+            width_smoothness: 10,
+            horizontal_radius_factor: FloatProvider::Uniform(0.5, 1.5),
+            vertical_radius_default_factor: 1.0,
+            vertical_radius_center_factor: 0.5,
+            y_scale: FloatProvider::Constant(3.0),
+        };
+        let mut mask = CarvingMask::new(-8, 40);
+        canyon_tunnel(
+            &canyon,
+            generator.settings(),
+            ChunkPos::new(0, 0),
+            31337,
+            8.0,
+            10.0,
+            8.0,
+            2.0,
+            0.9,
+            0.03,
+            50,
+            3.0,
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (635, 2_991_361_376_450_765_198));
+    }
+}
