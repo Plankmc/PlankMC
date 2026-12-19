@@ -28,6 +28,7 @@ use plank_types::{BlockPos, TextComponent};
 use super::families::state;
 use crate::entity::events::EntityEvent;
 use crate::redstone::signal::{has_neighbor_signal, update_neighbour_for_output_signal};
+use crate::world::flags::UpdateFlags;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
 use crate::world::{BlockWorld, Direction, block_id, relative};
 
@@ -308,6 +309,106 @@ pub fn set_automatic(world: &mut dyn BlockWorld, pos: BlockPos, auto: bool) {
     if !previous && auto && !powered && mode_of(state) != Mode::Sequence {
         schedule_marked(world, pos, state);
     }
+}
+
+/// `CommandBlockEntity.onModeSwitch`: a switch to the AUTO mode while powered or
+/// automatic marks the condition and schedules the next tick.
+pub fn on_mode_switch(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let state = world.state(pos);
+    if mode_of(state) != Mode::Auto {
+        return;
+    }
+    let Some(current) = fields(world.as_dyn(), pos) else {
+        return;
+    };
+    if current.powered || current.auto {
+        schedule_marked(world, pos, state);
+    }
+}
+
+/// One editor save (`ServerboundSetCommandBlockPacket` after the permission check).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorEdit {
+    /// The typed command.
+    pub command: String,
+    /// The picked mode.
+    pub mode: Mode,
+    /// Whether the output is tracked.
+    pub track_output: bool,
+    /// Whether the block is conditional.
+    pub conditional: bool,
+    /// Whether the block is automatic.
+    pub automatic: bool,
+}
+
+/// `handleSetCommandBlock`'s edit of the block at `pos`: the state becomes the edit's
+/// mode block with the old facing and conditional, keeping the same block entity (and
+/// its other fields); the command is set (which clears the success count and, through
+/// `setChanged`, updates the neighbour output signal), the track switch follows (off
+/// clears the output), then the automatic switch and a mode switch schedule like
+/// vanilla's. Whether the block entity at `pos` is a command block's; the caller sends
+/// the updated block (`onUpdated`) only while command blocks work.
+pub fn apply_editor_edit(world: &mut dyn BlockWorld, pos: BlockPos, edit: &EditorEdit) -> bool {
+    let state = world.state(pos);
+    if !is_command_block(state) {
+        return false;
+    }
+    let Some(saved) = world.block_entity(pos).cloned() else {
+        return false;
+    };
+    let is_command_entity = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|registry| registry.entry(saved.kind))
+        == Some("minecraft:command_block");
+    if !is_command_entity {
+        return false;
+    }
+    let old_mode = mode_of(state);
+    let facing = facing_of(state);
+    let base_name = match edit.mode {
+        Mode::Sequence => "minecraft:chain_command_block",
+        Mode::Auto => "minecraft:repeating_command_block",
+        Mode::Redstone => "minecraft:command_block",
+    };
+    let Some(base) = state::default_of(base_name) else {
+        return false;
+    };
+    let new_state = state::with_bool(
+        state::with_dir(base, "facing", facing),
+        "conditional",
+        edit.conditional,
+    );
+    if new_state != state {
+        // `Level.setBlock(pos, state, 2)`, then the same block entity back with its new
+        // state: a fresh entity the block change made is replaced by the saved one.
+        world.set_block_default(pos, new_state, UpdateFlags::CLIENTS);
+        let kept = world
+            .block_entity(pos)
+            .is_some_and(|entity| entity.kind == saved.kind && entity.nbt == saved.nbt);
+        if !kept {
+            world.put_block_entity(pos, saved);
+        }
+    }
+    let Some(mut current) = fields(world.as_dyn(), pos) else {
+        return false;
+    };
+    current.command.clone_from(&edit.command);
+    current.success_count = 0;
+    current.track_output = edit.track_output;
+    if !edit.track_output {
+        current.last_output = None;
+    }
+    // `CommandBlockEntity.setCommand` calls `setChanged`: the chunk becomes unsaved and
+    // the neighbour output signal refreshes (the success count just cleared).
+    if let Some(entity) = world.block_entity_mut(pos) {
+        current.encode(&mut entity.nbt);
+    }
+    let now = world.state(pos);
+    update_neighbour_for_output_signal(world, pos, block_id(now));
+    set_automatic(world, pos, edit.automatic);
+    if old_mode != edit.mode {
+        on_mode_switch(world, pos);
+    }
+    true
 }
 
 /// `CommandBlock.neighborChanged`'s power update: `setPoweredAndUpdate` with the signal

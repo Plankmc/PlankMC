@@ -31,8 +31,8 @@ use plank_types::{BlockPos, GameMode, Vec3};
 use super::destroy_speed::{DigConditions, destroy_progress, has_correct_tool_for_drops, tool_of};
 use super::rules::{
     self, DIG_RANGE_BUFFER, IGNORE_DIG_DISTANCE, SpawnProtection, block_action_restricted,
-    can_destroy_block, can_use_game_master_blocks, instabuild, is_game_master_block,
-    within_block_interaction_range, within_world_border,
+    can_destroy_block, can_use_command_blocks, can_use_game_master_blocks, instabuild,
+    is_game_master_block, within_block_interaction_range, within_world_border,
 };
 use crate::blocks::families::double;
 use crate::entity::EntityRef;
@@ -515,7 +515,13 @@ pub fn destroy_block(
             })
         }
     });
-    if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
+    // Paper lets its extra command-block right break command blocks too; the other
+    // game-master blocks keep level 2.
+    if is_game_master_block(state)
+        && !(can_use_game_master_blocks(digger.mode, digger.op_level)
+            || (crate::blocks::command_block::is_command_block(state)
+                && can_use_command_blocks(digger.mode, digger.op_level)))
+    {
         world.block_changed(pos);
         return false;
     }

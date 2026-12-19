@@ -370,3 +370,105 @@ fn set_placed_by_takes_the_rule_and_the_power() {
         "an impulse is not automatic"
     );
 }
+
+/// The editor edit (`handleSetCommandBlock` after its permission check): the block state
+/// becomes the packet's mode with the old facing and the packet's conditional, the same
+/// block entity keeps its other fields, the command is set (success count cleared), the
+/// track switch and automatic follow the packet, untracked output is dropped, and the
+/// automatic and mode-switch schedules fire like vanilla's.
+#[test]
+fn editor_edit_changes_mode_and_fields_keeping_the_entity() {
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 64, 0);
+    place(&mut world, pos, sw("command_block", "east", false));
+    set_tag(&mut world, pos, "Command", Tag::String("old".into()));
+    set_tag(&mut world, pos, "SuccessCount", Tag::Int(5));
+    world
+        .block_entity_mut(pos)
+        .unwrap()
+        .nbt
+        .insert("CustomName".to_owned(), text_tag("Box"));
+    let edit = EditorEdit {
+        command: "say new".to_owned(),
+        mode: Mode::Auto,
+        track_output: false,
+        conditional: true,
+        automatic: true,
+    };
+    assert!(apply_editor_edit(&mut world, pos, &edit));
+    assert_eq!(
+        world.state(pos),
+        sw("repeating_command_block", "east", true),
+        "the mode and conditional follow the packet, the facing stays"
+    );
+    let got = fields_at(&world, pos);
+    assert_eq!(got.command, "say new");
+    assert_eq!(got.success_count, 0, "setting a command clears the count");
+    assert!(!got.track_output);
+    assert!(got.custom_name.is_some(), "the same block entity survives");
+    assert!(got.auto);
+    assert!(
+        scheduled(&world, pos),
+        "the false-to-true automatic switch schedules while unpowered"
+    );
+
+    // A sequence edit never schedules from the automatic switch, and untracked output
+    // set by hand is dropped by the track switch going off.
+    set_tag(&mut world, pos, "LastOutput", text_tag("stale"));
+    set_tag(&mut world, pos, "auto", Tag::Byte(0));
+    let edit = EditorEdit {
+        command: String::new(),
+        mode: Mode::Sequence,
+        track_output: false,
+        conditional: false,
+        automatic: true,
+    };
+    assert!(apply_editor_edit(&mut world, pos, &edit));
+    assert_eq!(world.state(pos), sw("chain_command_block", "east", false));
+    let got = fields_at(&world, pos);
+    assert_eq!(got.command, "");
+    assert_eq!(got.last_output, None, "untracked output is cleared");
+    assert!(got.auto, "the packet's automatic is stored");
+
+    // Another block (or a missing block entity) is not an editor target.
+    let stone = p(2, 64, 0);
+    place(&mut world, stone, s_of("stone"));
+    assert!(!apply_editor_edit(&mut world, stone, &edit));
+    assert_eq!(world.state(stone), s_of("stone"));
+}
+
+/// The two schedules of the editor edit: switching the mode to AUTO while powered or
+/// automatic schedules through `onModeSwitch`, while the automatic switch alone never
+/// schedules a sequence (chain) block.
+#[test]
+fn editor_edit_schedules_on_the_mode_switch_only() {
+    let mut world = MemoryWorld::new();
+    let chain = p(0, 64, 0);
+    place(&mut world, chain, sw("chain_command_block", "east", false));
+    set_tag(&mut world, chain, "powered", Tag::Byte(1));
+    let edit = EditorEdit {
+        command: "say tick".to_owned(),
+        mode: Mode::Auto,
+        track_output: true,
+        conditional: false,
+        automatic: false,
+    };
+    assert!(apply_editor_edit(&mut world, chain, &edit));
+    assert!(scheduled(&world, chain), "onModeSwitch schedules AUTO");
+    assert!(fields_at(&world, chain).condition_met);
+
+    let impulse = p(3, 64, 0);
+    place(&mut world, impulse, sw("command_block", "east", false));
+    let edit = EditorEdit {
+        command: "say tick".to_owned(),
+        mode: Mode::Sequence,
+        track_output: true,
+        conditional: false,
+        automatic: true,
+    };
+    assert!(apply_editor_edit(&mut world, impulse, &edit));
+    assert!(
+        !scheduled(&world, impulse),
+        "a chain block is never scheduled by its automatic switch"
+    );
+}

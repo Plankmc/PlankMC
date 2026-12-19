@@ -320,6 +320,110 @@ impl Decode for SignUpdate {
     }
 }
 
+/// The mode of a command block in `set_command_block` (`CommandBlockEntity.Mode`, a
+/// `VarInt` ordinal: SEQUENCE 0, AUTO 1, REDSTONE 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommandBlockMode {
+    /// 0: the chain command block.
+    Sequence,
+    /// 1: the repeating command block.
+    Auto,
+    /// 2: the impulse command block.
+    Redstone,
+}
+
+impl CommandBlockMode {
+    const ALL: [Self; 3] = [Self::Sequence, Self::Auto, Self::Redstone];
+
+    /// The ordinal.
+    pub const fn ordinal(self) -> i32 {
+        match self {
+            Self::Sequence => 0,
+            Self::Auto => 1,
+            Self::Redstone => 2,
+        }
+    }
+}
+
+impl Encode for CommandBlockMode {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.ordinal()).encode(out)
+    }
+}
+
+impl Decode for CommandBlockMode {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let ordinal = VarInt::decode(input)?.0;
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .ok_or(DecodeError::InvalidValue {
+                what: "command block mode",
+                value: ordinal.into(),
+            })
+    }
+}
+
+/// The longest command of `set_command_block` and `set_command_minecart` in UTF-16 units
+/// (`FriendlyByteBuf.readUtf`'s default bound).
+pub const MAX_COMMAND_BLOCK_COMMAND: usize = 32767;
+
+/// `minecraft:set_command_block`: the command block editor's save: the block, its command,
+/// the new mode, then one flags byte (track output 1, conditional 2, automatic 4).
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = sb::SET_COMMAND_BLOCK)]
+pub struct SetCommandBlock {
+    /// The block.
+    pub pos: BlockPos,
+    /// The command typed in the editor.
+    pub command: BoundedString<MAX_COMMAND_BLOCK_COMMAND>,
+    /// The mode picked in the editor.
+    pub mode: CommandBlockMode,
+    /// Whether the output is tracked.
+    pub track_output: bool,
+    /// Whether the block is conditional.
+    pub conditional: bool,
+    /// Whether the block is automatic.
+    pub automatic: bool,
+}
+
+impl Encode for SetCommandBlock {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.pos.encode(out)?;
+        self.command.encode(out)?;
+        self.mode.encode(out)?;
+        let mut flags = 0u8;
+        if self.track_output {
+            flags |= 1;
+        }
+        if self.conditional {
+            flags |= 2;
+        }
+        if self.automatic {
+            flags |= 4;
+        }
+        out.push(flags);
+        Ok(())
+    }
+}
+
+impl Decode for SetCommandBlock {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let pos = BlockPos::decode(input)?;
+        let command = BoundedString::decode(input)?;
+        let mode = CommandBlockMode::decode(input)?;
+        let flags = u8::decode(input)?;
+        Ok(Self {
+            pos,
+            command,
+            mode,
+            track_output: flags & 1 != 0,
+            conditional: flags & 2 != 0,
+            automatic: flags & 4 != 0,
+        })
+    }
+}
+
 // =============================================================================================
 // Clientbound
 // =============================================================================================
@@ -965,6 +1069,47 @@ mod tests {
             data: Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
         });
         assert_eq!(data[8..], [7, 10, 0]);
+    }
+
+    #[test]
+    fn set_command_block_layout() {
+        // `ServerboundSetCommandBlockPacket`: position, command, the mode as a `VarInt`
+        // ordinal (SEQUENCE 0, AUTO 1, REDSTONE 2), then one flags byte (track 1,
+        // conditional 2, automatic 4).
+        let packet = SetCommandBlock {
+            pos: BlockPos::new(1, 64, -3),
+            command: BoundedString("say hi".to_owned()),
+            mode: CommandBlockMode::Auto,
+            track_output: true,
+            conditional: false,
+            automatic: true,
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(bytes[8], 6);
+        assert_eq!(bytes[9..15], [0x73, 0x61, 0x79, 0x20, 0x68, 0x69]);
+        // The ordinal byte and the flags byte close the packet: 1 (mode AUTO) and
+        // 1 | 4 (tracked, automatic).
+        assert_eq!(bytes[bytes.len() - 2..], [1, 1 | 4]);
+        for mode in [
+            CommandBlockMode::Sequence,
+            CommandBlockMode::Auto,
+            CommandBlockMode::Redstone,
+        ] {
+            let packet = SetCommandBlock {
+                mode,
+                track_output: false,
+                conditional: true,
+                automatic: false,
+                ..packet.clone()
+            };
+            let bytes = round_trip(&packet);
+            assert_eq!(bytes[bytes.len() - 1], 2, "conditional only");
+        }
+        // An ordinal past the enum is rejected, like vanilla's `readEnum`.
+        let mut bad = round_trip(&packet);
+        let last = bad.len() - 2;
+        bad[last] = 3;
+        assert!(decode_exact::<SetCommandBlock>(&bad).is_err());
     }
 
     #[test]

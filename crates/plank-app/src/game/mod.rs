@@ -858,6 +858,7 @@ impl ServerState {
             S::UseItemOn(packet) => self.handle_use_item_on(connection, &packet),
             S::UseItem(packet) => self.handle_use_item(connection, &packet),
             S::SignUpdate(packet) => self.handle_sign_update(connection, &packet),
+            S::SetCommandBlock(packet) => self.handle_set_command_block(connection, &packet),
             S::EditBook(packet) => self.handle_edit_book(connection, &packet),
             // M9 D30: the `minecraft:debug_subscription` ids a client asks for (kept per
             // connection; only operators receive the events).
