@@ -304,40 +304,53 @@ pub fn calculate_state(
 /// matching game event.
 fn emit_state(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    (attached, powered): (bool, bool),
-    (was_attached, was_powered): (bool, bool),
+    hook_pos: BlockPos,
+    (armed_now, firing_now): (bool, bool),
+    (armed_before, firing_before): (bool, bool),
 ) {
-    let (sound, pitch, event) = if powered && !was_powered {
-        (
-            "minecraft:block.tripwire.click_on",
-            0.6,
-            GameEvent::BLOCK_ACTIVATE,
-        )
-    } else if !powered && was_powered {
-        (
-            "minecraft:block.tripwire.click_off",
-            0.5,
-            GameEvent::BLOCK_DEACTIVATE,
-        )
-    } else if attached && !was_attached {
-        (
-            "minecraft:block.tripwire.attach",
-            0.7,
-            GameEvent::BLOCK_ATTACH,
-        )
-    } else if !attached && was_attached {
-        let draw = world.context().random.next_float();
-        (
-            "minecraft:block.tripwire.detach",
-            1.2 / (draw * 0.2 + 0.9),
-            GameEvent::BLOCK_DETACH,
-        )
-    } else {
-        return;
-    };
-    play_sound(world, pos, sound, SoundSource::Blocks, 0.4, pitch, None);
-    world.post_game_event(event, block_center(pos), &GameEventContext::default());
+    // The transition table, top row first: where several transitions coincide the
+    // earliest row wins, and only the detach row draws a pitch random.
+    let (click_name, click_pitch, posted_event) =
+        match (firing_now, firing_before, armed_now, armed_before) {
+            (true, false, _, _) => (
+                "minecraft:block.tripwire.click_on",
+                0.6,
+                GameEvent::BLOCK_ACTIVATE,
+            ),
+            (false, true, _, _) => (
+                "minecraft:block.tripwire.click_off",
+                0.5,
+                GameEvent::BLOCK_DEACTIVATE,
+            ),
+            (_, _, true, false) => (
+                "minecraft:block.tripwire.attach",
+                0.7,
+                GameEvent::BLOCK_ATTACH,
+            ),
+            (_, _, false, true) => {
+                let random_draw = world.context().random.next_float();
+                (
+                    "minecraft:block.tripwire.detach",
+                    1.2 / (random_draw * 0.2 + 0.9),
+                    GameEvent::BLOCK_DETACH,
+                )
+            }
+            _ => return,
+        };
+    play_sound(
+        world,
+        hook_pos,
+        click_name,
+        SoundSource::Blocks,
+        0.4,
+        click_pitch,
+        None,
+    );
+    world.post_game_event(
+        posted_event,
+        block_center(hook_pos),
+        &GameEventContext::default(),
+    );
 }
 
 /// `TripWireHookBlock.notifyNeighbors`: six-neighbour updates around the hook, then around its
