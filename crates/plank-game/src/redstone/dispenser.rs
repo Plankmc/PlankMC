@@ -408,6 +408,14 @@ fn drop_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     };
     let Some(slot) = random_slot(&source.slots, &mut world.context().random) else {
         level_event(world, FAIL, pos, 0);
+        // 26.4: the dropper inherits the dispenser's `dispenseFrom`, empty click included.
+        if in_26_4() {
+            world.post_game_event(
+                GameEvent::BLOCK_ACTIVATE,
+                block_center(pos),
+                &GameEventContext::of_state(state),
+            );
+        }
         return;
     };
     let Some(stack) = source.slots[slot].stack().cloned() else {
@@ -1019,6 +1027,11 @@ fn execute(
                     if let Some(sound) = sound {
                         play_block_centre_sound(world, target, sound, 1.0, 1.0);
                     }
+                    world.post_game_event(
+                        GameEvent::FLUID_PICKUP,
+                        block_center(target),
+                        &GameEventContext::default(),
+                    );
                     let filled = item_of(filled.item());
                     (
                         consume_with_remainder(world, source, slot, stack, filled),
@@ -1055,11 +1068,14 @@ fn execute(
             if charges == 4 {
                 return (stack, Outcome::Failure);
             }
-            // `RespawnAnchorBlock.charge`.
-            world.set_block_default(
-                target,
-                with_int(anchor, "charges", charges + 1),
-                UpdateFlags::ALL,
+            // `RespawnAnchorBlock.charge`: the block change (with the new state) between
+            // the set and the sound.
+            let charged = with_int(anchor, "charges", charges + 1);
+            world.set_block_default(target, charged, UpdateFlags::ALL);
+            world.post_game_event(
+                GameEvent::BLOCK_CHANGE,
+                block_center(target),
+                &GameEventContext::of_state(charged),
             );
             play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
             stack.shrink(1);
@@ -1169,6 +1185,11 @@ fn execute(
             };
             if spawned.is_some() {
                 stack.shrink(1);
+                world.post_game_event(
+                    GameEvent::ENTITY_PLACE,
+                    block_center(source.pos),
+                    &GameEventContext::default(),
+                );
             }
             (stack, Outcome::Success)
         }
@@ -1191,7 +1212,7 @@ fn execute(
             if !in_26_4() && !world.context_ref().rules.tnt_explodes {
                 (stack, Outcome::Failure)
             } else if equip_sulfur_in_front(world, source.target(), &stack)
-                || crate::entity::tnt::prime(world, source.target(), None).is_some()
+                || crate::entity::tnt::spawn_dispensed(world, source.target()).is_some()
             {
                 stack.shrink(1);
                 (stack, Outcome::Success)
@@ -1801,19 +1822,28 @@ fn glass_bottle(
 ) -> (ItemStack, Outcome) {
     let target = source.target();
     let block = world.state(target);
+    // `takeLiquid`: `FLUID_PICKUP` at the dispenser, then the remainder.
+    let take_liquid = |world: &mut dyn BlockWorld,
+                       source: &mut Source,
+                       stack: ItemStack,
+                       filled: ItemStack|
+     -> (ItemStack, Outcome) {
+        world.post_game_event(
+            GameEvent::FLUID_PICKUP,
+            block_center(source.pos),
+            &GameEventContext::default(),
+        );
+        (
+            consume_with_remainder(world, source, slot, stack, filled),
+            Outcome::Success,
+        )
+    };
     if full_beehive(block) {
         reset_honey_level(world, target, block);
-        let honey = item("honey_bottle");
-        return (
-            consume_with_remainder(world, source, slot, stack, honey),
-            Outcome::Success,
-        );
+        return take_liquid(world, source, stack, item("honey_bottle"));
     }
     if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
-        return (
-            consume_with_remainder(world, source, slot, stack, water_bottle()),
-            Outcome::Success,
-        );
+        return take_liquid(world, source, stack, water_bottle());
     }
     (default_execute(world, source, stack), Outcome::Failure)
 }
@@ -1841,6 +1871,11 @@ fn potion(
         let _ = (random.next_double(), random.next_double());
     }
     play_block_sound(world, source.pos, "minecraft:item.bottle.empty");
+    world.post_game_event(
+        GameEvent::FLUID_PLACE,
+        block_center(source.pos),
+        &GameEventContext::default(),
+    );
     if let Some(mud) = state::default_of("minecraft:mud") {
         world.set_block_default(target, mud, UpdateFlags::ALL);
     }
@@ -1937,6 +1972,11 @@ fn place_shulker_box(world: &mut dyn BlockWorld, source: &Source, stack: &mut It
     }
     let final_state = world.state(target);
     play_place_sound(world, final_state, target);
+    world.post_game_event(
+        GameEvent::BLOCK_PLACE,
+        block_center(target),
+        &GameEventContext::of_state(final_state),
+    );
     stack.shrink(1);
     true
 }
@@ -3265,6 +3305,183 @@ mod tests {
             .stored;
             assert!(stored.is_empty(), "{item}: the hive is empty");
         }
+    }
+
+    /// The dispenser behaviours' game events (`DispenseItemBehavior` / the 26.4 chain
+    /// behaviours): each posts its event at its vanilla position, and dispensed TNT posts
+    /// `ENTITY_PLACE` at the target (never `PRIME_FUSE`, which is block priming's event).
+    #[test]
+    fn dispenser_posts_game_events() {
+        fn posts(world: &mut MemoryWorld) -> Vec<(GameEvent, Vec3)> {
+            world
+                .take_game_events()
+                .into_iter()
+                .map(|post| (post.event, post.origin))
+                .collect()
+        }
+        let front = BlockPos::new(0, 64, -1);
+        let centre = |pos: BlockPos| {
+            Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )
+        };
+
+        // TNT item: ENTITY_PLACE at the target, the primed sound, no PRIME_FUSE.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::ENTITY_PLACE, centre(front))],
+            "dispensed TNT"
+        );
+
+        // Spawn egg: ENTITY_PLACE at the dispenser.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::ENTITY_PLACE, centre(P))],
+            "spawn egg"
+        );
+
+        // Glass bottle from water and from a full hive: FLUID_PICKUP at the dispenser.
+        for setup in ["water", "beehive"] {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            world.put(
+                front,
+                if setup == "water" {
+                    sw("water", &[])
+                } else {
+                    sw("beehive", &[("honey_level", "5")])
+                },
+            );
+            dispenser(&mut world, "north", &[(0, stack("glass_bottle", 1))]);
+            world.take_game_events();
+            fire(&mut world);
+            assert_eq!(
+                posts(&mut world),
+                vec![(GameEvent::FLUID_PICKUP, centre(P))],
+                "glass bottle from {setup}"
+            );
+        }
+
+        // Water bottle to mud: FLUID_PLACE at the dispenser.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("dirt", &[]));
+        dispenser(&mut world, "north", &[(0, water_bottle())]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::FLUID_PLACE, centre(P))],
+            "bottle to mud"
+        );
+
+        // Empty bucket pickup: FLUID_PICKUP at the target.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("water", &[]));
+        dispenser(&mut world, "north", &[(0, stack("bucket", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::FLUID_PICKUP, centre(front))],
+            "bucket pickup"
+        );
+
+        // Respawn anchor charge: BLOCK_CHANGE at the target with the new state.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("respawn_anchor", &[("charges", "1")]));
+        dispenser(&mut world, "north", &[(0, stack("glowstone", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        let charged = posts(&mut world);
+        assert_eq!(
+            charged,
+            vec![(GameEvent::BLOCK_CHANGE, centre(front))],
+            "anchor charge"
+        );
+
+        // Shulker box placement: BLOCK_PLACE at the target.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dispenser(&mut world, "north", &[(0, stack("red_shulker_box", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::BLOCK_PLACE, centre(front))],
+            "shulker place"
+        );
+    }
+
+    /// 26.4 honeycomb on copper: the block transformer posts `BLOCK_CHANGE` with the waxed
+    /// state (26.3's honeycomb behaviour posts none).
+    #[test]
+    fn honeycomb_26_4_posts_block_change() {
+        use plank_data::GameVersion;
+
+        let front = BlockPos::new(0, 64, -1);
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            world.put(front, sw("copper_block", &[]));
+            dispenser(&mut world, "north", &[(0, stack("honeycomb", 1))]);
+            world.take_game_events();
+            fire(&mut world);
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "one post: {posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+            assert_eq!(
+                posts[0].context.affected_state,
+                Some(world.state(front)),
+                "with the waxed state"
+            );
+        });
+        // 26.3: waxing posts no game event.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("copper_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("honeycomb", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert!(world.take_game_events().is_empty(), "26.3 posts none");
+    }
+
+    /// An empty dropper posts `BLOCK_ACTIVATE` in 26.4 (it inherits the dispenser's
+    /// `dispenseFrom`); in 26.3 its own `dispenseFrom` posts none.
+    #[test]
+    fn empty_dropper_block_activate_by_version() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            dropper(&mut world, "north", &[]);
+            world.take_game_events();
+            fire(&mut world);
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "26.4: {posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_ACTIVATE);
+        });
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dropper(&mut world, "north", &[]);
+        world.take_game_events();
+        fire(&mut world);
+        assert!(world.take_game_events().is_empty(), "26.3 posts none");
     }
 
     #[test]
