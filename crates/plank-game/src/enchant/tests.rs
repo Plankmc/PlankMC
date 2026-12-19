@@ -1273,7 +1273,7 @@ fn equipment_drop_chance_victim_first_and_affected_victim_only() {
     let chance = equipment_drop_chance_from(
         0.085,
         &victim_items,
-        Some(attacker_items),
+        Some(&attacker_items),
         &victim,
         Some(&attacker),
         Some(&attacker),

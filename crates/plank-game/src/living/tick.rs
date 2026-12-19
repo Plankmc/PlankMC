@@ -369,6 +369,7 @@ pub fn player_tick(
 /// The living base tick: the enchantments' `tick` effects, `Entity.baseTick` (powder-snow
 /// memory, burning, lava, the void), then `LivingEntity.baseTick` (suffocation, air, the
 /// location-changed hook, hurt time, `tickDeath`).
+#[allow(clippy::too_many_lines, reason = "the base tick in vanilla's order")]
 fn base_tick(
     state: &mut LivingState,
     body: &mut PlayerBody,

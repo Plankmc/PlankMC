@@ -4,7 +4,8 @@
 #![allow(
     clippy::float_cmp,
     clippy::unwrap_used,
-    reason = "exact values in tests"
+    clippy::cast_possible_truncation,
+    reason = "exact values in tests; test positions are small"
 )]
 
 use std::time::Instant;

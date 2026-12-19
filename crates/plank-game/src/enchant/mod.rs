@@ -221,7 +221,7 @@ pub fn process_equipment_drop_chance(
     equipment_drop_chance_from(
         chance,
         &items_of(victim),
-        attacker.map(|owner| items_of(owner)),
+        attacker.map(items_of).as_deref(),
         victim,
         attacker,
         direct,
@@ -237,7 +237,7 @@ pub fn process_equipment_drop_chance(
 fn equipment_drop_chance_from(
     chance: f32,
     victim_items: &[(EquipmentSlot, &Enchantment, i32)],
-    attacker_items: Option<Vec<(EquipmentSlot, &Enchantment, i32)>>,
+    attacker_items: Option<&[(EquipmentSlot, &Enchantment, i32)]>,
     victim: &EntityFacts,
     attacker: Option<&EntityFacts>,
     direct: Option<&EntityFacts>,
@@ -259,7 +259,7 @@ fn equipment_drop_chance_from(
         }
     };
     run(victim_items, PostAttackTarget::Victim);
-    if let Some(items) = &attacker_items {
+    if let Some(items) = attacker_items {
         run(items, PostAttackTarget::Attacker);
     }
     chance
@@ -409,29 +409,88 @@ pub fn post_attack_for(
 /// [`post_attack_for`] with the attacker's facts (M10b B44: Wind Burst's requirement reads the
 /// direct attacker's fall distance and flight): `attacker` stands for the source's causing and
 /// direct entity when it is that entity; otherwise they are known by reference only.
-pub fn post_attack_with(
+/// The collecting form: every effect is drawn first and returned for the caller to apply.
+pub fn post_attack_with<'e>(
     weapon: &ItemStack,
     victim_equipment: &[ItemStack],
     victim: Option<&EntityFacts>,
     attacker_facts: Option<&EntityFacts>,
     source: &DamageSource,
     level_random: &mut dyn EffectRandom,
-    entity_random: &mut dyn EffectRandom,
+    entity_random: &'e mut (dyn EffectRandom + 'e),
 ) -> Vec<PostAttackEffect> {
+    let mut out = Vec::new();
+    {
+        let mut collect =
+            |effect: PostAttackEffect, _: &mut (dyn EffectRandom + 'e)| out.push(effect);
+        post_attack_run(
+            weapon,
+            victim_equipment,
+            victim,
+            attacker_facts,
+            source,
+            level_random,
+            entity_random,
+            &mut collect,
+        );
+    }
+    out
+}
+
+/// [`post_attack_with`] applied as it is drawn, in the official order
+/// (`Enchantment.doPostAttack` applies each effect before the next one's
+/// requirements and values draw): `apply` runs per effect with the entity random,
+/// so a hurt the effect deals (its voice-pitch draws on the same stream) lands
+/// between this effect's draws and the next one's. The caller keeps that stream
+/// in the world while `apply` runs (swap it in around the application).
+#[allow(clippy::too_many_arguments, reason = "vanilla's damage context")]
+pub fn post_attack_streaming<ER: EffectRandom, A: FnMut(PostAttackEffect, &mut ER)>(
+    weapon: &ItemStack,
+    victim_equipment: &[ItemStack],
+    victim: Option<&EntityFacts>,
+    attacker_facts: Option<&EntityFacts>,
+    source: &DamageSource,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut ER,
+    apply: A,
+) {
+    post_attack_run(
+        weapon,
+        victim_equipment,
+        victim,
+        attacker_facts,
+        source,
+        level_random,
+        entity_random,
+        apply,
+    );
+}
+
+#[allow(clippy::too_many_arguments, reason = "vanilla's damage context")]
+fn post_attack_run<ER: EffectRandom + ?Sized, A: FnMut(PostAttackEffect, &mut ER)>(
+    weapon: &ItemStack,
+    victim_equipment: &[ItemStack],
+    victim: Option<&EntityFacts>,
+    attacker_facts: Option<&EntityFacts>,
+    source: &DamageSource,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut ER,
+    mut apply: A,
+) {
     let known = |entity: crate::entity::EntityRef| match attacker_facts {
         Some(facts) if facts.entity == entity => facts.clone(),
         _ => EntityFacts::of_ref(entity),
     };
     let attacker = source.causing.map(known);
     let direct = source.direct.map(known);
-    let mut out = Vec::new();
-    let mut run = |enchanted: PostAttackTarget,
-                   slot: EquipmentSlot,
-                   stack: &ItemStack,
-                   enchantment: &Enchantment,
-                   level: i32,
-                   level_random: &mut dyn EffectRandom,
-                   entity_random: &mut dyn EffectRandom| {
+    let run = |enchanted: PostAttackTarget,
+               slot: EquipmentSlot,
+               stack: &ItemStack,
+               enchantment: &Enchantment,
+               level: i32,
+               level_random: &mut dyn EffectRandom,
+               entity_random: &mut ER,
+               apply: &mut A| {
         let ctx = EffectContext::damage(level, victim, source, attacker.as_ref(), direct.as_ref());
         for effect in &enchantment.post_attack {
             if effect.enchanted != enchanted
@@ -456,7 +515,7 @@ pub fn post_attack_with(
                     effect.affected,
                     &item,
                     entity_random,
-                    &mut out,
+                    apply,
                 );
             }
         }
@@ -470,6 +529,7 @@ pub fn post_attack_with(
             level,
             level_random,
             entity_random,
+            &mut apply,
         );
     }
     if source.causing.is_some() && !weapon.is_empty() {
@@ -483,11 +543,11 @@ pub fn post_attack_with(
                     level,
                     level_random,
                     entity_random,
+                    &mut apply,
                 );
             }
         }
     }
-    out
 }
 
 /// `EnchantedItemInUse`: the item, its slot and whose it is.
@@ -497,61 +557,76 @@ struct EnchantedItem<'a> {
     stack: &'a ItemStack,
 }
 
-fn post_attack_effect(
+fn post_attack_effect<ER: EffectRandom + ?Sized, A: FnMut(PostAttackEffect, &mut ER)>(
     effect: &EntityEffect,
     level: i32,
     target: PostAttackTarget,
     item: &EnchantedItem<'_>,
-    random: &mut dyn EffectRandom,
-    out: &mut Vec<PostAttackEffect>,
+    random: &mut ER,
+    apply: &mut A,
 ) {
     match effect {
         EntityEffect::AllOf(effects) => {
             for effect in effects {
-                post_attack_effect(effect, level, target, item, random, out);
+                post_attack_effect(effect, level, target, item, random, apply);
             }
         }
-        EntityEffect::Ignite(duration) => out.push(PostAttackEffect::Ignite {
-            target,
-            seconds: duration.calculate(level),
-        }),
+        EntityEffect::Ignite(duration) => apply(
+            PostAttackEffect::Ignite {
+                target,
+                seconds: duration.calculate(level),
+            },
+            random,
+        ),
         EntityEffect::DamageEntity { min, max, kind } => {
             let (min, max) = (min.calculate(level), max.calculate(level));
             // `Mth.randomBetween(random, min, max)`.
             let amount = random.next_float() * (max - min) + min;
-            out.push(PostAttackEffect::DamageEntity {
-                target,
-                kind: kind.clone(),
-                amount,
-                owner: item.owner,
-            });
+            apply(
+                PostAttackEffect::DamageEntity {
+                    target,
+                    kind: kind.clone(),
+                    amount,
+                    owner: item.owner,
+                },
+                random,
+            );
         }
         EntityEffect::ChangeItemDamage(amount) => {
             if item.stack.max_damage().is_some() && item.stack.has(ComponentType::DAMAGE) {
-                out.push(PostAttackEffect::ChangeItemDamage {
-                    amount: float_to_int(amount.calculate(level)),
-                    owner: item.owner,
-                    slot: item.slot,
-                });
+                apply(
+                    PostAttackEffect::ChangeItemDamage {
+                        amount: float_to_int(amount.calculate(level)),
+                        owner: item.owner,
+                        slot: item.slot,
+                    },
+                    random,
+                );
             }
         }
         EntityEffect::Deferred(effects::DeferredEffect::ApplyMobEffect(effect)) => {
             if let Some((effect_id, duration, amplifier)) = effect.roll(level, random) {
-                out.push(PostAttackEffect::MobEffect {
-                    target,
-                    effect: effect_id,
-                    duration,
-                    amplifier,
-                });
+                apply(
+                    PostAttackEffect::MobEffect {
+                        target,
+                        effect: effect_id,
+                        duration,
+                        amplifier,
+                    },
+                    random,
+                );
             }
         }
         // M10b B44: Wind Burst's burst at the affected entity.
         EntityEffect::Deferred(effects::DeferredEffect::Explode(effect)) => {
-            out.push(PostAttackEffect::Explode {
-                target,
-                effect: effect.clone(),
-                level,
-            });
+            apply(
+                PostAttackEffect::Explode {
+                    target,
+                    effect: effect.clone(),
+                    level,
+                },
+                random,
+            );
         }
         EntityEffect::ReplaceDisk(_)
         | EntityEffect::ReplaceBlock(_)
