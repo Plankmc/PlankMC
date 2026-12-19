@@ -921,3 +921,27 @@ fn if_score_reads_missing_scores_like_vanilla() {
     assert!(answer.contains("Test failed"), "{answer}");
 }
 
+#[test]
+fn if_blocks_ignores_block_entity_positions() {
+    let mut levels = levels();
+    levels.rcon("setblock 0 -60 0 chest");
+    levels.rcon("setblock 5 -60 5 chest");
+    levels.rcon("item replace block 0 -60 0 container.0 with minecraft:apple 2");
+    levels.rcon("item replace block 5 -60 5 container.0 with minecraft:apple 2");
+    levels.rcon(
+        "execute if blocks 0 -60 0 0 -60 0 5 -60 5 all run setblock 26 64 26 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(26, 64, 26)),
+        stone()
+    );
+    // Different contents do not match.
+    levels.rcon("item replace block 5 -60 5 container.0 with minecraft:dirt 2");
+    levels.rcon(
+        "execute if blocks 0 -60 0 0 -60 0 5 -60 5 all run setblock 27 64 27 minecraft:stone",
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(27, 64, 27)),
+        stone()
+    );
+}

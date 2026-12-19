@@ -924,6 +924,25 @@ fn biome_matches(wanted: &ResourceOrTagRef, id: u32) -> bool {
     }
 }
 
+/// `BlockEntity` equality as `checkRegions` compares it: the type and the custom data, not
+/// the position metadata (`saveCustomOnly` leaves out `x`, `y` and `z`).
+fn same_block_entity(
+    source: &plank_world::BlockEntity,
+    destination: &plank_world::BlockEntity,
+) -> bool {
+    if source.kind != destination.kind {
+        return false;
+    }
+    let custom = |nbt: &plank_nbt::Compound| {
+        let mut nbt = nbt.clone();
+        for key in ["x", "y", "z"] {
+            nbt.remove(key);
+        }
+        nbt
+    };
+    custom(&source.nbt) == custom(&destination.nbt)
+}
+
 /// `checkRegions`: how many source positions match their destination, or `None` on the first
 /// mismatch (states and block entities compared).
 fn region_count(
@@ -970,8 +989,8 @@ fn region_count(
                 }
                 if let Some(source_entity) = world.block_entity(pos) {
                     match world.block_entity(destination_pos) {
-                        Some(destination_entity) if source_entity.nbt == destination_entity.nbt => {
-                        }
+                        Some(destination_entity)
+                            if same_block_entity(source_entity, destination_entity) => {}
                         _ => return Ok(None),
                     }
                 }
