@@ -838,17 +838,21 @@ fn update_peek_amount(cx: &mut MobCtx<'_>) -> bool {
     let Some(data) = data_mut(&mut cx.mob_mut().species) else {
         return false;
     };
+    // Save the old amount first, so it is kept even on the settled path below.
     data.current_peek_old = data.current_peek;
-    let target = f32::from(data.peek) * 0.01;
+    let settled = f32::from(data.peek) * 0.01;
     #[allow(clippy::float_cmp, reason = "vanilla's exact compare")]
-    if data.current_peek == target {
+    if data.current_peek == settled {
         return false;
     }
-    data.current_peek = if data.current_peek > target {
-        (data.current_peek - PEEK_PER_TICK).clamp(target, 1.0)
+    // One tick toward the settled amount: the raw step lands between the settled
+    // amount and the far end of the range on the side the peek started from.
+    let (raw_step, low, high) = if data.current_peek > settled {
+        (data.current_peek - PEEK_PER_TICK, settled, 1.0)
     } else {
-        (data.current_peek + PEEK_PER_TICK).clamp(0.0, target)
+        (data.current_peek + PEEK_PER_TICK, 0.0, settled)
     };
+    data.current_peek = raw_step.clamp(low, high);
     true
 }
 
@@ -1332,6 +1336,45 @@ mod tests {
         }
         let closed = h.world.context_ref().entities.get(zombie).unwrap().base.pos;
         assert_eq!(closed, before);
+    }
+
+    /// One peek step from the given raw and current amounts: whether it moved, then the
+    /// saved old amount and the new current amount.
+    fn peek_step(h: &mut Harness, raw: i8, current: f32) -> (bool, f32, f32) {
+        h.mob(|cx| {
+            let data = super::data_mut(&mut cx.mob_mut().species).unwrap();
+            data.peek = raw;
+            data.current_peek = current;
+            data.current_peek_old = 9.9;
+            let moved = super::update_peek_amount(cx);
+            let data = super::data_mut(&mut cx.mob_mut().species).unwrap();
+            (moved, data.current_peek_old, data.current_peek)
+        })
+    }
+
+    #[test]
+    fn peek_amount_steps_by_one_tick_clamped_toward_the_target() {
+        let mut h = shulker_on_floor();
+        // Opening: one tick up from zero, and the old amount is saved first.
+        let (moved, old, now) = peek_step(&mut h, 100, 0.0);
+        assert!(moved);
+        assert!((old - 0.0).abs() < 1e-6, "old saved: {old}");
+        assert!((now - 0.05).abs() < 1e-6, "one tick up: {now}");
+        // Opening stops exactly at the target instead of overshooting it.
+        let (_, _, now) = peek_step(&mut h, 100, 0.98);
+        assert!((now - 1.0).abs() < 1e-6, "clamped at target: {now}");
+        // Closing: one tick down, again clamped at the target from above.
+        let (moved, old, now) = peek_step(&mut h, 50, 1.0);
+        assert!(moved);
+        assert!((old - 1.0).abs() < 1e-6, "old saved: {old}");
+        assert!((now - 0.95).abs() < 1e-6, "one tick down: {now}");
+        let (_, _, now) = peek_step(&mut h, 50, 0.52);
+        assert!((now - 0.5).abs() < 1e-6, "clamped at target: {now}");
+        // Already at the target: no move, and the old amount is still saved first.
+        let (moved, old, now) = peek_step(&mut h, 50, 0.5);
+        assert!(!moved);
+        assert!((old - 0.5).abs() < 1e-6, "old saved before the exit: {old}");
+        assert!((now - 0.5).abs() < 1e-6, "unchanged: {now}");
     }
 
     /// Opening the shell pushes a nearby player too: the move goes to the application as a
