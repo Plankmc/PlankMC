@@ -380,7 +380,7 @@ pub(crate) fn prepare_interaction(
     merchant: i32,
     item: plank_items::ItemId,
 ) {
-    let (alive, trading, baby) = {
+    let (alive, trading, baby, sleeping) = {
         let Some(entity) = state.block_changes.context.entities.get(merchant) else {
             return;
         };
@@ -392,9 +392,14 @@ pub(crate) fn prepare_interaction(
             Species::WanderingTrader(trader) => trader.is_trading(),
             _ => return,
         };
-        (entity.base.is_alive(), trading, mob.is_baby())
+        (
+            entity.base.is_alive(),
+            trading,
+            mob.is_baby(),
+            mob.mob.sleeping_pos.is_some(),
+        )
     };
-    if !alive || trading || baby || item.name() == "minecraft:villager_spawn_egg" {
+    if !alive || trading || baby || sleeping || item.name() == "minecraft:villager_spawn_egg" {
         return;
     }
     ensure_offers(state, merchant);

@@ -563,6 +563,38 @@ fn m11e_me_prepare_interaction_generates_the_offers() {
     );
 }
 
+/// T4: preparing the interaction of a sleeping villager generates nothing (the source
+/// returns before `getOffers`).
+#[test]
+fn m11e_me_prepare_interaction_skips_a_sleeping_villager() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let id = game
+        .state
+        .summon_entity("minecraft:villager", feet, None)
+        .unwrap();
+    {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(id)
+            .unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        mob.mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+    }
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    prepare_interaction(&mut game.state, id, emerald);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert!(
+        villager.offers.is_none(),
+        "no generation for a sleeping villager"
+    );
+}
+
 #[test]
 fn m11e_me_hero_of_the_village_discounts_the_offers() {
     let mut game = Game::new();

@@ -1370,6 +1370,50 @@ fn trade_reputation_event_updates_special_prices() {
     });
 }
 
+/// T4b: the restock new day reads the overworld day clock (day time), not game time —
+/// sleeping (or `/time set`) advances the period without the half day of game ticks.
+#[test]
+fn m11e_bj_new_day_follows_the_overworld_clock_not_game_time() {
+    let mut h = harness();
+    let job = pos(0, 64, 0);
+    let (mut kind, mut memories) = work_setup(&mut h, job);
+    let wheat = plank_items::ItemId::from_name("minecraft:wheat").unwrap();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    let mut offers = MerchantOffers::new();
+    offers.push(crate::village::offers::Offer::new(
+        crate::village::offers::ItemCost::simple(wheat, 1),
+        None,
+        plank_items::ItemStack::new(bread, 1, plank_items::ComponentPatch::EMPTY),
+        4,
+        1,
+        0.0,
+    ));
+    let offer = offers.offers_mut().next().unwrap();
+    offer.uses = 0;
+    offer.demand = 4;
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        state.offers = Some(offers);
+        state.restocks_today = 1;
+        state.last_restock = 900; // a restock moments ago in game time
+        state.last_restock_check_day = 5;
+    });
+    // Game time barely moved, but the overworld clock crossed into day 6 (the players slept).
+    h.world.set_game_time(1000);
+    h.world.context().environment.day_time = 6 * 24_000 + 1000;
+    h.run(|cx| kind.start(cx, &mut memories, 1000));
+    let own = h.id;
+    with_villager(&mut h, own, |state| {
+        let offer = state.offers.as_ref().unwrap().offers().next().unwrap();
+        assert_eq!(
+            offer.demand, 0,
+            "the new overworld day caught the demand up"
+        );
+        assert_eq!(state.restocks_today, 0);
+        assert_eq!(state.last_restock_check_day, 6);
+    });
+}
+
 #[test]
 fn m11e_bj_work_at_poi_no_sound_for_nitwit() {
     let mut h = harness();

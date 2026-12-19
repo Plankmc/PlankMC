@@ -1184,8 +1184,16 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
 /// `needsToRestock` only when restocking is allowed — never when it is not.
 fn should_restock(cx: &mut AiCx<'_, '_>) -> bool {
     let game_time = cx.mob.game_time();
-    // `Timelines.OVERWORLD_DAY.getPeriodCount`: the overworld day period is 24000.
-    let current_day = game_time / 24_000;
+    // `Timelines.OVERWORLD_DAY.getPeriodCount(clockManager)`: the overworld day timeline
+    // runs on the overworld clock (the level's day time), period 24000 — sleeping and
+    // `/time set` advance it without advancing game time.
+    let current_day = cx
+        .mob
+        .world
+        .context_ref()
+        .environment
+        .day_time
+        .div_euclid(24_000);
     let hooks = cx.mob.hooks();
     let scope = cx.mob.world.context_ref().hook_scope();
     let entity = cx.mob.id;

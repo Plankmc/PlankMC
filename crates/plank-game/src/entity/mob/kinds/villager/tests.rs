@@ -1160,6 +1160,35 @@ fn m11e_vc_interact_gates_the_trade() {
     );
 }
 
+/// T4: a sleeping villager passes the interaction to the parent (`mobInteract`'s
+/// `isSleeping` gate): no trade starts, no unhappy counter.
+#[test]
+fn m11e_vc_sleeping_villager_cannot_be_traded_with() {
+    use crate::interaction::place_context::Hand;
+    use crate::interaction::use_on::InteractionResult;
+    use crate::world::PlayerFacts;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    store_mob_mut(&mut world, id).mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+    let mut facts = PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 1.5));
+    facts.hands[0] = ItemId::from_name("minecraft:emerald").unwrap();
+    world.add_player(facts);
+    state_of_mut(&mut world, id).offers = Some(offers_with_one_recipe());
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        super::interact(&mut cx, 7, Hand::Main),
+        InteractionResult::Pass
+    );
+    assert_eq!(state_of(cx.world, id).trading_player, None);
+    assert_eq!(state_of(cx.world, id).unhappy_counter, 0);
+}
+
 #[test]
 fn m11e_vc_baby_refuses_the_trade() {
     use crate::interaction::place_context::Hand;

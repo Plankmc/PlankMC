@@ -693,7 +693,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     let spawn_egg = plank_items::ItemId::from_name("minecraft:villager_spawn_egg") == Some(item);
     let trading = state(cx.mob()).is_some_and(VillagerState::is_trading);
-    if spawn_egg || !cx.is_alive() || trading {
+    if spawn_egg || !cx.is_alive() || trading || cx.is_sleeping() {
         return InteractionResult::Pass;
     }
     if cx.mob().is_baby() {
