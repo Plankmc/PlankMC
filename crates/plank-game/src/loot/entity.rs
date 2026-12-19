@@ -44,7 +44,7 @@ const GIFT_TABLES: [(&str, &str); 7] = [
         "minecraft:brush/armadillo",
         r#""#,
     ),
-    // M11d PN: the panda's sneeze gift.
+    // M11d PN: the panda's sneeze gift (one slime ball in 700).
     (
         "minecraft:gameplay/panda_sneeze",
         r#""#,
