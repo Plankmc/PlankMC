@@ -64,7 +64,6 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | Ban dates | JVM default time zone | Local time zone on Linux; UTC on Windows (no tz database) | Intentional |
 | Legacy list files (`ops.txt`, `banned-players.txt`) | Converted once | Ignored with a warning | Intentional |
 | `white-list` default | `true` in a new `server.properties` | `true` in a new file; `false` (with a notice) when an existing file lacks the key | Intentional (no lock-out on upgrade) |
-| `rcon.ip` | Read | Not read; RCON binds to `server-ip` | Later |
 | Console completion | JLine tab completion | None | Later |
 
 ## Blocks and interaction
