@@ -2185,6 +2185,22 @@ fn a_needs_sync_mark_opens_the_update_in_both_versions() {
             }
             let entity = game.entity_id(2);
             game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+            // Settle the ground state first: the join echo left Bravo not on the
+            // ground, so the first pass after the walk syncs the ground change;
+            // the marked pass below must be the one that steps.
+            while !game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
+            game.tick();
+            while game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
             game.state
                 .players
                 .get_mut(&2)
@@ -2245,6 +2261,21 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         game.tick();
     }
     game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+    // Settle the ground state first (the join echo left Bravo not on the ground, so
+    // the first pass after the walk syncs the ground change).
+    while !game.state.tracking.tracked[&2]
+        .tick_count
+        .is_multiple_of(UPDATE_INTERVAL)
+    {
+        game.tick();
+    }
+    game.tick();
+    while game.state.tracking.tracked[&2]
+        .tick_count
+        .is_multiple_of(UPDATE_INTERVAL)
+    {
+        game.tick();
+    }
     // The entity phase starts (latches) and a mark is set in it.
     game.state.players_common_tick();
     game.state

@@ -314,9 +314,9 @@ fn standing_in_the_air_resends_the_support_blocks() {
 }
 
 #[test]
-fn a_teleport_confirmation_keeps_the_ground_state() {
-    // Spike S3: digging right after a teleport goes at ground speed on Paper (its server tick
-    // lands the player again); the confirmation does not take the player off the ground.
+fn a_teleport_confirmation_validates_not_on_the_ground() {
+    // Official: the echo is validated with onGround false; the next ground move
+    // (and the travel tick before it) puts the player back on the ground (S3).
     for on_ground in [true, false] {
         let mut p = Joined::new(ServerSettings::default());
         let flags = if on_ground {
@@ -333,7 +333,13 @@ fn a_teleport_confirmation_keeps_the_ground_state() {
         assert_eq!(p.positions().len(), 2);
         p.confirm(2, p.spawn);
         assert_eq!(p.pos(), p.spawn);
-        assert_eq!(p.state.players[&1].on_ground(), on_ground);
+        assert!(
+            !p.state.players[&1].on_ground(),
+            "the echo validates not on the ground"
+        );
+        p.move_raw(p.spawn, play::move_flags::ON_GROUND);
+        p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+        assert!(p.state.players[&1].on_ground());
     }
 }
 
