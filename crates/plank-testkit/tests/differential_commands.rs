@@ -294,15 +294,15 @@ impl Server {
 // ---------------------------------------------------------------------------------------------
 
 /// An optional text component as canonical SNBT (`~` when absent).
-fn opt_text(component: &Option<plank_types::TextComponent>) -> String {
-    component.as_ref().map_or_else(
+fn opt_text(component: Option<&plank_types::TextComponent>) -> String {
+    component.map_or_else(
         || "~".to_owned(),
         |c| canon(&plank_protocol::text::to_nbt(c)),
     )
 }
 
 /// An optional number format (`~` when absent).
-fn opt_format(format: &Option<NumberFormat>) -> String {
+fn opt_format(format: Option<&NumberFormat>) -> String {
     match format {
         None => "~".to_owned(),
         Some(NumberFormat::Blank) => "blank".to_owned(),
@@ -676,8 +676,8 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
                 s.owner,
                 s.objective,
                 s.value.0,
-                opt_text(&s.display_name),
-                opt_format(&s.number_format)
+                opt_text(s.display_name.as_ref()),
+                opt_format(s.number_format.as_ref())
             ),
             Err(e) => format!("set_score <{e}>"),
         },
@@ -694,9 +694,9 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
                 "set_objective {:?} {} display {} render {:?} format {}",
                 s.mode,
                 s.name,
-                opt_text(&s.display_name),
+                opt_text(s.display_name.as_ref()),
                 s.render_type,
-                opt_format(&s.number_format)
+                opt_format(s.number_format.as_ref())
             ),
             Err(e) => format!("set_objective <{e}>"),
         },
@@ -3526,6 +3526,10 @@ fn fillbiome_restart_26_3() {
 /// stored results, trigger, components, criteria, relations, dimension scaling, eye heights
 /// and the failing-modifier store probes. Answers stored through `execute store ... storage`
 /// are read back with `data get` so the values themselves are compared.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the Alpha UUID words are the four signed chunks of the value"
+)]
 async fn scoreboard_script(server: &Server) -> Report {
     let mut s = Script::new(server, &["Alpha", "Bravo"]);
     s.join("Alpha").await;
@@ -4005,7 +4009,7 @@ fn board_parts(world: &Path) -> (String, String, String, BTreeMap<String, String
                 if let Ok(entries) = std::fs::read_dir(dir) {
                     for entry in entries.flatten() {
                         let path = entry.path();
-                        out.push_str(&format!("{} ", path.display()));
+                        let _ = write!(out, "{} ", path.display());
                         if path.is_dir() {
                             walk(&path, depth - 1, out);
                         }
@@ -4014,11 +4018,14 @@ fn board_parts(world: &Path) -> (String, String, String, BTreeMap<String, String
             }
             let mut listing = String::new();
             walk(world, 3, &mut listing);
-            panic!("scoreboard.dat exists under {world:?} (tree: {listing})")
+            panic!(
+                "scoreboard.dat exists under {} (tree: {listing})",
+                world.display()
+            )
         });
     let root = plank_anvil::nbt_file::read_gzip_nbt(&file)
         .expect("scoreboard.dat reads")
-        .unwrap_or_else(|| panic!("scoreboard.dat exists at {file:?}"));
+        .unwrap_or_else(|| panic!("scoreboard.dat exists at {}", file.display()));
     let data = root.compound("data").expect("the data compound").clone();
     let sorted = |key: &str| {
         let mut rows: Vec<String> = data
@@ -4054,9 +4061,8 @@ fn board_parts(world: &Path) -> (String, String, String, BTreeMap<String, String
         .unwrap_or_default()
         .iter()
         .map(|entry| {
-            let compound = match entry {
-                Tag::Compound(c) => c,
-                _ => panic!("score entry is a compound"),
+            let Tag::Compound(compound) = entry else {
+                panic!("score entry is a compound");
             };
             let key = format!(
                 "{}:{}",
