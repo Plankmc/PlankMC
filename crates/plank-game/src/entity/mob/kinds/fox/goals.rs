@@ -85,28 +85,49 @@ fn can_be_replaced(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         .is_none_or(|physics| physics.collision_shape().is_empty())
 }
 
-/// `Fox.isPathClear(fox, target)`: six samples along the line from the fox to the target,
-/// three blocks above each, every one replaceable.
-fn is_path_clear(cx: &MobCtx<'_>, target: Vec3) -> bool {
-    let fox = cx.base().pos;
-    let (xdiff, zdiff) = (target.x - fox.x, target.z - fox.z);
-    let slope = zdiff / xdiff;
-    for i in 0..6 {
-        let frac = f64::from(i) / 6.0;
-        let z = if slope == 0.0 { 0.0 } else { zdiff * frac };
-        let x = if slope == 0.0 {
-            xdiff * frac
-        } else {
-            z / slope
-        };
-        for j in 1..4 {
-            let pos = block_of(Vec3::new(fox.x + x, fox.y + f64::from(j), fox.z + z));
-            if !can_be_replaced(cx.world.as_dyn(), pos) {
-                return false;
-            }
+/// Six sample offsets along the line astern: the north offset is formed first because
+/// the east one divides by it.
+fn sample_offsets_along_line(
+    step: i32,
+    east_span: f64,
+    north_span: f64,
+    gradient: f64,
+) -> (f64, f64) {
+    let fraction = f64::from(step) / 6.0;
+    if gradient == 0.0 {
+        (east_span * fraction, 0.0)
+    } else {
+        let north = north_span * fraction;
+        (north / gradient, north)
+    }
+}
+
+/// Whether the three cells above one sample point can all be replaced, lowest first.
+fn sample_column_open(cx: &MobCtx<'_>, origin: Vec3, east: f64, north: f64) -> bool {
+    for height in 1..4 {
+        let cell = block_of(Vec3::new(
+            origin.x + east,
+            origin.y + f64::from(height),
+            origin.z + north,
+        ));
+        if !can_be_replaced(cx.world.as_dyn(), cell) {
+            return false;
         }
     }
     true
+}
+
+/// Six samples along the line from the fox to the target, three blocks above each,
+/// every one replaceable. Sample order matters: the first blocked column ends it.
+fn is_path_clear(cx: &MobCtx<'_>, target: Vec3) -> bool {
+    let origin = cx.base().pos;
+    let east_span = target.x - origin.x;
+    let north_span = target.z - origin.z;
+    let gradient = north_span / east_span;
+    (0..6).all(|step| {
+        let (east, north) = sample_offsets_along_line(step, east_span, north_span, gradient);
+        sample_column_open(cx, origin, east, north)
+    })
 }
 
 /// `Mth.floor` of a position.
