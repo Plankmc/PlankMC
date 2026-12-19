@@ -776,7 +776,7 @@ impl Piece for MineshaftPiece {
             return;
         }
         match self.variant {
-            Variant::Room { .. } => self.place_room(level, &chunk_box),
+            Variant::Room { .. } => self.carve_room_interior(level, &chunk_box),
             Variant::Corridor { .. } => self.place_corridor(level, random, &chunk_box),
             Variant::Crossing { two_floored, .. } => {
                 self.place_crossing(level, &chunk_box, two_floored);
@@ -842,6 +842,14 @@ impl Piece for MineshaftPiece {
             && block != wood.fence_block
             && block != known().iron_chain_block
     }
+}
+
+/// The corners of a room carve: its main box and its upper dome, low and high.
+struct RoomCarveCorners {
+    main_low: (i32, i32, i32),
+    main_high: (i32, i32, i32),
+    dome_low: (i32, i32, i32),
+    dome_high: (i32, i32, i32),
 }
 
 impl MineshaftPiece {
@@ -949,39 +957,49 @@ impl MineshaftPiece {
             .then_some(floor_position)
     }
 
-    fn place_room(&self, level: &mut FeatureLevel<'_>, chunk_box: &BoundingBox) {
-        let air = known().cave_air;
-        let bb = self.header.bbox;
-        self.generate_box(
-            level,
-            chunk_box,
-            (bb.min_x, bb.min_y + 1, bb.min_z),
-            (bb.max_x, (bb.min_y + 3).min(bb.max_y), bb.max_z),
-            air,
-            air,
-            false,
+    /// Carves a room open: the main box (one above the floor, capped at three above it or
+    /// the room top, whichever comes first), then each entrance box over its top three
+    /// rows, then the upper dome starting four above the room bottom. Carve order stays
+    /// main, entrances, dome — each placement reads the blocks the earlier carves wrote.
+    fn carve_room_interior(&self, world: &mut FeatureLevel<'_>, writable: &BoundingBox) {
+        let cavern_air = known().cave_air;
+        let corners = self.room_carve_corners();
+        let (main_low, main_high, dome_low, dome_high) = (
+            corners.main_low,
+            corners.main_high,
+            corners.dome_low,
+            corners.dome_high,
         );
-        if let Variant::Room { entrances } = &self.variant {
-            for entrance in entrances {
-                self.generate_box(
-                    level,
-                    chunk_box,
-                    (entrance.min_x, entrance.max_y - 2, entrance.min_z),
-                    (entrance.max_x, entrance.max_y, entrance.max_z),
-                    air,
-                    air,
-                    false,
-                );
-            }
+        self.fill_span(world, writable, main_low, main_high, cavern_air, cavern_air);
+        let openings: &[BoundingBox] = match &self.variant {
+            Variant::Room { entrances } => entrances,
+            _ => &[],
+        };
+        for opening in openings {
+            self.fill_span(
+                world,
+                writable,
+                (opening.min_x, opening.max_y - 2, opening.min_z),
+                (opening.max_x, opening.max_y, opening.max_z),
+                cavern_air,
+                cavern_air,
+            );
         }
-        self.generate_upper_half_sphere(
-            level,
-            chunk_box,
-            (bb.min_x, bb.min_y + 4, bb.min_z),
-            (bb.max_x, bb.max_y, bb.max_z),
-            air,
-            false,
-        );
+        self.generate_upper_half_sphere(world, writable, dome_low, dome_high, cavern_air, false);
+    }
+
+    /// The corners of the room's main carve and of its upper dome: the main carve runs
+    /// from one above the room bottom to three above it, capped at the room top; the dome
+    /// starts four above the bottom and runs to the room top.
+    fn room_carve_corners(&self) -> RoomCarveCorners {
+        let room_box = self.header.bbox;
+        let main_top = (room_box.min_y + 3).min(room_box.max_y);
+        RoomCarveCorners {
+            main_low: (room_box.min_x, room_box.min_y + 1, room_box.min_z),
+            main_high: (room_box.max_x, main_top, room_box.max_z),
+            dome_low: (room_box.min_x, room_box.min_y + 4, room_box.min_z),
+            dome_high: (room_box.max_x, room_box.max_y, room_box.max_z),
+        }
     }
 
     fn place_crossing(&self, level: &mut FeatureLevel<'_>, chunk_box: &BoundingBox, two: bool) {
@@ -2454,7 +2472,7 @@ mod tests {
             vec![BoundingBox::new(0, 30, 0, 1, 38, 1)],
         );
         let chunks = with_blocks(crate::plains_biome_id(), &preset, |level| {
-            room.place_room(level, &chunk_box());
+            room.carve_room_interior(level, &chunk_box());
         });
         fill(&chunks, (3, 31, 3));
         fill(&chunks, (3, 33, 3));
@@ -2467,7 +2485,7 @@ mod tests {
         let short = room_piece(BoundingBox::new(0, 30, 0, 7, 31, 7), Vec::new());
         let preset: [((i32, i32, i32), u16); 2] = [((3, 31, 3), stone), ((3, 32, 3), stone)];
         let chunks = with_blocks(crate::plains_biome_id(), &preset, |level| {
-            short.place_room(level, &chunk_box());
+            short.carve_room_interior(level, &chunk_box());
         });
         fill(&chunks, (3, 31, 3));
         keep(&chunks, (3, 32, 3));
