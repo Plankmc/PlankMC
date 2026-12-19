@@ -592,13 +592,13 @@ impl Player {
             warn!("{} moved wrongly!", self.profile.name);
         }
         // Paper's `hasNewCollision` after placing the player at the target: a spectator
-        // (`noPhysics`) is never refused. A wrong move is forgiven when the box it started from
-        // already collided (`!noCollision(oldAABB)`), as long as it meets nothing new.
+        // (`noPhysics`) or a sleeping player is never refused, and a wrong move is
+        // refused outright — Paper removed vanilla's escape for a box that already
+        // collided where it started.
         let no_physics = self.game_mode == GameMode::Spectator;
-        let mut allowed = no_physics
-            || !moved_wrongly
-            || !plank_game::entity::physics::collide::no_collision(&world, &old_box, &context);
-        if !no_physics && allowed {
+        let sleeping = self.sleeping.is_some();
+        let mut allowed = no_physics || sleeping || !moved_wrongly;
+        if !no_physics && !sleeping && allowed {
             let new_box = self.pose_box(target);
             #[allow(clippy::float_cmp, reason = "Paper compares the boxes exactly")]
             let box_changed = old_box != new_box;
@@ -1778,11 +1778,6 @@ impl Player {
                 residual.y = 0.0;
             }
             let fail = residual.distance_squared(Vec3::ZERO) > MOVED_WRONGLY_THRESHOLD;
-            let old_free = plank_game::entity::physics::collide::no_collision(
-                world.as_dyn(),
-                &old_box,
-                &CollisionContext::empty(),
-            );
             let new_box = world
                 .context_ref()
                 .entities
@@ -1793,7 +1788,7 @@ impl Player {
                 &new_box,
                 &CollisionContext::empty(),
             );
-            if (fail && old_free) || new_blocked {
+            if fail || new_blocked {
                 warn!(
                     "{} (vehicle {root}) moved wrongly! {}",
                     self.profile.name,

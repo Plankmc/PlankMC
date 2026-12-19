@@ -1358,3 +1358,24 @@ fn player_moves_respect_the_world_border() {
     assert_eq!(rig.pos(), start);
 }
 
+/// #7: a move the replay cannot reproduce is refused even when the box it started from
+/// already overlapped a block (Paper removed the old-box escape for players and vehicles).
+#[test]
+fn moved_wrongly_is_not_forgiven_by_an_overlapping_start() {
+    let mut rig = Rig::new();
+    // A stone block overlapping the standing box's head.
+    let head = BlockPos::new(
+        rig.spawn.x.floor() as i32,
+        rig.spawn.y.floor() as i32 + 1,
+        rig.spawn.z.floor() as i32,
+    );
+    rig.set_block(head, "minecraft:stone");
+    // A cobweb's stuck multiplier makes the replay fall short: moved wrongly.
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = Vec3::new(0.25, 0.05, 0.25);
+    let target = rig.offset(0.4, 0.0, 0.0);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2, "teleported back");
+    assert_eq!(rig.pos(), rig.spawn);
+}
+
