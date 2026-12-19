@@ -1037,24 +1037,25 @@ fn fill_disk_column(
     lowest_excluded: i32,
     highest_layer: i32,
 ) -> bool {
-    let mut filled_column = false;
-    let mut run_marked_above = false;
-    for layer_y in (lowest_excluded + 1..=highest_layer).rev() {
-        let cell = BlockPos::new(column_x, layer_y, column_z);
-        if config.target.test(region, cell) {
-            if let Some(state) = config.state_provider.optional_state(region, random, cell) {
-                region.set_block(cell, state, 2);
-                if !run_marked_above {
-                    mark_above_for_post_processing(region, cell);
-                }
-                filled_column = true;
-                run_marked_above = true;
-            }
-        } else {
-            run_marked_above = false;
+    let mut column_filled_any = false;
+    let mut above_marked_for_run = false;
+    for cell_y in (lowest_excluded + 1..=highest_layer).rev() {
+        let cell = BlockPos::new(column_x, cell_y, column_z);
+        if !config.target.test(region, cell) {
+            above_marked_for_run = false;
+            continue;
         }
+        let Some(state) = config.state_provider.optional_state(region, random, cell) else {
+            continue;
+        };
+        region.set_block(cell, state, 2);
+        if !above_marked_for_run {
+            mark_above_for_post_processing(region, cell);
+            above_marked_for_run = true;
+        }
+        column_filled_any = true;
     }
-    filled_column
+    column_filled_any
 }
 
 /// `Feature.markAboveForPostProcessing`: marks the non-air blocks above `pos`, up to two.
