@@ -517,61 +517,111 @@ impl GenState {
             return;
         }
         if let Some(piece) =
-            self.generate_piece(builder, random, foot, direction, depth + 1, castle)
+            self.draft_weighted_piece_at_exit(builder, random, foot, direction, depth + 1, castle)
         {
             builder.add(Box::new(piece));
             self.pending.push(builder.pieces.len() - 1);
         }
     }
 
-    /// `generatePiece`: up to five weighted draws from the exit's table, then a filler.
-    fn generate_piece(
-        &mut self,
-        builder: &PiecesBuilder,
-        random: &mut Random,
-        foot: (i32, i32, i32),
-        direction: Direction,
-        depth: i32,
-        castle: bool,
-    ) -> Option<FortressPiece> {
-        let previous = self.previous;
-        let table = if castle {
+    /// The weight table an exit draws from: the castle table for a castle exit, the
+    /// bridge table otherwise.
+    fn table_for_exit_side(&mut self, castle_side: bool) -> &mut Vec<Weight> {
+        if castle_side {
             &mut self.castle
         } else {
             &mut self.bridge
-        };
-        // `updatePieceWeight`: the total weight, or nothing when no capped type has room.
-        let total: i32 = table.iter().map(|weight| weight.value).sum();
-        let has_capped = table
+        }
+    }
+
+    /// Drafts the piece grown from an exit foot: up to five weighted draws from the
+    /// exit side's table, then the bridge end filler.
+    ///
+    /// Order matters: the attempt guard runs before any draw, each attempt spends one
+    /// selection draw, and the filler is built only after the attempts exhaust.
+    fn draft_weighted_piece_at_exit(
+        &mut self,
+        placed_pieces: &PiecesBuilder,
+        draws: &mut Random,
+        exit_foot: (i32, i32, i32),
+        facing: Direction,
+        nesting_depth: i32,
+        castle_side: bool,
+    ) -> Option<FortressPiece> {
+        let previous_kind = self.previous;
+        let chosen_table = self.table_for_exit_side(castle_side);
+        let summed_weight: i32 = chosen_table.iter().map(|entry| entry.value).sum();
+        let capped_room_left = chosen_table
             .iter()
-            .any(|weight| weight.max > 0 && weight.placed < weight.max);
-        if has_capped && total > 0 && depth <= MAX_DEPTH {
-            for _ in 0..5 {
-                let mut selection = random.next_int_bounded(total);
-                for index in 0..table.len() {
-                    let weight = table[index];
-                    selection -= weight.value;
-                    if selection >= 0 {
-                        continue;
-                    }
-                    if !weight.has_room() || (Some(weight.kind) == previous && !weight.in_row) {
-                        break;
-                    }
-                    if let Some(piece) =
-                        create_piece(weight.kind, builder, random, foot, direction, depth)
-                    {
-                        table[index].placed += 1;
-                        if !table[index].has_room() {
-                            table.remove(index);
-                        }
-                        self.previous = Some(weight.kind);
-                        return Some(piece);
-                    }
+            .any(|entry| entry.max > 0 && entry.placed < entry.max);
+        if capped_room_left && summed_weight > 0 && nesting_depth <= MAX_DEPTH {
+            let scan = ExitTableScan {
+                placed_pieces,
+                exit_foot,
+                facing,
+                nesting_depth,
+                previous_kind,
+            };
+            for _attempt in 0..5 {
+                if let Some((chosen_kind, drafted_piece)) =
+                    scan_weight_table_once(chosen_table, &scan, draws, summed_weight)
+                {
+                    self.previous = Some(chosen_kind);
+                    return Some(drafted_piece);
                 }
             }
         }
-        end_filler(builder, random, foot, direction, depth)
+        end_filler(placed_pieces, draws, exit_foot, facing, nesting_depth)
     }
+}
+
+/// The fixed surroundings of one weighted scan of an exit table.
+struct ExitTableScan<'a> {
+    placed_pieces: &'a PiecesBuilder,
+    exit_foot: (i32, i32, i32),
+    facing: Direction,
+    nesting_depth: i32,
+    previous_kind: Option<Kind>,
+}
+
+/// One weighted attempt over `chosen_table`: a single selection draw walks the entries
+/// in table order, subtracting each weight. The first entry landing below zero is the
+/// selected one; if it has no room left, or repeats the previous kind without being
+/// allowed in a row, the scan stops. A created piece is counted and its entry leaves
+/// the table at its cap; the caller records the returned kind as the previous type.
+fn scan_weight_table_once(
+    chosen_table: &mut Vec<Weight>,
+    scan: &ExitTableScan<'_>,
+    draws: &mut Random,
+    summed_weight: i32,
+) -> Option<(Kind, FortressPiece)> {
+    let mut remaining = draws.next_int_bounded(summed_weight);
+    for slot in 0..chosen_table.len() {
+        let entry = chosen_table[slot];
+        remaining -= entry.value;
+        if remaining >= 0 {
+            continue;
+        }
+        if !entry.has_room() || (Some(entry.kind) == scan.previous_kind && !entry.in_row) {
+            break;
+        }
+        let Some(drafted_piece) = create_piece(
+            entry.kind,
+            scan.placed_pieces,
+            draws,
+            scan.exit_foot,
+            scan.facing,
+            scan.nesting_depth,
+        ) else {
+            continue;
+        };
+        chosen_table[slot].placed += 1;
+        if !chosen_table[slot].has_room() {
+            chosen_table.remove(slot);
+        }
+        return Some((entry.kind, drafted_piece));
+    }
+    None
 }
 
 /// `isOkBox` and no collision with a placed piece.
@@ -1396,7 +1446,7 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(11);
         let piece = state
-            .generate_piece(
+            .draft_weighted_piece_at_exit(
                 &builder,
                 &mut draws,
                 (20, 64, 20),
@@ -1421,7 +1471,7 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(11);
         let piece = state
-            .generate_piece(
+            .draft_weighted_piece_at_exit(
                 &builder,
                 &mut draws,
                 (20, 64, 20),
@@ -1452,7 +1502,7 @@ mod tests {
             let builder = PiecesBuilder::new();
             let mut draws = Random::legacy(9);
             let piece = state
-                .generate_piece(
+                .draft_weighted_piece_at_exit(
                     &builder,
                     &mut draws,
                     (20, 64, 20),
@@ -1487,7 +1537,7 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(5);
         let piece = state
-            .generate_piece(
+            .draft_weighted_piece_at_exit(
                 &builder,
                 &mut draws,
                 (20, 64, 20),
@@ -1517,7 +1567,7 @@ mod tests {
         let builder = PiecesBuilder::new();
         let mut draws = Random::legacy(5);
         let piece = state
-            .generate_piece(
+            .draft_weighted_piece_at_exit(
                 &builder,
                 &mut draws,
                 (20, 64, 20),
@@ -1554,7 +1604,14 @@ mod tests {
         )));
         let mut draws = Random::legacy(seed);
         let piece = state
-            .generate_piece(&builder, &mut draws, (0, 64, 0), Direction::South, 1, false)
+            .draft_weighted_piece_at_exit(
+                &builder,
+                &mut draws,
+                (0, 64, 0),
+                Direction::South,
+                1,
+                false,
+            )
             .expect("the second entry fits after the first collides");
         assert_eq!(piece.room, Room::MonsterThrone { has_spawner: false });
         assert_eq!(state.bridge[0].placed, 0);
