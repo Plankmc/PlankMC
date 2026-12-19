@@ -93,6 +93,15 @@ pub fn active_ticks(state: u16) -> i32 {
     }
 }
 
+/// Builds the live state (active phase first, then the counted power), writes it,
+/// schedules the active tick for it and updates the neighbours around and below.
+fn switch_activation_on(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, output_power: i32) {
+    let live_state = state::with_int(with_phase(state, "active"), "power", output_power);
+    world.set_block_default(pos, live_state, UpdateFlags::ALL);
+    schedule_block_tick(world, pos, live_state, active_ticks(state));
+    update_neighbours(world, pos, live_state);
+}
+
 /// `SculkSensorBlock.activate`: the active phase, the power, the tick, the neighbours, the
 /// resonance, the tendrils event and the click.
 pub fn activate(
@@ -100,28 +109,25 @@ pub fn activate(
     source: Option<crate::entity::EntityRef>,
     pos: BlockPos,
     state: u16,
-    calculated_power: i32,
-    vibration_frequency: i32,
+    output_power: i32,
+    heard_frequency: i32,
 ) {
-    let new_state = state::with_int(with_phase(state, "active"), "power", calculated_power);
-    world.set_block_default(pos, new_state, UpdateFlags::ALL);
-    schedule_block_tick(world, pos, new_state, active_ticks(state));
-    update_neighbours(world, pos, new_state);
-    try_resonate_vibration(world, source, pos, vibration_frequency);
-    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    switch_activation_on(world, pos, state, output_power);
+    try_resonate_vibration(world, source, pos, heard_frequency);
+    let source_context = source.map_or_else(GameEventContext::default, GameEventContext::of);
     world.post_game_event(
         GameEvent::SCULK_SENSOR_TENDRILS_CLICKING,
         crate::world::game_event::block_center(pos),
-        &context,
+        &source_context,
     );
     if !state::get_bool(state, "waterlogged") {
-        let pitch = world.context().random.next_float() * 0.2 + 0.8;
+        let click_pitch = world.context().random.next_float() * 0.2 + 0.8;
         play_sound(
             world,
             pos,
             "minecraft:block.sculk_sensor.clicking",
             1.0,
-            pitch,
+            click_pitch,
         );
     }
 }
