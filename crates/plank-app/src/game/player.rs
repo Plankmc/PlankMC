@@ -166,6 +166,9 @@ pub(crate) struct Player {
     address: Option<SocketAddr>,
     /// Displayed skin parts from client information (bit 0x40 is the hat layer).
     skin_parts: u8,
+    /// The client's "Allow Server Listings" choice from its client information; without
+    /// client information it is vanilla's `ClientInformation.createDefault` value (off).
+    allows_listing: bool,
     /// Chat visibility and the per-receiver chat index (`game::chat`).
     chat: ChatState,
     /// Vanilla's chat spam counter (`chatSpamThrottler`).
@@ -230,6 +233,10 @@ impl Player {
             .client_info
             .as_ref()
             .map_or(0, |info| info.skin_parts);
+        let allows_listing = request
+            .client_info
+            .as_ref()
+            .is_some_and(|info| info.allows_listing);
         let chat = ChatState::new(
             request
                 .client_info
@@ -323,6 +330,7 @@ impl Player {
             latency_ms: 0,
             address: request.address,
             skin_parts,
+            allows_listing,
             chat,
             chat_spam: TickThrottler::chat(),
             packet_limiter: PacketLimiter::default(),
@@ -987,6 +995,12 @@ impl Player {
         self.skin_parts
     }
 
+    /// Whether this client's "Allow Server Listings" choice shows its name in the
+    /// server-list sample.
+    pub fn allows_listing(&self) -> bool {
+        self.allows_listing
+    }
+
     pub fn main_hand(&self) -> i32 {
         self.main_hand
     }
@@ -1306,6 +1320,7 @@ impl Player {
                     u8::try_from(p.0.view_distance).unwrap_or(MIN_VIEW_DISTANCE);
                 // The hat change is broadcast by the caller (`ServerState::handle_packet`).
                 self.skin_parts = p.0.skin_parts;
+                self.allows_listing = p.0.allows_listing;
                 self.chat
                     .set_visibility(ChatVisibility::from_id(p.0.chat_visibility.0));
                 self.main_hand = p.0.main_hand.0; // synched data 15 (M4 W1-A)

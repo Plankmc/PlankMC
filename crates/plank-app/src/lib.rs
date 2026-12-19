@@ -115,8 +115,9 @@ pub struct AppPorts {
 /// Shared, read-mostly state visible outside the game thread (status pings, login checks).
 #[derive(Debug, Default)]
 pub struct SharedState {
-    /// Online players as `(name, uuid)`, in join order.
-    pub players: Mutex<Vec<(String, uuid::Uuid)>>,
+    /// Online players as `(name, uuid, allows_listing)`, in join order; the flag is the
+    /// client's "Allow Server Listings" choice from its client information.
+    pub players: Mutex<Vec<(String, uuid::Uuid, bool)>>,
     /// Set once the server starts stopping: logins are rejected and late joins kicked, so no
     /// player enters the game after the shutdown sequence started (G12).
     pub stopping: AtomicBool,

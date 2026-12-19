@@ -259,6 +259,7 @@ impl LaunchConfig {
             game_version: plank.world.game_version,
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
+            hide_online_players: props.hide_online_players,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

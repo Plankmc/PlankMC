@@ -216,6 +216,9 @@ pub struct ServerProperties {
     /// `status-contact-details`: contact text in the status answer; empty means no
     /// `contact` field (26.4's `ServerStatus`).
     pub status_contact_details: String,
+    /// `hide-online-players`: the server-list sample lists nobody (the online count
+    /// still reports the real number).
+    pub hide_online_players: bool,
 }
 
 /// The nether switch. Vanilla 26.3 no longer has this key and Paper moves it into its global
@@ -440,6 +443,7 @@ impl ServerProperties {
                 .is_none_or(|value| value == "true"),
             allowed_connection_ids: get("allowed-connection-ids"),
             status_contact_details: get("status-contact-details"),
+            hide_online_players: java_bool("hide-online-players"),
         })
     }
 
@@ -515,6 +519,16 @@ mod tests {
         ServerProperties::load_or_create(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("generator-settings"), "{text}");
+    }
+
+    #[test]
+    fn hide_online_players_defaults_off_and_is_read() {
+        let parsed = ServerProperties::from_properties(&Properties::default()).unwrap();
+        assert!(!parsed.hide_online_players);
+        let mut props = Properties::default();
+        props.set("hide-online-players", "true");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        assert!(parsed.hide_online_players);
     }
 
     #[test]

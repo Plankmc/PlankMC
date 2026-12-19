@@ -909,6 +909,7 @@ impl ServerState {
             }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
+                let client_information = matches!(packet, S::ClientInformation(_));
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;
                 };
@@ -917,6 +918,17 @@ impl ServerState {
                 let input = tracking::PacketInput::of(&packet);
                 let before = player.pos();
                 player.handle_packet(packet, &self.world, &self.settings);
+                if client_information {
+                    // The status sample reads the shared list: republish the listing choice.
+                    let (uuid, allows) = (player.uuid(), player.allows_listing());
+                    if let Ok(mut players) = self.shared.players.lock() {
+                        for entry in players.iter_mut() {
+                            if entry.1 == uuid {
+                                entry.2 = allows;
+                            }
+                        }
+                    }
+                }
                 if let Some(center) = player.take_moved_chunk() {
                     self.world
                         .chunks
@@ -1405,8 +1417,12 @@ impl ServerState {
             .chunks
             .add_player(connection, ticket_chunk, self.tick_count);
         self.player_saves.joined(connection, self.tick_count);
+        let allows_listing = self
+            .players
+            .get(&connection)
+            .is_some_and(Player::allows_listing);
         if let Ok(mut players) = self.shared.players.lock() {
-            players.push((name, id));
+            players.push((name, id, allows_listing));
         }
         let who = plank_game::hooks::PlayerRef {
             entity_id,
@@ -1505,7 +1521,7 @@ impl ServerState {
             .hooks
             .tell(scope, || plank_game::hooks::Observed::Quit(who));
         if let Ok(mut players) = self.shared.players.lock() {
-            players.retain(|(_, id)| *id != player.uuid());
+            players.retain(|(_, id, _)| *id != player.uuid());
         }
     }
 
