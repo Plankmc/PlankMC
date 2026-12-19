@@ -25,7 +25,7 @@ use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
-use crate::game::scoreboard::{formatted_objective_name, score_packet};
+use crate::game::scoreboard::{auto_update_score_display, formatted_objective_name, score_packet};
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -866,6 +866,12 @@ fn score_command(
                         // `set`, the new score per holder for `add` and `remove`; `set`
                         // dispatches on nonzero elements, the others on any.
                         let any = name != "set";
+                        let auto_update = exec
+                            .state()
+                            .scoreboard
+                            .board
+                            .objective(&objective)
+                            .is_some_and(|o| o.display_auto_update);
                         let mut tracker = Tracker::new();
                         for (index, holder) in holders.iter().enumerate() {
                             let Some(score) = exec
@@ -875,6 +881,12 @@ fn score_command(
                             else {
                                 continue;
                             };
+                            // `ScoreAccess.set`: the display auto-update comes first.
+                            auto_update_score_display(
+                                score,
+                                auto_update,
+                                holder.display_name.as_ref(),
+                            );
                             apply(score, value);
                             let score = score.clone();
                             tracker.track(index, if name == "set" { value } else { score.value });
@@ -1013,6 +1025,18 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     // per source (both scores created at 0 when missing); `/=` and `%=` use the
     // official floor division and positive modulo, and every arithmetic wraps. The
     // tracker sums each target's final score.
+    let target_auto_update = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(&objective)
+        .is_some_and(|o| o.display_auto_update);
+    let source_auto_update = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(&source_objective)
+        .is_some_and(|o| o.display_auto_update);
     let mut total = 0i32;
     for target in &targets {
         for source_holder in &source_targets {
@@ -1034,6 +1058,9 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
             else {
                 continue;
             };
+            // `ScoreAccess.set`: the display auto-update comes first.
+            let display_changed =
+                auto_update_score_display(score, target_auto_update, target.display_name.as_ref());
             let previous = score.value;
             score.value = match operation.as_str() {
                 "=" | "><" => source,
@@ -1063,7 +1090,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 _ => unreachable!("the operation was checked above"),
             };
             let value = score.value;
-            if !existed || value != previous {
+            if !existed || value != previous || display_changed {
                 let snapshot = score.clone();
                 exec.state()
                     .broadcast_score(&score_packet(&target.name, &objective, &snapshot));
@@ -1081,8 +1108,13 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                     .scoreboard_change()
                     .score_mut(&source_objective, &source_holder.name)
                 {
+                    let source_display_changed = auto_update_score_display(
+                        source_score,
+                        source_auto_update,
+                        source_holder.display_name.as_ref(),
+                    );
                     let old = std::mem::replace(&mut source_score.value, previous);
-                    if !source_existed || old != previous {
+                    if !source_existed || old != previous || source_display_changed {
                         let packet =
                             score_packet(&source_holder.name, &source_objective, source_score);
                         exec.state().broadcast_score(&packet);

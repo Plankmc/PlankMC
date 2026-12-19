@@ -310,14 +310,18 @@ pub fn score_holder_suggestions() -> plank_brigadier::SuggestionProvider<Command
     })
 }
 
-/// One resolved score holder: the name the scoreboard keys it by and the display name
-/// feedback uses (`ScoreHolder.getFeedbackDisplayName`).
+/// One resolved score holder: the name the scoreboard keys it by, the display name
+/// feedback uses (`ScoreHolder.getFeedbackDisplayName`) and the holder's own display
+/// name (`ScoreHolder.getDisplayName`, copied onto scores by `displayAutoUpdate`
+/// writes; `None` for a name-only holder, whose display name is null).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoreHolderName {
     /// The scoreboard key.
     pub name: String,
     /// The name as feedback shows it.
     pub display: TextComponent,
+    /// `getDisplayName`: a player's or entity's formatted display name.
+    pub display_name: Option<TextComponent>,
 }
 
 impl From<&PlayerView> for ScoreHolderName {
@@ -332,6 +336,7 @@ impl From<&PlayerView> for ScoreHolderName {
                 .hover(plank_types::text::HoverEvent::ShowText(Box::new(
                     TextComponent::text(player.name.clone()),
                 ))),
+            display_name: Some(player.display_name.clone()),
         }
     }
 }
@@ -349,6 +354,7 @@ impl From<&crate::game::entities::EntityTargetView> for ScoreHolderName {
                     TextComponent::text(name.clone()),
                 ))),
             name,
+            display_name: Some(entity.display_name.clone()),
         }
     }
 }
@@ -358,6 +364,7 @@ fn name_only(name: &str) -> ScoreHolderName {
     ScoreHolderName {
         name: name.to_owned(),
         display: TextComponent::text(name),
+        display_name: None,
     }
 }
 

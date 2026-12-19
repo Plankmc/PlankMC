@@ -125,6 +125,27 @@ pub(crate) fn score_packet(
     }
 }
 
+/// `ScoreAccess.set`'s display auto-update: on an objective with `displayAutoUpdate`,
+/// a score write first copies the holder's display name onto the score (when the
+/// holder has one and it differs). Returns whether the display changed.
+pub(crate) fn auto_update_score_display(
+    score: &mut plank_game::scoreboard::Score,
+    auto_update: bool,
+    holder_display: Option<&TextComponent>,
+) -> bool {
+    if !auto_update {
+        return false;
+    }
+    let Some(display) = holder_display else {
+        return false;
+    };
+    if score.display_name.as_ref() == Some(display) {
+        return false;
+    }
+    score.display_name = Some(display.clone());
+    true
+}
+
 /// The packet of a newly added objective.
 pub(crate) fn set_objective_add(objective: &Objective) -> SetObjective {
     SetObjective {
@@ -746,6 +767,25 @@ impl ServerState {
         }
     }
 
+    /// `ScoreHolder.getDisplayName` of the holder named `holder`, for the
+    /// `displayAutoUpdate` writes that key scores by name: an online player's
+    /// team-formatted display name, then a stored entity's by UUID; a name-only
+    /// holder (a fake player, an offline name) has none.
+    pub(in crate::game) fn holder_display_name(&mut self, holder: &str) -> Option<TextComponent> {
+        if let Some(player) = self.players.values().find(|player| player.name() == holder) {
+            let mut display = super::chat::display_name(player.name(), player.uuid());
+            if let Some(team) = team_for_holder(&self.scoreboard.board, holder) {
+                display = apply_team_format(&display, TextComponent::text(player.name()), &team);
+            }
+            return Some(display);
+        }
+        let uuid = uuid::Uuid::parse_str(holder).ok()?;
+        self.command_entities()
+            .into_iter()
+            .find(|entity| entity.uuid == uuid)
+            .map(|entity| entity.display_name)
+    }
+
     /// The scoreboard half of a statistic award (`ServerPlayer.awardStat`): the amount
     /// is added to the holder's entry in every objective whose criteria is this
     /// statistic, and the new scores go out to everyone.
@@ -756,6 +796,7 @@ impl ServerState {
         amount: i32,
     ) {
         let criteria = key.criteria_name();
+        let display = self.holder_display_name(holder);
         let mut packets = Vec::new();
         {
             let board = self.scoreboard_change();
@@ -769,10 +810,14 @@ impl ServerState {
                 .map(str::to_owned)
                 .collect();
             for name in names {
-                if board.add_score(&name, holder, amount).is_some()
-                    && let Some(score) = board.score(&name, holder)
-                {
-                    packets.push(score_packet(holder, &name, score));
+                if board.add_score(&name, holder, amount).is_some() {
+                    let auto_update = board
+                        .objective(&name)
+                        .is_some_and(|objective| objective.display_auto_update);
+                    if let Some(score) = board.score_mut(&name, holder) {
+                        auto_update_score_display(score, auto_update, display.as_ref());
+                        packets.push(score_packet(holder, &name, score));
+                    }
                 }
             }
         }
@@ -805,11 +850,16 @@ impl ServerState {
         if names.is_empty() {
             return;
         }
+        let display = self.holder_display_name(holder);
         let mut packets = Vec::new();
         {
             let board = self.scoreboard_change();
             for name in names {
+                let auto_update = board
+                    .objective(&name)
+                    .is_some_and(|objective| objective.display_auto_update);
                 if let Some(score) = board.score_mut(&name, holder) {
+                    auto_update_score_display(score, auto_update, display.as_ref());
                     score.value = score.value.wrapping_add(amount);
                     packets.push(score_packet(holder, &name, score));
                 }
@@ -854,6 +904,7 @@ impl ServerState {
             ("xp", living.experience.total),
             ("level", living.experience.level),
         ];
+        let display = self.holder_display_name(&name);
         let mut updates: Vec<(String, i32)> = Vec::new();
         {
             let board = &self.scoreboard.board;
@@ -862,10 +913,15 @@ impl ServerState {
                     .objective_names()
                     .filter(|n| board.objective(n).is_some_and(|o| o.criteria == criteria))
                 {
-                    if board
+                    let entry = board.objective(objective);
+                    let changed = board
                         .score(objective, &name)
                         .is_none_or(|s| s.value != value)
-                    {
+                        || entry.is_some_and(|o| o.display_auto_update)
+                            && board.score(objective, &name).is_some_and(|s| {
+                                display.is_some() && s.display_name.as_ref() != display.as_ref()
+                            });
+                    if changed {
                         updates.push((objective.to_owned(), value));
                     }
                 }
@@ -878,7 +934,11 @@ impl ServerState {
         {
             let board = self.scoreboard_change();
             for (objective, value) in updates {
+                let auto_update = board
+                    .objective(&objective)
+                    .is_some_and(|o| o.display_auto_update);
                 if let Some(score) = board.score_mut(&objective, &name) {
+                    auto_update_score_display(score, auto_update, display.as_ref());
                     score.value = value;
                     packets.push(score_packet(&name, &objective, score));
                 }

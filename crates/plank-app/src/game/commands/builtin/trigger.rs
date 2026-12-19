@@ -81,6 +81,16 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
         }
         formatted_objective_name(entry)
     };
+    // `ScoreAccess.set` on the executing player: the display auto-update applies.
+    let (auto_update, display) = {
+        let state = exec.state();
+        let auto_update = state
+            .scoreboard
+            .board
+            .objective(&objective)
+            .is_some_and(|o| o.display_auto_update);
+        (auto_update, state.holder_display_name(&name))
+    };
     let Some(score) = exec
         .state()
         .scoreboard_change()
@@ -91,6 +101,7 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
             Vec::new(),
         ));
     };
+    crate::game::scoreboard::auto_update_score_display(score, auto_update, display.as_ref());
     score.locked = true;
     let current = match mode {
         Mode::Simple => {

@@ -278,7 +278,7 @@ enum StoreTarget {
     Score {
         /// The holders resolved when the store stage ran (`*` is the tracked holders at
         /// that moment, like vanilla's captured collection).
-        names: Vec<String>,
+        names: Vec<ScoreHolderName>,
         objective: String,
     },
     Bossbar {
@@ -319,21 +319,32 @@ impl StoreTarget {
                     .board
                     .objective(objective)
                     .is_some_and(|o| state.scoreboard.criteria_read_only(&o.criteria));
+                let auto_update = state
+                    .scoreboard
+                    .board
+                    .objective(objective)
+                    .is_some_and(|o| o.display_auto_update);
                 if read_only {
                     if let Some(first) = names.first() {
-                        let _ = state.scoreboard_change().score_mut(objective, first);
+                        let _ = state.scoreboard_change().score_mut(objective, &first.name);
                     }
                     state.store_readonly_error = true;
                     return;
                 }
-                for name in names.clone() {
+                for holder in names.clone() {
+                    let name = &holder.name;
                     let packet = {
                         let board = state.scoreboard_change();
-                        match board.score_mut(objective, &name) {
+                        match board.score_mut(objective, name) {
                             Some(score) => {
+                                crate::game::scoreboard::auto_update_score_display(
+                                    score,
+                                    auto_update,
+                                    holder.display_name.as_ref(),
+                                );
                                 score.value = value;
                                 Some(crate::game::scoreboard::score_packet(
-                                    &name, objective, score,
+                                    name, objective, score,
                                 ))
                             }
                             None => None,
@@ -444,9 +455,6 @@ fn store_node(
                             "targets",
                             true,
                         )?
-                        .into_iter()
-                        .map(|holder| holder.name)
-                        .collect()
                     };
                     let objective = context.argument::<String>("objective")?.clone();
                     if exec
