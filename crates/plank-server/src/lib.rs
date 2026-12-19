@@ -481,18 +481,25 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 }
 
 /// Reads the game assets Plank reads from the official server jar (English translations,
-/// structure templates and registry data), downloading it into the cache when it is missing.
+/// structure templates and registry data), in two phases ([`load_jar_and_registries`],
+/// then [`load_templates`]), downloading the jar into the cache when it is missing.
 ///
 /// Runs before the world opens: a server that cannot get the jar must not start. A jar already
-/// in the cache with the pinned SHA-1 is used without network access.
-fn load_game_assets(config: &LaunchConfig) -> Result<()> {
-    load_game_assets_with(config, true)
+/// in the cache with the pinned SHA-1 is used without network access. The jar source is
+/// chosen by the caller: downloading when `download`, otherwise only a verified jar
+/// already in the cache is used (the offline start-up test drives this variant with an
+/// empty cache).
+fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
+    let assets = load_jar_and_registries(config, download)?;
+    load_templates(&assets)
 }
 
-/// [`load_game_assets`] with the jar source chosen by the caller: downloading when
-/// `download`, otherwise only a verified jar already in the cache is used (the offline
-/// start-up test drives this variant with an empty cache).
-fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
+/// The first phase of asset loading: the jar, the language subset and the
+/// synchronized registry data (both releases in the older mode). Returns the running
+/// release's assets for the template conversion ([`load_templates`]), which the
+/// fresh-start ring prefetch overlaps: building its biome source reads the installed
+/// registries, so the prefetch starts only after this phase.
+fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plank_mojang::Assets> {
     let cache = config
         .mojang_cache
         .clone()
@@ -518,6 +525,11 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
         install_registries(&jar(release)?, canonical)?;
     }
+    Ok(assets)
+}
+
+/// The second phase of asset loading: the structure template conversion.
+fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
     let tables = plank_data::worldgen::current_tables();
     let templates = assets.templates(&plank_mojang::TemplateSelection {
         features: tables.features,
@@ -667,14 +679,15 @@ pub fn launch_cancellable(
     }
 
     let inbox = GameInbox::new();
+    let assets = load_jar_and_registries(&config, true)?;
     // The ring positions of a world this start creates are known already now (their
-    // seed, settings and biome source are in the configuration): starting them here
-    // lets load_game_assets' template conversion overlap the stronghold searches
-    // instead of the first terrain chunk joining them. The generator itself is still
-    // built at open time, as before: its feature and structure tables are compiled
-    // from the assets load_game_assets installs.
+    // seed, settings and biome source are in the configuration, and the registries
+    // the biome source reads were installed above): starting them here lets the
+    // template conversion overlap the stronghold searches instead of the first
+    // terrain chunk joining them. The generator itself is still built at open time,
+    // as before: its feature and structure tables are compiled from the templates.
     let early_rings = early_ring_prefetch(&config);
-    load_game_assets(&config)?;
+    load_templates(&assets)?;
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel, early_rings)? else {
         return Ok(None);
     };
@@ -2300,6 +2313,73 @@ max-fluid-ticks = 2
         assert!(!reopened.created);
         assert_eq!(reopened.generator(), &StoredGenerator::Flat(custom));
         assert_eq!(reopened.spawn.pos, BlockPos::new(0, -53, 0));
+    }
+
+    /// The ring prefetch starts only for a world this start creates, with a noise
+    /// overworld and structures on: an existing world (its stored seed and generator
+    /// are only known at open), structures off, and the flat/debug presets return
+    /// `None`, so a prefetch computed for another stored generator is never
+    /// installed. No templates are installed here: the prefetch runs before them.
+    #[test]
+    fn early_ring_prefetch_only_for_a_fresh_noise_world_with_structures() {
+        // The biome source the prefetch builds reads the synchronized registries
+        // (installed at start-up before the prefetch, with the jar phase); the
+        // templates it overlaps are not installed here.
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for level_type in [
+            "minecraft:normal",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:single_biome_surface",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config(dir.path());
+            cfg.world.level_type = level_type.to_owned();
+            cfg.settings.seed = 42;
+            let (stored, _prefetched) =
+                early_ring_prefetch(&cfg).expect("fresh noise world prefetches");
+            let StoredGenerator::Noise {
+                settings,
+                generate_structures,
+                ..
+            } = &stored
+            else {
+                panic!("{level_type}: prefetch stored generator is not noise: {stored:?}");
+            };
+            assert!(settings.is_some(), "{level_type}: settings id present");
+            assert!(generate_structures, "{level_type}: structures on");
+
+            // The same world, now existing: no prefetch.
+            std::fs::create_dir_all(&cfg.world.dir).unwrap();
+            std::fs::write(cfg.world.dir.join("level.dat"), b"").unwrap();
+            assert!(
+                early_ring_prefetch(&cfg).is_none(),
+                "{level_type}: existing world must not prefetch"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        cfg.world.generate_structures = false;
+        assert!(
+            early_ring_prefetch(&cfg).is_none(),
+            "structures off must not prefetch"
+        );
+
+        for level_type in [
+            "minecraft:flat",
+            "minecraft:flat_all_dimensions",
+            "minecraft:debug_all_block_states",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config(dir.path());
+            cfg.world.level_type = level_type.to_owned();
+            assert!(
+                early_ring_prefetch(&cfg).is_none(),
+                "{level_type}: no noise overworld, no prefetch"
+            );
+        }
     }
 
     #[test]
