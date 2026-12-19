@@ -696,6 +696,61 @@ mod tests {
         assert_eq!(experience(&mut world, jockey), 10);
     }
 
+    /// `resolvePlayerResponsibleForDamage`: a tame wolf's owner (player 1, UUID 1) is
+    /// remembered for 100 ticks, so the victim drops experience; a wolf that is not tame,
+    /// or tame with no owner reference, clears the memory.
+    #[test]
+    fn wolf_hurt_credits_the_owner() {
+        fn tame_wolf(world: &mut MemoryWorld, owner: Option<u128>, tame: bool) -> i32 {
+            let wolf = world.add_mob("minecraft:wolf", AT);
+            if let super::super::species::Species::Wolf(data) = &mut mob(world, wolf).species {
+                data.tame.set_owner(owner);
+                data.tame.tame = tame;
+            }
+            wolf
+        }
+        fn wolf_source(wolf: i32) -> DamageSource {
+            let mut source = DamageSource::of("minecraft:mob_attack");
+            source.causing = Some(EntityRef::Stored(wolf));
+            source.direct = Some(EntityRef::Stored(wolf));
+            source
+        }
+        // Tame with owner: credit.
+        let mut w = world(0);
+        let wolf = tame_wolf(&mut w, Some(1), true);
+        let zombie = w.add_mob("minecraft:zombie", AT);
+        assert!(
+            crate::entity::mob::living::hurt_stored(&mut w, zombie, &wolf_source(wolf), 1.0).hurt
+        );
+        assert_eq!(
+            mob(&mut w, zombie).mob.last_hurt_by_player,
+            Some((1, 1, 100))
+        );
+        assert_eq!(experience(&mut w, zombie), 5);
+        // Not tame: no credit (and an existing memory stands).
+        let mut w = world(0);
+        let wolf = tame_wolf(&mut w, Some(1), false);
+        let zombie = w.add_mob("minecraft:zombie", AT);
+        mob(&mut w, zombie).mob.last_hurt_by_player = Some((1, 1, 50));
+        assert!(
+            crate::entity::mob::living::hurt_stored(&mut w, zombie, &wolf_source(wolf), 1.0).hurt
+        );
+        assert_eq!(
+            mob(&mut w, zombie).mob.last_hurt_by_player,
+            Some((1, 1, 50))
+        );
+        // Tame but no owner reference: the memory is cleared.
+        let mut w = world(0);
+        let wolf = tame_wolf(&mut w, None, true);
+        let zombie = w.add_mob("minecraft:zombie", AT);
+        mob(&mut w, zombie).mob.last_hurt_by_player = Some((1, 1, 50));
+        assert!(
+            crate::entity::mob::living::hurt_stored(&mut w, zombie, &wolf_source(wolf), 1.0).hurt
+        );
+        assert_eq!(mob(&mut w, zombie).mob.last_hurt_by_player, None);
+        assert_eq!(experience(&mut w, zombie), 0);
+    }
+
     /// CU: the `cube_mob` size predicate. A magma cube of size 2 or more can drop magma cream
     /// (a player's kill), a tiny one never does; a slime drops slimeballs only at size 1.
     #[test]

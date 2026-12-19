@@ -415,6 +415,20 @@ pub fn hurt(
         && causing.player
     {
         state.kill_credit = Some((cause.id(), game_time));
+    } else if let Some(wolf_owner) = source
+        .causing
+        .and_then(|cause| crate::entity::mob::living::tame_wolf_owner(ctx.world(), cause))
+    {
+        // `resolvePlayerResponsibleForDamage`: a tame wolf's owner is the remembered
+        // player; a tame wolf with no owner reference clears the memory.
+        match wolf_owner {
+            Some(uuid) => {
+                if let Some(owner) = ctx.world().players().iter().find(|p| p.uuid == uuid) {
+                    state.kill_credit = Some((owner.entity_id, game_time));
+                }
+            }
+            None => state.kill_credit = None,
+        }
     }
     if full {
         let blocking = Blocking {
