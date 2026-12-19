@@ -6102,3 +6102,87 @@ fn fillbiome_restart_26_4() {
 fn fillbiome_restart_26_4_test() {
     fillbiome_restart_26_4();
 }
+
+// ---------------------------------------------------------------------------------------------
+// The scoreboard package against the official 26.4 server, by RCON answers (stored
+// results are read back from a command storage so the values themselves are compared).
+// ---------------------------------------------------------------------------------------------
+
+/// The scoreboard script both servers run; every answer is compared.
+const SCOREBOARD_26_4: &[&str] = &[
+    "scoreboard objectives add points dummy",
+    "scoreboard objectives add menu trigger",
+    "scoreboard objectives add hp health",
+    "team add red",
+    "team modify red color red",
+    "bossbar add test:bar Test",
+    "scoreboard players set Alpha points 5",
+    "execute store result storage test:s r int 1 run scoreboard players get Alpha points",
+    "data get storage test:s r",
+    "scoreboard players set @a points 7",
+    "scoreboard players add Alpha points 3",
+    "execute store result storage test:s r int 1 run scoreboard players add Alpha points 2",
+    "data get storage test:s r",
+    "execute store result storage test:s r int 1 run scoreboard players remove Alpha points 4",
+    "data get storage test:s r",
+    "execute store result storage test:s r int 1 run scoreboard players operation Alpha points = Alpha points",
+    "data get storage test:s r",
+    "execute store result storage test:s r int 1 run bossbar get test:bar value",
+    "data get storage test:s r",
+    "bossbar set test:bar value 42",
+    "execute store result storage test:s r int 1 run bossbar get test:bar value",
+    "data get storage test:s r",
+    "execute store result storage test:s r int 1 run bossbar get test:bar max",
+    "data get storage test:s r",
+    "execute store result storage test:s r int 1 run bossbar set test:bar max 33",
+    "data get storage test:s r",
+    "scoreboard players enable Alpha menu",
+    "scoreboard players get Alpha menu",
+    "scoreboard players set Alpha hp 3",
+    "execute store result score Alpha hp run setblock 0 -60 0 minecraft:stone",
+    "scoreboard players get Alpha hp",
+    "team join red Alpha",
+    "execute store success storage test:s flag int 1 run execute as @a[team=red] run setblock 1 -60 1 minecraft:stone",
+    "data get storage test:s flag",
+];
+
+fn run_scoreboard_26_4(rcon: &mut Rcon) -> Vec<String> {
+    SCOREBOARD_26_4
+        .iter()
+        .map(|command| {
+            let answer = rcon.command(command).unwrap();
+            format!("{command}\n  -> {answer}")
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "differential: needs Docker (official 26.4 server and an in-process Plank)"]
+fn scoreboard_commands_26_4() {
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    let world = TempWorld::empty().unwrap();
+    let vanilla =
+        ThrowawayPaper::start(world.path(), &PaperProps::flat(2).with_vanilla(&dir, &jar))
+            .expect("start the official 26.4 server");
+    let mut vanilla_rcon = vanilla
+        .rcon_target()
+        .wait_ready(Duration::from_secs(120))
+        .expect("vanilla RCON");
+    let vanilla_answers = run_scoreboard_26_4(&mut vanilla_rcon);
+
+    let (_plank, mut plank_rcon) = start_plank_26_4(2);
+    let plank_answers = run_scoreboard_26_4(&mut plank_rcon);
+
+    let mut problems = Vec::new();
+    for (vanilla, plank) in vanilla_answers.iter().zip(&plank_answers) {
+        if vanilla != plank {
+            problems.push(format!("vanilla: {vanilla}\n  plank:   {plank}"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} differing answers:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}

@@ -816,6 +816,11 @@ impl Scoreboard {
         Some(removed)
     }
 
+    /// How many objectives there are.
+    pub fn objectives_count(&self) -> usize {
+        self.objectives.len()
+    }
+
     /// Every objective name, sorted.
     pub fn objective_names(&self) -> impl Iterator<Item = &str> {
         self.objectives.keys().map(String::as_str)

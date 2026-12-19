@@ -311,14 +311,18 @@ impl StoreTarget {
         };
         match self {
             Self::Score { names, objective } => {
-                // `ScoreAccess.set` refuses read-only objectives by throwing; the
-                // dispatcher reports it after the command (see `run_chain`).
+                // `getOrCreatePlayerScore` creates the entry (0, locked) even when the
+                // objective is read-only; `ScoreAccess.set` then refuses by throwing, and
+                // the dispatcher reports it after the command (see `run_chain`).
                 let read_only = state
                     .scoreboard
                     .board
                     .objective(objective)
                     .is_some_and(|o| state.scoreboard.criteria_read_only(&o.criteria));
                 if read_only {
+                    if let Some(first) = names.first() {
+                        let _ = state.scoreboard_change().score_mut(objective, first);
+                    }
                     state.store_readonly_error = true;
                     return;
                 }

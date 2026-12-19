@@ -184,25 +184,37 @@ fn objective_add(
         name: name.to_owned(),
         criteria: criteria.to_owned(),
         display_name,
-        render_type: RenderType::Integer,
+        // `ObjectiveCriteria.getDefaultRenderType`: health draws hearts.
+        render_type: if criteria == "health" {
+            RenderType::Hearts
+        } else {
+            RenderType::Integer
+        },
         display_auto_update: false,
         number_format: None,
     };
-    exec.state().scoreboard_change().add_objective(objective);
+    exec.state()
+        .scoreboard_change()
+        .add_objective(objective.clone());
     // `onObjectiveAdded` sends no packet; the objective's add packet goes out when a
     // display slot starts tracking it.
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.add.success",
-            vec![TextComponent::text(name.to_owned())],
+            vec![formatted_objective_name(&objective)],
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().scoreboard.board.objectives_count()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     let was_tracked = exec.state().objective_is_tracked(name);
+    let formatted = exec.state().scoreboard.board.objective(name).map_or_else(
+        || TextComponent::text(name.to_owned()),
+        formatted_objective_name,
+    );
     if exec
         .state()
         .scoreboard_change()
@@ -222,11 +234,12 @@ fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.remove.success",
-            vec![TextComponent::text(name.to_owned())],
+            vec![formatted],
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().scoreboard.board.objectives_count()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 fn objective_set_display_name(
@@ -234,6 +247,18 @@ fn objective_set_display_name(
     name: &str,
     display_name: TextComponent,
 ) -> CommandOutcome {
+    let Some(current) = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(name)
+        .map(|objective| objective.display_name.clone())
+    else {
+        return Err(objective_not_found(name));
+    };
+    if current == display_name {
+        return Ok(0.into());
+    }
     let objective = {
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
@@ -247,12 +272,12 @@ fn objective_set_display_name(
             "commands.scoreboard.objectives.modify.displayname",
             vec![
                 TextComponent::text(name.to_owned()),
-                objective.display_name.clone(),
+                formatted_objective_name(&objective),
             ],
         ),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn objective_set_render_type(
@@ -260,6 +285,18 @@ fn objective_set_render_type(
     name: &str,
     render_type: RenderType,
 ) -> CommandOutcome {
+    let Some(current) = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(name)
+        .map(|objective| objective.render_type)
+    else {
+        return Err(objective_not_found(name));
+    };
+    if current == render_type {
+        return Ok(0.into());
+    }
     let objective = {
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
@@ -271,11 +308,11 @@ fn objective_set_render_type(
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.modify.rendertype",
-            vec![TextComponent::text(name.to_owned())],
+            vec![formatted_objective_name(&objective)],
         ),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn objective_set_number_format(
@@ -300,7 +337,7 @@ fn objective_set_number_format(
         TextComponent::translatable(key, vec![TextComponent::text(name.to_owned())]),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn objective_set_display_auto_update(
@@ -308,6 +345,18 @@ fn objective_set_display_auto_update(
     name: &str,
     value: bool,
 ) -> CommandOutcome {
+    let Some(current) = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(name)
+        .map(|objective| objective.display_auto_update)
+    else {
+        return Err(objective_not_found(name));
+    };
+    if current == value {
+        return Ok(0.into());
+    }
     let objective = {
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
@@ -316,14 +365,22 @@ fn objective_set_display_auto_update(
         objective.clone()
     };
     exec.state().broadcast_objective_change(&objective);
+    let key = if value {
+        "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
+    } else {
+        "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
+    };
     exec.success(
         TextComponent::translatable(
-            "commands.scoreboard.objectives.modify.displayAutoUpdate",
-            vec![TextComponent::text(name.to_owned())],
+            key,
+            vec![
+                TextComponent::text(name.to_owned()),
+                formatted_objective_name(&objective),
+            ],
         ),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> CommandOutcome {
@@ -381,13 +438,19 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
         } else {
             exec.state().start_tracking_objective(objective);
         }
+        let display_name = exec
+            .state()
+            .scoreboard
+            .board
+            .objective(objective)
+            .map_or_else(
+                || TextComponent::text(objective.to_owned()),
+                |o| o.display_name.clone(),
+            );
         exec.success(
             TextComponent::translatable(
                 "commands.scoreboard.objectives.display.set",
-                vec![
-                    TextComponent::text(slot.name()),
-                    TextComponent::text(objective.to_owned()),
-                ],
+                vec![TextComponent::text(slot.name()), display_name],
             ),
             true,
         );
@@ -400,7 +463,7 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
             true,
         );
     }
-    Ok(1.into())
+    Ok(0.into())
 }
 
 #[allow(
@@ -413,7 +476,7 @@ fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
         board
             .objective_names()
             .filter_map(|name| board.objective(name))
-            .map(|objective| objective.display_name.clone())
+            .map(formatted_objective_name)
             .collect()
     };
     if names.is_empty() {
