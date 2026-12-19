@@ -7,8 +7,8 @@
 //!
 //! Both are recomputed in a scheduled tick after every placement and shape update
 //! ([`super::ticked::scaffolding`], M9 D14), which breaks a scaffolding that lost its support
-//! (a falling one stays until M10). The scaffolding item builds at the end of the clicked
-//! column (`ScaffoldingBlockItem.updatePlacementContext`, in the placement path).
+//! or lets it fall. The scaffolding item builds at the end of the clicked column
+//! (`ScaffoldingBlockItem.updatePlacementContext`, in the placement path).
 
 use plank_types::BlockPos;
 

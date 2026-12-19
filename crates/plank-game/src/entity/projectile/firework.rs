@@ -37,7 +37,7 @@
 //!
 //! Entity event 17 to the trackers, then the damage, then the discard. A rocket with `n > 0`
 //! explosions deals `5 + 2n` (`fireworks`, direct the rocket, causing the owner) to an attached
-//! holder, and `(5 + 2n) × sqrt((5 − d) / 5)` to every other living entity (players) whose box
+//! holder, and `(5 + 2n) × sqrt((5 − d) / 5)` to every other living entity whose box
 //! meets the rocket's box inflated by 5, within 5 blocks of the rocket's position (`d` as a
 //! float) and seen by one of two collider clips from the rocket's position (to the target's
 //! feet, then to its mid-height). The knockback of these hurts goes away from the rocket
@@ -466,33 +466,72 @@ fn deal_explosion_damage(world: &mut dyn BlockWorld, players: &mut dyn PlayerPor
     if let Some(holder) = holder {
         hurt_player(world, players, holder, &source, amount);
     }
+    // `getEntitiesOfClass(LivingEntity.class, box.inflate(5))`: players and stored living
+    // entities (mobs and armor stands) in query order, the attached holder already hurt.
     let area = inflate(&bounds, DAMAGE_RADIUS);
-    for target in world.context_ref().entities.players_in(&area) {
-        if Some(target) == holder {
-            continue;
-        }
-        let Some(living) = players.living(target) else {
-            continue;
-        };
-        let feet = living.feet;
-        if pos.distance_squared(feet) > DAMAGE_RADIUS * DAMAGE_RADIUS {
-            continue;
-        }
-        let height = living.bounding_box[4] - living.bounding_box[1];
-        let seen = (0..2).any(|step| {
-            let to = Vec3::new(feet.x, feet.y + height * 0.5 * f64::from(step), feet.z);
-            clip_collider(world.as_dyn(), pos, to, false).is_none()
-        });
-        if seen {
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "Entity.distanceTo is a float"
-            )]
-            let distance = pos.distance_squared(feet).sqrt() as f32;
-            let damage = explosion_damage(explosions, distance);
-            hurt_player(world, players, target, &source, damage);
+    let entries = world.context_ref().entities.query(&area, |_| true);
+    for entry in entries {
+        match entry {
+            crate::entity::index::IndexEntry::Player(target) => {
+                if Some(target) == holder {
+                    continue;
+                }
+                let Some(living) = players.living(target) else {
+                    continue;
+                };
+                let feet = living.feet;
+                if pos.distance_squared(feet) > DAMAGE_RADIUS * DAMAGE_RADIUS {
+                    continue;
+                }
+                let height = living.bounding_box[4] - living.bounding_box[1];
+                if seen_from(world.as_dyn(), pos, feet, height) {
+                    let damage = explosion_damage(explosions, distance_to(pos, feet));
+                    hurt_player(world, players, target, &source, damage);
+                }
+            }
+            crate::entity::index::IndexEntry::Entity(target) => {
+                if Some(target) == attached {
+                    continue;
+                }
+                let Some(entity) = world.context_ref().entities.get(target) else {
+                    continue;
+                };
+                let living_entity = matches!(entity.kind, EntityKind::Mob(_))
+                    || crate::entity::static_entity::armor_stand::is_armor_stand(entity);
+                if !living_entity || !entity.base.is_alive() {
+                    continue;
+                }
+                let feet = entity.base.pos;
+                if pos.distance_squared(feet) > DAMAGE_RADIUS * DAMAGE_RADIUS {
+                    continue;
+                }
+                let bounds = entity.bounding_box();
+                let height = bounds[4] - bounds[1];
+                if seen_from(world.as_dyn(), pos, feet, height) {
+                    let damage = explosion_damage(explosions, distance_to(pos, feet));
+                    crate::entity::physics::inside::hurt_stored(world, target, &source, damage);
+                }
+            }
         }
     }
+}
+
+/// Whether the rocket at `pos` sees the point `feet` or its mid-height (`target.getY(0.5 *
+/// testStep)`) without a collider between.
+fn seen_from(world: &dyn BlockWorld, pos: Vec3, feet: Vec3, height: f64) -> bool {
+    (0..2).any(|step| {
+        let to = Vec3::new(feet.x, feet.y + height * 0.5 * f64::from(step), feet.z);
+        clip_collider(world, pos, to, false).is_none()
+    })
+}
+
+/// `distanceTo(target)` as a float.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Entity.distanceTo is a float"
+)]
+fn distance_to(pos: Vec3, feet: Vec3) -> f32 {
+    pos.distance_squared(feet).sqrt() as f32
 }
 
 /// A rocket's hurt of player `target`: the knockback goes away from the rocket (the

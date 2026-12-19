@@ -53,8 +53,9 @@ pub struct ServerSettings {
     /// Paper's "moved too quickly" check is `(multiplier * packets * speed)²`. Not read from
     /// any file yet (M4 design D2).
     pub moved_too_quickly_multiplier: f64,
-    /// Spigot's `settings.moved-wrongly-threshold` (default 0.0625). Carried for the "moved
-    /// wrongly" check, which needs collisions and is not implemented yet (M4 design D18).
+    /// Spigot's `settings.moved-wrongly-threshold` (default 0.0625). The "moved wrongly"
+    /// check uses its own constant of the same value; this field is not read from any file
+    /// yet (M4 design D2, D18).
     pub moved_wrongly_threshold: f64,
     /// Spigot's `entity-tracking-range.players` in blocks (default 128). Not read from any
     /// file yet (M4 design D2).

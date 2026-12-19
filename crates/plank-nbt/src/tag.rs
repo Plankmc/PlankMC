@@ -127,8 +127,8 @@ impl Tag {
         )
     }
 
-    // The lenient conversions below port Java's `NumericTag.xxxValue()` exactly, because saved
-    // data written by vanilla, Paper or hand-edited tools may store a field with any numeric
+    // The lenient conversions below follow the official `NumericTag.xxxValue()` exactly, because
+    // saved data written by vanilla, Paper or hand-edited tools may store a field with any numeric
     // type and vanilla reads it anyway:
     //
     // * integer narrowing keeps the low bits (`(byte) (v & 0xFF)`), which is Rust's `as`;

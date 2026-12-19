@@ -1,5 +1,5 @@
 //! Boat physics (M11d BT): `AbstractBoat`'s status machine, buoyancy, steering and move,
-//! ported from the vanilla source in Plank's own words.
+//! following the behaviour of the official `AbstractBoat`.
 //!
 //! # The tick
 //!

@@ -270,6 +270,69 @@ fn area_knockback_35_doubling() {
     assert_eq!(area_push(dx, dz, power, 1.0), None);
 }
 
+/// `knockbackPredicate` has no alive test and `getEntitiesOfClass` returns a dying entity
+/// still in the level: a cow at 0 health and a dead player beside the victim are pushed
+/// like the living (a removed entity is not in the lookup at all).
+#[test]
+fn area_knockback_reaches_dying_entities() {
+    let mut world = MemoryWorld::new();
+    let mut dead = PlayerFacts::standing(3, Vec3::new(2.5, Y, 2.5));
+    dead.alive = false;
+    world.add_player(dead);
+    let cow = world.add_mob("minecraft:cow", Vec3::new(2.5, Y, 2.5));
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob.living.health = 0.0,
+        other => panic!("not a mob: {other:?}"),
+    }
+    let pushes: Vec<EntityRef> = hurt_enemy(&world, &smash_of(3.0), true)
+        .into_iter()
+        .filter_map(|e| match e {
+            AttackEffect::AreaPush { target, .. } => Some(target),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        pushes.contains(&EntityRef::Stored(cow)),
+        "the dying cow is pushed: {pushes:?}"
+    );
+    assert!(
+        pushes.contains(&EntityRef::Player(3)),
+        "the dead player is pushed: {pushes:?}"
+    );
+}
+
+/// `MaceItem.knockback` over `getEntitiesOfClass(LivingEntity.class, …)`: a cow 2 blocks
+/// south of the victim is pushed beside the player 2 blocks south, a cow beyond 3.5 blocks
+/// is not, in query order.
+#[test]
+fn area_knockback_reaches_mobs() {
+    let mut world = MemoryWorld::new();
+    world.add_player(PlayerFacts::standing(3, Vec3::new(2.5, Y, 2.5)));
+    let cow = world.add_mob("minecraft:cow", Vec3::new(2.5, Y, 2.5));
+    let far = world.add_mob("minecraft:cow", Vec3::new(2.5, Y, 6.6));
+    let pushes: Vec<(EntityRef, f64, f64)> = hurt_enemy(&world, &smash_of(3.0), true)
+        .into_iter()
+        .filter_map(|e| match e {
+            AttackEffect::AreaPush { target, dx, dz, .. } => Some((target, dx, dz)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        pushes.contains(&(EntityRef::Stored(cow), 0.0, 1.0)),
+        "the cow is pushed south: {pushes:?}"
+    );
+    assert!(
+        pushes.contains(&(EntityRef::Player(3), 0.0, 1.0)),
+        "the player is pushed south: {pushes:?}"
+    );
+    assert!(
+        !pushes
+            .iter()
+            .any(|(target, _, _)| *target == EntityRef::Stored(far)),
+        "the far cow is out of reach: {pushes:?}"
+    );
+}
+
 #[test]
 fn mace_resets_fall_and_sets_impulse() {
     let all = attack::attack(&smasher(mace(), 3.0), &victim(), &mut JavaRandom::new(1));
