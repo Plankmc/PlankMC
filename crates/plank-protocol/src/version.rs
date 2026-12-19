@@ -3123,4 +3123,945 @@ mod tests {
         assert_eq!(*input, SlotDisplay::Item(session));
         assert_eq!(*station, SlotDisplay::Item(0));
     }
+
+    // -----------------------------------------------------------------------------------------
+    // Pinning the rewrite classification and bytes. The reference rewrite below is the
+    // pre-existing scan-based implementation, kept in tests so a faster rewrite must
+    // reproduce it exactly: the same classification for every packet id and the same bytes
+    // for a corpus of real packets.
+    // -----------------------------------------------------------------------------------------
+
+    /// Every `(state, direction)` pair a connection can be in, named as in the id tables.
+    const STATE_DIRECTIONS: &[(&str, &str)] = &[
+        ("handshake", "clientbound"),
+        ("handshake", "serverbound"),
+        ("status", "clientbound"),
+        ("status", "serverbound"),
+        ("login", "clientbound"),
+        ("login", "serverbound"),
+        ("configuration", "clientbound"),
+        ("configuration", "serverbound"),
+        ("play", "clientbound"),
+        ("play", "serverbound"),
+    ];
+
+    fn state_enum(name: &str) -> State {
+        match name {
+            "handshake" => State::Handshake,
+            "status" => State::Status,
+            "login" => State::Login,
+            "configuration" => State::Configuration,
+            _ => State::Play,
+        }
+    }
+
+    /// The classification today's lookups give for one packet id: the target id and whether
+    /// the payload runs through a family codec. In identity mode only the superset packets
+    /// (play clientbound) run through a codec; otherwise the families list and the
+    /// dedicated `commands` branch need payload work and every other packet is id-only.
+    fn reference_classification(
+        source: GameVersion,
+        target: GameVersion,
+        state: &'static str,
+        direction: &'static str,
+        id: i32,
+    ) -> Result<(i32, bool), TranslateError> {
+        let name = version_ids::table(source.name(), state, direction)
+            .and_then(|table| table.name_of(id))
+            .ok_or(TranslateError::UnknownPacket {
+                direction,
+                state,
+                id,
+                version: source.name(),
+            })?;
+        let target_id = version_ids::table(target.name(), state, direction)
+            .and_then(|table| table.id_of(name))
+            .ok_or(TranslateError::NoSuchPacket {
+                direction,
+                state,
+                name,
+                version: target.name(),
+            })?;
+        let needs_payload = if source == target {
+            state == "play"
+                && direction == "clientbound"
+                && matches!(
+                    name,
+                    "minecraft:login" | "minecraft:respawn" | "minecraft:explode"
+                )
+        } else {
+            TRANSLATED_PACKETS.contains(&(state, direction, name))
+                || (state == "play" && direction == "clientbound" && name == "minecraft:commands")
+        };
+        Ok((target_id, needs_payload))
+    }
+
+    /// Today's rewrite, unchanged: the reference every later rewrite must match byte for
+    /// byte, errors included.
+    fn reference_rewrite(
+        adapter: &VersionAdapter,
+        state: State,
+        direction: &'static str,
+        to_session: bool,
+        packet: &[u8],
+    ) -> Result<Vec<u8>, TranslateError> {
+        if adapter.is_identity() {
+            if state != State::Play || direction != "clientbound" {
+                return Ok(packet.to_vec());
+            }
+            let (id, _) = crate::frame::split_packet_id(packet)?;
+            let name = version_ids::table(adapter.canonical().name(), "play", "clientbound")
+                .and_then(|table| table.name_of(id));
+            if !superset_payload(name) {
+                return Ok(packet.to_vec());
+            }
+        }
+        let (id, body) = crate::frame::split_packet_id(packet)?;
+        let state_name = state_name(state);
+        let (source, target) = if to_session {
+            (adapter.canonical(), adapter.session())
+        } else {
+            (adapter.session(), adapter.canonical())
+        };
+        let name = VersionAdapter::packet_name(source, state_name, direction, id)?;
+        let target_id = version_ids::table(target.name(), state_name, direction)
+            .and_then(|table| table.id_of(name))
+            .ok_or(TranslateError::NoSuchPacket {
+                direction,
+                state: state_name,
+                name,
+                version: target.name(),
+            })?;
+        let translator = IdTranslator {
+            canonical: adapter.canonical,
+            session: adapter.session,
+            direction: if to_session {
+                Direction::ToSession
+            } else {
+                Direction::ToCanonical
+            },
+            entities: Arc::clone(&adapter.entities),
+        };
+        let (decode, encode) =
+            if state_name == "play" && direction == "clientbound" && superset_payload(Some(name)) {
+                if to_session {
+                    (None, Some(target))
+                } else {
+                    (Some(source), None)
+                }
+            } else {
+                (Some(source), Some(target))
+            };
+        let translated = crate::types::with_stack_decode_version(decode, || {
+            crate::types::with_packet_encode_version(encode, || {
+                translate_payload(state_name, direction, name, body, &translator)
+            })
+        })?
+        .unwrap_or_else(|| body.to_vec());
+        let mut out = Vec::with_capacity(translated.len() + 5);
+        VarInt(target_id).encode(&mut out)?;
+        out.extend_from_slice(&translated);
+        Ok(out)
+    }
+
+    fn production_rewrite(
+        adapter: &VersionAdapter,
+        state: State,
+        direction: &'static str,
+        to_session: bool,
+        packet: &[u8],
+    ) -> Result<Vec<u8>, TranslateError> {
+        match (direction, to_session) {
+            ("clientbound", true) => adapter.clientbound(state, packet),
+            ("clientbound", false) => adapter.clientbound_from_session(state, packet),
+            ("serverbound", true) => adapter.serverbound_to_session(state, packet),
+            _ => adapter.serverbound(state, packet),
+        }
+    }
+
+    fn assert_rewrite_matches_reference(
+        adapter: &VersionAdapter,
+        state: State,
+        direction: &'static str,
+        to_session: bool,
+        packet: &[u8],
+        label: &str,
+    ) {
+        assert_eq!(
+            production_rewrite(adapter, state, direction, to_session, packet),
+            reference_rewrite(adapter, state, direction, to_session, packet),
+            "{label} ({direction}, to_session={to_session})"
+        );
+    }
+
+    /// The adapters the pinning tests run through: both session versions against the
+    /// compiled-in canonical tables, the reverse pair, and both identity adapters.
+    fn pinning_adapters() -> [(&'static str, VersionAdapter); 4] {
+        [
+            ("canonical to 26.3", VersionAdapter::new(GameVersion::V26_3)),
+            ("26.4 identity", VersionAdapter::new(GameVersion::V26_4)),
+            (
+                "26.3 to 26.4",
+                VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4),
+            ),
+            (
+                "26.3 identity",
+                VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_3),
+            ),
+        ]
+    }
+
+    #[test]
+    fn classification_matches_todays_lookups_for_every_packet() {
+        let superset = ["minecraft:login", "minecraft:respawn", "minecraft:explode"];
+        let mut missing_targets = 0;
+        for source in [GameVersion::V26_3, GameVersion::V26_4] {
+            for target in [GameVersion::V26_3, GameVersion::V26_4] {
+                for &(state, direction) in STATE_DIRECTIONS {
+                    let source_table = version_ids::table(source.name(), state, direction);
+                    let Some(source_table) = source_table else {
+                        assert!(matches!(
+                            reference_classification(source, target, state, direction, 0),
+                            Err(TranslateError::UnknownPacket { .. })
+                        ));
+                        continue;
+                    };
+                    for &(name, id) in source_table.packets {
+                        let expected_needs = if source == target {
+                            state == "play"
+                                && direction == "clientbound"
+                                && superset.contains(&name)
+                        } else {
+                            TRANSLATED_PACKETS.contains(&(state, direction, name))
+                                || (state == "play"
+                                    && direction == "clientbound"
+                                    && name == "minecraft:commands")
+                        };
+                        let expected_target = version_ids::table(target.name(), state, direction)
+                            .and_then(|table| table.id_of(name));
+                        let got = reference_classification(source, target, state, direction, id);
+                        if let Some(target_id) = expected_target {
+                            assert_eq!(
+                                got.unwrap(),
+                                (target_id, expected_needs),
+                                "{source} -> {target} {state} {direction} {name}"
+                            );
+                        } else {
+                            missing_targets += 1;
+                            assert!(
+                                matches!(got, Err(TranslateError::NoSuchPacket { .. })),
+                                "{source} -> {target} {state} {direction} {name}: {got:?}"
+                            );
+                        }
+                    }
+                    for id in [-1, i32::try_from(source_table.packets.len()).unwrap()] {
+                        assert!(
+                            matches!(
+                                reference_classification(source, target, state, direction, id),
+                                Err(TranslateError::UnknownPacket { .. })
+                            ),
+                            "{source} -> {target} {state} {direction} id {id}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            missing_targets > 0,
+            "some packets exist in one version only"
+        );
+    }
+
+    fn corpus_body<T: Encode>(packet: &T) -> Vec<u8> {
+        let mut out = Vec::new();
+        packet.encode(&mut out).unwrap();
+        out
+    }
+
+    fn packet_with_id(
+        version: GameVersion,
+        state: &str,
+        direction: &str,
+        name: &str,
+        body: &[u8],
+    ) -> Vec<u8> {
+        let id = version_ids::table(version.name(), state, direction)
+            .unwrap()
+            .id_of(name)
+            .unwrap();
+        let mut out = Vec::new();
+        VarInt(id).encode(&mut out).unwrap();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// One real packet of every translated family (plus the dedicated `commands` branch)
+    /// and of the id-only packets the entity traffic is made of: `(state, direction,
+    /// name, canonical body)`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one real packet per translated family"
+    )]
+    fn corpus_packets() -> Vec<(&'static str, &'static str, &'static str, Vec<u8>)> {
+        use crate::packets::play::inventory::ClickType;
+        use crate::packets::play::recipe::OptionalVarInt;
+        use crate::packets::play::{
+            ClientTickEnd, DeltaStep, Explode, KeepAliveResponse, MoveEntityRot, OptionalGameMode,
+            PositionPath, PositionStep, RotateHead, SetEntityMotion, SetTime, StatValue, VecDelta,
+            WeightedExplosionParticle,
+        };
+        use crate::types::{DelimitedStack, HashedStack, LpVec3};
+
+        let spawn = SpawnInfo {
+            dimension_type: VarInt(0),
+            dimension: Identifier::minecraft("overworld").unwrap(),
+            hashed_seed: 1,
+            game_mode: VarInt(0),
+            previous_game_mode: OptionalGameMode(None),
+            is_debug: false,
+            is_flat: true,
+            last_death_location: None,
+            portal_cooldown: VarInt(0),
+            sea_level: VarInt(63),
+        };
+        let step = DeltaStep {
+            ticks: 2,
+            xa: 1,
+            ya: 2,
+            za: 3,
+        };
+        let empty_display = RecipeDisplay::Stonecutter {
+            input: SlotDisplay::Empty,
+            result: SlotDisplay::Empty,
+            station: SlotDisplay::Empty,
+        };
+        vec![
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_update",
+                corpus_body(&BlockUpdate {
+                    pos: BlockPos::new(1, 2, 3),
+                    state: VarInt(0),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:section_blocks_update",
+                corpus_body(&SectionBlocksUpdate {
+                    section: plank_types::SectionPos::new(0, 0, 0),
+                    changes: vec![SectionBlockChange {
+                        x: 1,
+                        y: 2,
+                        z: 3,
+                        state: 0,
+                    }],
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:add_transient_block",
+                corpus_body(&AddTransientBlock {
+                    pos: BlockPos::new(1, 2, 3),
+                    block_state: VarInt(0),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:add_entity",
+                corpus_body(&add_entity(
+                    7,
+                    entity_type(GameVersion::V26_4, "minecraft:zombie"),
+                )),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:entity_position_sync",
+                corpus_body(&EntityPositionSync {
+                    entity_id: VarInt(1),
+                    position: PositionPath::Stepped {
+                        steps: vec![PositionStep {
+                            position: plank_types::Vec3::new(1.0, 2.0, 3.0),
+                            tick_offset: VarInt(2),
+                        }],
+                        start_immediately: true,
+                    },
+                    yaw: 4.0,
+                    pitch: 5.0,
+                    head_yaw: 6.0,
+                    on_ground: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_entity_pos",
+                corpus_body(&MoveEntityPos {
+                    entity_id: VarInt(1),
+                    delta: VecDelta::Stepped {
+                        steps: vec![step],
+                        start_immediately: true,
+                    },
+                    on_ground: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_entity_pos_rot",
+                corpus_body(&MoveEntityPosRot {
+                    entity_id: VarInt(1),
+                    delta: VecDelta::Stepped {
+                        steps: vec![step],
+                        start_immediately: true,
+                    },
+                    yaw: 1,
+                    pitch: 2,
+                    on_ground: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:remove_entities",
+                corpus_body(&RemoveEntities {
+                    entity_ids: vec![VarInt(1)],
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:sound",
+                corpus_body(&Sound {
+                    sound: SoundEventRef::Registry(0),
+                    source: VarInt(0),
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    seed: 0,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:sound_entity",
+                corpus_body(&SoundEntity {
+                    sound: SoundEventRef::Registry(0),
+                    source: VarInt(0),
+                    entity_id: VarInt(1),
+                    volume: 1.0,
+                    pitch: 1.0,
+                    seed: 0,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:stop_sound",
+                corpus_body(&StopSound {
+                    source: Some(VarInt(0)),
+                    sound: Some(Identifier::minecraft("block.anvil.place").unwrap()),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:level_particles",
+                corpus_body(&LevelParticles::single(
+                    ParticleOptions::Simple(0),
+                    0.0,
+                    0.0,
+                    0.0,
+                )),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:update_mob_effect",
+                corpus_body(&UpdateMobEffect {
+                    entity_id: VarInt(1),
+                    effect: VarInt(3),
+                    amplifier: VarInt(0),
+                    duration: VarInt(20),
+                    flags: 0,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:remove_mob_effect",
+                corpus_body(&RemoveMobEffect {
+                    entity_id: VarInt(1),
+                    effect: VarInt(3),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:open_screen",
+                corpus_body(&OpenScreen {
+                    container_id: VarInt(1),
+                    menu_type: VarInt(0),
+                    title: plank_types::TextComponent::text("x"),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_entity_data",
+                corpus_body(&entity_data(
+                    1,
+                    vec![
+                        (8, EntityDataValue::Float(20.0)),
+                        (9, EntityDataValue::Int(3)),
+                    ],
+                )),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_event",
+                corpus_body(&BlockEvent {
+                    pos: BlockPos::new(1, 2, 3),
+                    b0: 1,
+                    b1: 0,
+                    block: VarInt(0),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:level_event",
+                corpus_body(&LevelEvent {
+                    event: 1010,
+                    pos: BlockPos::new(0, 0, 0),
+                    data: 0,
+                    global: false,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:explode",
+                corpus_body(&Explode {
+                    center: plank_types::Vec3::new(0.0, 1.0, 2.0),
+                    radius: 4.0,
+                    block_count: 0,
+                    player_knockback: None,
+                    explosion_particle: Some(ParticleOptions::EXPLOSION),
+                    explosion_sound: Some(SoundEventRef::Registry(1)),
+                    block_particles: vec![WeightedExplosionParticle {
+                        info: crate::packets::play::ExplosionParticleInfo {
+                            particle: ParticleOptions::POOF,
+                            scaling: 1.0,
+                            speed: 1.0,
+                        },
+                        weight: VarInt(1),
+                    }],
+                    play_sound: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:level_chunk_with_light",
+                corpus_body(&chunk_packet(section(single(0), single(0)))),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:container_set_content",
+                corpus_body(&ContainerSetContent {
+                    container_id: VarInt(0),
+                    state_id: VarInt(0),
+                    items: vec![EncodedStack::EMPTY, EncodedStack::bare(0, 4)],
+                    carried: EncodedStack::bare(0, 2),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:container_set_slot",
+                corpus_body(&ContainerSetSlot {
+                    container_id: VarInt(0),
+                    state_id: VarInt(1),
+                    slot: 36,
+                    stack: EncodedStack::bare(0, 1),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:merchant_offers",
+                corpus_body(&MerchantOffers {
+                    container_id: VarInt(2),
+                    offers: vec![MerchantOffer {
+                        buy_a: EncodedItemCost::bare(9, 3),
+                        sell: EncodedStack::bare(1, 1),
+                        buy_b: None,
+                        out_of_stock: false,
+                        uses: 1,
+                        max_uses: 12,
+                        xp: 5,
+                        special_price_diff: -2,
+                        price_multiplier: 0.05,
+                        demand: 4,
+                    }],
+                    villager_level: VarInt(3),
+                    villager_xp: VarInt(40),
+                    show_progress: true,
+                    can_restock: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_cursor_item",
+                corpus_body(&SetCursorItem {
+                    stack: EncodedStack::bare(0, 1),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_player_inventory",
+                corpus_body(&SetPlayerInventory {
+                    slot: VarInt(0),
+                    stack: EncodedStack::bare(0, 1),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_equipment",
+                corpus_body(&SetEquipment {
+                    entity_id: VarInt(1),
+                    entries: vec![EquipmentEntry {
+                        slot: 0,
+                        stack: EncodedStack::bare(0, 1),
+                    }],
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:update_advancements",
+                corpus_body(&UpdateAdvancements {
+                    reset: false,
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    progress: Vec::new(),
+                    show_advancements: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:place_ghost_recipe",
+                corpus_body(&PlaceGhostRecipe {
+                    container_id: VarInt(0),
+                    display: empty_display.clone(),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:recipe_book_add",
+                corpus_body(&RecipeBookAdd {
+                    entries: vec![RecipeBookAddEntry {
+                        contents: RecipeDisplayEntry {
+                            id: VarInt(0),
+                            display: empty_display,
+                            group: OptionalVarInt(None),
+                            category: VarInt(0),
+                            crafting_requirements: None,
+                        },
+                        flags: 0,
+                    }],
+                    replace: false,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:update_recipes",
+                corpus_body(&UpdateRecipes {
+                    property_sets: Vec::new(),
+                    stonecutter: Vec::new(),
+                }),
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:player_action",
+                corpus_body(&PlayerAction {
+                    action: crate::packets::play::PlayerActionKind::StartDestroyBlock,
+                    pos: BlockPos::new(0, 0, 0),
+                    face: 0,
+                    sequence: VarInt(0),
+                }),
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:set_creative_mode_slot",
+                corpus_body(&SetCreativeModeSlot {
+                    slot: 36,
+                    stack: DelimitedStack::Empty,
+                }),
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:container_click",
+                corpus_body(&ContainerClick {
+                    container_id: VarInt(1),
+                    state_id: VarInt(3),
+                    slot: -999,
+                    button: 0,
+                    input: ClickType::Pickup,
+                    changed_slots: Vec::new(),
+                    carried: HashedStack::EMPTY,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:award_stats",
+                corpus_body(&AwardStats {
+                    stats: vec![StatValue {
+                        stat_type: VarInt(0),
+                        value: VarInt(0),
+                        amount: VarInt(1),
+                    }],
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:transfer",
+                corpus_body(&Transfer {
+                    host: "hub".to_owned(),
+                    port: VarInt(25565),
+                    properties: [("a".to_owned(), "b".to_owned())].into(),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:login",
+                corpus_body(&Login {
+                    entity_id: 1,
+                    hardcore: false,
+                    levels: vec![Identifier::minecraft("overworld").unwrap()],
+                    max_players: VarInt(100),
+                    view_distance: VarInt(10),
+                    simulation_distance: VarInt(10),
+                    reduced_debug_info: false,
+                    show_death_screen: true,
+                    do_limited_crafting: false,
+                    spawn: spawn.clone(),
+                    online_mode: false,
+                    enforces_secure_chat: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:respawn",
+                corpus_body(&Respawn {
+                    spawn,
+                    data_to_keep: 0,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:commands",
+                corpus_body(&commands_with(ArgumentParser {
+                    id: argument_id(GameVersion::V26_4, "minecraft:entity"),
+                    properties: vec![0x02],
+                })),
+            ),
+            // Id-only packets (no family): the entity-traffic packets and two more.
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_entity_motion",
+                corpus_body(&SetEntityMotion {
+                    entity_id: VarInt(1),
+                    velocity: LpVec3::default(),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:rotate_head",
+                corpus_body(&RotateHead {
+                    entity_id: VarInt(1),
+                    head_yaw: 0,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_entity_rot",
+                corpus_body(&MoveEntityRot {
+                    entity_id: VarInt(1),
+                    yaw: 1,
+                    pitch: 2,
+                    on_ground: true,
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:keep_alive",
+                corpus_body(&crate::packets::play::KeepAlive { id: 42 }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:disconnect",
+                corpus_body(&crate::packets::play::Disconnect {
+                    reason: plank_types::TextComponent::text("bye"),
+                }),
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_time",
+                corpus_body(&SetTime {
+                    game_time: 10,
+                    clocks: Vec::new(),
+                }),
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:move_player_pos",
+                corpus_body(&crate::packets::play::MovePlayerPos {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                    flags: 1,
+                }),
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:client_tick_end",
+                corpus_body(&ClientTickEnd),
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:keep_alive",
+                corpus_body(&KeepAliveResponse { id: 42 }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_for_the_corpus() {
+        install_items();
+        let corpus = corpus_packets();
+        let covered: Vec<(&str, &str, &str)> = corpus
+            .iter()
+            .map(|(state, direction, name, _)| (*state, *direction, *name))
+            .collect();
+        for family in TRANSLATED_PACKETS {
+            assert!(covered.contains(family), "corpus misses {family:?}");
+        }
+        assert!(covered.contains(&("play", "clientbound", "minecraft:commands")));
+        for (adapter_label, adapter) in pinning_adapters() {
+            for (state, direction, name, body) in &corpus {
+                for to_session in [true, false] {
+                    let source = if to_session {
+                        adapter.canonical()
+                    } else {
+                        adapter.session()
+                    };
+                    let Some(table) = version_ids::table(source.name(), state, direction) else {
+                        continue;
+                    };
+                    if table.id_of(name).is_none() {
+                        continue;
+                    }
+                    let packet = packet_with_id(source, state, direction, name, body);
+                    assert_rewrite_matches_reference(
+                        &adapter,
+                        state_enum(state),
+                        direction,
+                        to_session,
+                        &packet,
+                        &format!("{adapter_label} {name}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rewrite_matches_the_reference_for_every_id_only_packet() {
+        let body: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
+        for (adapter_label, adapter) in pinning_adapters() {
+            for &(state, direction) in STATE_DIRECTIONS {
+                for to_session in [true, false] {
+                    let (source, target) = if to_session {
+                        (adapter.canonical(), adapter.session())
+                    } else {
+                        (adapter.session(), adapter.canonical())
+                    };
+                    let Some(table) = version_ids::table(source.name(), state, direction) else {
+                        continue;
+                    };
+                    for &(name, id) in table.packets {
+                        let Ok((target_id, needs_payload)) =
+                            reference_classification(source, target, state, direction, id)
+                        else {
+                            continue;
+                        };
+                        if needs_payload {
+                            continue;
+                        }
+                        let mut packet = Vec::new();
+                        VarInt(id).encode(&mut packet).unwrap();
+                        packet.extend_from_slice(&body);
+                        let label = format!("{adapter_label} {state} {direction} {name}");
+                        assert_rewrite_matches_reference(
+                            &adapter,
+                            state_enum(state),
+                            direction,
+                            to_session,
+                            &packet,
+                            &label,
+                        );
+                        let produced = production_rewrite(
+                            &adapter,
+                            state_enum(state),
+                            direction,
+                            to_session,
+                            &packet,
+                        )
+                        .unwrap();
+                        let mut expected = Vec::new();
+                        if adapter.is_identity() {
+                            expected.extend_from_slice(&packet);
+                        } else {
+                            VarInt(target_id).encode(&mut expected).unwrap();
+                            expected.extend_from_slice(&body);
+                        }
+                        assert_eq!(produced, expected, "{label}");
+                    }
+                }
+            }
+        }
+    }
 }
