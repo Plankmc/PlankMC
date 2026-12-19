@@ -829,16 +829,27 @@ fn compute_parity_normalization_factor(
     octave_count: i32,
     amplitude_modifiers: &[f64],
 ) -> f64 {
-    let mut min_octave = i32::MAX;
-    let mut max_octave = i32::MIN;
-    for i in 0..octave_count {
-        let modifier = get_amplitude_modifier(amplitude_modifiers, i);
-        if modifier != 0.0 {
-            min_octave = min_octave.min(i);
-            max_octave = max_octave.max(i);
-        }
-    }
-    base_amplitude * 0.5 * TARGET_DEVIATION / parity_expected_deviation(max_octave - min_octave)
+    let span = span_of_active_octaves(octave_count, amplitude_modifiers);
+    // The product and quotient keep their original order: halved, scaled to the target
+    // deviation, then divided by the expected deviation of that span.
+    let halved = base_amplitude * 0.5;
+    let scaled = halved * TARGET_DEVIATION;
+    scaled / parity_expected_deviation(span)
+}
+
+/// The distance between the first and last octave whose modifier is not zero. The scan
+/// only matters through its ends, so each end is searched for directly; with no active
+/// octave the sentinels keep the span the accumulating scan used to produce.
+fn span_of_active_octaves(octave_count: i32, amplitude_modifiers: &[f64]) -> i32 {
+    let active = |step: i32| get_amplitude_modifier(amplitude_modifiers, step) != 0.0;
+    let first = (0..octave_count)
+        .find(|&step| active(step))
+        .unwrap_or(i32::MAX);
+    let last = (0..octave_count)
+        .rev()
+        .find(|&step| active(step))
+        .unwrap_or(i32::MIN);
+    last - first
 }
 
 /// `parityExpectedDeviation`.
