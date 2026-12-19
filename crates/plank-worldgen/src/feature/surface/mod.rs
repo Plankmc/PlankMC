@@ -816,19 +816,20 @@ fn cut_out_notch(
     };
     for y_off in 0..height - 3 {
         let radius = tapered_round_radius(random, y_off, height, width);
-        carve(level, shape, radius, y_off, false, angle, centre);
+        carve_elliptic_layer(level, shape, radius, y_off, false, angle, centre);
     }
     let mut y_off = -1;
     while y_off > -height + random.next_int_bounded(5) {
         let radius = radius_steep(random, -y_off, height, width);
-        carve(level, shape, radius, y_off, true, angle, centre);
+        carve_elliptic_layer(level, shape, radius, y_off, true, angle, centre);
         y_off -= 1;
     }
 }
 
-/// `carve`: clears iceberg blocks inside one ellipse layer (water below sea level, air above,
-/// with any snow layer left floating on top).
-fn carve(
+/// Clears the berg blocks inside one elliptic notch layer: water below the sea level,
+/// air above it, and on the air path a snow layer left sitting on a cleared cell is
+/// removed too. Cells scan x then z over the exclusive axis bounds.
+fn carve_elliptic_layer(
     level: &mut FeatureLevel<'_>,
     shape: &IcebergShape,
     radius: i32,
@@ -837,29 +838,41 @@ fn carve(
     angle: f64,
     centre: (i32, i32),
 ) {
+    let (axis_a, axis_c) = ellipse_axes_for_layer(radius, shape);
+    for xo in -axis_a..axis_a {
+        for zo in -axis_a..axis_a {
+            if ellipse_distance(xo, zo, centre, axis_a, axis_c, angle) < 0.0 {
+                let pos = offset(shape.origin, xo, y_off, zo);
+                clear_layer_cell(level, pos, under_water);
+            }
+        }
+    }
+}
+
+/// The notch ellipse axes for one layer: the long axis grows with the layer radius,
+/// the short axis is capped.
+fn ellipse_axes_for_layer(radius: i32, shape: &IcebergShape) -> (i32, i32) {
+    let axis_a = radius + 1 + shape.ellipse_a / 3;
+    let axis_c = (radius - 3).min(3) + shape.ellipse_c / 2 - 1;
+    (axis_a, axis_c)
+}
+
+/// Clears one notch cell when it holds berg material (or a snow block): water in the
+/// underwater layer, air above the sea level, where a snow layer resting on the
+/// cleared cell goes with it.
+fn clear_layer_cell(level: &mut FeatureLevel<'_>, pos: BlockPos, under_water: bool) {
     let known = known();
-    let a = radius + 1 + shape.ellipse_a / 3;
-    let c = (radius - 3).min(3) + shape.ellipse_c / 2 - 1;
-    for xo in -a..a {
-        for zo in -a..a {
-            let inside = ellipse_distance(xo, zo, centre, a, c, angle) < 0.0;
-            if !inside {
-                continue;
-            }
-            let pos = offset(shape.origin, xo, y_off, zo);
-            let state = level.block(pos);
-            if !(is_iceberg_state(state) || block_index(state) == known.snow_block_block) {
-                continue;
-            }
-            if under_water {
-                level.set_block(pos, known.water, UPDATE_ALL);
-            } else {
-                level.set_block(pos, known.air, UPDATE_ALL);
-                let above = offset(pos, 0, 1, 0);
-                if block_index(level.block(above)) == known.snow_layer_block {
-                    level.set_block(above, known.air, UPDATE_ALL);
-                }
-            }
+    let state = level.block(pos);
+    if !(is_iceberg_state(state) || block_index(state) == known.snow_block_block) {
+        return;
+    }
+    if under_water {
+        level.set_block(pos, known.water, UPDATE_ALL);
+    } else {
+        level.set_block(pos, known.air, UPDATE_ALL);
+        let above = offset(pos, 0, 1, 0);
+        if block_index(level.block(above)) == known.snow_layer_block {
+            level.set_block(above, known.air, UPDATE_ALL);
         }
     }
 }
