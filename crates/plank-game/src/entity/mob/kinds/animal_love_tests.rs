@@ -648,7 +648,7 @@ fn mule_skeleton_horse_and_zombie_horse_pairs_never_mate() {
 }
 
 #[test]
-fn llama_pair_produces_a_llama_and_a_trader_pair_a_plain_llama() {
+fn llama_pair_produces_a_llama_and_a_trader_pair_a_trader_llama() {
     let (mut world, mother) = world_with("llama", "stick");
     tame(&mut world, mother);
     set_in_love_pair(&mut world, mother);
@@ -657,15 +657,15 @@ fn llama_pair_produces_a_llama_and_a_trader_pair_a_plain_llama() {
     let child = spawn_pair_child(&mut world, mother, partner).expect("a llama calf");
     assert_baby(&world, child, "llama");
 
-    // `TraderLlama` inherits `Llama.getBreedOffspring`, whose `makeNewLlama` creates a
-    // plain llama.
+    // `TraderLlama.makeNewLlama` creates a trader llama (persistent): a trader
+    // pair breeds a trader calf.
     let (mut world, mother) = world_with("trader_llama", "stick");
     tame(&mut world, mother);
     set_in_love_pair(&mut world, mother);
     let partner = add_partner(&mut world, "trader_llama", true);
     assert!(can_mate_pair(&mut world, mother, partner));
     let child = spawn_pair_child(&mut world, mother, partner).expect("a llama calf");
-    assert_baby(&world, child, "llama");
+    assert_baby(&world, child, "trader_llama");
 }
 
 #[test]
