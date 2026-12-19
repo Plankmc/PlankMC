@@ -94,6 +94,16 @@ pub trait LivingCtx {
     fn is_player(&self) -> bool {
         true
     }
+    /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
+    /// food consume sounds are skipped for a silent entity.
+    fn is_silent(&self) -> bool {
+        false
+    }
+    /// `Entity.getSoundSource`: the players category by default; a mob overrides it with its
+    /// own category.
+    fn sound_source(&self) -> crate::world::events::SoundSource {
+        crate::world::events::SoundSource::Players
+    }
     /// The name the scoreboard knows the living entity by (a player's profile name); `None`
     /// when it has none.
     fn scoreboard_name(&self) -> Option<&str> {

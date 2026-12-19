@@ -638,21 +638,27 @@ pub fn dig_speed_factors(effects: &super::Effects) -> DigSpeedFactors {
 }
 
 /// The sound `effect` plays when added (`MobEffect.onEffectAdded`: bad, raid and trial
-/// omen), as a living event heard by everyone around, the entity included.
+/// omen), as a living event heard by everyone around, the entity included. 26.3 plays it
+/// through the level even for a silent entity; 26.4 skips it for a silent entity.
 pub(super) fn sound_on_added(ctx: &mut dyn LivingCtx, effect: u32) {
     let Some(sound) = data(effect).and_then(|data| data.sound_on_added) else {
         return;
     };
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 && ctx.is_silent() {
+        return;
+    }
     let Some(id) = plank_data::registry::static_registry("minecraft:sound_event")
         .and_then(|registry| registry.id_of(sound))
     else {
         return;
     };
-    ctx.events().push(LivingEvent::Sound {
+    let (source, pos) = (ctx.sound_source(), ctx.position());
+    ctx.events().push(LivingEvent::LevelSound {
         sound: id,
+        source,
+        pos,
         volume: 1.0,
         pitch: 1.0,
-        exclude_self: false,
     });
 }
 
