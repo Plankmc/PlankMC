@@ -915,10 +915,6 @@ fn deal(
 
 /// Paper 26.3's event modifiers of one hurt (each a float, as `handleEntityDamage`
 /// stores them), the sequential damage after the magic step and the final damage.
-#[allow(
-    dead_code,
-    reason = "armor, resistance and magic feed the final double sum"
-)]
 struct PaperMods {
     /// `INVULNERABILITY_REDUCTION`: −`lastHurt` in the cooldown branch, else 0.
     invulnerability: f32,
@@ -948,8 +944,9 @@ struct PaperMods {
 /// BASE + BLOCKING + FREEZING + `HARD_HAT` (`computeAmountFromEntityDamageEvent`).
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     clippy::cast_possible_truncation,
-    reason = "the pipeline's stages share the hurt's facts; Paper narrows each modifier double to a float"
+    reason = "the pipeline's stages share the hurt's facts; Paper narrows each modifier double to a float; one modifier step per line"
 )]
 fn deal_paper(
     state: &mut LivingState,
@@ -1026,8 +1023,9 @@ fn deal_paper(
         let absorbed = (dd - (dd - f64::from(state.absorption)).max(0.0)).max(0.0);
         (-absorbed) as f32
     };
-    let mods = PaperMods {
-        invulnerability: if previous == 0.0 { 0.0 } else { -previous },
+    let invulnerability = if previous == 0.0 { 0.0 } else { -previous };
+    let mut mods = PaperMods {
+        invulnerability,
         freezing,
         hard_hat,
         blocking,
@@ -1036,10 +1034,21 @@ fn deal_paper(
         magic,
         absorption,
         after_magic,
-        // The sequential chain's remainder after absorption (the event's double sum
-        // replaces this in the float-precision fix).
-        final_damage: (after_magic - state.absorption).max(0.0),
+        final_damage: 0.0,
     };
+    // `(float) event.getFinalDamage()`: the double sum of the float modifiers in
+    // `DamageModifier` enum order (BASE, INVULNERABILITY_REDUCTION, FREEZING,
+    // HARD_HAT, BLOCKING, ARMOR, RESISTANCE, MAGIC, ABSORPTION).
+    let final_sum = f64::from(base)
+        + f64::from(mods.invulnerability)
+        + f64::from(mods.freezing)
+        + f64::from(mods.hard_hat)
+        + f64::from(mods.blocking)
+        + f64::from(mods.armor)
+        + f64::from(mods.resistance)
+        + f64::from(mods.magic)
+        + f64::from(mods.absorption);
+    mods.final_damage = final_sum as f32;
     let (dealt, broke, absorbed, health_damage) =
         actually_hurt_paper(state, ctx, source, kind, entities, hit, base, &mods);
     // `computeAmountFromEntityDamageEvent`: BASE, BLOCKING, FREEZING, HARD_HAT.
@@ -2560,6 +2569,42 @@ mod tests {
             (12.5, 7.5),
             "vanilla: 10 x 0.75 - 2"
         );
+    }
+
+    /// Paper 26.3's float order: `actuallyHurt` uses `(float) event.getFinalDamage()`,
+    /// a double sum of the float modifiers in enum order, which can differ from the
+    /// sequential float chain by one ulp when several modifiers apply. This hurt
+    /// (helmet factor, 28 armor / 11 toughness, Resistance III, Protection IV on four
+    /// sticks) leaves health bits `0x419cc992` on 26.4 and `0x419cc993` on 26.3.
+    #[test]
+    fn paper_final_damage_is_the_double_sum_of_the_modifiers() {
+        fn health_bits(version: plank_data::GameVersion) -> u32 {
+            plank_data::game_data::with_version(version, || {
+                let mut ctx = TestCtx::new();
+                let mut state = LivingState::new_player();
+                let protection =
+                    plank_items::registry::id_of("minecraft:enchantment", "minecraft:protection")
+                        .unwrap();
+                for slot in [
+                    EquipmentSlot::Head,
+                    EquipmentSlot::Chest,
+                    EquipmentSlot::Legs,
+                    EquipmentSlot::Feet,
+                ] {
+                    let mut stick = item("minecraft:stick");
+                    crate::menu::workstation::set_enchantments(&mut stick, &[(protection, 4)]);
+                    ctx.wear(slot, stick, &mut state);
+                }
+                state.attributes.set_base(names::ARMOR, 28.0);
+                state.attributes.set_base(names::ARMOR_TOUGHNESS, 11.0);
+                with_effect(&mut state, "minecraft:resistance", 3);
+                let falling = DamageSource::of("minecraft:falling_block");
+                hurt(&mut state, &mut ctx, &falling, 37.183_018);
+                state.health.to_bits()
+            })
+        }
+        assert_eq!(health_bits(plank_data::GameVersion::V26_4), 0x419c_c992);
+        assert_eq!(health_bits(plank_data::GameVersion::V26_3), 0x419c_c993);
     }
 
     /// D23 (S21): resistance I–IV leave 8, 6, 4, 2 of 10; V leaves 0 and still counts as a
