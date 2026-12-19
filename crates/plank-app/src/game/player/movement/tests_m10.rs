@@ -1314,3 +1314,47 @@ fn a_riptide_spin_is_not_floating() {
     assert!(rig.online(), "a spinning player is never kicked for flying");
 }
 
+/// #5: the player's collision view uses the level's real world border; a move through it is
+/// stopped by the border replay and rejected, even a small crossing the replay tolerates.
+#[test]
+fn player_moves_respect_the_world_border() {
+    let mut rig = Rig::new();
+    rig.state.world.chunks.world_border.set_size(20.0);
+    let place = |rig: &mut Rig, x: f64| {
+        let at = Vec3::new(x, rig.spawn.y, rig.spawn.z);
+        rig.player().pos = at;
+        rig.player().movement.first_good = at;
+        rig.player().movement.last_good = at;
+        at
+    };
+    // A long move through the border: the replay stops at it, teleported back to the start.
+    let start = place(&mut rig, 8.0);
+    rig.move_to(
+        Vec3::new(12.0, rig.spawn.y, rig.spawn.z),
+        play::move_flags::ON_GROUND,
+    );
+    assert_eq!(rig.positions().len(), 2, "corrected at the border");
+    assert_eq!(rig.pos(), start);
+    // Confirm the teleport, then a short crossing the replay tolerates laterally is still
+    // refused by the border's new-collision check.
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: start.x,
+            y: start.y,
+            z: start.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    rig.tick();
+    let start = place(&mut rig, 9.0);
+    rig.move_to(
+        Vec3::new(9.9, rig.spawn.y, rig.spawn.z),
+        play::move_flags::ON_GROUND,
+    );
+    assert_eq!(rig.positions().len(), 3, "the short crossing is corrected");
+    assert_eq!(rig.pos(), start);
+}
+
