@@ -226,8 +226,8 @@ pub enum Coordinates {
 
 impl Coordinates {
     /// The resolved position (`getPosition`). Local coordinates start from the source's
-    /// anchor: its position, raised by the eye height of the source's player when anchored at
-    /// the eyes.
+    /// anchor: its position, raised by the source entity's eye height when anchored at the
+    /// eyes (nothing without an entity).
     pub fn position(&self, source: &CommandSource, world: &dyn CommandWorld) -> Vec3 {
         match self {
             Self::World { x, y, z } => Vec3::new(
@@ -237,10 +237,20 @@ impl Coordinates {
             ),
             Self::Local(local) => {
                 let mut origin = source.pos;
-                if source.anchor == Anchor::Eyes
-                    && let Some(player) = source.entity.and_then(|c| world.player(c))
-                {
-                    origin.y += player.eye_height;
+                if source.anchor == Anchor::Eyes {
+                    // The source entity's own eye height; a source without an entity (the
+                    // console) anchors at the feet.
+                    origin.y += match (source.entity, source.store_entity) {
+                        (Some(connection), _) => world
+                            .player(connection)
+                            .map_or(0.0, |player| player.eye_height),
+                        (None, Some(id)) => world
+                            .entities()
+                            .iter()
+                            .find(|entity| entity.id == id)
+                            .map_or(0.0, |entity| entity.eye_height),
+                        _ => 0.0,
+                    };
                 }
                 local.apply(origin, source.rot)
             }

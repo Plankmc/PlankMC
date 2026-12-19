@@ -1296,6 +1296,32 @@ fn execute_in_scales_the_position_by_the_dimension_scale() {
 }
 
 #[test]
+fn anchored_eyes_and_local_coordinates_use_the_entity_eye_height() {
+    let mut levels = levels();
+    // The console has no entity: anchored eyes are the feet (the spawn corner), not +1.62.
+    levels.rcon("execute anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, -60, 0)),
+        stone()
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, -59, 0)),
+        stone()
+    );
+    // An armor stand's eyes are higher than a player's 1.62: from y=64.3 they reach block
+    // 66, where a player's eyes (65.92) would stay in block 65.
+    levels.rcon("summon minecraft:armor_stand 0 64.3 0");
+    levels.rcon(
+        "execute as @e[type=minecraft:armor_stand] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, 66, 0)),
+        stone(),
+        "the stand's eye height (not 1.62) placed the block"
+    );
+}
+
+#[test]
 fn if_blocks_ignores_block_entity_positions() {
     let mut levels = levels();
     levels.rcon("setblock 0 -60 0 chest");

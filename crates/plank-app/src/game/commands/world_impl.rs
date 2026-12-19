@@ -98,6 +98,10 @@ impl CommandWorld for StateWorld<'_> {
                     );
                 }
                 view.rot = (player.pitch(), player.yaw());
+                // The pose eye height (`getEyeHeight`): crouching, swimming and sleeping
+                // eyes sit lower than the standing 1.62.
+                let scale = player.living().attributes.value("minecraft:scale");
+                view.eye_height = player.pose().eye_height(scale);
                 view.game_mode = player.game_mode();
                 view.level = player.level();
                 view.tags = player.tags().to_vec();

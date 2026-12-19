@@ -1500,18 +1500,38 @@ fn score_matches(
     Ok(range.matches(score.value) != negate)
 }
 
-/// The source's anchor position (feet, or eyes at 1.62 above for a player).
-fn anchor_position(source: &CommandSource) -> Vec3 {
+/// The eye height of the source's entity (a player's pose height, a stored entity's type
+/// height), or 0 without an entity (`EntityAnchorArgument.Anchor.apply`).
+fn source_eye_height(source: &CommandSource, world: &dyn CommandWorld) -> f64 {
+    match (source.entity, source.store_entity) {
+        (Some(connection), _) => world
+            .player(connection)
+            .map_or(0.0, |player| player.eye_height),
+        (None, Some(id)) => world
+            .entities()
+            .iter()
+            .find(|entity| entity.id == id)
+            .map_or(0.0, |entity| entity.eye_height),
+        _ => 0.0,
+    }
+}
+
+/// The source's anchor position (feet, or eyes at the source entity's eye height above).
+fn anchor_position(source: &CommandSource, world: &dyn CommandWorld) -> Vec3 {
     match source.anchor {
         Anchor::Feet => source.pos,
-        Anchor::Eyes => Vec3::new(source.pos.x, source.pos.y + 1.62, source.pos.z),
+        Anchor::Eyes => Vec3::new(
+            source.pos.x,
+            source.pos.y + source_eye_height(source, world),
+            source.pos.z,
+        ),
     }
 }
 
 /// The source looking at `target`: vanilla's yaw `atan2(dz, dx) - 90` and pitch
-/// `-atan2(dy, horizontal)` in degrees.
-fn facing(source: &CommandSource, target: Vec3) -> CommandSource {
-    let from = anchor_position(source);
+/// `-atan2(dy, horizontal)` in degrees, both wrapped (`CommandSourceStack.facing`).
+fn facing(source: &CommandSource, target: Vec3, world: &dyn CommandWorld) -> CommandSource {
+    let from = anchor_position(source, world);
     let delta = Vec3::new(target.x - from.x, target.y - from.y, target.z - from.z);
     let horizontal = delta.x.hypot(delta.z);
     #[allow(
@@ -1525,7 +1545,10 @@ fn facing(source: &CommandSource, target: Vec3) -> CommandSource {
     )]
     let pitch = -delta.y.atan2(horizontal).to_degrees() as f32;
     let mut source = source.clone();
-    source.rot = (pitch, yaw);
+    source.rot = (
+        crate::game::commands::arguments::wrap_degrees(pitch),
+        crate::game::commands::arguments::wrap_degrees(yaw),
+    );
     source
 }
 
@@ -1607,7 +1630,11 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         argument("pos", Vec3Argument::vec3()).redirect_game(registry, execute, |context, exec| {
             let coordinates = *context.argument::<Coordinates>("pos")?;
             let target = coordinates.position(context.source(), &StateWorld::new(exec.state()));
-            Ok(facing(context.source(), target))
+            Ok(facing(
+                context.source(),
+                target,
+                &StateWorld::new(exec.state()),
+            ))
         });
     let facing_entity =
         literal("entity").then(argument("targets", EntityArgument::entities()).then(
@@ -1621,12 +1648,16 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                         .iter()
                         .map(|target| {
                             let (_, pos, _) = placement(target);
+                            let eye_height = match target {
+                                SelectorTarget::Player(player) => player.eye_height,
+                                SelectorTarget::Entity(entity) => entity.eye_height,
+                            };
                             let target = if anchor == Anchor::Eyes {
-                                Vec3::new(pos.x, pos.y + 1.62, pos.z)
+                                Vec3::new(pos.x, pos.y + eye_height, pos.z)
                             } else {
                                 pos
                             };
-                            facing(context.source(), target)
+                            facing(context.source(), target, &StateWorld::new(exec.state()))
                         })
                         .collect())
                 },
