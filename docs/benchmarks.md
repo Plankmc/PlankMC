@@ -5116,3 +5116,41 @@ CPUs, 26.4 mode, three blocks): RSS at the bots moment BASE median 319.13 MiB, B
 measurable RSS change in either direction, and mean tick time likewise inside its band
 (BASE 6.85 ms, S123 6.50 ms, band 6.94 %). Region files: 40.4 MiB in every 26.4 arm and
 36.3 MiB in 26.3, as at the base.
+
+## 2026-12-19 - Chunk biome sets: scanned once per proto chunk, then word by word
+
+Base `d8afe182`, then two steps for the biome set a decoration collects from the nine
+chunks around its centre: remember each proto chunk's occurring set (computed once on
+first ask and kept with the proto chunk, whose biomes no later step writes), then scan
+the packed storage word by word with an early exit once every palette index is marked
+(exact because a container test pins that no constructor leaves a storage value past
+its palette). Arms BASE (base), BASE2 (base again, the noise band), S2 (the remembered
+set) and S23 (both steps), plus BASE and S23 in 26.3 bulk w1; seed 1234567, server
+pinned to 4 CPUs, three blocks per cell with rotated arm order, on a 6-vCPU cloud VM.
+Primary metric: server user+sys CPU per unique chunk. Every run sent the expected chunk
+set (bulk 4,225 FULL, view 3,725 received and 4,489 FULL).
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S2/BASE | S23/S2 | S23/BASE |
+|---|---:|---:|---:|---:|---:|
+| bulk r32 w1 (26.4) | 15.16 | 0.998 [0.997-1.004], band 0.4 % | 0.940 [0.936-0.941] | 0.986 [0.982-0.991] | 0.927 [0.924-0.928] |
+| bulk r32 w4 (26.4) | 21.21 | 0.998 [0.997-1.001], band 0.3 % | 0.934 [0.930-0.936] | 0.992 [0.992-0.994] | 0.926 [0.924-0.928] |
+| view r32 default (26.4) | 17.81 | 0.998 [0.997-0.999], band 0.3 % | 0.963 [0.958-0.966] | 0.996 [0.992-0.998] | 0.955 [0.955-0.962] |
+| bulk r32 w1 (26.3) | 14.28 | - | - | - | 0.993 [0.992-0.997] |
+
+Absolute medians (CPU ms/chunk): bulk w1 BASE 15.16, S2 14.25, S23 14.04; bulk w4
+BASE 21.21, S2 19.84, S23 19.68; view BASE 17.81, S2 17.13, S23 17.02; 26.3 bulk w1
+BASE 14.28, S23 14.17. Wall follows CPU (S23/BASE 0.925 / 0.935 / 0.954 in the 26.4
+cells). The remembered set is the large step (about 6 % of bulk CPU and 4 % of view
+CPU, beyond every band and in the same direction in every block); the word scan adds
+about 1 % in bulk and 0.4 % in view, beyond the bulk bands and by a hair in view.
+26.3 mode did not get slower.
+
+Peak RSS (medians): bulk w1 BASE 399 MiB, S23 400 (ratio 1.001, band 0.1 %); bulk w4
+BASE 543, S23 530 (block 2 read 542 MiB in every arm); view BASE 647, S23 651 (1.006
+[1.003-1.007], band 0.8 %; per block 647/647/649 against 651/651/651, inside the 1 %
+allowance that applies with a clear CPU win). The rise is the remembered set itself:
+one short sorted slice per retained proto chunk, dropped with the chunk, with no
+retention beyond the chunk's lifetime in the decoration window or the finished cache.
+Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
