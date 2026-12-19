@@ -124,6 +124,8 @@ pub fn plank_server_gen(
             proxy_protocol: false,
             login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
             connection_throttle: std::time::Duration::ZERO,
+            max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
             allowed_connection_ids: String::new(),
         },
         plank: plank_config::PlankConfig {

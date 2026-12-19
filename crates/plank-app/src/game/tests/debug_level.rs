@@ -56,7 +56,7 @@ fn state_of(generator: Arc<dyn ChunkGenerator>) -> (ServerState, Arc<MemoryStora
         storage: storage.clone(),
         features: None,
     };
-    let GameInbox { tx, rx } = inbox;
+    let GameInbox { tx, rx, .. } = inbox;
     let state = ServerState::new(
         settings,
         Arc::new(SharedState::default()),

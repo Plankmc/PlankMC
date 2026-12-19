@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::ids::configuration::{clientbound as cb, serverbound as sb};
 use crate::packets::serverbound_enum;
 use crate::types::{BoundedRawBytes, BoundedString, Nbt, RawBytes, VarInt};
-use crate::{Decode, Encode, Packet};
+use crate::{Decode, DecodeError, Encode, Packet};
 
 // --- shared payloads ------------------------------------------------------------------------
 
@@ -187,12 +187,33 @@ pub struct ResourcePackResponse {
     pub action: VarInt,
 }
 
+/// How many packs a `select_known_packs` response may list: vanilla decodes the list with
+/// a limit of 64 entries (`ByteBufCodecs.list(64)` in both 26.3 and 26.4), so a longer
+/// answer is refused before its packs are read.
+pub const MAX_KNOWN_PACKS: usize = 64;
+
 /// `minecraft:select_known_packs` (serverbound): the offered packs the client knows.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Packet)]
 #[packet(id = sb::SELECT_KNOWN_PACKS)]
 pub struct SelectKnownPacksResponse {
     /// Packs known by the client.
     pub packs: Vec<KnownPack>,
+}
+
+impl Decode for SelectKnownPacksResponse {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let len = crate::codec::read_length(input)?;
+        if len > MAX_KNOWN_PACKS {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(len).unwrap_or(i64::MAX),
+            ));
+        }
+        let mut packs = Vec::with_capacity(len);
+        for _ in 0..len {
+            packs.push(KnownPack::decode(input)?);
+        }
+        Ok(Self { packs })
+    }
 }
 
 /// `minecraft:accept_code_of_conduct` (serverbound, empty).
@@ -246,6 +267,42 @@ mod tests {
             .unwrap();
         body.extend_from_slice(&vec![7u8; 32768]);
         assert!(decode_exact::<ServerboundCustomPayload>(&body).is_err());
+    }
+
+    #[test]
+    fn known_packs_response_is_limited_to_sixty_four() {
+        // Vanilla decodes the response with a 64-entry list limit: a 65th pack is refused
+        // before its bytes are read, however short each pack is on the wire.
+        let pack = KnownPack {
+            namespace: String::new(),
+            id: String::new(),
+            version: String::new(),
+        };
+        let body = |count: usize| {
+            let mut body = Vec::new();
+            crate::types::VarInt(i32::try_from(count).unwrap())
+                .encode(&mut body)
+                .unwrap();
+            for _ in 0..count {
+                pack.encode(&mut body).unwrap();
+            }
+            body
+        };
+        assert_eq!(
+            decode_exact::<SelectKnownPacksResponse>(&body(64))
+                .unwrap()
+                .packs
+                .len(),
+            64
+        );
+        assert_eq!(
+            decode_exact::<SelectKnownPacksResponse>(&body(65)),
+            Err(crate::DecodeError::InvalidLength(65))
+        );
+        assert_eq!(
+            decode_exact::<SelectKnownPacksResponse>(&body(100_000)),
+            Err(crate::DecodeError::InvalidLength(100_000))
+        );
     }
 
     #[test]

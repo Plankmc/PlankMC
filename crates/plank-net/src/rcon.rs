@@ -137,7 +137,15 @@ impl RconServer {
                             info!("Thread {name} shutting down");
                         });
                     }
-                    Err(e) => info!("IO exception: {e}"),
+                    Err(e) => {
+                        info!("IO exception: {e}");
+                        // Pause before retrying (1 s, as Netty does): at the descriptor
+                        // limit an immediate retry would spin on the readable listener.
+                        tokio::select! {
+                            () = &mut shutdown => break,
+                            () = tokio::time::sleep(crate::ACCEPT_ERROR_BACKOFF) => {}
+                        }
+                    }
                 },
             }
         }

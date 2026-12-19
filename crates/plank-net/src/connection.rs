@@ -3,13 +3,13 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
-    LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
+    LoginAttempt, LoginDecision, Outbound, PacketLimiter, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{
@@ -28,6 +28,7 @@ use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
     DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
+use plank_types::text::{NamedColor, TextColor};
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -48,6 +49,60 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
+/// Packets one connection may have waiting between its reader and the game. When the queue
+/// is full the reader waits instead of reading more from the socket (backpressure), so one
+/// connection can never fill the game thread's inbox.
+const INBOUND_QUEUE_CAPACITY: usize = 512;
+/// How long the socket is still drained (and discarded) after the writer closed it: the
+/// reader has already stopped forwarding, but dropping the read half at once would close
+/// the socket while the client may still be writing its last replies, and the resulting
+/// reset can destroy the disconnect packet it has not read yet.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
+/// Tells a connection's reader that its writer closed (a kick reaches the writer as
+/// `Close`): the reader stops at once instead of delivering packets until EOF or its read
+/// timeout. The flag covers a reader that is not waiting; the notify wakes one that is.
+#[derive(Debug, Default)]
+struct ReaderStop {
+    stopped: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl ReaderStop {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn stop(&self) {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            // `notify_one` also stores a permit when nobody is waiting yet, so a reader
+            // that reaches its wait next still wakes at once.
+            self.notify.notify_one();
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+/// The kick reason for a connection over its packet rate (Paper's `packet-limiter`
+/// kick message).
+fn packet_rate_reason() -> TextComponent {
+    TextComponent::translatable("disconnect.exceeded_packet_rate", vec![])
+        .color(TextColor::Named(NamedColor::Red))
+}
+
+/// The kick reason for a packet whose id the protocol has no entry for: vanilla closes
+/// the connection on it, with this text inside `disconnect.genericReason`.
+fn unknown_packet_reason(id: i32) -> TextComponent {
+    TextComponent::translatable(
+        "disconnect.genericReason",
+        vec![TextComponent::text(format!(
+            "Internal Exception: Received unknown packet id {id}"
+        ))],
+    )
+}
 
 /// Why a connection ended.
 #[derive(Debug, thiserror::Error)]
@@ -417,7 +472,9 @@ pub(crate) async fn handle(
     match intention.intent {
         Intent::Status => {
             conn.set_state(State::Status);
-            conn.set_deadline(None);
+            // The status exchange keeps the connection deadline from the accept: it is
+            // absolute, so bytes trickled in slowly cannot hold the connection open
+            // past it (a normal ping completes in milliseconds).
             conn.state = State::Status;
             status_phase(&mut conn, &shared).await
         }
@@ -1147,6 +1204,7 @@ async fn configuration_phase(
     result
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per configuration packet")]
 async fn configuration_loop(
     conn: &mut Conn,
     shared: &Shared,
@@ -1169,26 +1227,35 @@ async fn configuration_loop(
     );
     // The spawn preparation's answer, while the game prepares it.
     let mut gate: Option<flume::Receiver<SpawnGate>> = None;
+    // The same packet rate limit as in play, applied to every configuration packet before
+    // it is decoded, and the known-packs answer is accepted once (vanilla's registries
+    // task finishes on the first answer).
+    let mut limiter = PacketLimiter::all_packets();
+    let mut packs_answered = false;
 
     loop {
         // Drain every complete packet before waiting for more bytes.
         while let Some(packet) = conn.decoder.next_packet()? {
+            if !limiter.allow(Instant::now()) {
+                return config_disconnect(conn, packet_rate_reason()).await;
+            }
             let packet = conn.translate_serverbound(&packet)?;
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
+                cfg::Serverbound::SelectKnownPacks(_) if packs_answered => {
+                    trace!("ignoring a second select_known_packs answer");
+                }
                 cfg::Serverbound::SelectKnownPacks(response) => {
+                    packs_answered = true;
                     // Like vanilla's `SynchronizeRegistriesTask`: only an exact echo of the
-                    // offer lets us omit entry data; anything else gets full data.
+                    // offer lets us omit entry data; anything else gets full data. Only
+                    // the count is logged, never the received list.
                     let registries = if response.packs == plan.known_packs {
                         &plan.registries
                     } else {
-                        let packs: Vec<String> = response
-                            .packs
-                            .iter()
-                            .map(|p| format!("{}:{}:{}", p.namespace, p.id, p.version))
-                            .collect();
                         info!(
-                            "Client answered known packs {packs:?} instead of the core pack;                              sending full registry data"
+                            "Client answered {} known packs instead of the core pack; sending full registry data",
+                            response.packs.len()
                         );
                         &plan.registries_with_data
                     };
@@ -1287,6 +1354,10 @@ impl Drop for LeaveOnDrop {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "join, reader and writer in one sequence"
+)]
 async fn play_phase(
     id: ConnectionId,
     conn: Conn,
@@ -1335,6 +1406,9 @@ async fn play_phase(
         )),
     });
     let dropped = Arc::clone(&shared.dropped_packets);
+    // The writer tells the reader when the game closed the connection (a kick reaches the
+    // writer as `Close`): the reader then stops instead of reading on until EOF.
+    let stop = Arc::new(ReaderStop::new());
     let writer_task = tokio::spawn(write_loop(
         writer,
         encoder,
@@ -1344,19 +1418,99 @@ async fn play_phase(
         pending,
         pending_bytes,
         dropped,
+        Arc::clone(&stop),
     ));
 
+    // Decoded packets wait in this connection's own bounded queue; the forwarder hands
+    // them to the game. When the queue is full the reader waits in `send_async` below
+    // (backpressure), and after a stop it only drains and discards.
+    let (inbound_tx, inbound_rx) = flume::bounded(INBOUND_QUEUE_CAPACITY);
+    let forwarder_stop = Arc::clone(&stop);
+    let forwarder_game = Arc::clone(&shared.ports.game);
+    let forwarder = tokio::spawn(async move {
+        while let Ok(mut packet) = inbound_rx.recv_async().await {
+            // Queueing never blocks this task: when the game's network credits are all
+            // in use the packet comes back and the forwarder waits (asynchronously)
+            // for the loop to receive one and hand a credit back. The reader pauses
+            // behind its bounded queue meanwhile, not a runtime thread.
+            while !forwarder_stop.is_stopped() {
+                match forwarder_game.packet(id, packet) {
+                    Ok(()) => break,
+                    Err(returned) => {
+                        packet = returned;
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+            }
+        }
+    });
+
+    let session = adapter.session();
+    let serverbound_ids = version_ids::table(session.name(), "play", "serverbound");
+    let mut limiter = PacketLimiter::all_packets();
     let mut read_cipher = read_cipher;
     let result = async {
         loop {
+            if stop.is_stopped() {
+                return Err::<(), _>(ConnectionError::Disconnected(
+                    "the connection was closed".to_owned(),
+                ));
+            }
             while let Some(packet) = decoder.next_packet()? {
+                if stop.is_stopped() {
+                    return Err::<(), _>(ConnectionError::Disconnected(
+                        "the connection was closed".to_owned(),
+                    ));
+                }
+                // An id the protocol has no entry for closes the connection (vanilla
+                // refuses it in the codec): kick through the game, then stop reading.
+                let (raw_id, _) = split_packet_id(&packet)?;
+                let known = serverbound_ids.is_some_and(|table| table.name_of(raw_id).is_some());
+                if !known {
+                    let reason = unknown_packet_reason(raw_id);
+                    let text = reason.to_plain_string();
+                    shared.ports.game.kick(id, reason);
+                    stop.stop();
+                    return Err::<(), _>(ConnectionError::Disconnected(text));
+                }
+                // The packet rate limit runs here, before the packet is queued to the
+                // game: over the rate there is nothing left to forward.
+                if !limiter.allow(Instant::now()) {
+                    let reason = packet_rate_reason();
+                    let text = reason.to_plain_string();
+                    shared.ports.game.kick(id, reason);
+                    stop.stop();
+                    return Err::<(), _>(ConnectionError::Disconnected(text));
+                }
                 let packet = adapter.serverbound(state, &packet)?;
                 let decoded = play::Serverbound::decode_packet(&packet)?;
-                shared.ports.game.packet(id, decoded);
+                if let play::Serverbound::Unknown(unknown) = &decoded {
+                    // A real packet this server does not model yet: counted above, then
+                    // ignored here instead of forwarded as an opaque body.
+                    trace!(
+                        "ignoring unmodelled play packet {:#04x} ({} bytes)",
+                        unknown.id,
+                        unknown.body.len()
+                    );
+                    continue;
+                }
+                if inbound_tx.send_async(decoded).await.is_err() {
+                    return Err::<(), _>(ConnectionError::Disconnected(
+                        "the connection was closed".to_owned(),
+                    ));
+                }
             }
-            let n = tokio::time::timeout(READ_TIMEOUT, reader.read(&mut read_buf))
-                .await
-                .map_err(|_| ConnectionError::Timeout)??;
+            let read = tokio::select! {
+                read = tokio::time::timeout(READ_TIMEOUT, reader.read(&mut read_buf)) => {
+                    Some(read.map_err(|_| ConnectionError::Timeout)??)
+                }
+                () = stop.notify.notified() => None,
+            };
+            let Some(n) = read else {
+                return Err::<(), _>(ConnectionError::Disconnected(
+                    "the connection was closed".to_owned(),
+                ));
+            };
             if n == 0 {
                 return Err::<(), _>(ConnectionError::Closed);
             }
@@ -1370,16 +1524,36 @@ async fn play_phase(
     .await;
 
     debug!("{name} ({id}) reader finished: {result:?}");
+    // The forwarder ends when the queue's sender is gone; it has handed every queued
+    // packet to the game (or discarded them after a stop) before the leave below, so the
+    // game sees this connection's packets in order and its leave last.
+    drop(inbound_tx);
+    let _ = forwarder.await;
     // Tell the game now: it drops the sink when it removes the player, which ends the writer
     // waited for below. On a panic the guard still runs while unwinding.
     drop(leave);
     let _ = writer_task.await;
+    if stop.is_stopped() {
+        // Forwarding has stopped; drain the socket briefly (see `CLOSE_GRACE`) instead of
+        // dropping the read half onto whatever the client still sends.
+        let deadline = Instant::now() + CLOSE_GRACE;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, reader.read(&mut read_buf)).await {
+                Ok(Ok(0) | Err(_)) | Err(_) => break,
+                Ok(Ok(_)) => {}
+            }
+        }
+    }
     result
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the writer's halves, cipher, adapter and both queue counters"
+    reason = "one per writer input: halves, cipher, adapter, both queue counters, stop"
 )]
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
@@ -1390,6 +1564,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     pending: Arc<AtomicUsize>,
     pending_bytes: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
+    stop: Arc<ReaderStop>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     'batches: while let Ok(batch) = rx.recv_async().await {
@@ -1405,6 +1580,11 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             .sum();
         pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
         for message in batch {
+            // A kick reaches this writer as `Close`: stop the reader before the tail is
+            // even written, so nothing more it sends can be forwarded.
+            if matches!(message, Outbound::Close) {
+                stop.stop();
+            }
             if !write_message(
                 message,
                 &mut writer,
@@ -1416,10 +1596,13 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             )
             .await
             {
+                stop.stop();
                 break 'batches;
             }
         }
     }
+    // The sink is gone (the game removed the player): the reader has nothing to feed.
+    stop.stop();
     let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
 }
 
@@ -1624,6 +1807,14 @@ mod tests {
         assert!(dropped_packet_line(1, "unknown", "x").starts_with(DROPPED_PACKET_LOG));
     }
 
+    #[test]
+    fn reader_stop_wakes_a_late_waiter() {
+        let stop = ReaderStop::new();
+        stop.stop();
+        stop.stop();
+        assert!(stop.is_stopped());
+    }
+
     /// A packet the adapter rejects is dropped, and the rest of its batch still goes out.
     #[tokio::test]
     async fn an_untranslatable_packet_does_not_end_the_batch() {
@@ -1661,7 +1852,13 @@ mod tests {
 
     impl GameGateway for LeaveRecorder {
         fn join(&self, _request: JoinRequest) {}
-        fn packet(&self, _connection: ConnectionId, _packet: play::Serverbound) {}
+        fn packet(
+            &self,
+            _connection: ConnectionId,
+            _packet: play::Serverbound,
+        ) -> std::result::Result<(), play::Serverbound> {
+            Ok(())
+        }
         fn leave(&self, connection: ConnectionId) {
             self.0.lock().unwrap().push(connection);
         }
@@ -1750,6 +1947,7 @@ mod tests {
             Arc::clone(&pending),
             Arc::clone(&pending_bytes),
             Arc::new(AtomicU64::new(0)),
+            Arc::new(ReaderStop::new()),
         ));
         // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
         // the writer run (and block) between sends, as it does on its own thread in play.

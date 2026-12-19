@@ -11,9 +11,11 @@
 //!    identity offline, then enables compression.
 //! 3. **Configuration**: sends the shared [`ConfigurationPlan`](plank_ports::ConfigurationPlan)
 //!    and negotiates known packs, with keep-alives.
-//! 4. **Play**: hands the player to the game through [`GameGateway`]. A reader task forwards
-//!    decoded packets; a writer task drains the player's outbound queue, frames and compresses
-//!    packets, and writes once per flush.
+//! 4. **Play**: hands the player to the game through [`GameGateway`]. The reader applies
+//!    the packet rate limit, queues decoded packets in a bounded per-connection queue (it
+//!    waits when the queue is full) and a forwarder hands them to the game; a writer task
+//!    drains the player's outbound queue, frames and compresses packets, and writes once
+//!    per flush. A kick closes the writer, which stops the reader at once.
 //!
 //! [`rcon`] is the remote console listener (Source RCON), driving
 //! [`RconGateway`](plank_ports::RconGateway).
@@ -30,9 +32,10 @@ mod sink;
 pub mod tap;
 mod throttle;
 
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use plank_data::game_version::GameVersion;
@@ -55,6 +58,81 @@ pub const DEFAULT_CONNECTION_THROTTLE: Duration = Duration::from_millis(4000);
 
 /// Concurrent session-server calls allowed, as in Paper (M5 design D4/D16).
 pub(crate) const AUTH_PERMITS: usize = 32;
+
+/// The default total connection cap (`plank-max-connections`): 4096 connections open at
+/// once (status, login and play together) — far past any normal server, small enough that
+/// idle connections cannot accumulate without bound. 0 disables the cap.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+
+/// The default per-address connection cap (`plank-max-connections-per-ip`): 1024
+/// connections from one address. 0 disables the cap.
+pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 1024;
+
+/// How long the accept loops pause after an accept error (1 second, as in Netty): at the
+/// file-descriptor limit the listener stays readable, so retrying at once would spin.
+pub(crate) const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_secs(1);
+
+/// Counts the connections open at once, in total and per client address, and refuses new
+/// ones over the configured caps. A [`ConnectionGuard`] holds one slot until its
+/// connection ends.
+pub(crate) struct ConnectionLimiter {
+    total: AtomicUsize,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
+    max_total: usize,
+    max_per_ip: usize,
+}
+
+impl ConnectionLimiter {
+    fn new(max_total: usize, max_per_ip: usize) -> Arc<Self> {
+        Arc::new(Self {
+            total: AtomicUsize::new(0),
+            per_ip: Mutex::new(HashMap::new()),
+            max_total,
+            max_per_ip,
+        })
+    }
+
+    /// Takes a slot for a connection from `ip`, or returns `None` when a cap is reached
+    /// (a cap of 0 disables that limit).
+    fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<ConnectionGuard> {
+        let mut per_ip = self.per_ip.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.max_total > 0 && self.total.load(Ordering::SeqCst) >= self.max_total {
+            return None;
+        }
+        if self.max_per_ip > 0 && per_ip.get(&ip).copied().unwrap_or(0) >= self.max_per_ip {
+            return None;
+        }
+        self.total.fetch_add(1, Ordering::SeqCst);
+        *per_ip.entry(ip).or_insert(0) += 1;
+        Some(ConnectionGuard {
+            limiter: Arc::clone(self),
+            ip,
+        })
+    }
+
+    fn release(&self, ip: IpAddr) {
+        self.total.fetch_sub(1, Ordering::SeqCst);
+        let mut per_ip = self.per_ip.lock().unwrap_or_else(PoisonError::into_inner);
+        match per_ip.get_mut(&ip) {
+            Some(count) if *count > 1 => *count -= 1,
+            _ => {
+                per_ip.remove(&ip);
+            }
+        }
+    }
+}
+
+/// One held connection slot; dropping it hands the slot back.
+pub(crate) struct ConnectionGuard {
+    limiter: Arc<ConnectionLimiter>,
+    ip: IpAddr,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.limiter.release(self.ip);
+    }
+}
 
 /// Why [`NetServer::bind`] could not start.
 #[derive(Debug, thiserror::Error)]
@@ -82,12 +160,19 @@ pub struct NetSettings {
     /// forwarded client address (Paper's `proxies.proxy-protocol`). When on, a missing or
     /// malformed header closes the connection.
     pub proxy_protocol: bool,
-    /// The slow-login deadline covering the login exchange.
+    /// The slow-login deadline covering the login exchange. The status exchange shares
+    /// this connection deadline, so trickled bytes cannot hold it open.
     pub login_timeout: Duration,
     /// The per-address login throttle window (Paper's `settings.connection-throttle`):
     /// a login handshake from an address that logged in again inside the window is refused.
     /// Zero disables it; loopback addresses are never throttled.
     pub connection_throttle: Duration,
+    /// `plank-max-connections`: the most connections open at once in total (status, login
+    /// and play); 0 means no limit. Connections over the cap are closed at accept.
+    pub max_connections: usize,
+    /// `plank-max-connections-per-ip`: the most connections open at once from one client
+    /// address (the socket peer, before any proxy header); 0 means no limit.
+    pub max_connections_per_ip: usize,
     /// The Minecraft release this server speaks: its protocol is accepted in the handshake
     /// and advertised in the status.
     pub game_version: GameVersion,
@@ -126,6 +211,8 @@ pub(crate) struct Shared {
     pub auth_slots: Arc<Semaphore>,
     /// The per-address login throttle over the listening socket.
     pub(crate) throttle: throttle::ConnectionThrottle,
+    /// The open-connection caps (total and per address), counted from accept to close.
+    pub connections: Arc<ConnectionLimiter>,
     /// Clientbound play packets the version adapter could not translate and dropped.
     pub(crate) dropped_packets: Arc<AtomicU64>,
 }
@@ -153,6 +240,8 @@ impl NetServer {
         let server_key = ServerKey::generate()?;
         let listener = TcpListener::bind(settings.bind).await?;
         let throttle = throttle::ConnectionThrottle::new(settings.connection_throttle);
+        let connections =
+            ConnectionLimiter::new(settings.max_connections, settings.max_connections_per_ip);
         Ok(Self {
             listener,
             shared: Arc::new(Shared {
@@ -162,6 +251,7 @@ impl NetServer {
                 server_key,
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
                 throttle,
+                connections,
                 dropped_packets: Arc::new(AtomicU64::new(0)),
             }),
             next_id: AtomicU64::new(1),
@@ -189,17 +279,73 @@ impl NetServer {
                 () = &mut shutdown => break,
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, peer)) => {
+                        // Over a connection cap the socket is closed at once, before any
+                        // byte is read; the slot is held for the connection's lifetime.
+                        let Some(guard) = self.shared.connections.try_acquire(peer.ip()) else {
+                            debug!("refusing connection from {peer}: connection limit reached");
+                            continue;
+                        };
                         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
                         let shared = Arc::clone(&self.shared);
                         tokio::spawn(async move {
+                            let _guard = guard;
                             if let Err(e) = connection::handle(id, stream, peer, shared).await {
                                 debug!("connection {id} ({peer}) closed: {e}");
                             }
                         });
                     }
-                    Err(e) => warn!("failed to accept a connection: {e}"),
+                    Err(e) => {
+                        warn!("failed to accept a connection: {e}");
+                        // Pause before retrying (1 s, as Netty does): at the descriptor
+                        // limit the listener stays readable and an immediate retry would
+                        // spin, logging every iteration.
+                        tokio::select! {
+                            () = &mut shutdown => break,
+                            () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+                        }
+                    }
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::from([127, 0, 0, last])
+    }
+
+    #[test]
+    fn caps_bound_total_and_per_address_connections() {
+        let limiter = ConnectionLimiter::new(2, 1);
+        let first = limiter.try_acquire(ip(10)).expect("first connection");
+        // The per-address cap refuses a second connection from the same address.
+        assert!(limiter.try_acquire(ip(10)).is_none());
+        let second = limiter.try_acquire(ip(11)).expect("second connection");
+        // The total cap refuses a third from anywhere.
+        assert!(limiter.try_acquire(ip(12)).is_none());
+        // Dropping a guard hands its slot (and per-address slot) back.
+        drop(first);
+        let third = limiter.try_acquire(ip(10)).expect("slot handed back");
+        drop(second);
+        drop(third);
+        assert!(limiter.try_acquire(ip(10)).is_some());
+    }
+
+    #[test]
+    fn a_zero_cap_disables_its_limit() {
+        let limiter = ConnectionLimiter::new(0, 0);
+        let guards: Vec<_> = (0..300)
+            .map(|_| limiter.try_acquire(ip(1)).expect("unlimited"))
+            .collect();
+        assert_eq!(guards.len(), 300);
+    }
+
+    #[test]
+    fn accept_errors_pause_for_one_second() {
+        assert_eq!(ACCEPT_ERROR_BACKOFF, Duration::from_secs(1));
     }
 }

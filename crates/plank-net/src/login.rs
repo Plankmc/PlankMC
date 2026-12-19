@@ -127,9 +127,10 @@ mod tests {
     use bytes::Bytes;
     use plank_data::GameVersion;
     use plank_ports::{
-        AuthOutcome, AuthenticatedProfile, Authenticator, ConfigurationPlan, ConfigurationSource,
-        ForwardedPlayer, ForwardingError, GameGateway, JoinRequest, LoginAttempt, LoginDecision,
-        LoginGate, Outbound, ProxyForwarding, ServerStatus, SessionQuery, StatusProvider,
+        AuthOutcome, AuthenticatedProfile, Authenticator, ClientSink, ConfigurationPlan,
+        ConfigurationSource, ForwardedPlayer, ForwardingError, GameGateway, JoinRequest,
+        LoginAttempt, LoginDecision, LoginGate, Outbound, ProxyForwarding, ServerStatus,
+        SessionQuery, StatusProvider,
     };
     use plank_protocol::crypto::{self, Cfb8};
     use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
@@ -178,22 +179,19 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct TestConfiguration {
         initial: Vec<Bytes>,
+        known_packs: Vec<plank_protocol::packets::configuration::KnownPack>,
+        registries: Vec<Bytes>,
+        registries_with_data: Vec<Bytes>,
+        finish: Bytes,
     }
 
     impl TestConfiguration {
         fn empty() -> Arc<Self> {
             Arc::new(Self {
                 initial: Vec::new(),
-            })
-        }
-    }
-
-    impl ConfigurationSource for TestConfiguration {
-        fn plan(&self) -> Arc<ConfigurationPlan> {
-            Arc::new(ConfigurationPlan {
-                initial: self.initial.clone(),
                 known_packs: Vec::new(),
                 registries: Vec::new(),
                 registries_with_data: Vec::new(),
@@ -202,9 +200,23 @@ mod tests {
         }
     }
 
+    impl ConfigurationSource for TestConfiguration {
+        fn plan(&self) -> Arc<ConfigurationPlan> {
+            Arc::new(ConfigurationPlan {
+                initial: self.initial.clone(),
+                known_packs: self.known_packs.clone(),
+                registries: self.registries.clone(),
+                registries_with_data: self.registries_with_data.clone(),
+                finish: self.finish.clone(),
+            })
+        }
+    }
+
     struct TestGame {
         close_after_packet: bool,
         packets: Mutex<Vec<plank_protocol::packets::play::Serverbound>>,
+        kicks: Mutex<Vec<(u64, String)>>,
+        sink: Mutex<Option<Box<dyn ClientSink>>>,
     }
 
     impl TestGame {
@@ -212,6 +224,8 @@ mod tests {
             Arc::new(Self {
                 close_after_packet,
                 packets: Mutex::new(Vec::new()),
+                kicks: Mutex::new(Vec::new()),
+                sink: Mutex::new(None),
             })
         }
 
@@ -221,12 +235,21 @@ mod tests {
                 Err(poisoned) => poisoned.into_inner().clone(),
             }
         }
+
+        fn kicks(&self) -> Vec<(u64, String)> {
+            match self.kicks.lock() {
+                Ok(kicks) => kicks.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
     }
 
     impl GameGateway for TestGame {
         fn join(&self, request: JoinRequest) {
             // Exercised by the play tests: both a clientbound packet and (optionally) the
-            // writer's `Close` tail, which must leave through the connection cipher.
+            // writer's `Close` tail, which must leave through the connection cipher. The
+            // sink is kept (not dropped with the request) so a later kick can still reach
+            // the client, as the real game's sink does.
             let packet = Bytes::from(
                 encode_packet(&plank_protocol::packets::play::KeepAlive { id: 77 })
                     .expect("encode play keep-alive"),
@@ -237,12 +260,40 @@ mod tests {
             } else {
                 let _ = request.sink.send(Outbound::Flush);
             }
+            match self.sink.lock() {
+                Ok(mut slot) => *slot = Some(request.sink),
+                Err(poisoned) => *poisoned.into_inner() = Some(request.sink),
+            }
         }
 
-        fn packet(&self, _connection: u64, packet: plank_protocol::packets::play::Serverbound) {
+        fn packet(
+            &self,
+            _connection: u64,
+            packet: plank_protocol::packets::play::Serverbound,
+        ) -> Result<(), plank_protocol::packets::play::Serverbound> {
             match self.packets.lock() {
                 Ok(mut packets) => packets.push(packet),
                 Err(poisoned) => poisoned.into_inner().push(packet),
+            }
+            Ok(())
+        }
+
+        fn kick(&self, connection: u64, reason: TextComponent) {
+            match self.kicks.lock() {
+                Ok(mut kicks) => kicks.push((connection, reason.to_plain_string())),
+                Err(poisoned) => poisoned
+                    .into_inner()
+                    .push((connection, reason.to_plain_string())),
+            }
+            if let Ok(slot) = self.sink.lock()
+                && let Some(sink) = slot.as_ref()
+            {
+                if let Ok(packet) =
+                    encode_packet(&plank_protocol::packets::play::Disconnect { reason })
+                {
+                    let _ = sink.send(Outbound::Packet(Bytes::from(packet)));
+                }
+                let _ = sink.send(Outbound::Close);
             }
         }
 
@@ -495,6 +546,10 @@ mod tests {
             self.game.packets()
         }
 
+        fn kicks(&self) -> Vec<(u64, String)> {
+            self.game.kicks()
+        }
+
         fn stop(self) {
             let _ = self.stop.send(());
         }
@@ -509,6 +564,8 @@ mod tests {
             proxy_protocol: false,
             login_timeout: timeout,
             connection_throttle: Duration::ZERO,
+            max_connections: crate::DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_ip: crate::DEFAULT_MAX_CONNECTIONS_PER_IP,
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
         }
@@ -1096,6 +1153,7 @@ mod tests {
         );
         let configuration = Arc::new(TestConfiguration {
             initial: vec![keep_alive],
+            ..TestConfiguration::default()
         });
         let server = TestServer::start_with(
             settings(TIMEOUT),
@@ -1641,6 +1699,519 @@ mod tests {
             "the session speaks 26.3"
         );
         client.expect_eof().await;
+        server.stop();
+    }
+
+    /// Frames one play packet the way the client sends it (frame + cipher), appended to
+    /// `wire`, without requiring the write to succeed: a server that has closed the
+    /// connection may already refuse the tail of a flood.
+    fn frame_play_packet(client: &mut TestClient, packet: &[u8], wire: &mut Vec<u8>) {
+        let mut frame = Vec::new();
+        client
+            .encoder
+            .encode(packet, &mut frame)
+            .expect("frame play packet");
+        if let Some(cipher) = &mut client.cipher {
+            cipher.encrypt(&mut frame);
+        }
+        wire.extend_from_slice(&frame);
+    }
+
+    /// Polls until the recorded packet count stops changing (the reader has drained or
+    /// stopped), at most `TIMEOUT`.
+    async fn settled_packet_count(server: &TestServer) -> usize {
+        let mut last = usize::MAX;
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let count = server.packets().len();
+            if count == last {
+                return count;
+            }
+            last = count;
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the forwarded packet count never settled"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_play_packet_flood_is_kicked_before_it_reaches_the_game() {
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            TestGame::new(false),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+        let _ = client.read_packet().await;
+
+        // Well over Paper's rate limit (500 packets per second over a sliding 7 s
+        // window: the 3500th packet in the window is over), sent in one write.
+        let punch = encode_packet(&play::Punch).expect("encode punch");
+        let mut wire = Vec::new();
+        for _ in 0..3600 {
+            frame_play_packet(&mut client, &punch, &mut wire);
+        }
+        let _ = client.stream.write_all(&wire).await;
+
+        let forwarded = settled_packet_count(&server).await;
+        assert!(
+            forwarded <= 3499,
+            "the game received {forwarded} packets, over the sliding-window limit"
+        );
+        let kicks = server.kicks();
+        assert_eq!(kicks.len(), 1, "expected one rate kick, got {kicks:?}");
+        assert!(
+            kicks[0].1.contains("disconnect.exceeded_packet_rate"),
+            "unexpected kick reason: {}",
+            kicks[0].1
+        );
+
+        // The join keep-alive was read above; next is the disconnect, then the close.
+        let disconnect = client.read_packet().await;
+        assert!(
+            String::from_utf8_lossy(&disconnect).contains("exceeded_packet_rate"),
+            "no rate disconnect reached the client"
+        );
+        client.expect_eof().await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn packets_under_the_sliding_rate_limit_reach_the_game() {
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            TestGame::new(false),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+        let _ = client.read_packet().await;
+
+        // 2000 packets inside 7 seconds is a rate of about 286 per second, under the
+        // limit of 500 per second: every packet reaches the game, with no kick.
+        let punch = encode_packet(&play::Punch).expect("encode punch");
+        let mut wire = Vec::new();
+        for _ in 0..2000 {
+            frame_play_packet(&mut client, &punch, &mut wire);
+        }
+        client.stream.write_all(&wire).await.expect("write burst");
+
+        let forwarded = settled_packet_count(&server).await;
+        assert_eq!(
+            forwarded, 2000,
+            "under-limit packets were dropped or kicked"
+        );
+        assert!(
+            server.kicks().is_empty(),
+            "an under-limit client was kicked: {:?}",
+            server.kicks()
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn an_unknown_play_packet_id_kicks_the_connection() {
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            TestGame::new(false),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+        let _ = client.read_packet().await;
+
+        // A packet id the protocol has no entry for, then an ordinary packet.
+        let mut bogus = Vec::new();
+        VarInt(9999).encode(&mut bogus).expect("packet id");
+        bogus.extend_from_slice(&[1, 2, 3]);
+        client.send_packet(&bogus).await;
+        client.send(&play::Punch).await;
+
+        let _ = settled_packet_count(&server).await;
+        let kicks = server.kicks();
+        assert_eq!(
+            kicks.len(),
+            1,
+            "expected one unknown-id kick, got {kicks:?}"
+        );
+        assert!(
+            kicks[0].1.contains("disconnect.genericReason"),
+            "unexpected kick reason: {}",
+            kicks[0].1
+        );
+        let disconnect = client.read_packet().await;
+        assert!(
+            String::from_utf8_lossy(&disconnect).contains("Received unknown packet id 9999"),
+            "the disconnect packet does not name the unknown id"
+        );
+        assert!(
+            server
+                .packets()
+                .iter()
+                .all(|packet| !matches!(packet, play::Serverbound::Punch(_))),
+            "a packet sent after the unknown id still reached the game"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_closed_writer_stops_the_play_reader() {
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            TestGame::new(true),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+
+        // The join's Close flushed and shut the write side down: the reader must have
+        // stopped with it, so a packet sent now never reaches the game.
+        let _ = client.read_packet().await;
+        client.expect_eof().await;
+        let punch = encode_packet(&play::Punch).expect("encode punch");
+        let mut wire = Vec::new();
+        frame_play_packet(&mut client, &punch, &mut wire);
+        let _ = client.stream.write_all(&wire).await;
+
+        let forwarded = settled_packet_count(&server).await;
+        assert_eq!(
+            forwarded, 0,
+            "the reader of a closed connection forwarded {forwarded} packets"
+        );
+        server.stop();
+    }
+
+    async fn offline_to_configuration(server: &TestServer) -> TestClient {
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let login::Clientbound::LoginFinished(_) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        client.send(&login::LoginAcknowledged).await;
+        client
+    }
+
+    #[tokio::test]
+    async fn an_oversized_known_packs_answer_closes_the_configuration() {
+        let finish =
+            Bytes::from(encode_packet(&cfg::FinishConfiguration).expect("encode finish marker"));
+        let configuration = Arc::new(TestConfiguration {
+            finish,
+            ..TestConfiguration::default()
+        });
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            configuration,
+            TestGame::new(false),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        // 65 packs: one over the 64 the response list may hold.
+        let packs = (0..65)
+            .map(|_| cfg::KnownPack {
+                namespace: String::new(),
+                id: String::new(),
+                version: String::new(),
+            })
+            .collect();
+        client.send(&cfg::SelectKnownPacksResponse { packs }).await;
+        // The connection closes without the finish packet an accepted answer would
+        // eventually produce (the spawn gate is ready at once in this harness).
+        let mut buffer = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(2), client.stream.read(&mut buffer))
+            .await
+            .expect("the connection stayed open after the oversized answer")
+            .expect("read");
+        assert_eq!(read, 0, "the oversized answer was accepted");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_second_known_packs_answer_is_not_accepted_twice() {
+        let marker = Bytes::from(
+            encode_packet(&cfg::KeepAlive { id: 555 }).expect("encode registry marker"),
+        );
+        let finish =
+            Bytes::from(encode_packet(&cfg::FinishConfiguration).expect("encode finish marker"));
+        let configuration = Arc::new(TestConfiguration {
+            registries_with_data: vec![marker],
+            finish,
+            ..TestConfiguration::default()
+        });
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            configuration,
+            TestGame::new(false),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        let answer = cfg::SelectKnownPacksResponse {
+            packs: vec![cfg::KnownPack {
+                namespace: "other".to_owned(),
+                id: "pack".to_owned(),
+                version: "1".to_owned(),
+            }],
+        };
+        client.send(&answer).await;
+        // The registries with data, then the finish packet once the spawn is ready.
+        let first = client.read_packet().await;
+        let (id, body) = split_packet_id(&first).expect("marker packet");
+        assert_eq!(
+            (id, decode_exact::<cfg::KeepAlive>(body).expect("marker").id),
+            (
+                plank_protocol::ids_26_3::configuration::clientbound::KEEP_ALIVE,
+                555
+            )
+        );
+        let finish_packet = client.read_packet().await;
+        assert_eq!(
+            split_packet_id(&finish_packet).expect("finish packet").0,
+            plank_protocol::ids_26_3::configuration::clientbound::FINISH_CONFIGURATION
+        );
+
+        // The same answer again must not send the registries a second time: the next
+        // packet after finishing configuration is the play keep-alive from the join.
+        client.send(&answer).await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        let play_packet = client.read_packet().await;
+        let (id, body) = split_packet_id(&play_packet).expect("play packet");
+        assert_eq!(
+            (
+                id,
+                decode_exact::<play::KeepAlive>(body)
+                    .expect("play keep-alive")
+                    .id
+            ),
+            (plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE, 77),
+            "the second known-packs answer was accepted again"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_configuration_packet_flood_is_rate_kicked() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        let info = encode_packet(&cfg::ClientInformationPacket(cfg::ClientInformation {
+            language: BoundedString::from("en_us"),
+            view_distance: 10,
+            chat_visibility: VarInt(0),
+            chat_colors: true,
+            skin_parts: 0,
+            main_hand: VarInt(1),
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: VarInt(0),
+        }))
+        .expect("encode client information");
+        let mut wire = Vec::new();
+        for _ in 0..3600 {
+            frame_play_packet(&mut client, &info, &mut wire);
+        }
+        let _ = client.stream.write_all(&wire).await;
+
+        let disconnect = tokio::time::timeout(Duration::from_secs(2), client.read_packet())
+            .await
+            .expect("no configuration disconnect within the deadline");
+        assert!(
+            String::from_utf8_lossy(&disconnect).contains("exceeded_packet_rate"),
+            "no rate disconnect reached the client"
+        );
+        client.expect_eof().await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn configuration_packets_under_the_sliding_rate_limit_pass() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        let info = encode_packet(&cfg::ClientInformationPacket(cfg::ClientInformation {
+            language: BoundedString::from("en_us"),
+            view_distance: 10,
+            chat_visibility: VarInt(0),
+            chat_colors: true,
+            skin_parts: 0,
+            main_hand: VarInt(1),
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: VarInt(0),
+        }))
+        .expect("encode client information");
+        let mut wire = Vec::new();
+        for _ in 0..2000 {
+            frame_play_packet(&mut client, &info, &mut wire);
+        }
+        client.stream.write_all(&wire).await.expect("write burst");
+        client.send(&cfg::FinishConfigurationAck).await;
+
+        let play_packet = client.read_packet().await;
+        let (id, body) = split_packet_id(&play_packet).expect("play packet");
+        assert_eq!(
+            (
+                id,
+                decode_exact::<play::KeepAlive>(body)
+                    .expect("play keep-alive")
+                    .id
+            ),
+            (plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE, 77),
+            "an under-limit configuration was rate-kicked"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_trickled_status_exchange_ends_at_the_deadline() {
+        let server = TestServer::start(
+            settings(Duration::from_millis(900)),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut stream = TcpStream::connect(server.address).await.expect("connect");
+        let encoder = FrameEncoder::new();
+        let mut frame = Vec::new();
+        encoder
+            .encode(
+                &encode_packet(&Intention {
+                    protocol_version: VarInt(GameVersion::default().protocol()),
+                    host: BoundedString::from("localhost"),
+                    port: 25565,
+                    intent: Intent::Status,
+                })
+                .expect("handshake"),
+                &mut frame,
+            )
+            .expect("frame handshake");
+        stream.write_all(&frame).await.expect("write handshake");
+
+        // A ping frame sent a few bytes at a time: the exchange makes progress without
+        // ever completing, which must not hold the connection open past its deadline.
+        let mut frame = Vec::new();
+        encoder
+            .encode(
+                &encode_packet(&plank_protocol::packets::status::PingRequest { payload: 42 })
+                    .expect("ping"),
+                &mut frame,
+            )
+            .expect("frame ping");
+        let (head, tail) = frame.split_at(3);
+        stream.write_all(head).await.expect("write ping head");
+        for byte in tail {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = stream.write_all(&[*byte]).await;
+        }
+
+        let mut buffer = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
+            .await
+            .expect("the trickled status connection stayed open past its deadline")
+            .expect("read");
+        assert_eq!(read, 0, "the trickled status exchange was answered");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn connections_over_the_per_ip_cap_are_refused() {
+        let mut net = settings(TIMEOUT);
+        net.max_connections_per_ip = 1;
+        let server = TestServer::start(
+            net,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut first = TcpStream::connect(server.address).await.expect("connect");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut second = TcpStream::connect(server.address).await.expect("connect");
+        let mut buffer = [0u8; 16];
+        let refused = tokio::time::timeout(Duration::from_secs(2), second.read(&mut buffer))
+            .await
+            .expect("the over-cap connection was not refused promptly")
+            .expect("read");
+        assert_eq!(refused, 0, "the over-cap connection stayed open");
+        // The first connection is untouched by the refusal.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), first.read(&mut buffer))
+                .await
+                .is_err(),
+            "the under-cap connection was closed too"
+        );
+
+        // Once it goes away its slot is free again.
+        drop(first);
+        let mut accepted = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut third = TcpStream::connect(server.address).await.expect("connect");
+            accepted = tokio::time::timeout(Duration::from_millis(150), third.read(&mut buffer))
+                .await
+                .is_err();
+            if accepted {
+                break;
+            }
+        }
+        assert!(accepted, "a freed per-IP slot was never handed out again");
         server.stop();
     }
 

@@ -34,7 +34,6 @@ use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
 use super::commands::throttle::TickThrottler;
 use super::inventory::InventoryState;
-use super::packet_limiter::PacketLimiter;
 use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
 use super::secure_chat::PlayerChatState;
 use super::world::World;
@@ -173,8 +172,6 @@ pub(crate) struct Player {
     chat: ChatState,
     /// Vanilla's chat spam counter (`chatSpamThrottler`).
     chat_spam: TickThrottler,
-    /// Paper's default packet limiter (`packet-limiter.all-packets`).
-    packet_limiter: PacketLimiter,
     /// Signed chat: profile-key session, decoder, last-seen window and signature cache.
     signed_chat: PlayerChatState,
     chunks: ChunkTracker,
@@ -333,7 +330,6 @@ impl Player {
             allows_listing,
             chat,
             chat_spam: TickThrottler::chat(),
-            packet_limiter: PacketLimiter::default(),
             signed_chat: PlayerChatState::default(),
             // Replaced in `send_join_sequence` once the server view distance is known.
             chunks: ChunkTracker::new(ViewArea {
@@ -620,11 +616,6 @@ impl Player {
     /// Vanilla's chat spam throttler.
     pub fn chat_spam_mut(&mut self) -> &mut TickThrottler {
         &mut self.chat_spam
-    }
-
-    /// Paper's default packet limiter.
-    pub fn packet_limiter_mut(&mut self) -> &mut PacketLimiter {
-        &mut self.packet_limiter
     }
 
     /// Signed chat state (session, decoder, acknowledgements, cache).

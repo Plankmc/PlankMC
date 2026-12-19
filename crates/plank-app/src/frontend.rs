@@ -17,12 +17,16 @@ use plank_types::{GameProfile, TextComponent};
 use crate::configuration::build_plan;
 use crate::{AppPorts, Inbound, ServerSettings, SharedState};
 
-/// The application as seen by adapters. Cheap to clone; all methods are non-blocking.
+/// The application as seen by adapters. Cheap to clone; queueing a packet never blocks
+/// the caller (a join waits once for a network credit).
 #[derive(Clone)]
 pub struct Frontend {
     settings: Arc<ServerSettings>,
     shared: Arc<SharedState>,
     inbox: flume::Sender<Inbound>,
+    /// Network credits: one must be taken before a packet or a join is queued (see
+    /// [`crate::GameInbox`]); the game loop hands each back as it receives the message.
+    credit_rx: flume::Receiver<()>,
     plan: Arc<ConfigurationPlan>,
     /// The auth adapters (the profile-key set feeds the secure-chat status flag).
     ports: AppPorts,
@@ -36,6 +40,7 @@ impl Frontend {
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         inbox: flume::Sender<Inbound>,
+        credit_rx: flume::Receiver<()>,
         ports: AppPorts,
     ) -> Self {
         // Every packet in the plan is built from generated data and bounded strings; failure
@@ -46,6 +51,7 @@ impl Frontend {
             settings,
             shared,
             inbox,
+            credit_rx,
             plan: Arc::new(plan),
             ports,
             sample_seed: Arc::new(std::sync::atomic::AtomicU64::new(
@@ -244,11 +250,39 @@ impl GameGateway for Frontend {
             let _ = request.sink.send(Outbound::Close);
             return;
         }
+        // Joins are bounded like packets: take a network credit first. This waits
+        // (once per connection) until the loop receives a queued network message and
+        // hands a credit back; if the loop is gone the credit channel is disconnected
+        // and the send below simply goes nowhere.
+        let _ = self.credit_rx.recv();
         let _ = self.inbox.send(Inbound::Join(request));
     }
 
-    fn packet(&self, connection: ConnectionId, packet: play::Serverbound) {
-        let _ = self.inbox.send(Inbound::Packet { connection, packet });
+    fn packet(
+        &self,
+        connection: ConnectionId,
+        packet: play::Serverbound,
+    ) -> Result<(), play::Serverbound> {
+        // Take a network credit first: at most a bounded number of packets may be
+        // queued ahead of the game thread. Taking one never blocks: with no credit
+        // free the packet comes back so the async forwarder can wait and retry.
+        // Everything else (storage, console, kicks, leaves) uses the inbox directly
+        // and never waits on this.
+        if self.credit_rx.try_recv().is_err() {
+            return Err(packet);
+        }
+        match self.inbox.send(Inbound::Packet { connection, packet }) {
+            Ok(()) => Ok(()),
+            Err(error) => match error.into_inner() {
+                Inbound::Packet { packet, .. } => Err(packet),
+                // The send above only ever queues a packet.
+                _ => Ok(()),
+            },
+        }
+    }
+
+    fn kick(&self, connection: ConnectionId, reason: TextComponent) {
+        let _ = self.inbox.send(Inbound::Kick { connection, reason });
     }
 
     fn leave(&self, connection: ConnectionId) {
@@ -305,12 +339,22 @@ mod tests {
         }
     }
 
+    /// A credit channel holding `count` credits (and their sender, dropped: credits
+    /// are spent by the joins and packets these tests queue, never handed back).
+    fn credits(count: usize) -> flume::Receiver<()> {
+        let (tx, rx) = flume::bounded(count);
+        for _ in 0..count {
+            let _ = tx.send(());
+        }
+        rx
+    }
+
     fn frontend() -> (Frontend, Arc<SharedState>, flume::Receiver<Inbound>) {
         let settings = Arc::new(ServerSettings::default());
         let shared = Arc::new(SharedState::default());
         let (tx, rx) = flume::unbounded();
         (
-            Frontend::new(settings, Arc::clone(&shared), tx, test_ports()),
+            Frontend::new(settings, Arc::clone(&shared), tx, credits(64), test_ports()),
             shared,
             rx,
         )
@@ -322,7 +366,10 @@ mod tests {
     ) -> (Frontend, flume::Receiver<Inbound>) {
         let shared = Arc::new(SharedState::default());
         let (tx, rx) = flume::unbounded();
-        (Frontend::new(Arc::new(settings), shared, tx, ports), rx)
+        (
+            Frontend::new(Arc::new(settings), shared, tx, credits(64), ports),
+            rx,
+        )
     }
 
     fn attempt(name: &str) -> LoginAttempt<'_> {
@@ -381,10 +428,31 @@ mod tests {
             players.push(("Listed".to_owned(), uuid::Uuid::from_u128(1), true));
         }
         let (tx, _rx) = flume::unbounded();
-        let frontend = Frontend::new(settings, shared, tx, test_ports());
+        let frontend = Frontend::new(settings, shared, tx, credits(64), test_ports());
         let status = frontend.status();
         assert_eq!(status.online_players, 1, "the count stays real when hidden");
         assert!(status.sample.is_empty(), "the sample is empty when hidden");
+    }
+
+    #[test]
+    fn a_packet_without_a_credit_comes_back_instead_of_blocking() {
+        // The network forwarder is an async task: queueing a packet must never block
+        // its thread. With no credit free the packet is handed back for a later retry.
+        let (tx, rx) = flume::unbounded();
+        let frontend = Frontend::new(
+            Arc::new(ServerSettings::default()),
+            Arc::new(SharedState::default()),
+            tx,
+            credits(1),
+            test_ports(),
+        );
+        let packet = play::Serverbound::Punch(play::Punch);
+        assert!(frontend.packet(7, packet.clone()).is_ok());
+        assert!(matches!(rx.try_recv(), Ok(Inbound::Packet { .. })));
+        assert!(
+            matches!(frontend.packet(7, packet), Err(play::Serverbound::Punch(_))),
+            "the second packet queued without a credit instead of coming back"
+        );
     }
 
     #[test]

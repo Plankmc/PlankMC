@@ -219,6 +219,12 @@ pub struct ServerProperties {
     /// `hide-online-players`: the server-list sample lists nobody (the online count
     /// still reports the real number).
     pub hide_online_players: bool,
+    /// `plank-max-connections`: the most connections open at once in total (status, login
+    /// and play); 0 means no limit. Read but never written (a Plank-only limit).
+    pub max_connections: u32,
+    /// `plank-max-connections-per-ip`: the most connections open at once from one client
+    /// address; 0 means no limit. Read but never written.
+    pub max_connections_per_ip: u32,
 }
 
 /// The nether switch. Vanilla 26.3 no longer has this key and Paper moves it into its global
@@ -230,6 +236,19 @@ pub const ALLOW_NETHER_KEY: &str = "allow-nether";
 
 /// The Plank-only key holding the pregeneration radius (read, never written).
 pub const PREGEN_RADIUS_KEY: &str = "plank-pregen-radius";
+
+/// The Plank-only key holding the total connection cap (read, never written).
+pub const MAX_CONNECTIONS_KEY: &str = "plank-max-connections";
+
+/// The Plank-only key holding the per-address connection cap (read, never written).
+pub const MAX_CONNECTIONS_PER_IP_KEY: &str = "plank-max-connections-per-ip";
+
+/// The default total connection cap when [`MAX_CONNECTIONS_KEY`] is absent: far past any
+/// normal server, so it never affects ordinary play.
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 4096;
+
+/// The default per-address connection cap when [`MAX_CONNECTIONS_PER_IP_KEY`] is absent.
+pub const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 1024;
 
 /// The largest accepted `plank-pregen-radius`: no chunk lies farther than 1 875 000 chunks
 /// from the origin (vanilla clamps positions to ±3.0E7 blocks), so a larger radius is a typo.
@@ -340,6 +359,7 @@ impl ServerProperties {
     }
 
     /// Builds the typed view of parsed properties (missing keys use defaults).
+    #[allow(clippy::too_many_lines, reason = "one parse per server.properties key")]
     pub fn from_properties(props: &Properties) -> Result<Self, ConfigError> {
         let get = |key: &str| -> String {
             props.get(key).map_or_else(
@@ -375,6 +395,15 @@ impl ServerProperties {
         // (`sync-chunk-writes`, `prevent-proxy-connections`, `accepts-transfers`); the keys
         // Plank's core behaviour depends on stay strict.
         let java_bool = |key: &str| get(key).eq_ignore_ascii_case("true");
+        let connection_limit = |key: &str, default: u32| -> Result<u32, ConfigError> {
+            match props.get(key) {
+                None => Ok(default),
+                Some(value) => value.trim().parse::<u32>().map_err(|_| invalid(key, value)),
+            }
+        };
+        let max_connections = connection_limit(MAX_CONNECTIONS_KEY, DEFAULT_MAX_CONNECTIONS)?;
+        let max_connections_per_ip =
+            connection_limit(MAX_CONNECTIONS_PER_IP_KEY, DEFAULT_MAX_CONNECTIONS_PER_IP)?;
         let pregen_radius = match props.get(PREGEN_RADIUS_KEY) {
             None => None,
             Some(value) => Some(
@@ -444,6 +473,8 @@ impl ServerProperties {
             allowed_connection_ids: get("allowed-connection-ids"),
             status_contact_details: get("status-contact-details"),
             hide_online_players: java_bool("hide-online-players"),
+            max_connections,
+            max_connections_per_ip,
         })
     }
 
@@ -490,6 +521,34 @@ mod tests {
         assert_eq!(props.spawn_protection, 16);
         assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
         assert!(props.allowed_connection_ids.is_empty());
+    }
+
+    #[test]
+    fn connection_caps_are_read_but_never_written() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        let defaults = parse("").unwrap();
+        assert_eq!(defaults.max_connections, DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(
+            defaults.max_connections_per_ip,
+            DEFAULT_MAX_CONNECTIONS_PER_IP
+        );
+        let set = parse("plank-max-connections=0\nplank-max-connections-per-ip=7\n").unwrap();
+        assert_eq!(set.max_connections, 0, "zero disables the cap");
+        assert_eq!(set.max_connections_per_ip, 7);
+        assert!(parse("plank-max-connections=many\n").is_err());
+        assert!(parse("plank-max-connections-per-ip=-1\n").is_err());
+
+        let dir = TempDir::new("conncaps");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("plank-max-connections"), "{text}");
+
+        fs::write(&path, format!("{text}plank-max-connections=9\n")).unwrap();
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert_eq!(props.max_connections, 9);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("plank-max-connections=").count(), 1, "{text}");
     }
 
     #[test]
