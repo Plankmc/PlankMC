@@ -17,16 +17,20 @@
 //! Bundles' click overrides (`overrideStackedOnOther` / `overrideOtherStackedOnMe`) run
 //! before the normal pickup rules: a bundle in the cursor takes from (primary) or gives to
 //! (secondary on an empty slot) the clicked slot, and a bundle in the slot takes the carried
-//! stack or gives one back, with the weight limit. Their sounds and the selected item are not
-//! modelled (the client's prediction is corrected by the resync).
+//! stack or gives one back, with the weight limit. The selected entry (kept from the
+//! `bundle_item_selected` packet) is the one taken out, and the insert/remove/fail sounds are
+//! queued in [`MenuOutput::sounds`] for the application to play.
 
-use plank_items::components::container::MutableBundle;
+use plank_items::components::container::{BundleContents, MutableBundle};
+use plank_items::components::records::SoundHolder;
 use plank_items::hash::{HashCache, HashedStackRef};
-use plank_items::{ComponentType, ComponentValue, ItemStack, ItemStackTemplate};
+use plank_items::registry::{Ref, SoundEvents};
+use plank_items::{ComponentType, ComponentValue, ItemStack};
 
 use super::slot::Slot;
 use super::{
-    Access, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerMenus, PlayerState, Storage, split,
+    Access, MenuCore, MenuLogic, MenuOutput, MenuPacket, MenuPitch, MenuSound, MenuSoundPos,
+    PlayerMenus, PlayerState, Storage, split,
 };
 use crate::inventory::player::{ItemDrop, PlayerInventory, SLOT_OFFHAND};
 
@@ -115,6 +119,47 @@ impl PlayerMenus {
                 out,
             ),
         }
+    }
+
+    /// `AbstractContainerMenu.setSelectedBundleItemIndex` (`bundle_item_selected`): toggles
+    /// the selected entry of the bundle in `slot_index` of the open menu (window 0 when none
+    /// is open). Vanilla changes the stack object in place (`ItemStack.set`), so nothing is
+    /// broadcast.
+    pub fn set_selected_bundle_item_index(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        external: Option<&mut dyn Storage>,
+        slot_index: i32,
+        selected_item_index: i32,
+    ) {
+        let PlayerMenus {
+            inventory: window0,
+            open,
+            ..
+        } = self;
+        let menu = match open.as_mut() {
+            Some(menu) => menu,
+            None => window0,
+        };
+        let (core, _, mut access) = split!(menu, inventory, external);
+        let Some(slot) = usize::try_from(slot_index)
+            .ok()
+            .and_then(|index| core.slots.get(index).copied())
+        else {
+            return;
+        };
+        let Some(mut stack) = access.stack(&slot) else {
+            return;
+        };
+        let Some(ComponentValue::BundleContents(contents)) =
+            stack.get(ComponentType::BUNDLE_CONTENTS)
+        else {
+            return;
+        };
+        let mut contents = MutableBundle::from_contents(contents);
+        contents.toggle_selected(selected_item_index);
+        set_bundle_contents(&mut stack, contents.to_contents());
+        access.put_silent(&slot, stack);
     }
 }
 
@@ -625,7 +670,8 @@ fn try_item_click_override(
         return bundle_stacked_on_other(core, logic, access, player, out, index, &slot, button);
     }
     let clicked = access.stack(&slot).unwrap_or_default();
-    is_bundle(&clicked) && bundle_other_stacked_on_me(core, access, player, &slot, &clicked, button)
+    is_bundle(&clicked)
+        && bundle_other_stacked_on_me(core, access, player, &slot, &clicked, button, out)
 }
 
 /// Whether `stack` is a bundle (its item's own defaults carry the contents).
@@ -638,19 +684,62 @@ fn is_bundle(stack: &ItemStack) -> bool {
 }
 
 /// The contents of `stack`'s bundle component (`None` when it has none).
-fn bundle_contents(stack: &ItemStack) -> Option<Vec<ItemStackTemplate>> {
+fn bundle_contents(stack: &ItemStack) -> Option<BundleContents> {
     match stack.get(ComponentType::BUNDLE_CONTENTS) {
-        Some(ComponentValue::BundleContents(items)) => Some((**items).clone()),
+        Some(ComponentValue::BundleContents(contents)) => Some((**contents).clone()),
         _ => None,
     }
 }
 
-/// Writes `items` into `stack`'s bundle component.
-fn set_bundle_contents(stack: &mut ItemStack, items: Vec<ItemStackTemplate>) {
+/// Writes `contents` into `stack`'s bundle component.
+fn set_bundle_contents(stack: &mut ItemStack, contents: BundleContents) {
     stack.set(
         ComponentType::BUNDLE_CONTENTS,
-        ComponentValue::BundleContents(std::sync::Arc::new(items)),
+        ComponentValue::BundleContents(std::sync::Arc::new(contents)),
     );
+}
+
+/// The bundle sounds (`SoundEvents.BUNDLE_*`).
+const BUNDLE_INSERT: &str = "minecraft:item.bundle.insert";
+const BUNDLE_INSERT_FAIL: &str = "minecraft:item.bundle.insert_fail";
+const BUNDLE_REMOVE_ONE: &str = "minecraft:item.bundle.remove_one";
+
+/// The pitch of a bundle sound: `0.8 + nextFloat × 0.4` from the level random.
+const fn bundle_random_pitch() -> MenuPitch {
+    MenuPitch::Random {
+        base: 0.8,
+        spread: 0.4,
+    }
+}
+
+/// Queues a bundle sound at the acting player (`Entity.playSound`), heard by everyone but the
+/// player itself (`Player.playSound` passes itself as the excepted entity).
+fn bundle_sound(out: &mut MenuOutput, name: &str, volume: f32, pitch: MenuPitch) {
+    let Some(sound) = Ref::<SoundEvents>::from_name(name) else {
+        return;
+    };
+    out.sounds.push(MenuSound {
+        sound: SoundHolder::Reference(sound),
+        pos: MenuSoundPos::Player,
+        volume,
+        pitch,
+        except_player: true,
+        at: out.packets.len(),
+    });
+}
+
+/// `BundleItem.toggleSelectedItem(stack, selectedItem)` on the stack in `slot`: in place, with
+/// no `setChanged` (vanilla mutates the stack object the slot holds).
+fn toggle_bundle_selection(access: &mut Access<'_>, slot: &Slot, stack: &ItemStack, selected: i32) {
+    let Some(ComponentValue::BundleContents(contents)) = stack.get(ComponentType::BUNDLE_CONTENTS)
+    else {
+        return;
+    };
+    let mut contents = MutableBundle::from_contents(contents);
+    contents.toggle_selected(selected);
+    let mut stack = stack.clone();
+    set_bundle_contents(&mut stack, contents.to_contents());
+    access.put_silent(slot, stack);
 }
 
 /// `BundleItem.overrideStackedOnOther`: the carried bundle takes from (primary) or gives to
@@ -678,8 +767,11 @@ fn bundle_stacked_on_other(
     if primary && !other.is_empty() {
         let max = contents.max_insertable(&other);
         let mut taken = safe_take(core, logic, access, player, out, index, other.count(), max);
-        contents.try_insert(&mut taken);
-        // Vanilla plays the insert (or insert-fail) sound here; the menu has no sound outbox.
+        if contents.try_insert(&mut taken) > 0 {
+            bundle_sound(out, BUNDLE_INSERT, 0.8, bundle_random_pitch());
+        } else {
+            bundle_sound(out, BUNDLE_INSERT_FAIL, 1.0, MenuPitch::Fixed(1.0));
+        }
         set_bundle_contents(&mut core.carried, contents.to_contents());
         access.set_changed(slot);
         access.local_changed = true;
@@ -687,7 +779,11 @@ fn bundle_stacked_on_other(
     } else if !primary && other.is_empty() {
         if let Some(removed) = contents.remove_one() {
             let mut remainder = safe_insert(access, slot, removed, i32::MAX, out);
-            contents.try_insert(&mut remainder);
+            if remainder.is_empty() {
+                bundle_sound(out, BUNDLE_REMOVE_ONE, 0.8, bundle_random_pitch());
+            } else {
+                contents.try_insert(&mut remainder);
+            }
         }
         set_bundle_contents(&mut core.carried, contents.to_contents());
         access.set_changed(slot);
@@ -709,10 +805,11 @@ fn bundle_other_stacked_on_me(
     slot: &Slot,
     clicked: &ItemStack,
     button: i32,
+    out: &mut MenuOutput,
 ) -> bool {
     let primary = button == 0;
     if primary && core.carried.is_empty() {
-        // `toggleSelectedItem(self, -1)`: the selected item is not modelled.
+        toggle_bundle_selection(access, slot, clicked, -1);
         return false;
     }
     let Some(contents) = bundle_contents(clicked) else {
@@ -721,9 +818,10 @@ fn bundle_other_stacked_on_me(
     let mut clicked = clicked.clone();
     let mut contents = MutableBundle::from_contents(&contents);
     if primary && !core.carried.is_empty() {
-        if slot.allow_modification(&clicked, player) {
-            contents.try_insert(&mut core.carried);
-            // Vanilla plays the insert (or insert-fail) sound here.
+        if slot.allow_modification(&clicked, player) && contents.try_insert(&mut core.carried) > 0 {
+            bundle_sound(out, BUNDLE_INSERT, 0.8, bundle_random_pitch());
+        } else {
+            bundle_sound(out, BUNDLE_INSERT_FAIL, 1.0, MenuPitch::Fixed(1.0));
         }
         set_bundle_contents(&mut clicked, contents.to_contents());
         access.put(slot, clicked);
@@ -734,6 +832,7 @@ fn bundle_other_stacked_on_me(
         if slot.allow_modification(&clicked, player)
             && let Some(removed) = contents.remove_one()
         {
+            bundle_sound(out, BUNDLE_REMOVE_ONE, 0.8, bundle_random_pitch());
             core.carried = removed;
         }
         set_bundle_contents(&mut clicked, contents.to_contents());
@@ -742,7 +841,7 @@ fn bundle_other_stacked_on_me(
         access.local_changed = true;
         true
     } else {
-        // `toggleSelectedItem(self, -1)` in the other cases: not modelled.
+        toggle_bundle_selection(access, slot, &clicked, -1);
         false
     }
 }

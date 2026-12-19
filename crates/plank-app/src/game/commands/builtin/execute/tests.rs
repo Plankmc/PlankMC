@@ -844,3 +844,104 @@ fn a_dead_villager_frees_its_bed_in_the_level_of_the_memory() {
     });
     assert_eq!(free, [Some(0), Some(1)], "overworld, nether");
 }
+
+#[test]
+fn align_accepts_an_empty_swizzle() {
+    let mut levels = levels();
+    // Vanilla's SwizzleArgument reads an empty set: aligning no axis changes nothing.
+    levels.rcon("execute align  run setblock 20 64 20 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(20, 64, 20)),
+        stone()
+    );
+    // The invalid message is vanilla's, with no argument of its own.
+    let answer = levels.rcon("execute align q run say no");
+    assert!(
+        answer.contains("Invalid swizzle: expected combination of 'x', 'y' and 'z'"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn store_narrows_like_java() {
+    let mut levels = levels();
+    // Java's (byte)(1 * 200) is -56 and (short)(1 * 40000) is -25536; a saturating
+    // float-to-integer cast would give 127 and 32767.
+    levels.rcon(
+        "execute store result storage test:cast b byte 200 run setblock 21 64 21 minecraft:stone",
+    );
+    levels.rcon(
+        "execute store result storage test:cast s short 40000 run setblock 22 64 22 minecraft:stone",
+    );
+    let storage = levels
+        .state
+        .command_storage()
+        .get(&plank_types::Identifier::parse("test:cast").unwrap());
+    assert_eq!(storage.get("b"), Some(&plank_nbt::Tag::Byte(-56)));
+    assert_eq!(storage.get("s"), Some(&plank_nbt::Tag::Short(-25536)));
+}
+
+#[test]
+fn if_score_reads_missing_scores_like_vanilla() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("scoreboard players set Alex points 5");
+    // A missing score is false even when the range contains 0, so `unless` passes.
+    levels.rcon("execute if score Nobody points matches 0.. run setblock 23 64 23 minecraft:stone");
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(23, 64, 23)),
+        stone()
+    );
+    levels.rcon(
+        "execute unless score Nobody points matches 0.. run setblock 24 64 24 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(24, 64, 24)),
+        stone()
+    );
+    // The comparator form too.
+    levels.rcon(
+        "execute unless score Alex points = Nobody points run setblock 25 64 25 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(25, 64, 25)),
+        stone()
+    );
+    // An unknown objective is an error, also for `matches` (bare: a forked chain swallows
+    // modifier errors, like vanilla).
+    let answer = levels.rcon("execute if score Alex nope matches 0");
+    assert!(
+        answer.contains("Unknown scoreboard objective 'nope'"),
+        "{answer}"
+    );
+    // The bare condition reports vanilla's pass or fail.
+    let answer = levels.rcon("execute if score Alex points matches 0..");
+    assert!(answer.contains("Test passed"), "{answer}");
+    let answer = levels.rcon("execute if score Alex points matches 10..");
+    assert!(answer.contains("Test failed"), "{answer}");
+}
+
+#[test]
+fn if_blocks_ignores_block_entity_positions() {
+    let mut levels = levels();
+    levels.rcon("setblock 0 -60 0 chest");
+    levels.rcon("setblock 5 -60 5 chest");
+    levels.rcon("item replace block 0 -60 0 container.0 with minecraft:apple 2");
+    levels.rcon("item replace block 5 -60 5 container.0 with minecraft:apple 2");
+    levels.rcon(
+        "execute if blocks 0 -60 0 0 -60 0 5 -60 5 all run setblock 26 64 26 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(26, 64, 26)),
+        stone()
+    );
+    // Different contents do not match.
+    levels.rcon("item replace block 5 -60 5 container.0 with minecraft:dirt 2");
+    levels.rcon(
+        "execute if blocks 0 -60 0 0 -60 0 5 -60 5 all run setblock 27 64 27 minecraft:stone",
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(27, 64, 27)),
+        stone()
+    );
+}

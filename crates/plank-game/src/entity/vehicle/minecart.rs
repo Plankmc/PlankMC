@@ -530,32 +530,104 @@ fn push_and_pickup_entities(world: &mut dyn BlockWorld, id: i32) {
     hitbox[5] += inflate;
     let rideable = is_rideable(world, id);
     let speed_sqr = horizontal_distance_sqr(motion(world, id));
-    let found: Vec<i32> = world
-        .context_ref()
-        .entities
-        .entities_in(&hitbox, |e| e.base.id != id && is_pushable(e));
     if rideable && speed_sqr >= 0.01 {
-        for other in found {
-            let Some(entity) = world.context_ref().entities.get(other) else {
-                continue;
-            };
-            let is_minecart = matches!(entity.kind, EntityKind::Vehicle(_));
-            let is_player = is_player_type(entity.base.type_id);
-            let is_golem = is_type(entity.base.type_id, "minecraft:iron_golem");
-            let is_passenger = entity.base.vehicle.is_some();
-            if !is_player && !is_golem && !is_minecart && !is_vehicle(world, id) && !is_passenger {
-                let _ = crate::entity::mount::mount(world, other, id);
-            } else {
-                push_entity(world, other, id);
+        // `getEntities(cart, hitbox, pushableBy(cart))`: stored records and player proxies
+        // in query order; a player is pushed, never mounted.
+        let entries = world
+            .context_ref()
+            .entities
+            .query(&hitbox, |entry| entry.id() != id);
+        for entry in entries {
+            match entry {
+                crate::entity::index::IndexEntry::Player(other) => {
+                    push_player(world, other, id);
+                }
+                crate::entity::index::IndexEntry::Entity(other) => {
+                    let Some(entity) = world.context_ref().entities.get(other) else {
+                        continue;
+                    };
+                    if !is_pushable(entity) {
+                        continue;
+                    }
+                    let is_minecart = matches!(entity.kind, EntityKind::Vehicle(_));
+                    let is_player = is_player_type(entity.base.type_id);
+                    let is_golem = is_type(entity.base.type_id, "minecraft:iron_golem");
+                    let is_passenger = entity.base.vehicle.is_some();
+                    if !is_player
+                        && !is_golem
+                        && !is_minecart
+                        && !is_vehicle(world, id)
+                        && !is_passenger
+                    {
+                        let _ = crate::entity::mount::mount(world, other, id);
+                    } else {
+                        push_entity(world, other, id);
+                    }
+                }
             }
         }
     } else {
+        let found: Vec<i32> = world
+            .context_ref()
+            .entities
+            .entities_in(&hitbox, |e| e.base.id != id && is_pushable(e));
         for other in found {
             if !has_passenger(world, id, other) && is_minecart(world, other) {
                 push_entity(world, other, id);
             }
         }
     }
+}
+
+/// `player.push(cart)` for the player proxy `player`, from `Entity.push(Entity)` and
+/// `EntitySelector.pushableBy` (no spectator; a passenger of the cart's own stack is
+/// spared): the player's share of the mutual push goes to the outbox, the cart is a
+/// vehicle so its own share does not move (`entity_push`'s rule).
+fn push_player(world: &mut dyn BlockWorld, player: i32, cart: i32) {
+    let Some((feet, vehicle, spectator)) = world
+        .players()
+        .iter()
+        .find(|p| p.entity_id == player)
+        .map(|p| (p.feet, p.vehicle, p.spectator))
+    else {
+        return;
+    };
+    if spectator || vehicle.is_some_and(|v| root_of(world, v) == root_of(world, cart)) {
+        return;
+    }
+    if let Some((push, _)) = push_pair(feet, position(world, cart)) {
+        world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::PlayerPush {
+                target: player,
+                motion: push,
+            });
+    }
+}
+
+/// The two pushes of `Entity.push(Entity)` between `this_pos` and `other_pos`: each
+/// entity away from the other along the larger horizontal difference.
+fn push_pair(this_pos: Vec3, other_pos: Vec3) -> Option<(Vec3, Vec3)> {
+    let mut xa = other_pos.x - this_pos.x;
+    let mut za = other_pos.z - this_pos.z;
+    let mut dd = xa.abs().max(za.abs());
+    if dd < f64::from(0.01_f32) {
+        return None;
+    }
+    dd = dd.sqrt();
+    xa /= dd;
+    za /= dd;
+    let mut pow = 1.0 / dd;
+    if pow > 1.0 {
+        pow = 1.0;
+    }
+    xa *= pow;
+    za *= pow;
+    xa *= f64::from(0.05_f32);
+    za *= f64::from(0.05_f32);
+    Some((Vec3::new(-xa, 0.0, -za), Vec3::new(xa, 0.0, za)))
 }
 
 /// `AbstractMinecart.push(Entity)` of the stored cart `id` pushed by the mob `pushed_by` (a
@@ -570,9 +642,9 @@ pub(crate) fn pushed_by_mob(world: &mut dyn BlockWorld, id: i32, pushed_by: i32)
 }
 
 /// `Entity.isPushable` for a stored entity: alive and of a kind that is pushable (a vehicle
-/// or a mob; items, orbs, projectiles and static entities are not). A spectator player or a
-/// mob on a climbable block is not pushable in vanilla; players are not stored and the
-/// climbable check is not modelled.
+/// or a mob; items, orbs, projectiles and static entities are not). A mob on a climbable
+/// block is not pushable in vanilla; that check is not modelled. Players are not stored:
+/// [`push_and_pickup_entities`] takes them as proxies.
 pub(crate) fn is_pushable(entity: &crate::entity::Entity) -> bool {
     entity.base.is_alive() && matches!(entity.kind, EntityKind::Vehicle(_) | EntityKind::Mob(_))
 }
@@ -593,26 +665,12 @@ fn entity_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
         return;
     }
     let (this_pos, other_pos) = (position(world, id), position(world, pushed_by));
-    let mut xa = other_pos.x - this_pos.x;
-    let mut za = other_pos.z - this_pos.z;
-    let mut dd = xa.abs().max(za.abs());
-    if dd >= f64::from(0.01_f32) {
-        dd = dd.sqrt();
-        xa /= dd;
-        za /= dd;
-        let mut pow = 1.0 / dd;
-        if pow > 1.0 {
-            pow = 1.0;
-        }
-        xa *= pow;
-        za *= pow;
-        xa *= f64::from(0.05_f32);
-        za *= f64::from(0.05_f32);
+    if let Some((mine, theirs)) = push_pair(this_pos, other_pos) {
         if !is_vehicle(world, id) && is_pushable_id(world, id) {
-            push_motion(world, id, -xa, 0.0, -za);
+            push_motion(world, id, mine.x, mine.y, mine.z);
         }
         if !is_vehicle(world, pushed_by) && is_pushable_id(world, pushed_by) {
-            push_motion(world, pushed_by, xa, 0.0, za);
+            push_motion(world, pushed_by, theirs.x, theirs.y, theirs.z);
         }
     }
 }

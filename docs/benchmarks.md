@@ -5180,3 +5180,40 @@ retention candidates were measured in one block each and neither was kept:
 Region files measured 40.4 MiB in every 26.4 arm and 36.3 MiB in 26.3 in both
 measurements. File sizes alone did not prove payload identity; the payloads above
 were compared decompressed, by chunk position.
+
+## 2026-12-19 â€” Nearby-player buckets updated only on change
+
+The natural-spawning player buckets (each eligible player's 17x17 chunk area, per-player
+category counts and cancellation backoff) were rebuilt from scratch every tick. They now
+persist between ticks: a tick updates only the buckets of players whose chunk or
+eligibility changed, carries backoff over by player id when the player list changes, and
+still decays backoff once per tick for every player. Equivalence is pinned by a test that
+drives both the old rebuild (kept in the test as the reference) and the new code through
+6,000 random ticks of joins, leaves, moves, spectator switches, deaths and record calls,
+comparing owners, allowance, counts and backoff after every tick.
+
+Arms BASE (the base head), BASE2 (BASE again, the noise band) and S (with the change), in
+rotated order over three blocks per cell, on a 6-vCPU cloud VM with the server pinned to
+4 CPUs; idle cells use 50 or 10 standing bots (70 s measured window after joining), the
+explore cell 10 walking bots over 600 ticks. Primary metric: main-thread CPU ms per
+50 ms tick over the measured window (thread CPU time between window markers); the band is
+the largest |BASE2/BASE-1| over the blocks.
+
+| cell | BASE main ms/tick (median) | band | S/BASE main (median [min-max]) | S/BASE total CPU | S/BASE MSPT mean |
+|---|---:|---:|---:|---:|---:|
+| idle50 (26.4) | 6.98 | 2.0 % | 0.926 [0.912-0.931] | 0.936 | 0.914 |
+| idle10 (26.4) | 3.71 | 3.3 % | 0.957 [0.906-0.970] | 0.955 | 0.939 |
+| explore10 (26.4) | 5.77 | 5.3 % | 0.953 [0.937-0.994] | 1.005 | 0.959 |
+| idle50 (26.3) | 7.68 | 4.1 % | 0.928 [0.885-0.934] | 0.948 (band 11.9 %) | 0.930 |
+
+- Idle50 saves about 0.5 ms of main-thread CPU per tick in both modes, beyond the band
+  and in the same direction in every block; idle10 saves about 0.16 ms/tick, also beyond
+  its band. In the explore cell the main-thread saving is inside the band (say so plainly:
+  no measurable main-thread win there, and no regression beyond noise in total CPU, MSPT
+  p95/p99 or peak RSS); mean MSPT there is lower (band 1.6 %).
+- Peak RSS (median over blocks): idle50 26.4 BASE 340 MiB, S 323 MiB (ratio 0.903, inside
+  a wide 16 % duplicate band at this cell); idle10 BASE 253 MiB, S 253 MiB (0.999);
+  explore10 BASE 409 MiB, S 411 MiB (1.007, within the 1 % allowance that applies with a
+  clear CPU win; per block 408/408/409 against 412/411/408 MiB); idle50 26.3 BASE
+  285 MiB, S 287 MiB (median paired ratio 0.972, band 4.5 %). No other cell shows an RSS
+  rise beyond its band.

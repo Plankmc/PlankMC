@@ -496,6 +496,39 @@ pub struct BlazeAttack {
     pub last_seen: i32,
 }
 
+/// One tick's sighting of the quarry: its facts, whether it was seen, the
+/// squared gap between the feet, and the follow reach.
+struct AttackSighting {
+    quarry: EntityRef,
+    quarry_facts: crate::entity::ai::LivingFacts,
+    sight_flag: bool,
+    gap_sqr: f64,
+    reach_limit: f64,
+}
+
+/// The range band a sighting falls in.
+enum AttackRangeBand {
+    MeleeBand,
+    ShootingBand,
+    ChaseBand,
+    BeyondUse,
+}
+
+/// Close range first, then shooting range (seen and within the squared reach),
+/// then chasing a recently seen quarry, then nothing.
+fn classify_attack_band(attack: &BlazeAttack, sighting: &AttackSighting) -> AttackRangeBand {
+    if sighting.gap_sqr < 4.0 {
+        AttackRangeBand::MeleeBand
+    } else if sighting.gap_sqr < sighting.reach_limit * sighting.reach_limit && sighting.sight_flag
+    {
+        AttackRangeBand::ShootingBand
+    } else if attack.last_seen < 5 {
+        AttackRangeBand::ChaseBand
+    } else {
+        AttackRangeBand::BeyondUse
+    }
+}
+
 impl BlazeAttack {
     /// A fresh goal.
     pub const NEW: Self = Self {
@@ -520,61 +553,108 @@ impl BlazeAttack {
         })
     }
 
-    /// `BlazeAttackGoal.tick`.
+    /// The attack cycle for one tick.
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.attack_time -= 1;
-        let Some(target) = cx.mob.target() else {
-            return;
-        };
-        let Some(facts) = cx.mob.living(target) else {
-            return;
-        };
-        let sight = cx.sensing.has_line_of_sight(cx.mob, target);
-        if sight {
+        self.advance_attack_cycle(cx);
+    }
+
+    /// Refresh the sighting of the current quarry: whether it is seen (which
+    /// resets or advances the last-seen count), how far away its feet are, and
+    /// how far this blaze could follow it. Nothing to refresh without a quarry.
+    fn refresh_last_sighting(&mut self, cx: &mut AiCx<'_, '_>) -> Option<AttackSighting> {
+        let quarry = cx.mob.target()?;
+        let quarry_facts = cx.mob.living(quarry)?;
+        let sight_flag = cx.sensing.has_line_of_sight(cx.mob, quarry);
+        if sight_flag {
             self.last_seen = 0;
         } else {
             self.last_seen += 1;
         }
-        let pos = cx.mob.base().pos;
-        let distance = crate::entity::ai::goal::target::dist_sqr(pos, facts.pos);
-        let follow = cx.mob.attribute("minecraft:follow_range");
-        if distance < 4.0 {
-            if !sight {
-                return;
+        let caster_ground = cx.mob.base().pos;
+        Some(AttackSighting {
+            quarry,
+            quarry_facts,
+            sight_flag,
+            gap_sqr: crate::entity::ai::goal::target::dist_sqr(caster_ground, quarry_facts.pos),
+            reach_limit: cx.mob.attribute("minecraft:follow_range"),
+        })
+    }
+
+    /// One attack cycle: the timer counts down first, even with no quarry to
+    /// aim at, then the sighting decides the band and the band acts.
+    fn advance_attack_cycle(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.attack_time -= 1;
+        let Some(sighting) = self.refresh_last_sighting(cx) else {
+            return;
+        };
+        match classify_attack_band(self, &sighting) {
+            AttackRangeBand::MeleeBand => self.melee_band_step(cx, &sighting),
+            AttackRangeBand::ShootingBand => self.shooting_band_step(cx, &sighting),
+            AttackRangeBand::ChaseBand => {
+                let quarry_ground = sighting.quarry_facts.pos;
+                cx.moves.set_wanted_position(
+                    quarry_ground.x,
+                    quarry_ground.y,
+                    quarry_ground.z,
+                    1.0,
+                );
             }
+            AttackRangeBand::BeyondUse => {}
+        }
+    }
+
+    /// Close range (squared gap below four): unseen, nothing happens at all;
+    /// seen, a ready timer resets to twenty before its hurt lands, and the
+    /// blaze walks at its quarry either way.
+    fn melee_band_step(&mut self, cx: &mut AiCx<'_, '_>, sighting: &AttackSighting) {
+        if sighting.sight_flag {
             if self.attack_time <= 0 {
                 self.attack_time = 20;
-                crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+                crate::entity::mob::attack::do_hurt_target(cx.mob, sighting.quarry);
             }
+            let quarry_ground = sighting.quarry_facts.pos;
             cx.moves
-                .set_wanted_position(facts.pos.x, facts.pos.y, facts.pos.z, 1.0);
-        } else if distance < follow * follow && sight {
-            let height = f64::from(cx.mob.base().height);
-            let target_height = facts.bounding_box[4] - facts.bounding_box[1];
-            let xd = facts.pos.x - pos.x;
-            let yd = (facts.pos.y + target_height * 0.5) - (pos.y + height * 0.5);
-            let zd = facts.pos.z - pos.z;
-            if self.attack_time <= 0 {
-                self.attack_step += 1;
-                if self.attack_step == 1 {
+                .set_wanted_position(quarry_ground.x, quarry_ground.y, quarry_ground.z, 1.0);
+        }
+    }
+
+    /// Mid range, in sight and within reach: advance the charge steps when the
+    /// timer is ready (step one charges, steps two to four pause briefly, the
+    /// step after that rests and releases the charge), shooting after step one,
+    /// and watch the quarry throughout.
+    fn shooting_band_step(&mut self, cx: &mut AiCx<'_, '_>, sighting: &AttackSighting) {
+        let caster_ground = cx.mob.base().pos;
+        let caster_height = f64::from(cx.mob.base().height);
+        let quarry_height =
+            sighting.quarry_facts.bounding_box[4] - sighting.quarry_facts.bounding_box[1];
+        let quarry_ground = sighting.quarry_facts.pos;
+        let centre_offset = (
+            quarry_ground.x - caster_ground.x,
+            (quarry_ground.y + quarry_height * 0.5) - (caster_ground.y + caster_height * 0.5),
+            quarry_ground.z - caster_ground.z,
+        );
+        if self.attack_time <= 0 {
+            self.attack_step += 1;
+            match self.attack_step {
+                1 => {
                     self.attack_time = 60;
                     set_charged(cx.mob.world, cx.mob.id, true);
-                } else if self.attack_step <= 4 {
+                }
+                2..=4 => {
                     self.attack_time = 6;
-                } else {
+                }
+                _ => {
                     self.attack_time = 100;
                     self.attack_step = 0;
                     set_charged(cx.mob.world, cx.mob.id, false);
                 }
-                if self.attack_step > 1 {
-                    Self::shoot(cx, distance, (xd, yd, zd));
-                }
             }
-            cx.look.set_look_at_entity(cx.mob, target, 10.0, 10.0);
-        } else if self.last_seen < 5 {
-            cx.moves
-                .set_wanted_position(facts.pos.x, facts.pos.y, facts.pos.z, 1.0);
+            if self.attack_step > 1 {
+                Self::shoot(cx, sighting.gap_sqr, centre_offset);
+            }
         }
+        cx.look
+            .set_look_at_entity(cx.mob, sighting.quarry, 10.0, 10.0);
     }
 
     /// One small fireball: the level event 1018 (unless silent), the spread, the fireball at

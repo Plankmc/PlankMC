@@ -355,8 +355,14 @@ pub fn score_holder_names(
         ScoreHolderTarget::Names(names) => names
             .iter()
             .flat_map(|name| {
-                if name == "*" && wildcard {
-                    world.players().iter().map(ScoreHolderName::from).collect()
+                if name == "*" {
+                    if wildcard {
+                        world.players().iter().map(ScoreHolderName::from).collect()
+                    } else {
+                        // The empty wildcard supplier: `*` matches nothing, so the caller
+                        // reports `argument.scoreHolder.empty` like vanilla.
+                        Vec::new()
+                    }
                 } else {
                     vec![ScoreHolderName {
                         name: name.clone(),

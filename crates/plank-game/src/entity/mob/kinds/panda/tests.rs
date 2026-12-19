@@ -1340,3 +1340,671 @@ fn m11d_pn_picks_up_ground_food_only_with_an_empty_hand() {
         "the hand is full"
     );
 }
+
+// =============================================================================================
+// Structure pins: the precedences and draw orders the behaviour rests on
+// =============================================================================================
+
+#[test]
+fn m11d_pn_a_scared_panda_refuses_food_before_the_on_back_answer() {
+    use crate::interaction::use_on::InteractionResult;
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let (mut world, id) = world_with_player(bamboo);
+    edit_panda(&mut world, id, |data| {
+        data.main_gene = Gene::Worried;
+        data.hidden_gene = Gene::Worried;
+        data.set_on_back(true);
+    });
+    world.context().environment.thundering = true;
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            interact(&mut cx, PLAYER, Hand::Main),
+            InteractionResult::Pass
+        );
+    }
+    let data = panda_of(&world, id);
+    assert!(
+        data.is_on_back(),
+        "the scared answer comes first: still on its back"
+    );
+    assert!(!data.is_sitting() && !data.is_eating());
+}
+
+#[test]
+fn m11d_pn_offering_food_to_a_panda_on_its_back_only_stands_it_up() {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let (mut world, id) = world_with_player(bamboo);
+    edit_panda(&mut world, id, |data| data.set_on_back(true));
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            interact(&mut cx, PLAYER, Hand::Main),
+            InteractionResult::Success(SwingSource::Client)
+        );
+    }
+    let data = panda_of(&world, id);
+    assert!(!data.is_on_back() && !data.is_sitting() && !data.is_eating());
+    assert!(
+        mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .is_empty(),
+        "no snack was taken up"
+    );
+}
+
+#[test]
+fn m11d_pn_the_snack_swap_drops_the_old_stack_except_for_a_creative_player() {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let cake = plank_items::ItemId::from_name("minecraft:cake").unwrap();
+    for creative in [false, true] {
+        let mut world = MemoryWorld::new();
+        let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+        facts.hands[0] = bamboo;
+        facts.game_mode = if creative {
+            plank_types::GameMode::Creative
+        } else {
+            plank_types::GameMode::Survival
+        };
+        world.add_player(facts);
+        let id = world.add_mob("minecraft:panda", AT);
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob")
+        };
+        mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, plank_items::ItemStack::of(cake, 2));
+        {
+            let mut players = NoPlayers;
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            assert_eq!(
+                interact(&mut cx, PLAYER, Hand::Main),
+                InteractionResult::Success(SwingSource::Server),
+                "creative={creative}"
+            );
+        }
+        let hand = mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand);
+        assert_eq!(hand.item(), bamboo, "the offered snack is in hand");
+        assert_eq!(hand.count(), 1);
+        let dropped: Vec<_> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(item) => Some(item.stack()),
+                _ => None,
+            })
+            .collect();
+        if creative {
+            assert!(
+                dropped.is_empty(),
+                "creative hands give the old stack back for free"
+            );
+        } else {
+            assert_eq!(dropped.len(), 1, "the old stack lands in the world");
+            assert_eq!(dropped[0].item(), cake);
+            assert_eq!(dropped[0].count(), 2);
+        }
+    }
+}
+
+#[test]
+fn m11d_pn_gene_mix_draw_order_is_pinned_for_both_parent_counts() {
+    // One shared stream for every role: the branch boolean first, then the two
+    // gene draws in main-before-hidden order, then the two mutation rolls, each
+    // redrawing only on a zero. The reference here spells that order out; the
+    // stream equality at the end pins the draws the genes do not show.
+    fn reference(
+        stream: &mut JavaRandom,
+        first_pair: (Gene, Gene),
+        second_pair: Option<(Gene, Gene)>,
+    ) -> (Gene, Gene) {
+        fn pick(stream: &mut JavaRandom, pair: (Gene, Gene)) -> Gene {
+            if stream.next_boolean() {
+                pair.0
+            } else {
+                pair.1
+            }
+        }
+        let branch = stream.next_boolean();
+        let (mut main, mut hidden) = match second_pair {
+            None => {
+                if branch {
+                    let chosen = pick(stream, first_pair);
+                    (chosen, Gene::from_draw(stream.next_int(16)))
+                } else {
+                    let fresh = Gene::from_draw(stream.next_int(16));
+                    (fresh, pick(stream, first_pair))
+                }
+            }
+            Some(pair) => {
+                if branch {
+                    (pick(stream, first_pair), pick(stream, pair))
+                } else {
+                    (pick(stream, pair), pick(stream, first_pair))
+                }
+            }
+        };
+        if stream.next_int(32) == 0 {
+            main = Gene::from_draw(stream.next_int(16));
+        }
+        if stream.next_int(32) == 0 {
+            hidden = Gene::from_draw(stream.next_int(16));
+        }
+        (main, hidden)
+    }
+
+    let first_pair = (Gene::Playful, Gene::Worried);
+    let second_pair = Some((Gene::Lazy, Gene::Brown));
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:panda", AT);
+    for seed in 0..128_i64 {
+        for with_second in [true, false] {
+            let second = if with_second { second_pair } else { None };
+            let mut stream = JavaRandom::new(seed);
+            let want = reference(&mut stream, first_pair, second);
+            let mut got_stream = JavaRandom::new(seed);
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("not a mob")
+            };
+            set_gene_from_parents(&mut SharedRandom(&mut got_stream), mob, first_pair, second);
+            let (got_main, got_hidden) = match &mob.species {
+                Species::Panda(data) => (data.main_gene, data.hidden_gene),
+                _ => panic!("not a panda"),
+            };
+            assert_eq!(
+                (got_main, got_hidden),
+                want,
+                "seed {seed} with_second={with_second}"
+            );
+            assert_eq!(
+                got_stream.next_int_unbounded(),
+                stream.next_int_unbounded(),
+                "seed {seed} with_second={with_second}: stream spent"
+            );
+        }
+    }
+}
+
+#[test]
+fn m11d_pn_eating_start_draw_is_spent_only_when_sitting_with_a_snack() {
+    use crate::entity::ai::test_support::Harness;
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    // Not sitting: the start branch's roll is never reached, so the stream is untouched.
+    let mut h = Harness::new("minecraft:panda", AT);
+    h.run(|cx| {
+        cx.mob.mob_mut().mob.equipment.set(
+            EquipmentSlot::Mainhand,
+            plank_items::ItemStack::of(bamboo, 1),
+        );
+        *cx.mob.e() = JavaRandom::new(42);
+    });
+    h.run(|cx| super::tick(cx.mob));
+    let next = h.run(|cx| cx.mob.e().next_int_unbounded());
+    assert_eq!(
+        next,
+        JavaRandom::new(42).next_int_unbounded(),
+        "no draw spent"
+    );
+    assert!(!panda_of(&h.world, h.id).is_eating());
+
+    // Sitting with a snack but a missing roll: exactly one draw spent, eating not started.
+    let miss = (0..1000)
+        .find(|seed| JavaRandom::new(*seed).next_int(80) != 1)
+        .unwrap();
+    let mut h = Harness::new("minecraft:panda", AT);
+    h.run(|cx| {
+        super::update(cx.mob, |data| data.sit(true));
+        cx.mob.mob_mut().mob.equipment.set(
+            EquipmentSlot::Mainhand,
+            plank_items::ItemStack::of(bamboo, 1),
+        );
+        *cx.mob.e() = JavaRandom::new(miss);
+    });
+    h.run(|cx| super::tick(cx.mob));
+    let mut reference = JavaRandom::new(miss);
+    let _ = reference.next_int(80);
+    let next = h.run(|cx| cx.mob.e().next_int_unbounded());
+    assert_eq!(next, reference.next_int_unbounded(), "one start draw spent");
+    assert!(!panda_of(&h.world, h.id).is_eating());
+}
+
+#[test]
+fn m11d_pn_eating_finish_roll_waits_for_counter_eighty_and_skips_the_increment() {
+    use crate::entity::ai::test_support::Harness;
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let setup = |h: &mut Harness, counter: i32, seed: i64| {
+        h.run(|cx| {
+            super::update(cx.mob, |data| {
+                data.sit(true);
+                data.eat(true);
+                data.eat_counter = counter;
+            });
+            cx.mob.mob_mut().mob.equipment.set(
+                EquipmentSlot::Mainhand,
+                plank_items::ItemStack::of(bamboo, 1),
+            );
+            *cx.mob.e() = JavaRandom::new(seed);
+        });
+    };
+
+    // At 79 the finish roll is not even drawn; the counter simply advances.
+    let mut h = Harness::new("minecraft:panda", AT);
+    setup(&mut h, 79, 42);
+    h.run(|cx| super::tick(cx.mob));
+    let data = panda_of(&h.world, h.id);
+    assert!(
+        data.is_eating() && data.eat_counter == 80,
+        "counter advances: {data:?}"
+    );
+    let next = h.run(|cx| cx.mob.e().next_int_unbounded());
+    assert_eq!(
+        next,
+        JavaRandom::new(42).next_int_unbounded(),
+        "no finish draw at 79"
+    );
+
+    // At 81 a roll that misses advances the counter; a roll that hits at 91 (not a
+    // multiple of five, so no particle draws come first) ends the meal without
+    // clearing the hand or standing it up (that needs counter over 100).
+    let hit = (0..10_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(20) == 1)
+        .unwrap();
+    let miss = (0..10_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(20) != 1)
+        .unwrap();
+    let mut h = Harness::new("minecraft:panda", AT);
+    setup(&mut h, 81, miss);
+    h.run(|cx| super::tick(cx.mob));
+    let data = panda_of(&h.world, h.id);
+    assert!(
+        data.is_eating() && data.eat_counter == 82,
+        "a miss advances: {data:?}"
+    );
+
+    let mut h = Harness::new("minecraft:panda", AT);
+    setup(&mut h, 91, hit);
+    h.run(|cx| super::tick(cx.mob));
+    let data = panda_of(&h.world, h.id);
+    assert!(!data.is_eating(), "the hit ends the meal");
+    assert_eq!(data.eat_counter, 0, "no increment after finishing");
+    assert!(
+        data.is_sitting(),
+        "at 91 the ground-food clear does not stand it up"
+    );
+    let hand = mob_of(&h.world, h.id)
+        .mob
+        .equipment
+        .get(EquipmentSlot::Mainhand);
+    assert_eq!(hand.item(), bamboo, "the snack stays in hand at 91");
+}
+
+#[test]
+fn m11d_pn_roll_opening_push_and_hop_steps_keep_their_motion() {
+    use crate::entity::ai::test_support::Harness;
+
+    fn setup(
+        h: &mut Harness,
+        counter: i32,
+        baby: bool,
+        yaw: f32,
+        motion: Vec3,
+        on_ground: bool,
+        delta: Vec3,
+    ) {
+        h.run(|cx| {
+            cx.mob.base_mut().yaw = yaw;
+            cx.mob.base_mut().motion = motion;
+            cx.mob.base_mut().on_ground = on_ground;
+            if baby {
+                cx.mob.mob_mut().mob.ageable.as_mut().unwrap().age = -24_000;
+            }
+            super::update(cx.mob, |data| {
+                data.roll(true);
+                data.roll_counter = counter;
+                data.roll_delta = delta;
+            });
+        });
+    }
+
+    // The opening step from yaw 90 degrees: the push comes from the yaw's sin and cos,
+    // widened to double after the float product, 0.2 for an adult and 0.1 for a baby.
+    for baby in [false, true] {
+        let motion = Vec3::new(0.3, 0.4, -0.2);
+        let mut h = Harness::new("minecraft:panda", AT);
+        setup(&mut h, 0, baby, 90.0, motion, true, Vec3::ZERO);
+        h.run(|cx| super::tick(cx.mob));
+        let multiplier = if baby { 0.1_f32 } else { 0.2 };
+        let angle = 90.0_f32 * (std::f32::consts::PI / 180.0);
+        let want_delta = Vec3::new(
+            motion.x + f64::from(-crate::util::mth::sin(angle) * multiplier),
+            0.0,
+            motion.z + f64::from(crate::util::mth::cos(angle) * multiplier),
+        );
+        let after = h
+            .world
+            .context_ref()
+            .entities
+            .get(h.id)
+            .unwrap()
+            .base
+            .motion;
+        let data = panda_of(&h.world, h.id);
+        assert_eq!(data.roll_counter, 1);
+        assert!(data.is_rolling());
+        assert_eq!(
+            data.roll_delta.x.to_bits(),
+            want_delta.x.to_bits(),
+            "baby={baby}"
+        );
+        assert_eq!(
+            data.roll_delta.z.to_bits(),
+            want_delta.z.to_bits(),
+            "baby={baby}"
+        );
+        assert_eq!(after.x.to_bits(), want_delta.x.to_bits());
+        assert_eq!(after.y.to_bits(), 0.27_f64.to_bits(), "the opening hop");
+        assert_eq!(after.z.to_bits(), want_delta.z.to_bits());
+    }
+}
+
+#[test]
+fn m11d_pn_roll_hop_and_glide_steps_keep_their_motion() {
+    use crate::entity::ai::test_support::Harness;
+
+    fn setup(
+        h: &mut Harness,
+        counter: i32,
+        baby: bool,
+        yaw: f32,
+        motion: Vec3,
+        on_ground: bool,
+        delta: Vec3,
+    ) {
+        h.run(|cx| {
+            cx.mob.base_mut().yaw = yaw;
+            cx.mob.base_mut().motion = motion;
+            cx.mob.base_mut().on_ground = on_ground;
+            if baby {
+                cx.mob.mob_mut().mob.ageable.as_mut().unwrap().age = -24_000;
+            }
+            super::update(cx.mob, |data| {
+                data.roll(true);
+                data.roll_counter = counter;
+                data.roll_delta = delta;
+            });
+        });
+    }
+
+    // Hop steps at counters 7, 15 and 23: grounded hops rise 0.27, airborne ones keep
+    // the vertical motion; the sideways motion is zeroed either way.
+    for (before, on_ground, want_y) in [
+        (6, true, 0.27_f64),
+        (14, false, 0.33_f64),
+        (22, true, 0.27_f64),
+    ] {
+        let mut h = Harness::new("minecraft:panda", AT);
+        setup(
+            &mut h,
+            before,
+            false,
+            0.0,
+            Vec3::new(0.5, 0.33, -0.5),
+            on_ground,
+            Vec3::new(0.11, 9.0, -0.33),
+        );
+        h.run(|cx| super::tick(cx.mob));
+        let after = h
+            .world
+            .context_ref()
+            .entities
+            .get(h.id)
+            .unwrap()
+            .base
+            .motion;
+        assert_eq!(after.x.to_bits(), 0.0_f64.to_bits(), "hop from {before}");
+        assert_eq!(after.y.to_bits(), want_y.to_bits(), "hop from {before}");
+        assert_eq!(after.z.to_bits(), 0.0_f64.to_bits(), "hop from {before}");
+    }
+
+    // An ordinary step glides on the stored delta with the current vertical motion.
+    let mut h = Harness::new("minecraft:panda", AT);
+    setup(
+        &mut h,
+        10,
+        false,
+        0.0,
+        Vec3::new(0.5, 0.22, -0.5),
+        true,
+        Vec3::new(0.11, 9.0, -0.33),
+    );
+    h.run(|cx| super::tick(cx.mob));
+    let after = h
+        .world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .motion;
+    assert_eq!(after, Vec3::new(0.11, 0.22, -0.33));
+
+    // Past the last step the roll ends and the motion is left alone.
+    let mut h = Harness::new("minecraft:panda", AT);
+    setup(
+        &mut h,
+        TOTAL_ROLL_STEPS,
+        false,
+        0.0,
+        Vec3::new(0.5, 0.22, -0.5),
+        true,
+        Vec3::new(0.11, 9.0, -0.33),
+    );
+    h.run(|cx| super::tick(cx.mob));
+    let after = h
+        .world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .motion;
+    assert_eq!(after, Vec3::new(0.5, 0.22, -0.5));
+    let data = panda_of(&h.world, h.id);
+    assert!(!data.is_rolling(), "the roll is over");
+    assert_eq!(data.roll_counter, TOTAL_ROLL_STEPS + 1);
+}
+
+#[test]
+fn m11d_pn_sit_goal_stop_draws_the_lazy_or_normal_wait_only_with_a_snack() {
+    use crate::entity::ai::test_support::Harness;
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    for (lazy, bound) in [(true, 50), (false, 150)] {
+        let mut h = Harness::new("minecraft:panda", AT);
+        h.run(|cx| {
+            cx.mob.base_mut().tick_count = 100;
+            cx.mob.mob_mut().mob.equipment.set(
+                EquipmentSlot::Mainhand,
+                plank_items::ItemStack::of(bamboo, 1),
+            );
+            *cx.mob.e() = JavaRandom::new(7);
+            super::update(cx.mob, |data| {
+                if lazy {
+                    data.main_gene = Gene::Lazy;
+                }
+                data.sit(true);
+            });
+        });
+        let mut goal = PandaSitGoal::default();
+        h.run(|cx| goal.stop(cx));
+        // The dropped snack's own spawn draws come off the same stream first.
+        let mut reference = JavaRandom::new(7);
+        crate::util::uuid::insecure_uuid(&mut reference);
+        crate::entity::item::constructor_yaw(&mut reference);
+        crate::entity::item::default_motion(&mut reference);
+        let wait = reference.next_int(bound) + 10;
+        assert_eq!(goal.cooldown, 100 + wait * 20, "lazy={lazy}");
+        assert!(!panda_of(&h.world, h.id).is_sitting());
+        assert!(
+            mob_of(&h.world, h.id)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Mainhand)
+                .is_empty()
+        );
+        let items = h
+            .world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| matches!(entity.kind, EntityKind::Item(_)))
+            .count();
+        assert_eq!(items, 1, "the snack is dropped before the wait is drawn");
+    }
+
+    // An empty hand: no spawn, no draw, the old cooldown stands, but it still stands up.
+    let mut h = Harness::new("minecraft:panda", AT);
+    h.run(|cx| {
+        cx.mob.base_mut().tick_count = 100;
+        *cx.mob.e() = JavaRandom::new(7);
+        super::update(cx.mob, |data| data.sit(true));
+    });
+    let mut goal = PandaSitGoal { cooldown: 777 };
+    h.run(|cx| goal.stop(cx));
+    assert_eq!(goal.cooldown, 777, "no snack, no new wait");
+    assert!(
+        !panda_of(&h.world, h.id).is_sitting(),
+        "it stands either way"
+    );
+    let next = h.run(|cx| cx.mob.e().next_int_unbounded());
+    assert_eq!(
+        next,
+        JavaRandom::new(7).next_int_unbounded(),
+        "no draw spent"
+    );
+    let items = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.kind, EntityKind::Item(_)))
+        .count();
+    assert_eq!(items, 0);
+}
+
+#[test]
+fn m11d_pn_unhappy_and_sneeze_counters_sound_at_their_marks_before_moving() {
+    use crate::entity::events::EntityEvent;
+
+    let cant_breed =
+        crate::entity::mob::sounds::sound_id("minecraft:entity.panda.cant_breed").unwrap();
+    let pre_sneeze =
+        crate::entity::mob::sounds::sound_id("minecraft:entity.panda.pre_sneeze").unwrap();
+    let count_sound = |world: &MemoryWorld, sound: u32| {
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter(|event| matches!(event, EntityEvent::Sound { sound: s, .. } if *s == sound))
+            .count()
+    };
+    let tick_once = |world: &mut MemoryWorld, id: i32| {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world,
+            players: &mut players,
+            id,
+        };
+        tick(&mut cx);
+    };
+
+    let (mut world, id) = world_with();
+    for (before, want_sound) in [(29, true), (14, true), (13, false)] {
+        edit_panda(&mut world, id, |data| data.unhappy_counter = before);
+        world.context().events.entities.take();
+        tick_once(&mut world, id);
+        let data = panda_of(&world, id);
+        assert_eq!(data.unhappy_counter, before - 1, "from {before}");
+        assert_eq!(
+            count_sound(&world, cant_breed) == 1,
+            want_sound,
+            "from {before}"
+        );
+    }
+
+    // Sneezing counts up first: the first step sounds, the step past twenty ends it.
+    edit_panda(&mut world, id, |data| {
+        data.sneeze(true);
+        data.sneeze_counter = 0;
+    });
+    world.context().events.entities.take();
+    tick_once(&mut world, id);
+    let data = panda_of(&world, id);
+    assert!(data.is_sneezing() && data.sneeze_counter == 1, "{data:?}");
+    assert_eq!(count_sound(&world, pre_sneeze), 1);
+
+    edit_panda(&mut world, id, |data| data.sneeze_counter = 20);
+    tick_once(&mut world, id);
+    let data = panda_of(&world, id);
+    assert!(!data.is_sneezing() && data.sneeze_counter == 0, "{data:?}");
+
+    // Sitting flattens the pitch, the sit amount eases up, and a still panda's roll
+    // counter resets.
+    let (mut world, id) = world_with();
+    edit_panda(&mut world, id, |data| {
+        data.sit(true);
+        data.sit_amount = 0.5;
+        data.roll_counter = 9;
+    });
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pitch = 0.7;
+    }
+    tick_once(&mut world, id);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    assert_eq!(
+        entity.base.pitch.to_bits(),
+        0.0_f32.to_bits(),
+        "sitting flattens the pitch"
+    );
+    let data = panda_of(&world, id);
+    assert_eq!(
+        data.sit_amount.to_bits(),
+        (0.5_f32 + 0.15).min(1.0).to_bits(),
+        "the sit amount eases before the meal step"
+    );
+    assert_eq!(data.sit_amount_o.to_bits(), 0.5_f32.to_bits());
+    assert_eq!(data.roll_counter, 0, "not rolling resets the counter");
+}
