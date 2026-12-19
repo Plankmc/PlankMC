@@ -2,13 +2,14 @@
 //! D43): add, set and query points and levels.
 //!
 //! * `add <targets> <amount> [points|levels]` (points by default): `giveExperiencePoints` or
-//!   `giveExperienceLevels` for every target (a level-up sound plays at once);
-//!   `commands.experience.add.<points|levels>.success.single` (amount, target) or `.multiple`
-//!   (amount, number of targets); the result is the number of targets.
+//!   `giveExperienceLevels` for every target (a level-up sound plays at once), tracked with
+//!   one each; `commands.experience.add.<points|levels>.success.single` (amount, target) or
+//!   `.multiple` (amount, number of targets); the result is the number of targets.
 //! * `set <targets> <amount ≥ 0> [points|levels]`: points within the current level only (an
-//!   amount at or above the points the level needs skips that target; when every target was
-//!   skipped, `commands.experience.set.points.invalid`), levels as given;
-//!   `commands.experience.set.<…>.success.single` / `.multiple`.
+//!   amount at or above the points the level needs leaves that target untracked; when every
+//!   target was skipped, `commands.experience.set.points.invalid`), levels as given; the
+//!   tracked players are the accepted ones, and the result and the `.multiple` count are
+//!   theirs, not all targets'.
 //! * `query <target> points|levels`: `commands.experience.query.<points|levels>` (target,
 //!   value), not broadcast; the result is the value (points: `floor(progress × needed)`).
 //!
@@ -22,6 +23,7 @@ use plank_types::text::TranslationArg;
 
 use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{EntityArgument, EntitySelector};
+use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -109,31 +111,39 @@ fn count(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
-/// The success message `commands.experience.<action>.<type>.success.single|multiple`.
-fn success(action: &str, kind: Kind, amount: i32, targets: &[PlayerView]) -> TextComponent {
+/// The success message `commands.experience.<action>.<type>.success.single|multiple`:
+/// the tracker's only changed player, or the number of changed players.
+fn success(
+    action: &str,
+    kind: Kind,
+    amount: i32,
+    tracker: &ResponseTracker<PlayerView>,
+) -> TextComponent {
     let key = format!("commands.experience.{action}.{}.success", kind.name());
-    match targets {
-        [only] => TextComponent::translatable_with(
+    if let Some(only) = tracker.only_changed() {
+        TextComponent::translatable_with(
             format!("{key}.single"),
             vec![
                 TranslationArg::Int(amount),
                 only.display_name.clone().into(),
             ],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             format!("{key}.multiple"),
             vec![
                 TranslationArg::Int(amount),
-                TranslationArg::Int(count(targets.len())),
+                TranslationArg::Int(count(tracker.changed())),
             ],
-        ),
+        )
     }
 }
 
-/// `addExperience(source, targets, amount, type)`.
+/// `addExperience(source, targets, amount, type)`: every player is tracked with one.
 fn add(context: &Context, exec: &mut Exec<'_>, kind: Kind) -> CommandOutcome {
     let targets = targets(context, exec)?;
     let amount = get_integer(context, "amount")?;
+    let mut tracker: ResponseTracker<PlayerView> = ResponseTracker::new();
     for target in &targets {
         let state = exec.state();
         if let Some(player) = state.players.get_mut(&target.connection) {
@@ -144,36 +154,48 @@ fn add(context: &Context, exec: &mut Exec<'_>, kind: Kind) -> CommandOutcome {
             }
         }
         state.play_level_up(target.connection);
+        tracker.track(target.clone(), 1);
     }
-    exec.success(success("add", kind, amount, &targets), true);
-    Ok(count(targets.len()).into())
+    exec.success(success("add", kind, amount, &tracker), true);
+    Ok(tracker.total().into())
 }
 
-/// `setExperience(source, targets, amount, type)`.
+/// `setExperience(source, targets, amount, type)`: a player is tracked only when the
+/// set was accepted (points at or above the level's need are rejected, levels always
+/// accepted), so the result and the count are the accepted players.
 fn set(context: &Context, exec: &mut Exec<'_>, kind: Kind) -> CommandOutcome {
     let targets = targets(context, exec)?;
     let amount = get_integer(context, "amount")?;
-    let mut done = 0;
+    let mut tracker: ResponseTracker<PlayerView> = ResponseTracker::new();
     for target in &targets {
-        let Some(player) = exec.state().players.get_mut(&target.connection) else {
-            continue;
-        };
-        let experience = &mut player.living_mut().experience;
-        match kind {
-            Kind::Points if amount >= experience.needed() => continue,
-            Kind::Points => experience.set_points(amount),
-            Kind::Levels => experience.set_levels(amount),
-        }
-        done += 1;
+        let accepted = exec
+            .state()
+            .players
+            .get_mut(&target.connection)
+            .is_some_and(|player| {
+                let experience = &mut player.living_mut().experience;
+                match kind {
+                    Kind::Points if amount >= experience.needed() => false,
+                    Kind::Points => {
+                        experience.set_points(amount);
+                        true
+                    }
+                    Kind::Levels => {
+                        experience.set_levels(amount);
+                        true
+                    }
+                }
+            });
+        tracker.track_changed(target.clone(), accepted);
     }
-    if done == 0 {
+    if tracker.changed() == 0 {
         return Err(command_error_key(
             "commands.experience.set.points.invalid",
             vec![],
         ));
     }
-    exec.success(success("set", kind, amount, &targets), true);
-    Ok(count(targets.len()).into())
+    exec.success(success("set", kind, amount, &tracker), true);
+    Ok(tracker.total().into())
 }
 
 /// `queryExperience(source, target, type)`.
@@ -204,6 +226,7 @@ fn query(context: &Context, exec: &mut Exec<'_>, kind: Kind) -> CommandOutcome {
 
 #[cfg(test)]
 mod tests {
+    use super::super::kill::tests::two;
     use super::super::setblock::test_support::{args, key, server};
 
     #[test]
@@ -261,5 +284,47 @@ mod tests {
         assert_eq!(server.chats().len(), 2);
         server.run("xp query Nobody points");
         assert_eq!(server.only_key(), "argument.entity.notfound.player");
+    }
+
+    /// `set points` tracks only the players it accepted: a player whose level needs
+    /// fewer points than the amount is skipped, so the return and the message count
+    /// count Bravo alone here, in both versions.
+    #[test]
+    fn set_points_counts_only_accepted_players() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                let stored = |server: &super::super::setblock::test_support::Server| {
+                    server
+                        .state
+                        .scoreboard
+                        .board
+                        .score("result", "#res")
+                        .map(|score| score.value)
+                };
+                server.run("scoreboard objectives add result dummy");
+                // Bravo at level 5 needs 17 points; Alex at level 0 needs 7.
+                server.run("xp set Bravo 5 levels");
+                server.chats();
+                server.run("execute store result score #res result run xp set @a 10 points");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.experience.set.points.success.single",
+                    "{version}: {chats:?}"
+                );
+                assert_eq!(args(&chats[0]), ["10", "Bravo"], "{version}");
+                assert_eq!(stored(&server), Some(1), "{version}");
+                // Setting levels is accepted for every player; adding tracks every
+                // player too, whatever the amount.
+                server.run("execute store result score #res result run xp set @a 3 levels");
+                assert_eq!(stored(&server), Some(2), "{version}");
+                server.run("execute store result score #res result run xp add @a 0 points");
+                assert_eq!(stored(&server), Some(2), "{version}");
+            });
+        }
     }
 }

@@ -37,7 +37,7 @@ scoreboard display-name keys).
 | `effect clear` (all / one effect) | Total removed | As for give; the all form prints no total in 26.3 | Matches |
 | `enchant` | Targets enchanted | Changed targets (named when one) | Matches: failures are tracked as 0, and a single target can still throw its named failure |
 | `experience add` | Players (one tracked each, whatever the amount) | Amount, then changed players (named when one) | Matches |
-| `experience set` | Players the set was accepted for (points past the level's need are rejected per player; levels always accept) | Amount, then the accepted players (named when one); failure `set.points.invalid` when none accepted | Differs: returns and prints all targets, counting the rejected ones |
+| `experience set` | Players the set was accepted for (points past the level's need are rejected per player; levels always accept) | Amount, then the accepted players (named when one); failure `set.points.invalid` when none accepted | Matches |
 | `forceload add\|remove <from> [to]` | Chunks whose forced ticket changed | Changed chunks (the chunk named when one, the count else); failure when none changed | Matches |
 | `forceload remove all` | 0 | Dimension only | Matches |
 | `forceload query` | Forced chunks listed, or 1 for a single forced chunk | Count and list, or the chunk; no forced chunks is a failure message, not an error | Matches |
