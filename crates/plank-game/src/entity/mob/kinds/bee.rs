@@ -399,6 +399,20 @@ impl super::d1::Hooks for Hooks {
         post_tick(cx);
     }
 
+    fn after_hurt(
+        &self,
+        cx: &mut MobCtx<'_>,
+        _source: &crate::living::damage::DamageSource,
+        outcome: &crate::living::damage::HurtOutcome,
+    ) {
+        // `Bee.hurtServer`: `beePollinateGoal.stopPollinating()` — Paper's form
+        // stops only when the hurt landed, so the goal's `stop` (nectar past 400
+        // successful ticks, the 200-tick locate wait) runs next tick.
+        if outcome.hurt {
+            set_bee_fields(cx, |data| data.pollinating = false);
+        }
+    }
+
     fn sounds(&self, mob: &Mob, _type_id: i32) -> MobSoundSet {
         sounds(mob)
     }

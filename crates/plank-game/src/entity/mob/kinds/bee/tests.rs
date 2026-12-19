@@ -1017,6 +1017,37 @@ fn m11d_be_pollinate_stop_waits_two_hundred_ticks() {
     );
 }
 
+/// Hurting a pollinating bee stops the pollination (`Bee.hurtServer`'s
+/// `stopPollinating`, Paper's form: only when the hurt lands). A hurt that does
+/// not land (an invulnerable bee) leaves it pollinating.
+#[test]
+fn m11d_be_a_landed_hurt_stops_pollinating() {
+    let mut h = harness();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.pollinating = true);
+    });
+    let source = crate::living::damage::DamageSource::of("minecraft:cactus");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut h.world, h.id, &source, 1.0);
+    assert!(outcome.hurt, "the cactus hurt lands");
+    assert!(
+        !h.mob(|cx| bee_data(cx).expect("the bee").pollinating),
+        "pollinating stopped"
+    );
+
+    // Invulnerable: the hurt is refused and pollinating stands (Paper's gate).
+    let mut h = harness();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.pollinating = true);
+        cx.base_mut().invulnerable = true;
+    });
+    let outcome = crate::entity::mob::living::hurt_stored(&mut h.world, h.id, &source, 1.0);
+    assert!(!outcome.hurt, "an invulnerable bee is not hurt");
+    assert!(
+        h.mob(|cx| bee_data(cx).expect("the bee").pollinating),
+        "pollinating stands when the hurt does not land"
+    );
+}
+
 /// (c) The pollinate goal giving up after too many ticks forgets the flower (one 20..60
 /// draw, still consumed) and then sets the 200-tick wait.
 #[test]
