@@ -237,6 +237,11 @@ pub trait GameGateway: Send + Sync {
     fn join(&self, request: JoinRequest);
     /// A play-state packet from a joined player.
     fn packet(&self, connection: ConnectionId, packet: play::Serverbound);
+    /// Disconnects a player with `reason`: the network reader calls this when a connection
+    /// must stop at once (its packet rate is over the limit, or it sent a packet the protocol
+    /// has no id for), before it stops reading. The connection's own `leave` still follows.
+    /// The default does nothing; a game that prepares nothing needs no kick handling.
+    fn kick(&self, _connection: ConnectionId, _reason: TextComponent) {}
     /// The connection closed (for any reason).
     fn leave(&self, connection: ConnectionId);
 }

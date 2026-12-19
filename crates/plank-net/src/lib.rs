@@ -11,9 +11,11 @@
 //!    identity offline, then enables compression.
 //! 3. **Configuration**: sends the shared [`ConfigurationPlan`](plank_ports::ConfigurationPlan)
 //!    and negotiates known packs, with keep-alives.
-//! 4. **Play**: hands the player to the game through [`GameGateway`]. A reader task forwards
-//!    decoded packets; a writer task drains the player's outbound queue, frames and compresses
-//!    packets, and writes once per flush.
+//! 4. **Play**: hands the player to the game through [`GameGateway`]. The reader applies
+//!    the packet rate limit, queues decoded packets in a bounded per-connection queue (it
+//!    waits when the queue is full) and a forwarder hands them to the game; a writer task
+//!    drains the player's outbound queue, frames and compresses packets, and writes once
+//!    per flush. A kick closes the writer, which stops the reader at once.
 //!
 //! [`rcon`] is the remote console listener (Source RCON), driving
 //! [`RconGateway`](plank_ports::RconGateway).

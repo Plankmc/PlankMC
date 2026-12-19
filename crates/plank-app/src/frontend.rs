@@ -182,7 +182,13 @@ impl GameGateway for Frontend {
     }
 
     fn packet(&self, connection: ConnectionId, packet: play::Serverbound) {
+        // The inbox is bounded and the network reader's forwarder waits here when it is
+        // full: the caller is the pacing side, never the game thread.
         let _ = self.inbox.send(Inbound::Packet { connection, packet });
+    }
+
+    fn kick(&self, connection: ConnectionId, reason: TextComponent) {
+        let _ = self.inbox.send(Inbound::Kick { connection, reason });
     }
 
     fn leave(&self, connection: ConnectionId) {

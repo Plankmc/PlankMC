@@ -122,6 +122,15 @@ pub enum Inbound {
         /// The packet.
         packet: play::Serverbound,
     },
+    /// The network reader asks for a player to be disconnected with `reason` and stops
+    /// reading the connection itself (its packet rate is over the limit, or it sent a
+    /// packet with an id the protocol has no entry for).
+    Kick {
+        /// The connection to disconnect.
+        connection: ConnectionId,
+        /// The disconnect reason.
+        reason: TextComponent,
+    },
     /// A connection closed.
     Leave {
         /// The closed connection.
@@ -218,6 +227,15 @@ impl GameLoop {
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
             // the tick is already due, only the messages waiting now.
             loop {
+                // Stop at the tick deadline even when messages keep arriving: a queued
+                // message is returned at once past the deadline, so without this check a
+                // never-empty inbox would starve every tick. A sprinting tick takes no
+                // time budget and only handles the messages already waiting, which the
+                // deadline below (already due) produces as an immediate timeout when the
+                // inbox is empty.
+                if !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick {
+                    break;
+                }
                 match self.inbox.recv_deadline(next_tick) {
                     Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
                         self.state.shutdown();
@@ -228,9 +246,9 @@ impl GameLoop {
                         // player behind it is disconnected (their quit path saves them) and
                         // everything else is saved before the loop continues.
                         let suspect = match &message {
-                            Inbound::Packet { connection, .. } | Inbound::Leave { connection } => {
-                                Some(*connection)
-                            }
+                            Inbound::Packet { connection, .. }
+                            | Inbound::Kick { connection, .. }
+                            | Inbound::Leave { connection } => Some(*connection),
                             _ => None,
                         };
                         let handled =
@@ -628,6 +646,13 @@ impl ServerState {
             Inbound::PrepareSpawn(request) => self.prepare_spawn(request),
             Inbound::Join(request) => self.join(request, now),
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
+            Inbound::Kick { connection, reason } => {
+                if let Some(player) = self.players.get_mut(&connection)
+                    && !player.is_disconnected()
+                {
+                    player.kick(reason);
+                }
+            }
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
             Inbound::Console { line } => {
@@ -658,6 +683,15 @@ impl ServerState {
     /// level's blocks, entities or menus) with the other levels' players set aside.
     fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
+        // A kicked connection's reader stops, but packets it already queued are still
+        // ahead of the kick here: drop them before any level is parked for them.
+        if self
+            .players
+            .get(&connection)
+            .is_some_and(Player::is_disconnected)
+        {
+            return;
+        }
         let Some(level) = self.player_level(connection) else {
             self.handle_packet_in_level(connection, packet);
             return;
@@ -697,9 +731,9 @@ impl ServerState {
     )]
     fn handle_packet_in_level(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
-        // A kick only closes the writer; the adapter's reader can keep delivering packets until
-        // EOF or its read timeout. Never let a kicked connection drive chat, relay, caches or
-        // sessions during that window (W1-C review F4).
+        // The writer's close stops the adapter's reader, but packets already queued in
+        // the inbox still arrive here: never let a kicked connection drive chat, relay,
+        // caches or sessions (the reader applies the packet limiter first).
         if self
             .players
             .get(&connection)
@@ -707,7 +741,9 @@ impl ServerState {
         {
             return;
         }
-        // Paper's default packet limiter: 500 packets per 7 s, then a kick.
+        // Paper's default packet limiter: 500 packets per 7 s, then a kick. The network
+        // reader applies the same limit before queueing, so this is the backstop for
+        // packets handed to the game without a reader.
         let now = u64::try_from(now_ms()).unwrap_or(0);
         let over = self
             .players

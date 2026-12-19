@@ -8,6 +8,12 @@ use plank_ports::{IoCompletion, IoCompletionSink};
 
 use crate::Inbound;
 
+/// How many messages may wait in the game loop's inbox before senders wait: the bound that
+/// keeps a flooding connection (or a burst of storage completions) from queueing without
+/// limit ahead of the game thread. The loop drains it between ticks, so a full inbox only
+/// paces its senders for a moment.
+pub(crate) const INBOX_CAPACITY: usize = 16_384;
+
 /// The channel into the game loop, created before the storage adapter so the adapter can be
 /// handed [`GameInbox::io_sink`] and then passed to [`Server::new`](crate::Server::new)
 /// together with the inbox.
@@ -20,7 +26,7 @@ pub struct GameInbox {
 impl GameInbox {
     /// A new, empty inbox.
     pub fn new() -> Self {
-        let (tx, rx) = flume::unbounded();
+        let (tx, rx) = flume::bounded(INBOX_CAPACITY);
         Self { tx, rx }
     }
 
@@ -45,7 +51,8 @@ struct IoInbox(flume::WeakSender<Inbound>);
 
 impl IoCompletionSink for IoInbox {
     fn complete(&self, completion: IoCompletion) {
-        // The channel is unbounded, so sending never blocks. When the loop is gone the
+        // The inbox is bounded: when it is full this waits until the game loop drains a
+        // slot (it never waits on storage to make progress). When the loop is gone the
         // completion has nobody to act on it and is dropped.
         if let Some(tx) = self.0.upgrade() {
             let _ = tx.send(Inbound::Io(completion));
