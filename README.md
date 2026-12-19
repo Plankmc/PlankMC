@@ -119,7 +119,8 @@ With `proxy-protocol = true` every connection, status pings included, must begin
 protocol v1 or v2 header from the proxy in front of the server; the forwarded address is used for
 login (including IP bans and the session check), logs and the proxy forwarding checks. A missing
 or malformed header closes the connection instead of falling back to the socket address, so direct
-clients can no longer connect, exactly as in Paper.
+clients can no longer connect, exactly as in Paper. When proxy forwarding is on, firewall the server
+port so that only the proxy can connect to it.
 
 ## Worlds with data packs
 
