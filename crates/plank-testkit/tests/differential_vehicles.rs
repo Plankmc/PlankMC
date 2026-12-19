@@ -56,13 +56,20 @@ async fn ride_long(
     lab.steps("settle vehicle", 3).await?;
     lab.interact("mount vehicle", &vehicle).await?;
     lab.steps("mounted vehicle", 2).await?;
+    let mount_from = lab.s.records().len().saturating_sub(4);
+    let passenger_lines = (mount_from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.contains("passenger"))
+        .count();
+    lab.interact("mount vehicle again", &vehicle).await?;
+    lab.steps("mounted vehicle again", 2).await?;
     let start = vehicle_pos(lab).await?;
     let passengers = lab
         .cmd("data get entity @e[tag=m,limit=1] Passengers")
         .await?;
     anyhow::ensure!(
         passengers.contains("player"),
-        "{label}: not mounted after interact: {passengers:?}"
+        "{label}: not mounted after interact: {passengers:?} (passenger packets {passenger_lines}, boat at {start:?})"
     );
     let from = lab.s.records().len();
     for i in 1..=steps {
