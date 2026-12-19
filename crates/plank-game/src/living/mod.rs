@@ -76,6 +76,13 @@ pub trait LivingCtx {
     /// The outbox of the living rules.
     fn events(&mut self) -> &mut LivingEvents;
 
+    /// `LivingEntity.onAttributeUpdated`'s `refreshDimensions` for `minecraft:scale`: the
+    /// box follows the new value at once (a mob's cached box; a player's is computed from
+    /// the scale where it is used).
+    fn on_scale_changed(&mut self, scale: f32) {
+        let _ = scale;
+    }
+
     /// The `minecraft:entity_type` key of the living entity (the fire-immunity and entity-type
     /// tag gates).
     fn entity_type(&self) -> &'static str {

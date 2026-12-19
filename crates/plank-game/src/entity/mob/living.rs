@@ -100,6 +100,20 @@ impl LivingCtx for StoredMobLiving<'_> {
         &mut self.events
     }
 
+    fn on_scale_changed(&mut self, scale: f32) {
+        let id = self.id;
+        let Some(entity) = self.world.context().entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let (width, height) = super::box_dimensions_at(mob, entity.base.type_id, scale);
+        entity.base.width = width;
+        entity.base.height = height;
+        self.world.context().entities.moved(id);
+    }
+
     fn entity_type(&self) -> &'static str {
         self.base()
             .and_then(|base| crate::entity::types::type_name(base.type_id))

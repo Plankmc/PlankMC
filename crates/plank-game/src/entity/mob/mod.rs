@@ -345,7 +345,12 @@ pub fn scaled_dimensions(
 /// The box (`width`, `height`) a mob record should have now: its scaled dimensions,
 /// with a shulker's height following its peek, as its tick sets it.
 pub fn box_dimensions(mob: &Mob, type_id: i32) -> (f32, f32) {
-    let scale = scale_of(mob);
+    box_dimensions_at(mob, type_id, scale_of(mob))
+}
+
+/// The box of `mob` when its `minecraft:scale` is `scale`: `LivingEntity.getDimensions`
+/// (the default dimensions times the scale; a shulker's height follows its peek).
+pub fn box_dimensions_at(mob: &Mob, type_id: i32, scale: f32) -> (f32, f32) {
     let (width, mut height, _) = scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale);
     if let Some(peek_height) = kinds::shulker::box_height(&mob.species, scale) {
         height = peek_height;
