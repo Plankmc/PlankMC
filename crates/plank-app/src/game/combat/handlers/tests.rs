@@ -737,6 +737,91 @@ fn a_hit_on_a_framed_map_drops_its_marker() {
     );
 }
 
+/// A frame's per-tick synched data (item at index 9, rotation at 10, the same indices in
+/// both game versions): filling sends the item alone; each rotate resends the item with the
+/// new rotation (Paper re-sets the item before rotating); knocking the item out sends the
+/// empty stack. Each action is ticked on its own, as a tracker pass sees it.
+#[test]
+fn a_frames_item_and_rotation_sync_per_tick() {
+    let mut scene = Scene::new(2.5);
+    let frame = scene.add_static(
+        "minecraft:item_frame",
+        Vec3::new(2.5, -60.0, 1.5),
+        0.75,
+        0.75,
+    );
+    {
+        let entity = scene
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(frame)
+            .unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            unreachable!("a static entity");
+        };
+        stored.raw.insert("Facing", plank_nbt::Tag::Byte(3));
+        stored
+            .raw
+            .insert("block_pos", plank_nbt::Tag::IntArray(vec![2, -60, 1]));
+    }
+    scene.ticks(2);
+    let apple = stack("minecraft:apple");
+    scene.hold(1, apple.clone());
+    let packets = |scene: &Scene| -> Vec<Vec<(u8, EntityDataValue)>> {
+        decoded::<SetEntityData>(&scene.alpha)
+            .into_iter()
+            .filter(|data| data.entity_id.0 == frame)
+            .map(|data| {
+                data.items
+                    .into_iter()
+                    .map(|item| (item.index, item.value))
+                    .collect()
+            })
+            .collect()
+    };
+    let item_of = |value: &EntityDataValue| match value {
+        EntityDataValue::ItemStack(stack) => {
+            plank_items::wire::decode_optional_stack(stack.as_bytes()).unwrap()
+        }
+        other => panic!("not an item stack: {other:?}"),
+    };
+
+    // Fill: the item alone (rotation still at its default).
+    scene.clear();
+    scene.interact(1, frame, false);
+    scene.ticks(1);
+    let sent = packets(&scene);
+    assert_eq!(sent.len(), 1, "fill sent {sent:?}");
+    assert_eq!(sent[0].len(), 1, "fill sent {sent:?}");
+    assert_eq!(sent[0][0].0, 9);
+    assert_eq!(item_of(&sent[0][0].1), apple);
+
+    // Rotate twice: the item with each new rotation.
+    for rotation in [1, 2] {
+        scene.clear();
+        scene.interact(1, frame, false);
+        scene.ticks(1);
+        let sent = packets(&scene);
+        assert_eq!(sent.len(), 1, "rotate {rotation} sent {sent:?}");
+        assert_eq!(sent[0].len(), 2, "rotate {rotation} sent {sent:?}");
+        assert_eq!(sent[0][0].0, 9);
+        assert_eq!(item_of(&sent[0][0].1), apple);
+        assert_eq!(sent[0][1], (10, EntityDataValue::Int(rotation)));
+    }
+
+    // Hit the item out: the empty stack, the frame itself stays.
+    scene.clear();
+    scene.attack(frame);
+    scene.ticks(1);
+    let sent = packets(&scene);
+    assert_eq!(sent.len(), 1, "item out sent {sent:?}");
+    assert_eq!(sent[0].len(), 1, "item out sent {sent:?}");
+    assert_eq!(sent[0][0].0, 9);
+    assert_eq!(item_of(&sent[0][0].1), ItemStack::EMPTY);
+}
+
 #[test]
 fn different_item_resets_same_item_not() {
     let mut scene = Scene::new(2.5);
