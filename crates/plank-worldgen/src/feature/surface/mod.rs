@@ -502,7 +502,15 @@ impl Placer for Iceberg {
                         tapered_round_radius(random, y_off, over, width)
                     };
                     if ellipse || xo < radius {
-                        self.iceberg_block(level, random, &shape, over, (xo, y_off, zo), radius, a);
+                        self.fill_iceberg_cell(
+                            level,
+                            random,
+                            &shape,
+                            over,
+                            (xo, y_off, zo),
+                            radius,
+                            a,
+                        );
                     }
                 }
             }
@@ -521,7 +529,7 @@ impl Placer for Iceberg {
                     };
                     let radius = radius_steep(random, -y_off, under, width);
                     if xo < radius {
-                        self.iceberg_block(
+                        self.fill_iceberg_cell(
                             level,
                             random,
                             &shape,
@@ -547,9 +555,15 @@ impl Placer for Iceberg {
 }
 
 impl Iceberg {
-    /// `generateIcebergBlock`.
-    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla helper")]
-    fn iceberg_block(
+    /// Fills one berg cell when it lies inside the shape and passes the edge screen.
+    /// Draw order matters: a round berg draws its circle fuzz first (inside the
+    /// distance), then the compare draw, then the probability draw only when the
+    /// distance exceeds the compare value.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call per berg cell with its layer data"
+    )]
+    fn fill_iceberg_cell(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
@@ -559,32 +573,17 @@ impl Iceberg {
         radius: i32,
         a: i32,
     ) {
-        let distance = if shape.ellipse {
-            ellipse_distance(
-                xo,
-                zo,
-                (0, 0),
-                a,
-                ellipse_c(y_off, height, shape.ellipse_c),
-                shape.angle,
-            )
-        } else {
-            circle_distance(xo, zo, radius, random)
-        };
-        // NaN (a zero ellipse axis) counts as outside, as in vanilla's `< 0` test.
-        let inside = distance < 0.0;
+        let distance = cell_shape_distance(shape, xo, zo, y_off, height, radius, a, random);
+        // NaN (a zero ellipse axis) counts as outside: only a strictly-less
+        // comparison result is inside.
+        let inside = distance.partial_cmp(&0.0) == Some(std::cmp::Ordering::Less);
         if !inside {
             return;
         }
-        let pos = offset(shape.origin, xo, y_off, zo);
-        let compare = if shape.ellipse {
-            -0.5
-        } else {
-            f64::from(-6 - random.next_int_bounded(3))
-        };
-        if distance > compare && random.next_double() > 0.9 {
+        if !passes_edge_screen(distance, shape.ellipse, random) {
             return;
         }
+        let pos = offset(shape.origin, xo, y_off, zo);
         self.iceberg_set(level, random, shape, pos, height - y_off, height);
     }
 
@@ -620,6 +619,48 @@ impl Iceberg {
             UPDATE_ALL,
         );
     }
+}
+
+/// Signed distance of a cell from the berg outline: a negative value is inside.
+/// Only the round outline draws (its fuzz); the ellipse outline is pure geometry.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the cell, its layer and the shape axes"
+)]
+fn cell_shape_distance(
+    shape: &IcebergShape,
+    xo: i32,
+    zo: i32,
+    y_off: i32,
+    height: i32,
+    radius: i32,
+    axis_a: i32,
+    random: &mut Random,
+) -> f64 {
+    if shape.ellipse {
+        ellipse_distance(
+            xo,
+            zo,
+            (0, 0),
+            axis_a,
+            ellipse_c(y_off, height, shape.ellipse_c),
+            shape.angle,
+        )
+    } else {
+        circle_distance(xo, zo, radius, random)
+    }
+}
+
+/// The edge screen for a cell already known to be inside: near the outline a cell
+/// survives only when its probability draw allows it. The compare draw happens
+/// for round bergs only, and the probability draw only past the compare value.
+fn passes_edge_screen(distance: f64, ellipse: bool, random: &mut Random) -> bool {
+    let compare = if ellipse {
+        -0.5
+    } else {
+        f64::from(-6 - random.next_int_bounded(3))
+    };
+    !(distance > compare && random.next_double() > 0.9)
 }
 
 /// `getEllipseC`: the ellipse narrows over the top three layers.
