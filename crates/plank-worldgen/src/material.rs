@@ -1925,8 +1925,9 @@ impl<'a> SurfaceGenerator<'a> {
 
     /// The prepared form of condition `index` in this column, preparing it on its first
     /// read in the column. Only column-fixed context fields are read while preparing, so
-    /// the entry stays valid for every block of the column.
-    #[inline]
+    /// the entry stays valid for every block of the column. Kept out of line, as the
+    /// evaluator it replaces was: inlined into both passes it costs more than it saves.
+    #[inline(never)]
     fn prepared_condition<const V26_4: bool>(
         &self,
         index: usize,
