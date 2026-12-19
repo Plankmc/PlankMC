@@ -3383,27 +3383,38 @@ const KNOWN_SB: &[Known] = &[
     },
     Known {
         label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Alpha",
-        paper: Expect::HasOrLate("death.attack.mob"),
-        plank: Expect::IsOrLate("-"),
-        why: "a mob death message from the earlier steps lands in this row's window on \
-              Paper; on Plank it arrived with the killing step",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "swing packets from the earlier husk steps land in neighbouring rows on the               two servers, and a mob death message with them on one side",
     },
     Known {
         label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Bravo",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: data get storage test:store r @Alpha #16",
         paper: Expect::HasOrLate("death.attack.mob"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("death.attack.mob"),
+        why: "Bravo's mob death message arrives in this row on both; Paper styles the               victim's name red with an empty root, Plank sends the plain display name",
+    },
+    Known {
+        label: "rcon: data get storage test:store r @Bravo #16",
+        paper: Expect::HasOrLate("death.attack.mob"),
+        plank: Expect::HasOrLate("death.attack.mob"),
         why: "as above, on Bravo",
     },
     Known {
         label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
         paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("swing_animation"),
         why: "swing packets from the earlier husk steps land in this row's window on Paper",
     },
     Known {
         label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
         paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("swing_animation"),
         why: "as above, on Bravo",
     },
     Known {
