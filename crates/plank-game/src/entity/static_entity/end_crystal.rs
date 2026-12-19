@@ -120,6 +120,10 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> Op
         });
         explosion_source.direct = Some(EntityRef::Stored(id));
         explosion_source.causing = source.causing;
+        // The crystal is removed already, so the store cannot resolve the direct entity's
+        // position for a victim: carry it on the source, as the official fallback to the
+        // removed entity's position does (shields read it).
+        explosion_source.position = Some(pos);
         let interaction = explosion::block_interaction(&world.context_ref().rules);
         explosion::explode(
             world,
@@ -341,6 +345,39 @@ mod tests {
             destroy(&mut world, id, &DamageSource::of("minecraft:player_attack")),
             None
         );
+    }
+
+    /// The crystal explosion's damage source carries the crystal's position, as the
+    /// official source position falls back to the (removed) crystal entity's position:
+    /// a victim's shield can then tell which way the blast came from.
+    #[test]
+    fn the_crystal_explosion_source_has_the_crystal_position() {
+        let mut world = MemoryWorld::new();
+        let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        let victim = world.add_mob("minecraft:ravager", Vec3::new(2.5, 64.0, 0.5));
+        let mut source = DamageSource::of("minecraft:player_attack");
+        source.direct = Some(EntityRef::Player(3));
+        source.causing = Some(EntityRef::Player(3));
+        assert_eq!(
+            destroy(&mut world, id, &source),
+            Some(Vec3::new(0.5, 64.0, 0.5))
+        );
+        let hurt = world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                crate::entity::events::EntityEvent::DamageEvent { id, source } if *id == victim => {
+                    Some(source.clone())
+                }
+                _ => None,
+            })
+            .expect("the explosion hurt the victim");
+        assert_eq!(hurt.kind, "minecraft:player_explosion");
+        assert_eq!(hurt.position, Some(Vec3::new(0.5, 64.0, 0.5)));
     }
 
     /// `EndCrystal.tick`: in the end the crystal's own block becomes fire while it is air;
