@@ -365,6 +365,39 @@ fn seed_for(bound: i32, wanted: i32) -> i64 {
         .unwrap()
 }
 
+/// A foal whose player holds a golden dandelion in either hand passes to the
+/// `Animal` super (`player.isHolding` checks both hands), even with food in the
+/// used hand: no `fedFood`.
+#[test]
+fn m11d_ha_a_foal_with_a_golden_dandelion_in_either_hand_passes() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    facts.hands[1] = item("minecraft:golden_dandelion");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:horse", AT);
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob")
+        };
+        if let Some(ageable) = &mut mob.mob.ageable {
+            ageable.age = -2400;
+        }
+    }
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        interact(&mut cx, PLAYER, Hand::Main),
+        InteractionResult::Pass,
+        "the golden dandelion in the off hand sends the foal to the super"
+    );
+}
+
 /// A horse carrying a rider passes to the `Animal` super (`isVehicle` is having
 /// passengers, not riding something): wheat does not run `fedFood` (no temper),
 /// it falls in love through the breeding core instead.

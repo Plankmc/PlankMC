@@ -394,8 +394,19 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     let item = super::cow::hand_item(cx, player, hand);
     if cx.mob().is_baby() {
         // The zombie horse's copy has no golden-dandelion branch: its foal is fed or
-        // made mad like any other item use.
-        let golden = item.is_some_and(|item| item.name() == "minecraft:golden_dandelion");
+        // made mad like any other item use. The check is `player.isHolding`, either
+        // hand, not just the used one.
+        let golden = cx
+            .world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .is_some_and(|facts| {
+                facts
+                    .hands
+                    .iter()
+                    .any(|held| held.name() == "minecraft:golden_dandelion")
+            });
         if golden && !matches!(cx.mob().species, Species::ZombieHorse(_)) {
             return InteractionResult::Pass;
         }

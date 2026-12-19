@@ -374,6 +374,35 @@ fn m11d_ll_offspring_mixes_the_parents() {
     assert!(data.variant == 0 || data.variant == 3);
 }
 
+/// A llama baby whose player holds a golden dandelion in either hand passes to
+/// the `Animal` super (`player.isHolding`), even with food in the used hand.
+#[test]
+fn m11d_ll_a_baby_with_a_golden_dandelion_in_either_hand_passes() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    facts.hands[1] = item("minecraft:golden_dandelion");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:llama", AT);
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(id).unwrap().kind
+        && let Some(ageable) = &mut mob.mob.ageable
+    {
+        ageable.age = -2400;
+    }
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        interact(&mut cx, PLAYER, Hand::Main),
+        crate::interaction::use_on::InteractionResult::Pass,
+        "the golden dandelion in the off hand sends the baby to the super"
+    );
+}
+
 /// A llama carrying a rider passes to the `Animal` super (`AbstractChestedHorse`
 /// tests `isVehicle`, having passengers): wheat does not run `fedFood`.
 #[test]

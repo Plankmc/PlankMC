@@ -499,8 +499,20 @@ pub fn interact_with(
         && let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
     {
-        // A foal holding a golden dandelion passes to the `Animal` super (the age lock).
-        if baby && item.name() == "minecraft:golden_dandelion" {
+        // A foal whose player holds a golden dandelion in either hand passes to the
+        // `Animal` super (`player.isHolding`, not just the used hand).
+        let holding_golden = cx
+            .world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .is_some_and(|facts| {
+                facts
+                    .hands
+                    .iter()
+                    .any(|held| held.name() == "minecraft:golden_dandelion")
+            });
+        if baby && holding_golden {
             return InteractionResult::Pass;
         }
         if is_food(item) {

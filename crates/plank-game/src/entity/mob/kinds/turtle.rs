@@ -173,21 +173,10 @@ impl d1::Hooks for Hooks {
         super::super::breeding::BreedOffspring::None
     }
 
-    fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, _child: Option<i32>) {
-        // Paper's `EntityFertilizeEggEvent`: a cancel leaves the mother without an egg (the
-        // breed bookkeeping already ran, a known difference from Paper's early return).
-        let event = crate::hooks::EntityFertilizeEgg {
-            mother: cx.id,
-            father: partner,
-        };
-        let hooks = cx.hooks();
-        let scope = cx.world.context_ref().hook_scope();
-        if matches!(
-            hooks.ask(|hooks| hooks.entity_fertilize_egg(scope, &event)),
-            crate::hooks::Decision::Cancel
-        ) {
-            return;
-        }
+    fn on_bred(&self, cx: &mut MobCtx<'_>, _partner: i32, _child: Option<i32>) {
+        // Paper's `EntityFertilizeEggEvent` is asked by the breeding core before
+        // any bookkeeping (a cancel stops the breeding there); reaching here the
+        // mother takes the egg.
         set(cx, |turtle| turtle.set_has_egg(true));
     }
 

@@ -340,6 +340,113 @@ fn no_orb_without_mob_drops() {
     );
 }
 
+/// Paper's `EntityFertilizeEggEvent` for a frog: a cancel stops the whole breeding
+/// (the factory reset both loves; no ageing, no orb, no pregnancy).
+#[test]
+fn a_cancelled_fertilize_egg_stops_frog_breeding() {
+    let mut h = harness("frog", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let partner = add_mob(&mut h, "frog", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, partner, |a| a.in_love = 600);
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntityFertilizeEgg, Answer::Cancel);
+    h.world.context().hooks = hooks;
+    assert_eq!(h.mob(|mob| spawn_child(mob, partner)), None);
+    for parent in [me, partner] {
+        let a = ageable(&h, parent);
+        assert_eq!(
+            (a.age, a.in_love),
+            (0, 0),
+            "no ageing; loves reset by the cancel"
+        );
+    }
+    assert!(
+        !h.world
+            .context_ref()
+            .entities
+            .iter()
+            .any(|e| matches!(e.kind, crate::entity::EntityKind::ExperienceOrb(_))),
+        "no orb"
+    );
+}
+
+/// The turtle's own breed goal sends no heart event (18); the frog's, through
+/// `finalizeSpawnChildFromBreeding`, does. A cancelled turtle fertilize also
+/// stops the whole breeding (no egg, no ageing).
+#[test]
+fn turtle_breeding_sends_no_heart_event_and_a_cancel_stops_it() {
+    let mut h = harness("turtle", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let partner = add_mob(&mut h, "turtle", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, partner, |a| a.in_love = 600);
+    assert_eq!(h.mob(|mob| spawn_child(mob, partner)), None);
+    assert!(
+        !h.world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| matches!(event, EntityEvent::EntityEvent { event: 18, .. })),
+        "no heart event for a turtle"
+    );
+    {
+        let entity = h.world.context_ref().entities.get(me).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob")
+        };
+        assert!(
+            matches!(&mob.species, crate::entity::mob::species::Species::Turtle(d) if d.has_egg),
+            "the egg was set"
+        );
+    }
+
+    let mut h = harness("turtle", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let partner = add_mob(&mut h, "turtle", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, partner, |a| a.in_love = 600);
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntityFertilizeEgg, Answer::Cancel);
+    h.world.context().hooks = hooks;
+    assert_eq!(h.mob(|mob| spawn_child(mob, partner)), None);
+    for parent in [me, partner] {
+        let a = ageable(&h, parent);
+        assert_eq!(
+            (a.age, a.in_love),
+            (0, 0),
+            "the cancel stopped the breeding"
+        );
+    }
+    let entity = h.world.context_ref().entities.get(me).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob")
+    };
+    assert!(
+        matches!(&mob.species, crate::entity::mob::species::Species::Turtle(d) if !d.has_egg),
+        "no egg on a cancel"
+    );
+
+    // The frog control: its breeding does send the heart event.
+    let mut h = harness("frog", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let partner = add_mob(&mut h, "frog", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, partner, |a| a.in_love = 600);
+    assert_eq!(h.mob(|mob| spawn_child(mob, partner)), None);
+    assert!(
+        h.world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .contains(&EntityEvent::EntityEvent { id: me, event: 18 }),
+        "the frog sends the heart event"
+    );
+}
+
 #[test]
 fn a_golden_dandelion_toggles_the_age_lock_of_a_baby() {
     let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
