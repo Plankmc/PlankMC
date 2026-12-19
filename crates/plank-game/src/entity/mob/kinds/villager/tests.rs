@@ -169,7 +169,15 @@ fn m11e_vc_professions_carry_the_source_metadata() {
         farmer.held_job_site,
         Some(crate::village::poi::PoiKind::Farmer)
     );
-    assert!(farmer.acquirable_job_site);
+    assert_eq!(farmer.acquirable_job_site, data::AcquirableJobSite::Own);
+    assert!(
+        farmer.acquirable_matches(crate::village::poi::PoiKind::Farmer),
+        "a farmer acquires only a composter"
+    );
+    assert!(
+        !farmer.acquirable_matches(crate::village::poi::PoiKind::Librarian),
+        "a farmer does not acquire a lectern"
+    );
     assert_eq!(farmer.secondary_poi, ["minecraft:farmland"]);
     assert!(data::VillagerInventory::profession_wants(
         profession("farmer"),
@@ -178,10 +186,12 @@ fn m11e_vc_professions_carry_the_source_metadata() {
 
     let none = data::profession_metadata(profession("none"));
     assert_eq!(none.held_job_site, None);
-    assert!(none.acquirable_job_site);
+    assert_eq!(none.acquirable_job_site, data::AcquirableJobSite::Any);
+    assert!(none.acquirable_matches(crate::village::poi::PoiKind::Librarian));
     let nitwit = data::profession_metadata(profession("nitwit"));
     assert_eq!(nitwit.held_job_site, None);
-    assert!(!nitwit.acquirable_job_site);
+    assert_eq!(nitwit.acquirable_job_site, data::AcquirableJobSite::None);
+    assert!(!nitwit.acquirable_matches(crate::village::poi::PoiKind::Librarian));
 
     // Every profession of the registry has metadata, and each working one holds its POI.
     let registry = plank_data::registry::static_registry(PROFESSIONS).unwrap();

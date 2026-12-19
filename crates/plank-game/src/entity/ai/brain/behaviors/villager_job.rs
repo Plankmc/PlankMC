@@ -140,13 +140,31 @@ fn profession_of_name(name: &str) -> Option<u32> {
 /// Whether a villager of `profession` may hold a POI of `kind` as its job site
 /// (`heldJobSite().test`).
 fn is_held_job_site(profession: u32, kind: PoiKind) -> bool {
-    data::profession_metadata(profession).held_job_site == Some(kind)
+    data::profession_metadata(profession).held_matches(kind)
 }
 
-/// The POI type predicate of a memory (`Villager.POI_MEMORIES`): the held job site for
-/// `JOB_SITE`, every acquirable job site for `POTENTIAL_JOB_SITE`, beds for `HOME` and bells
-/// for `MEETING_POINT`.
+/// The POI type predicate `VillagerGoalPackages` builds the acquire and validate behaviors
+/// from: the held job site for `JOB_SITE`, the profession's acquirable job sites for
+/// `POTENTIAL_JOB_SITE` (every acquirable site when unemployed, only its own when employed,
+/// and none for a nitwit, whose `acquirableJobSite` is `PoiType.NONE`), beds for `HOME` and
+/// bells for `MEETING_POINT`.
 pub(crate) fn poi_matches(memory: MemoryId, kind: PoiKind, profession: u32) -> bool {
+    match memory {
+        MemoryId::JobSite => is_held_job_site(profession, kind),
+        MemoryId::PotentialJobSite => {
+            data::profession_metadata(profession).acquirable_matches(kind)
+        }
+        MemoryId::Home => kind == PoiKind::Home,
+        MemoryId::MeetingPoint => kind == PoiKind::Meeting,
+        _ => false,
+    }
+}
+
+/// The POI type predicate of a memory in `Villager.POI_MEMORIES`, which `releasePoi` (death,
+/// conversion and the walk-target release) tests before freeing a ticket: the held job site
+/// for `JOB_SITE`, every acquirable job site for `POTENTIAL_JOB_SITE` whatever the
+/// profession, beds for `HOME` and bells for `MEETING_POINT`.
+pub(crate) fn poi_releasable(memory: MemoryId, kind: PoiKind, profession: u32) -> bool {
     match memory {
         MemoryId::JobSite => is_held_job_site(profession, kind),
         MemoryId::PotentialJobSite => kind.is_job_site(),
