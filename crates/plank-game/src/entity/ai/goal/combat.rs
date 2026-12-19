@@ -200,21 +200,32 @@ impl MeleeAttackGoal {
     /// `canUse`: at most once per 20 game ticks (no draw); a live target; a path to it (reach
     /// 0) or already in melee range.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let time = cx.mob.game_time();
-        if time - self.last_can_use_check < 20 {
+        let now_tick = cx.mob.game_time();
+        if now_tick - self.last_can_use_check < 20 {
             return false;
         }
-        self.last_can_use_check = time;
-        let Some(target) = cx.mob.target() else {
+        // The stamp is claimed before the quarry tests, so even a failed check
+        // holds the next nineteen ticks.
+        self.last_can_use_check = now_tick;
+        let Some(quarry) = cx.mob.target() else {
             return false;
         };
-        if !cx.mob.living(target).is_some_and(|facts| facts.alive) {
+        if !cx
+            .mob
+            .living(quarry)
+            .is_some_and(|quarry_facts| quarry_facts.alive)
+        {
             return false;
         }
-        self.path = cx.nav.create_path_to_entity(cx.mob, target, 0);
-        let usable = self.path.is_some() || within_melee_range(cx.mob, target);
-        // `SpiderAttackGoal`: and the spider carries no passenger (`isVehicle`).
-        usable && (self.kind != MeleeKind::Spider || !is_vehicle(cx.mob))
+        self.path = cx.nav.create_path_to_entity(cx.mob, quarry, 0);
+        // A found course skips the reach test; only a reachable spider can be
+        // turned away for carrying a passenger (`isVehicle`).
+        let reachable = self.path.is_some() || within_melee_range(cx.mob, quarry);
+        match (reachable, self.kind) {
+            (false, _) => false,
+            (true, MeleeKind::Spider) => !is_vehicle(cx.mob),
+            (true, _) => true,
+        }
     }
 
     /// `canContinueToUse`: a live target; unless following unseen targets, the navigation
