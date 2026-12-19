@@ -273,7 +273,14 @@ fn broken_effects(
             floor(f64::midpoint(b[1], b[4])),
             floor(f64::midpoint(b[2], b[5])),
         );
-        level_event(world, 2001, centre, i32::from(state));
+        // `LevelEvent.playParticlesAndSoundDestroyBlock` in the entity outbox.
+        let event = if silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        {
+            2014
+        } else {
+            2001
+        };
+        level_event(world, event, centre, i32::from(state));
     }
 }
 

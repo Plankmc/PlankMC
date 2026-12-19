@@ -52,7 +52,6 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::mob::anger::{uuid_from_ints, uuid_to_ints};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
-use crate::world::events::WorldEvent;
 use goals::{
     ClimbOnTopOfPowderSnowGoal, DefendTrustedTargetGoal, EatBerriesGoal, FaceplantGoal,
     FoxBreedGoal, FoxFloatGoal, FoxFollowParentGoal, FoxGoal, FoxLookAtPlayerGoal,
@@ -910,13 +909,8 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
         if data.faceplanted() && cx.l().next_float() < 0.2 {
             let pos = cx.base().block_pos();
             let state = cx.world.state(pos);
-            cx.world.context().events.push(WorldEvent::LevelEvent {
-                event: 2001,
-                pos,
-                data: i32::from(state),
-                global: false,
-                except: None,
-            });
+            let silent = cx.base().silent;
+            crate::world::destroy_particles_event(cx.world, silent, pos, state);
         }
     }
     data.interested_angle_o = data.interested_angle;

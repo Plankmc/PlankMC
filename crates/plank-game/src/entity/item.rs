@@ -922,7 +922,7 @@ fn on_destroyed(world: &mut dyn BlockWorld, id: i32) {
     if let Some(ComponentValue::BundleContents(contents)) =
         stack.get(ComponentType::BUNDLE_CONTENTS)
     {
-        spilled.extend(contents.iter().map(ItemStackTemplate::create));
+        spilled.extend(contents.items().iter().map(ItemStackTemplate::create));
         stack.remove(ComponentType::BUNDLE_CONTENTS);
     }
     for piece in spilled {

@@ -175,6 +175,48 @@ fn a_put_out_mob_stops_burning_and_an_axolotl_takes_air() {
     );
 }
 
+/// `Entity.extinguishFire` of a stored mob: 26.3 plays the sound even when silent; 26.4
+/// skips it and sets the 20-tick cooldown (the fire is cleared either way).
+#[test]
+fn extinguish_stored_silent_by_version() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion, silent: bool, cooldown: i32| {
+        game_data::with_version(version, || {
+            let mut world = world();
+            let pig = add_mob(&mut world, "pig");
+            set_fire(&mut world, pig, 100);
+            {
+                let base = &mut world.context().entities.get_mut(pig).unwrap().base;
+                base.silent = silent;
+                base.extinguish_sound_cooldown = cooldown;
+            }
+            let candidate = *water_candidate_mobs(&world, &AREA)
+                .iter()
+                .find(|c| c.entity.id() == pig)
+                .unwrap();
+            extinguish_stored(&mut world, &candidate);
+            let (fire, cooldown) = {
+                let base = &world.context_ref().entities.get(pig).unwrap().base;
+                (base.remaining_fire_ticks, base.extinguish_sound_cooldown)
+            };
+            let sounds = world
+                .context()
+                .events
+                .entities
+                .take()
+                .into_iter()
+                .filter(|event| matches!(event, crate::entity::events::EntityEvent::Sound { .. }))
+                .count();
+            (sounds, fire, cooldown)
+        })
+    };
+    assert_eq!(run(GameVersion::V26_3, true, 0), (1, 0, 0));
+    assert_eq!(run(GameVersion::V26_4, true, 0), (0, 0, 20));
+    assert_eq!(run(GameVersion::V26_4, false, 7), (0, 0, 7));
+    assert_eq!(run(GameVersion::V26_4, false, 0), (1, 0, 20));
+}
+
 #[test]
 fn only_what_is_on_fire_in_the_source_is_put_out() {
     let mut world = world();

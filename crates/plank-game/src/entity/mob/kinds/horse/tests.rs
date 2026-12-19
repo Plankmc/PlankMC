@@ -1817,3 +1817,177 @@ fn make_mad_skips_a_rearing_horse_and_rearing_stops_grazing() {
     assert!(!horse_of(cx.world, id).eating);
     assert_eq!(horse_of(cx.world, id).stand_counter, 20);
 }
+
+/// `AbstractHorse.playStepSound`: wood steps on wooden blocks, the plain step elsewhere,
+/// gallop sounds while ridden (`counter > 5` every third step), nothing on liquid; the
+/// llama steps with its own sound. The wooden test is the 26.3 sound-type list and 26.4's
+/// `#sounds_wooden` set, which name the same five sets.
+#[test]
+fn horse_step_sounds_by_block_and_gallop() {
+    use plank_types::BlockPos;
+
+    use crate::entity::events::EntityEvent;
+
+    fn sounds(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                EntityEvent::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((*sound, *volume, *pitch)),
+                _ => None,
+            })
+            .collect()
+    }
+    fn sound_id(name: &str) -> u32 {
+        crate::blocks::sign::sound_id(name).unwrap()
+    }
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = world.add_mob("minecraft:horse", AT);
+            let planks = plank_data::blocks::default_state("minecraft:oak_planks").unwrap();
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+            let at = BlockPos::new(8, 63, 8);
+            // Unridden on wood: the wooden step at the block's volume and pitch.
+            play_step_sound(&mut world, id, at, planks);
+            let wood = plank_data::physics::state(planks).unwrap().sound_type();
+            assert_eq!(
+                sounds(&world),
+                vec![(
+                    sound_id("minecraft:entity.horse.step_wood"),
+                    wood.volume * 0.15,
+                    wood.pitch
+                )],
+                "{version:?} wood step"
+            );
+            world.context().events.entities.take();
+            // Unridden on stone: the plain step.
+            play_step_sound(&mut world, id, at, stone);
+            let stone_sound = plank_data::physics::state(stone).unwrap().sound_type();
+            assert_eq!(
+                sounds(&world),
+                vec![(
+                    sound_id("minecraft:entity.horse.step"),
+                    stone_sound.volume * 0.15,
+                    stone_sound.pitch
+                )],
+                "{version:?} stone step"
+            );
+            world.context().events.entities.take();
+            // On liquid: nothing, and the gallop counter does not move.
+            play_step_sound(&mut world, id, at, water);
+            assert!(sounds(&world).is_empty(), "{version:?} liquid");
+            // Ridden: the counter runs; the fifth step is wood, the sixth (counter 6) gallops,
+            // the seventh is silent.
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .passenger_ids
+                .push(PLAYER);
+            edit_horse(&mut world, id, |h| h.gallop_sound_counter = 4);
+            play_step_sound(&mut world, id, at, stone);
+            assert_eq!(horse_of(&world, id).gallop_sound_counter, 5);
+            assert_eq!(
+                sounds(&world)[0].0,
+                sound_id("minecraft:entity.horse.step_wood"),
+                "{version:?} gallop warm-up is wood"
+            );
+            world.context().events.entities.take();
+            play_step_sound(&mut world, id, at, stone);
+            assert_eq!(horse_of(&world, id).gallop_sound_counter, 6);
+            assert_eq!(
+                sounds(&world)[0].0,
+                sound_id("minecraft:entity.horse.gallop"),
+                "{version:?} sixth step gallops"
+            );
+            world.context().events.entities.take();
+            play_step_sound(&mut world, id, at, stone);
+            assert_eq!(horse_of(&world, id).gallop_sound_counter, 7);
+            assert!(sounds(&world).is_empty(), "{version:?} seventh step silent");
+            // A llama steps with its own sound whatever the block.
+            let llama = world.add_mob("minecraft:llama", AT);
+            play_step_sound(&mut world, llama, at, planks);
+            assert_eq!(
+                sounds(&world),
+                vec![(sound_id("minecraft:entity.llama.step"), 0.15, 1.0)],
+                "{version:?} llama step"
+            );
+        });
+    }
+}
+
+/// 26.4 `AbstractHorse.tickRidden`: the rider's client input also resets the gallop sound
+/// counter (not forward, or backward); 26.3 only the ridden input's forward axis.
+#[test]
+fn gallop_counter_resets_on_client_input_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    for (version, resets) in [(GameVersion::V26_3, false), (GameVersion::V26_4, true)] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+            let id = world.add_mob("minecraft:horse", AT);
+            edit_horse(&mut world, id, |h| h.gallop_sound_counter = 7);
+            let mut players = world.memory_players().clone();
+            players.set_ride_input(
+                PLAYER,
+                crate::entity::riding::RideInput {
+                    backward: true,
+                    ..Default::default()
+                },
+            );
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
+            assert_eq!(
+                horse_of(cx.world, id).gallop_sound_counter,
+                if resets { 0 } else { 7 },
+                "{version:?}"
+            );
+        });
+    }
+}
+
+/// `sprintCounter` is gone in 26.4: the post-tick counter no longer advances.
+#[test]
+fn sprint_counter_only_advances_in_26_3() {
+    use plank_data::{GameVersion, game_data};
+
+    for (version, expected) in [(GameVersion::V26_3, 2), (GameVersion::V26_4, 1)] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = world.add_mob("minecraft:horse", AT);
+            edit_horse(&mut world, id, |h| h.sprint_counter = 1);
+            let mut players = world.memory_players().clone();
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            post_tick(&mut cx);
+            assert_eq!(
+                horse_of(cx.world, id).sprint_counter,
+                expected,
+                "{version:?}"
+            );
+        });
+    }
+}
