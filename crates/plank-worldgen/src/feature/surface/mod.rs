@@ -998,61 +998,24 @@ impl Fossil {
     }
 }
 
-impl Placer for Fossil {
-    fn place(
+impl Fossil {
+    /// Stamps the base template and then its overlay (ores) at the target. The base
+    /// goes first: each stamping consumes its own random draws from the shared random.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pair, its box, turn and target"
+    )]
+    fn stamp_fossil_pair(
         &self,
-        context: &mut FeatureContext<'_, '_>,
+        level: &mut FeatureLevel<'_>,
         random: &mut Random,
-        origin: BlockPos,
-    ) -> bool {
-        let level = &mut *context.level;
-        let known = known();
-        let rotation = template::Rotation::random(random);
-        let count = i32::try_from(self.fossils.len()).unwrap_or(1);
-        let index = usize::try_from(random.next_int_bounded(count)).unwrap_or(0);
-        let fossil = &self.fossils[index];
-        let overlay = &self.overlays[index];
-        let chunk_x = origin.x >> 4 << 4;
-        let chunk_z = origin.z >> 4 << 4;
-        let bounds = template::BoundingBox::new(
-            chunk_x - 16,
-            level.min_y(),
-            chunk_z - 16,
-            chunk_x + 15 + 16,
-            level.max_y() - 1,
-            chunk_z + 15 + 16,
-        );
-        let size = fossil.size(rotation);
-        let low_corner = offset(origin, -size.0 / 2, 0, -size.2 / 2);
-        let mut lowest = origin.y;
-        for x in 0..size.0 {
-            for z in 0..size.2 {
-                lowest = lowest.min(level.height_at(
-                    HeightmapKind::OceanFloorWg,
-                    low_corner.x + x,
-                    low_corner.z + z,
-                ));
-            }
-        }
-        let target_y = (lowest - 15 - random.next_int_bounded(10)).max(level.min_y() + 10);
-        let target = template::zero_position(
-            BlockPos::new(low_corner.x, target_y, low_corner.z),
-            rotation,
-            fossil.raw_size(),
-        );
-        let empty_corners = template::bounding_box(fossil, rotation, target)
-            .corners()
-            .iter()
-            .filter(|&&corner| {
-                let state = level.block(corner);
-                let block = block_index(state);
-                is_air(state) || block == known.lava_block || block == known.water_block
-            })
-            .count();
-        if i32::try_from(empty_corners).unwrap_or(i32::MAX) > self.max_empty_corners {
-            return false;
-        }
-        for (template, processors) in [
+        fossil: &Arc<template::Template>,
+        overlay: &Arc<template::Template>,
+        bounds: template::BoundingBox,
+        rotation: template::Rotation,
+        target: BlockPos,
+    ) {
+        for (layer, processors) in [
             (fossil, &self.base_processors),
             (overlay, &self.overlay_processors),
         ] {
@@ -1063,10 +1026,98 @@ impl Placer for Fossil {
                 processors: processors.clone(),
                 ..template::PlaceSettings::default()
             };
-            template::place_in_world(level, template, target, target, &settings, random, 260);
+            template::place_in_world(level, layer, target, target, &settings, random, 260);
         }
+    }
+}
+
+impl Placer for Fossil {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        // Draw order matters: the rotation draw comes before the template index draw.
+        let rotation = template::Rotation::random(random);
+        let count = i32::try_from(self.fossils.len()).unwrap_or(1);
+        let index = usize::try_from(random.next_int_bounded(count)).unwrap_or(0);
+        let fossil = &self.fossils[index];
+        let overlay = &self.overlays[index];
+        let bounds = fossil_search_bounds(level, origin);
+        let size = fossil.size(rotation);
+        let low_corner = offset(origin, -size.0 / 2, 0, -size.2 / 2);
+        let lowest_floor = lowest_ocean_floor(level, low_corner, size);
+        // The depth draw comes after the ocean-floor scan.
+        let bury_depth = 15 + random.next_int_bounded(10);
+        let target_y = (lowest_floor - bury_depth).max(level.min_y() + 10);
+        let target = template::zero_position(
+            BlockPos::new(low_corner.x, target_y, low_corner.z),
+            rotation,
+            fossil.raw_size(),
+        );
+        if open_corner_count(level, fossil, rotation, target) > self.max_empty_corners {
+            return false;
+        }
+        self.stamp_fossil_pair(level, random, fossil, overlay, bounds, rotation, target);
         true
     }
+}
+
+/// The box a fossil may stamp into: the origin chunk plus one chunk to each side,
+/// spanning the whole build height.
+fn fossil_search_bounds(level: &FeatureLevel<'_>, origin: BlockPos) -> template::BoundingBox {
+    let chunk_x = origin.x >> 4 << 4;
+    let chunk_z = origin.z >> 4 << 4;
+    template::BoundingBox::new(
+        chunk_x - 16,
+        level.min_y(),
+        chunk_z - 16,
+        chunk_x + 15 + 16,
+        level.max_y() - 1,
+        chunk_z + 15 + 16,
+    )
+}
+
+/// The lowest ocean floor over the fossil footprint, scanning x then z.
+fn lowest_ocean_floor(
+    level: &FeatureLevel<'_>,
+    low_corner: BlockPos,
+    size: (i32, i32, i32),
+) -> i32 {
+    let mut lowest = low_corner.y;
+    for along_x in 0..size.0 {
+        for along_z in 0..size.2 {
+            lowest = lowest.min(level.height_at(
+                HeightmapKind::OceanFloorWg,
+                low_corner.x + along_x,
+                low_corner.z + along_z,
+            ));
+        }
+    }
+    lowest
+}
+
+/// How many of the fossil box corners sit in air, lava or water. Too many open
+/// corners means the burial spot is too exposed to stamp.
+fn open_corner_count(
+    level: &FeatureLevel<'_>,
+    fossil: &template::Template,
+    rotation: template::Rotation,
+    target: BlockPos,
+) -> i32 {
+    let known = known();
+    let open = template::bounding_box(fossil, rotation, target)
+        .corners()
+        .iter()
+        .filter(|&&corner| {
+            let state = level.block(corner);
+            let block = block_index(state);
+            is_air(state) || block == known.lava_block || block == known.water_block
+        })
+        .count();
+    i32::try_from(open).unwrap_or(i32::MAX)
 }
 
 // ---------------------------------------------------------------------------------------------
