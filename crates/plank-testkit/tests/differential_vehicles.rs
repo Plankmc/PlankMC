@@ -51,6 +51,7 @@ async fn ride_long(
     step: f64,
     steps: u32,
     on_ground: bool,
+    flood: &[&str],
 ) -> Result<()> {
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
     lab.steps("settle vehicle", 3).await?;
@@ -61,11 +62,16 @@ async fn ride_long(
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
         .filter(|l| l.contains("passenger"))
         .collect();
-    let start = vehicle_pos(lab).await?;
+    let mut start = vehicle_pos(lab).await?;
     anyhow::ensure!(
         passenger_lines.iter().any(|l| l.contains("@Alpha")),
         "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}"
     );
+    if !flood.is_empty() {
+        lab.cmds(flood).await?;
+        lab.steps("flooded lane", 10).await?;
+        start = vehicle_pos(lab).await?;
+    }
     let from = lab.s.records().len();
     for i in 1..=steps {
         move_vehicle(
@@ -110,18 +116,20 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode survival Alpha",
         "fill -5 -62 -5 48 -61 9 minecraft:stone",
-        "fill -4 -61 -1 47 -60 2 minecraft:water",
     ])
     .await?;
     lab.steps("settle ground", 5).await?;
+    // Mounted dry on the stone first (the proven rider-fall shape), then the lane is
+    // flooded under the boat and the packets start from the floating position.
     ride_long(
         lab,
         "oak_boat",
-        [2.5, -59.0, 0.5],
+        [2.5, -60.0, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b}",
         1.0,
         35,
         false,
+        &["fill -4 -61 -1 47 -60 2 minecraft:water"],
     )
     .await?;
     lab.cmds(&[
@@ -138,6 +146,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.2,
         30,
         true,
+        &[],
     )
     .await?;
     lab.cmd("fill -4 -61 -1 47 -61 2 minecraft:stone").await?;
@@ -146,7 +155,17 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     let horse_nbt = format!(
         "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{owner},Variant:257,equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
     );
-    ride_long(lab, "horse", [2.5, -60.0, 0.5], &horse_nbt, 1.0, 35, true).await?;
+    ride_long(
+        lab,
+        "horse",
+        [2.5, -60.0, 0.5],
+        &horse_nbt,
+        1.0,
+        35,
+        true,
+        &[],
+    )
+    .await?;
     ride_long(
         lab,
         "strider",
@@ -155,6 +174,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         true,
+        &[],
     )
     .await?;
     ride_long(
@@ -165,6 +185,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         1.0,
         35,
         true,
+        &[],
     )
     .await?;
     Ok(())
