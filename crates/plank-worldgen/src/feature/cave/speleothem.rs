@@ -1,7 +1,7 @@
-//! Speleothems: `minecraft:speleothem` (vanilla `SpeleothemFeature`, one pointed dripstone or
-//! sulfur spike), `minecraft:speleothem_cluster` (`SpeleothemClusterFeature`) and
-//! `minecraft:large_dripstone` (`LargeDripstoneFeature`), with the shared helpers of vanilla
-//! `SpeleothemUtils`.
+//! Speleothems: the single pointed spike (`minecraft:speleothem`), the clustered
+//! formations (`minecraft:speleothem_cluster`) and the large paired columns
+//! (`minecraft:large_dripstone`, `minecraft:large_speleothem` in the later
+//! build), with the shared column, ring and profile helpers they all build on.
 
 use serde_json::Value;
 
@@ -855,6 +855,29 @@ impl SpeleothemCluster {
         }
         cluster_height
     }
+
+    /// The cluster-wide draws for one placement. Draw order matters: tallest
+    /// height, wetness share, fill density, east reach, north reach.
+    fn draw_cluster_sweep(&self, random: &mut Random) -> ClusterSweep {
+        ClusterSweep {
+            tallest: self.height.sample(random),
+            wetness_share: self.wetness.sample(random),
+            fill_density: self.density.sample(random),
+            east_reach: self.radius.sample(random),
+            north_reach: self.radius.sample(random),
+        }
+    }
+}
+
+/// The values drawn once for a whole cluster placement, before the column
+/// sweep starts.
+#[derive(Debug, Clone, Copy)]
+struct ClusterSweep {
+    tallest: i32,
+    wetness_share: f32,
+    fill_density: f32,
+    east_reach: i32,
+    north_reach: i32,
 }
 
 impl Placer for SpeleothemCluster {
@@ -868,16 +891,23 @@ impl Placer for SpeleothemCluster {
         if !is_empty_or_water(level.block(origin)) {
             return false;
         }
-        let height = self.height.sample(random);
-        let wetness = self.wetness.sample(random);
-        let density = self.density.sample(random);
-        let x_radius = self.radius.sample(random);
-        let z_radius = self.radius.sample(random);
-        for dx in -x_radius..=x_radius {
-            for dz in -z_radius..=z_radius {
-                let chance = self.chance(x_radius, z_radius, dx, dz);
-                let pos = offset(origin, dx, 0, dz);
-                self.place_column(level, random, pos, dx, dz, wetness, chance, height, density);
+        let sweep = self.draw_cluster_sweep(random);
+        // Column order matters: east offsets sweep outer, north offsets inner.
+        for east in -sweep.east_reach..=sweep.east_reach {
+            for north in -sweep.north_reach..=sweep.north_reach {
+                let growth_chance = self.chance(sweep.east_reach, sweep.north_reach, east, north);
+                let column_pos = offset(origin, east, 0, north);
+                self.place_column(
+                    level,
+                    random,
+                    column_pos,
+                    east,
+                    north,
+                    sweep.wetness_share,
+                    growth_chance,
+                    sweep.tallest,
+                    sweep.fill_density,
+                );
             }
         }
         true
