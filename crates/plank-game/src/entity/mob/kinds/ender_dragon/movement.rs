@@ -157,7 +157,7 @@ pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
         y_rot_a: data.y_rot_a,
         head_pos: super::parts::head_pos(world, id).unwrap_or(Vec3::ZERO),
     };
-    check_crystals(world, id, &mut body, &mut data);
+    tend_beacon_link(world, id, &mut body, &mut data);
     // `oFlapTime = flapTime`, then the flap speed from the motion.
     data.o_flap_time = data.flap_time;
     let flap_speed = {
@@ -285,49 +285,70 @@ fn write_body(world: &mut dyn BlockWorld, id: i32, body: &DragonBody, body_yaw: 
     world.context().entities.moved(id);
 }
 
-/// `checkCrystals`: the linked crystal heals one health every ten ticks; every tick
-/// (`E.nextInt(10) == 0`) the nearest crystal within 32 blocks is linked again.
-fn check_crystals(
+/// Tend the beacon link: mend from the linked beacon first, then the search draw,
+/// which happens on every call after that block, healing or not.
+fn tend_beacon_link(
     world: &mut dyn BlockWorld,
     id: i32,
     body: &mut DragonBody,
     data: &mut EnderDragonData,
 ) {
-    if let Some(crystal) = data.nearest_crystal {
-        let gone = world.context_ref().entities.get(crystal).is_none();
-        if gone {
+    mend_from_linked_beacon(world, body, data);
+    refresh_beacon_link(world, id, data);
+}
+
+/// Removal before healing, through the else branch: a vanished link is dropped and
+/// never mends on the same call; a live one mends one health every tenth tick.
+fn mend_from_linked_beacon(
+    world: &mut dyn BlockWorld,
+    body: &mut DragonBody,
+    data: &mut EnderDragonData,
+) {
+    if let Some(linked) = data.nearest_crystal {
+        let link_stale = world.context_ref().entities.get(linked).is_none();
+        if link_stale {
             data.nearest_crystal = None;
         } else if body.tick_count % 10 == 0 && body.health < body.max_health {
             body.health += 1.0;
         }
     }
-    if world.context().entity_random.next_int(10) == 0 {
-        let Some(entity) = world.context_ref().entities.get(id) else {
-            return;
-        };
-        let mut aabb = entity.base.bounding_box();
-        for (i, extent) in aabb.iter_mut().enumerate() {
-            *extent += if i < 3 { -32.0 } else { 32.0 };
-        }
-        let pos = entity.base.pos;
-        let found = world.context_ref().entities.entities_in(&aabb, |other| {
+}
+
+/// The search draw, then the scan of the widened box around the dragon: the nearest
+/// beacon wins on a strict comparison (the first seen keeps a tie), and the link is
+/// assigned even when the scan finds none.
+fn refresh_beacon_link(world: &mut dyn BlockWorld, id: i32, data: &mut EnderDragonData) {
+    if world.context().entity_random.next_int(10) != 0 {
+        return;
+    }
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let mut search_bounds = entity.base.bounding_box();
+    for (corner, extent) in search_bounds.iter_mut().enumerate() {
+        *extent += if corner < 3 { -32.0 } else { 32.0 };
+    }
+    let dragon_at = entity.base.pos;
+    let candidates = world
+        .context_ref()
+        .entities
+        .entities_in(&search_bounds, |other| {
             crate::entity::static_entity::StaticKind::of_type(other.base.type_id)
                 == Some(crate::entity::static_entity::StaticKind::EndCrystal)
         });
-        let mut nearest = None;
-        let mut distance = f64::MAX;
-        for crystal in found {
-            let Some(entity) = world.context_ref().entities.get(crystal) else {
-                continue;
-            };
-            let dist = entity.base.pos.distance_squared(pos);
-            if dist < distance {
-                distance = dist;
-                nearest = Some(crystal);
-            }
+    let mut nearest_seen: Option<i32> = None;
+    let mut best_gap = f64::MAX;
+    for candidate in candidates {
+        let Some(entity) = world.context_ref().entities.get(candidate) else {
+            continue;
+        };
+        let gap = entity.base.pos.distance_squared(dragon_at);
+        if gap < best_gap {
+            best_gap = gap;
+            nearest_seen = Some(candidate);
         }
-        data.nearest_crystal = nearest;
     }
+    data.nearest_crystal = nearest_seen;
 }
 
 /// The steering toward the phase's target (`aiStep`'s target block) and the move.

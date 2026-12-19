@@ -97,6 +97,8 @@ pub struct FlatWorld {
     /// The terrain state of each layer row from the bottom of the level; air for the rows
     /// moved into fill layers.
     rows: Vec<u16>,
+    /// Every layer row as written, fill layers included (the 26.4 base column reads it).
+    layers: Vec<u16>,
     /// `(row, state)` of every fill layer, bottom up.
     fill_layers: Vec<(i32, u16)>,
     features: FeatureSet,
@@ -239,6 +241,7 @@ impl FlatWorld {
             biome,
             biomes: BiomeSource::Fixed(biome),
             rows,
+            layers: layers.to_vec(),
             fill_layers,
             features,
             decorator,
@@ -295,7 +298,10 @@ impl FlatWorld {
     pub fn structure_env(&self) -> StructureEnv<'_> {
         StructureEnv {
             seed: self.options.seed,
-            terrain: BaseTerrain::Flat(&self.rows),
+            terrain: BaseTerrain::Flat {
+                rows: &self.rows,
+                layers: &self.layers,
+            },
             biomes: &self.biomes,
             router: None,
             features: &self.features,

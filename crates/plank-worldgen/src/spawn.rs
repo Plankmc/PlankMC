@@ -22,7 +22,7 @@
 //!
 //! The bonus chest (`bonus_chest` feature at the spawn) belongs to the same step in vanilla, but
 //! only the `--bonusChest` command-line flag enables it: 26.3's `server.properties` has no
-//! such key (the dedicated server always stores `bonus_chest: false`), so it is not ported.
+//! such key (the dedicated server always stores `bonus_chest: false`), so it is not implemented.
 
 use plank_data::shapes::Face;
 use plank_data::worldgen;

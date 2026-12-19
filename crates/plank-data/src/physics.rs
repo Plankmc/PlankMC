@@ -17,7 +17,7 @@
 //! block's ignite and burn odds, `ignitedByLava`, `isSuffocating` and the reasons why its shapes
 //! are *dynamic*. A dynamic state's shapes depend on more than the state (its
 //! position, the level or the entity asking); the tables hold vanilla's answer for an empty level
-//! at the origin, without the random offset, and the behaviour must be ported by hand.
+//! at the origin, without the random offset, and the behaviour must be implemented by hand.
 
 use crate::blocks::block_index;
 use crate::shapes::{Aabb, Face, shape};

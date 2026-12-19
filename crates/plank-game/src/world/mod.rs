@@ -711,6 +711,8 @@ pub struct PlayerFacts {
     pub game_mode: plank_types::GameMode,
     /// Alive (not dead or dying).
     pub alive: bool,
+    /// `Entity.invulnerableTime` (the temporary invulnerability window; `isInvulnerable`).
+    pub invulnerable_time: i32,
     /// Sneaking (the shift key is down).
     pub sneaking: bool,
     /// Flying in creative (`abilities.flying`).
@@ -777,6 +779,7 @@ impl PlayerFacts {
             eyes: Vec3::new(feet.x, feet.y + 1.62, feet.z),
             game_mode: plank_types::GameMode::Survival,
             alive: true,
+            invulnerable_time: 0,
             sneaking: false,
             creative_flying: false,
             spectator: false,

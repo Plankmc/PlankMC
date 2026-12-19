@@ -32,7 +32,7 @@ use plank_nbt::{Compound, Tag};
 /// The species of a mob, with the fields of its subclasses.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Species {
-    /// A mob type without species fields of its own (or not simulated yet).
+    /// A mob type without species fields of its own.
     #[default]
     Generic,
     /// `minecraft:zombie`.

@@ -7,7 +7,7 @@
 
 use crate::entity::mob::kinds::ender_dragon::flight::DragonPath;
 use crate::entity::mob::kinds::ender_dragon::phases::{
-    DragonPhase, PhaseCx, PhaseOutcome, nearest_player_to,
+    DragonFightLink, DragonPhase, PhaseCx, PhaseOutcome, nearest_player_to,
 };
 
 /// The holding pattern's fields.
@@ -34,66 +34,96 @@ impl HoldingPhase {
             .target
             .map_or(0.0, |target| target.distance_squared(cx.body.pos));
         if dist < 100.0 || dist > 22500.0 {
-            return self.find_new_target(cx);
+            return self.choose_next_leg(cx);
         }
         PhaseOutcome::NONE
     }
 
-    /// `findNewTarget`.
-    fn find_new_target(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
-        let mut outcome = PhaseOutcome::NONE;
-        if self.path.as_ref().is_some_and(DragonPath::is_done) {
-            let crystals = cx.fight.map_or(0, |fight| fight.alive_crystals);
-            if cx.random().next_int(crystals + 3) == 0 {
-                return PhaseOutcome::to(DragonPhase::LandingApproach);
-            }
-            let egg = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
-            let player = nearest_player_to(cx, egg);
-            let dist_sqr = player.map_or(64.0, |(_, pos)| {
-                let dx = f64::from(egg.0) + 0.5 - pos.x;
-                let dy = f64::from(egg.1) + 0.5 - pos.y;
-                let dz = f64::from(egg.2) + 0.5 - pos.z;
-                (dx * dx + dy * dy + dz * dz) / 512.0
-            });
-            if let Some((reference, _)) = player
-                && (cx.random().next_int(dist_sqr as i32 + 2) == 0
-                    || cx.random().next_int(crystals + 2) == 0)
-            {
-                outcome.set = Some(DragonPhase::StrafePlayer);
-                outcome.strafe_target = Some(reference);
-                return outcome;
-            }
+    /// Choose the next leg when the current one is spent: first the leaving gates, then
+    /// a fresh berth. Advancing before steering matters: steering reads the following
+    /// slot, not the one just built.
+    fn choose_next_leg(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
+        if self.path.as_ref().is_some_and(DragonPath::is_done)
+            && let Some(verdict) = Self::consider_leaving_circle(cx)
+        {
+            return verdict;
         }
         if self.path.as_ref().is_none_or(DragonPath::is_done) {
-            let current = cx.find_closest_node();
-            let mut target = i32::try_from(current).unwrap_or(12);
-            if cx.random().next_int(8) == 0 {
-                self.clockwise = !self.clockwise;
-                target = target.wrapping_add(6);
-            }
-            if self.clockwise {
-                target = target.wrapping_add(1);
-            } else {
-                target = target.wrapping_sub(1);
-            }
-            if cx.fight.is_some_and(|fight| fight.alive_crystals >= 0) {
-                target %= 12;
-                if target < 0 {
-                    target += 12;
-                }
-            } else {
-                target -= 12;
-                target &= 7;
-                target += 12;
-            }
-            let target = usize::try_from(target).unwrap_or(12);
-            self.path = cx.find_path(current, target, None);
-            if let Some(path) = &mut self.path {
-                path.advance();
+            let (nearest_slot, berth) = self.pick_following_berth(cx);
+            self.path = cx.find_path(nearest_slot, berth, None);
+            if let Some(leg) = &mut self.path {
+                leg.advance();
             }
         }
         self.navigate(cx);
-        outcome
+        PhaseOutcome::NONE
+    }
+
+    /// The leaving gates, in draw order with short circuit: the landing gate over the
+    /// live beacon count, then, only with a visitor near the podium column, the gap
+    /// gate and the beacon gate.
+    fn consider_leaving_circle(cx: &mut PhaseCx<'_>) -> Option<PhaseOutcome> {
+        let beacon_count = cx.fight.map_or(0, |link| link.alive_crystals);
+        if cx.random().next_int(beacon_count + 3) == 0 {
+            return Some(PhaseOutcome::to(DragonPhase::LandingApproach));
+        }
+        let podium_column = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
+        let visitor = nearest_player_to(cx, podium_column);
+        let scaled_gap = visitor.map_or(64.0, |(_, feet)| {
+            let sideways_gap = f64::from(podium_column.0) + 0.5 - feet.x;
+            let vertical_gap = f64::from(podium_column.1) + 0.5 - feet.y;
+            let depth_gap = f64::from(podium_column.2) + 0.5 - feet.z;
+            (sideways_gap * sideways_gap + vertical_gap * vertical_gap + depth_gap * depth_gap)
+                / 512.0
+        });
+        if let Some((who, _)) = visitor
+            && (cx.random().next_int(scaled_gap as i32 + 2) == 0
+                || cx.random().next_int(beacon_count + 2) == 0)
+        {
+            let mut verdict = PhaseOutcome::NONE;
+            verdict.set = Some(DragonPhase::StrafePlayer);
+            verdict.strafe_target = Some(who);
+            return Some(verdict);
+        }
+        None
+    }
+
+    /// The berth after the nearest slot: step from it, then wrap the choice.
+    fn pick_following_berth(&mut self, cx: &mut PhaseCx<'_>) -> (usize, usize) {
+        let (nearest_slot, stepped) = self.step_from_nearest(cx);
+        (nearest_slot, Self::wrap_berth_choice(stepped, cx.fight))
+    }
+
+    /// Step from the nearest slot: the direction draw flips the sense (and jumps half
+    /// the ring) before the single step in the resulting sense.
+    fn step_from_nearest(&mut self, cx: &mut PhaseCx<'_>) -> (usize, i32) {
+        let nearest_slot = cx.find_closest_node();
+        let mut berth_choice = i32::try_from(nearest_slot).unwrap_or(12);
+        if cx.random().next_int(8) == 0 {
+            self.clockwise = !self.clockwise;
+            berth_choice = berth_choice.wrapping_add(6);
+        }
+        if self.clockwise {
+            berth_choice = berth_choice.wrapping_add(1);
+        } else {
+            berth_choice = berth_choice.wrapping_sub(1);
+        }
+        (nearest_slot, berth_choice)
+    }
+
+    /// Wrap the stepped choice onto the ring; the shape differs with a live fight link.
+    fn wrap_berth_choice(mut berth_choice: i32, link: Option<DragonFightLink>) -> usize {
+        if link.is_some_and(|fight| fight.alive_crystals >= 0) {
+            berth_choice %= 12;
+            if berth_choice < 0 {
+                berth_choice += 12;
+            }
+        } else {
+            berth_choice -= 12;
+            berth_choice &= 7;
+            berth_choice += 12;
+        }
+        usize::try_from(berth_choice).unwrap_or(12)
     }
 
     /// `navigateToNextPathNode`.

@@ -384,70 +384,125 @@ pub(super) fn nearby_ground_food(cx: &MobCtx<'_>, range: f64) -> Vec<i32> {
     out
 }
 
-/// `mobInteract`'s species part. The caller uses up the player's item when the answer
-/// consumes the action (the framework convention).
+/// The species part of handing something to a panda. The caller uses up the
+/// player's item when the answer consumes the action (the framework convention).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    offer_hand_item(cx, player, hand)
+}
+
+/// The hand's offer in precedence order: a scared panda refuses everything
+/// first, a panda on its back only stands up, then food is dealt with, and a
+/// baby's golden dandelion falls through to the breeding answer last.
+fn offer_hand_item(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     use crate::interaction::use_on::SwingSource;
 
-    let Some(item) = super::cow::hand_item(cx, player, hand) else {
+    let Some(offered_item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
     if is_scared(cx) {
         return InteractionResult::Pass;
     }
-    if panda_data(cx).is_some_and(|data| data.is_on_back()) {
-        update(cx, |data| data.set_on_back(false));
+    if panda_data(cx).is_some_and(|posture| posture.is_on_back()) {
+        update(cx, |posture| posture.set_on_back(false));
         return InteractionResult::Success(SwingSource::Client);
     }
-    if is_food(item) {
-        if cx.mob().mob.target.is_some() {
-            update(cx, |data| data.got_bamboo = true);
-        }
-        if breeding::can_age_up(cx.mob()) {
-            let age = breeding::age(cx.mob());
-            // `(int)(-age / 20 * 0.1F)`: the integer division first.
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                reason = "vanilla's int-to-float-to-int"
-            )]
-            let seconds = ((-age / 20) as f32 * 0.1) as i32;
-            breeding::age_up(cx, seconds, true);
-            return InteractionResult::Success(SwingSource::Client);
-        }
-        if cx.mob().is_baby() {
-            return InteractionResult::Pass;
-        }
-        let age = breeding::age(cx.mob());
-        if age == 0 && breeding::can_fall_in_love(cx.mob()) {
-            breeding::set_in_love(cx, Some(player));
-            return InteractionResult::Success(SwingSource::Server);
-        }
-        if panda_data(cx).is_some_and(|data| data.is_sitting()) || in_water(cx) {
-            return InteractionResult::Pass;
-        }
-        try_to_sit(cx);
-        update(cx, |data| data.eat(true));
-        let current = cx
-            .mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, ItemStack::of(item, 1));
-        let infinite = cx
-            .world
-            .players()
-            .iter()
-            .find(|facts| facts.entity_id == player)
-            .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative);
-        if !current.is_empty() && !infinite {
-            super::chicken::spawn_at_location(cx, current);
-        }
-        return InteractionResult::Success(SwingSource::Server);
+    if is_food(offered_item) {
+        return offer_food_snack(cx, player, offered_item);
     }
-    if cx.mob().is_baby() && item.name() == "minecraft:golden_dandelion" {
+    if cx.mob().is_baby() && offered_item.name() == "minecraft:golden_dandelion" {
         return breeding::interact(cx, player, hand);
     }
     InteractionResult::Pass
+}
+
+/// A growing youngster fed a snack ages up before the baby and breeding answers
+/// are even considered. The aging amount does its integer division first, then
+/// widens and scales: grouping matters here.
+fn grow_youngster_with_snack(cx: &mut MobCtx<'_>) -> Option<InteractionResult> {
+    use crate::interaction::use_on::SwingSource;
+
+    if !breeding::can_age_up(cx.mob()) {
+        return None;
+    }
+    let age_now = breeding::age(cx.mob());
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "the aging amount goes int to float to int"
+    )]
+    let grown_seconds = ((-age_now / 20) as f32 * 0.1) as i32;
+    breeding::age_up(cx, grown_seconds, true);
+    Some(InteractionResult::Success(SwingSource::Client))
+}
+
+/// Settle an adult with the offered snack: sit and start eating first, then put
+/// the snack in hand, and only then drop whatever was displaced (a creative
+/// giver's displaced stack simply vanishes).
+fn settle_for_snack(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    offered_item: plank_items::ItemId,
+) -> InteractionResult {
+    use crate::interaction::use_on::SwingSource;
+
+    // Already settled (sitting, or in water where settling is off): a further
+    // offer changes nothing.
+    if panda_data(cx).is_some_and(|posture| posture.is_sitting()) || in_water(cx) {
+        return InteractionResult::Pass;
+    }
+    try_to_sit(cx);
+    update(cx, |posture| posture.eat(true));
+    let displaced_stack = cx
+        .mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, ItemStack::of(offered_item, 1));
+    drop_displaced_snack(cx, player, displaced_stack);
+    InteractionResult::Success(SwingSource::Server)
+}
+
+/// Whether the giving player is in creative mode (and so gives for free).
+fn giver_has_unlimited_supply(cx: &MobCtx<'_>, player: i32) -> bool {
+    cx.world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player)
+        .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative)
+}
+
+/// Drop the displaced stack in the world, unless it was empty or the giver is
+/// creative.
+fn drop_displaced_snack(cx: &mut MobCtx<'_>, player: i32, displaced_stack: ItemStack) {
+    if !displaced_stack.is_empty() && !giver_has_unlimited_supply(cx, player) {
+        super::chicken::spawn_at_location(cx, displaced_stack);
+    }
+}
+
+/// Food offered to the panda: note the bamboo when it has a quarry, grow a
+/// youngster that can still age, pass on a baby that cannot, set an adult in
+/// love, and otherwise settle it with the snack in hand.
+fn offer_food_snack(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    offered_item: plank_items::ItemId,
+) -> InteractionResult {
+    use crate::interaction::use_on::SwingSource;
+
+    if cx.mob().mob.target.is_some() {
+        update(cx, |posture| posture.got_bamboo = true);
+    }
+    if let Some(growth_answer) = grow_youngster_with_snack(cx) {
+        return growth_answer;
+    }
+    if cx.mob().is_baby() {
+        return InteractionResult::Pass;
+    }
+    let adult_age = breeding::age(cx.mob());
+    if adult_age == 0 && breeding::can_fall_in_love(cx.mob()) {
+        breeding::set_in_love(cx, Some(player));
+        return InteractionResult::Success(SwingSource::Server);
+    }
+    settle_for_snack(cx, player, offered_item)
 }
 
 /// `tryToSit()`: not in water: no forward input, the navigation stops and it sits.
@@ -602,54 +657,82 @@ pub fn check_mob_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     crate::entity::ai::random_pos::light_cost(world, pos) >= 0.0
 }
 
-/// The panda's `tick()` after the living tick.
+/// The panda's posture and counters, after the living tick.
 pub fn tick(cx: &mut MobCtx<'_>) {
-    let Some(mut data) = panda_data(cx) else {
+    advance_posture_and_counters(cx);
+}
+
+/// A worried panda in a dry thunderstorm sits down and stops eating; a worried
+/// panda that is not eating otherwise stands back up.
+fn apply_thunder_worry(posture: &mut PandaData, storm_flag: bool, soaked_flag: bool) {
+    if !posture.is_worried() {
+        return;
+    }
+    if storm_flag && !soaked_flag {
+        posture.sit(true);
+        posture.eat(false);
+    } else if !posture.is_eating() {
+        posture.sit(false);
+    }
+}
+
+/// The unhappy spell counts down, sounding at its two marks before the step down.
+fn advance_unhappy_mood(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    if posture.unhappy_counter <= 0 {
+        return;
+    }
+    if posture.unhappy_counter == 29 || posture.unhappy_counter == 14 {
+        play(cx, "minecraft:entity.panda.cant_breed", 1.0, 1.0);
+    }
+    posture.unhappy_counter -= 1;
+}
+
+/// A sneeze fit counts up: the first step sounds, the step past twenty ends the
+/// fit and lets the after-sneeze bustle happen.
+fn advance_sneeze_fit(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    if !posture.is_sneezing() {
+        return;
+    }
+    posture.sneeze_counter += 1;
+    if posture.sneeze_counter > 20 {
+        posture.sneeze(false);
+        after_sneeze(cx);
+    } else if posture.sneeze_counter == 1 {
+        play(cx, "minecraft:entity.panda.pre_sneeze", 1.0, 1.0);
+    }
+}
+
+/// One posture pass in block order: the worry flags, the quarry-less bamboo
+/// flags, the unhappy and sneeze counters, the roll (or its reset), the sitting
+/// pitch, then the three ease amounts with the meal step between them, and the
+/// whole record written back.
+fn advance_posture_and_counters(cx: &mut MobCtx<'_>) {
+    let Some(mut posture) = panda_data(cx) else {
         return;
     };
-    let thundering = cx.environment().thundering;
-    let water = in_water(cx);
-    if data.is_worried() {
-        if thundering && !water {
-            data.sit(true);
-            data.eat(false);
-        } else if !data.is_eating() {
-            data.sit(false);
-        }
+    let storm_flag = cx.environment().thundering;
+    let soaked_flag = in_water(cx);
+    apply_thunder_worry(&mut posture, storm_flag, soaked_flag);
+    // With nobody in its sights, the bamboo flags from an engagement lapse.
+    if cx.mob().mob.target.is_none() {
+        posture.got_bamboo = false;
+        posture.did_bite = false;
     }
-    let has_target = cx.mob().mob.target.is_some();
-    if !has_target {
-        data.got_bamboo = false;
-        data.did_bite = false;
-    }
-    if data.unhappy_counter > 0 {
-        if data.unhappy_counter == 29 || data.unhappy_counter == 14 {
-            play(cx, "minecraft:entity.panda.cant_breed", 1.0, 1.0);
-        }
-        data.unhappy_counter -= 1;
-    }
-    if data.is_sneezing() {
-        data.sneeze_counter += 1;
-        if data.sneeze_counter > 20 {
-            data.sneeze(false);
-            after_sneeze(cx);
-        } else if data.sneeze_counter == 1 {
-            play(cx, "minecraft:entity.panda.pre_sneeze", 1.0, 1.0);
-        }
-    }
-    if data.is_rolling() {
-        handle_roll(cx, &mut data);
+    advance_unhappy_mood(cx, &mut posture);
+    advance_sneeze_fit(cx, &mut posture);
+    if posture.is_rolling() {
+        handle_roll(cx, &mut posture);
     } else {
-        data.roll_counter = 0;
+        posture.roll_counter = 0;
     }
-    if data.is_sitting() {
+    if posture.is_sitting() {
         cx.base_mut().pitch = 0.0;
     }
-    update_sit_amount(&mut data);
-    handle_eating(cx, &mut data);
-    update_on_back_animation(&mut data);
-    update_roll_amount(&mut data);
-    update(cx, |stored| *stored = data);
+    update_sit_amount(&mut posture);
+    handle_eating(cx, &mut posture);
+    update_on_back_animation(&mut posture);
+    update_roll_amount(&mut posture);
+    update(cx, |stored| *stored = posture);
 }
 
 /// `updateSitAmount`: ease up 0.15, down 0.19.
@@ -682,72 +765,133 @@ fn update_roll_amount(data: &mut PandaData) {
     }
 }
 
-/// `handleRoll`: the counter and the roll motion (a 0.27 push at the start and at the
-/// quarter steps).
+/// The roll counter and its motion: a 0.27 push at the start and at the
+/// quarter steps.
 fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
-    data.roll_counter += 1;
-    if data.roll_counter > TOTAL_ROLL_STEPS {
-        data.roll(false);
+    advance_tumble_cycle(cx, data);
+}
+
+/// The opening push: from the facing yaw, babies get half the adult shove. Each
+/// float product is widened to double before it joins the current motion, and
+/// the stored delta carries the sideways part for the gliding steps.
+fn opening_tumble_push(cx: &mut MobCtx<'_>, posture: &mut PandaData, current_motion: Vec3) {
+    let facing_angle = cx.base().yaw * (std::f32::consts::PI / 180.0);
+    let shove = if cx.mob().is_baby() { 0.1_f32 } else { 0.2 };
+    let sine_side = crate::util::mth::sin(facing_angle);
+    let cosine_side = crate::util::mth::cos(facing_angle);
+    #[allow(clippy::cast_lossless, reason = "the float products widen to double")]
+    let glide_delta = Vec3::new(
+        current_motion.x + f64::from(-sine_side * shove),
+        0.0,
+        current_motion.z + f64::from(cosine_side * shove),
+    );
+    posture.roll_delta = glide_delta;
+    cx.base_mut().motion = Vec3::new(glide_delta.x, glide_delta.y + 0.27, glide_delta.z);
+}
+
+/// One roll step: the counter advances first and ends the roll past the last
+/// step, then the step sets the motion — counter 1 opens with the yaw push,
+/// counters 7, 15 and 23 hop (sideways stops; the rise is 0.27 on the ground or
+/// the existing vertical motion in the air), and every other step glides on the
+/// stored delta.
+fn advance_tumble_cycle(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    posture.roll_counter += 1;
+    if posture.roll_counter > TOTAL_ROLL_STEPS {
+        posture.roll(false);
         return;
     }
-    let movement = cx.base().motion;
-    if data.roll_counter == 1 {
-        let angle = cx.base().yaw * (std::f32::consts::PI / 180.0);
-        let multiplier = if cx.mob().is_baby() { 0.1_f32 } else { 0.2 };
-        let sin = crate::util::mth::sin(angle);
-        let cos = crate::util::mth::cos(angle);
-        #[allow(clippy::cast_lossless, reason = "the float products widen to double")]
-        let delta = Vec3::new(
-            movement.x + f64::from(-sin * multiplier),
-            0.0,
-            movement.z + f64::from(cos * multiplier),
-        );
-        data.roll_delta = delta;
-        let motion = Vec3::new(delta.x, delta.y + 0.27, delta.z);
-        cx.base_mut().motion = motion;
-    } else if data.roll_counter == 7 || data.roll_counter == 15 || data.roll_counter == 23 {
-        let y = if cx.base().on_ground {
-            0.27
-        } else {
-            movement.y
-        };
-        cx.base_mut().motion = Vec3::new(0.0, y, 0.0);
-    } else {
-        cx.base_mut().motion = Vec3::new(data.roll_delta.x, movement.y, data.roll_delta.z);
+    let current_motion = cx.base().motion;
+    match posture.roll_counter {
+        1 => opening_tumble_push(cx, posture, current_motion),
+        7 | 15 | 23 => {
+            let rise = if cx.base().on_ground {
+                0.27
+            } else {
+                current_motion.y
+            };
+            cx.base_mut().motion = Vec3::new(0.0, rise, 0.0);
+        }
+        _ => {
+            cx.base_mut().motion =
+                Vec3::new(posture.roll_delta.x, current_motion.y, posture.roll_delta.z);
+        }
     }
 }
 
-/// `handleEating`: starts eating while sitting with an item, ends it, and clears a
-/// from-ground item past counter 100.
-fn handle_eating(cx: &mut MobCtx<'_>, data: &mut PandaData) {
-    let hand = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
-    let scared = data.is_worried() && cx.environment().thundering;
-    if !data.is_eating()
-        && data.is_sitting()
-        && !scared
-        && !hand.is_empty()
-        && cx.e().next_int(80) == 1
-    {
-        data.eat(true);
-    } else if hand.is_empty() || !data.is_sitting() {
-        data.eat(false);
-    }
-    if !data.is_eating() {
-        return;
-    }
-    add_eating_particles(cx, data);
-    if data.eat_counter > 80 && cx.e().next_int(20) == 1 {
-        if data.eat_counter > 100 && item_tagged(hand.item(), "minecraft:panda_eats_from_ground") {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
-            data.sit(false);
+/// One meal step: starts eating while sitting with a snack, ends it, and
+/// clears a from-ground snack past counter 100. The hand snack and the
+/// storm-scared flag are snapshotted first; then the start is settled, and
+/// while eating the particle draws and the finish roll run, with the counter
+/// advancing only when the meal did not finish.
+fn handle_eating(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    let snack_in_hand = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
+    let storm_scared = posture.is_worried() && cx.environment().thundering;
+    decide_meal_start(cx, posture, &snack_in_hand, storm_scared);
+    if posture.is_eating() {
+        add_eating_particles(cx, posture);
+        if !attempt_meal_finish(cx, posture, &snack_in_hand) {
+            posture.eat_counter += 1;
         }
-        data.eat(false);
-        return;
     }
-    data.eat_counter += 1;
+}
+
+/// What the meal-start decision comes to.
+enum MealStart {
+    RollForBegin,
+    EndMeal,
+    HoldMeal,
+}
+
+/// Classify the start from the snapshot: ready to roll for a first bite, the
+/// meal plainly off (no snack or no seat), or simply holding what it has.
+fn classify_meal_start(posture: &PandaData, snack: &ItemStack, storm_scared: bool) -> MealStart {
+    if !posture.is_eating() && posture.is_sitting() && !storm_scared && !snack.is_empty() {
+        MealStart::RollForBegin
+    } else if snack.is_empty() || !posture.is_sitting() {
+        MealStart::EndMeal
+    } else {
+        MealStart::HoldMeal
+    }
+}
+
+/// Maybe begin the meal. The 1-in-80 draw is spent only on the roll branch,
+/// where every other condition already holds.
+fn decide_meal_start(
+    cx: &mut MobCtx<'_>,
+    posture: &mut PandaData,
+    snack: &ItemStack,
+    storm_scared: bool,
+) {
+    match classify_meal_start(posture, snack, storm_scared) {
+        MealStart::RollForBegin => {
+            if cx.e().next_int(80) == 1 {
+                posture.eat(true);
+            }
+        }
+        MealStart::EndMeal => posture.eat(false),
+        MealStart::HoldMeal => {}
+    }
+}
+
+/// The finish roll, drawn only past counter 80: a hit ends the meal, and past
+/// counter 100 a from-ground snack is also cleared with the panda standing up.
+/// A hit counter is not incremented afterwards.
+fn attempt_meal_finish(cx: &mut MobCtx<'_>, posture: &mut PandaData, snack: &ItemStack) -> bool {
+    let finish_roll_hits = posture.eat_counter > 80 && cx.e().next_int(20) == 1;
+    if !finish_roll_hits {
+        return false;
+    }
+    if posture.eat_counter > 100 && item_tagged(snack.item(), "minecraft:panda_eats_from_ground") {
+        // A from-ground snack is finished with: out of the hand, and the panda
+        // stands up with it.
+        cx.mob_mut()
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        posture.sit(false);
+    }
+    posture.eat(false);
+    true
 }
 
 /// `addEatingParticles`: the eat sound every fifth counter tick, its draws kept (the six
@@ -884,56 +1028,84 @@ impl GeneRandom for SharedRandom<'_> {
     }
 }
 
-/// `Panda.setGeneFromParents(parent1, parent2)` on the child: one boolean picks which parent
-/// gives the main gene and one which gives the hidden gene, each parent's pick another
-/// boolean (from that parent's random), then the two 1-in-32 mutations of the child's random.
+/// The child's gene pair from its parents: one boolean picks which parent gives
+/// the main gene and one which gives the hidden gene, each parent's pick another
+/// boolean (from that parent's random), then the two 1-in-32 mutations of the
+/// child's random.
 pub fn set_gene_from_parents(
-    random: &mut dyn GeneRandom,
-    child: &mut Mob,
-    parent1: (Gene, Gene),
-    parent2: Option<(Gene, Gene)>,
+    streams: &mut dyn GeneRandom,
+    child_mob: &mut Mob,
+    first_pair: (Gene, Gene),
+    second_pair: Option<(Gene, Gene)>,
 ) {
-    fn one_of(random: &mut JavaRandom, genes: (Gene, Gene)) -> Gene {
-        if random.next_boolean() {
-            genes.0
-        } else {
-            genes.1
-        }
+    mix_child_genes(streams, child_mob, first_pair, second_pair);
+}
+
+/// One parent's pick between its two genes, by one boolean from its random.
+fn pick_one_from_pair(source: &mut JavaRandom, pair: (Gene, Gene)) -> Gene {
+    if source.next_boolean() {
+        pair.0
+    } else {
+        pair.1
     }
-    let branch = random.child().next_boolean();
-    let (mut main, mut hidden) = match parent2 {
-        None => {
-            if branch {
-                let picked = one_of(random.parent(0), parent1);
-                (picked, Gene::from_draw(random.child().next_int(16)))
-            } else {
-                let fresh = Gene::from_draw(random.child().next_int(16));
-                (fresh, one_of(random.parent(0), parent1))
-            }
+}
+
+/// The opening pair before any mutation. Draw order matters: the branch boolean
+/// is already spent by the caller, then the main side draws before the hidden
+/// side in every row, and a fresh gene is drawn only where a parent is absent,
+/// exactly where its place in the pair puts it in the stream.
+fn draw_initial_pair(
+    streams: &mut dyn GeneRandom,
+    branch_flag: bool,
+    first_pair: (Gene, Gene),
+    second_pair: Option<(Gene, Gene)>,
+) -> (Gene, Gene) {
+    match (second_pair, branch_flag) {
+        (None, true) => {
+            let chosen = pick_one_from_pair(streams.parent(0), first_pair);
+            (chosen, Gene::from_draw(streams.child().next_int(16)))
         }
-        Some(parent2) => {
-            if branch {
-                (
-                    one_of(random.parent(0), parent1),
-                    one_of(random.parent(1), parent2),
-                )
-            } else {
-                (
-                    one_of(random.parent(1), parent2),
-                    one_of(random.parent(0), parent1),
-                )
-            }
+        (None, false) => {
+            let fresh = Gene::from_draw(streams.child().next_int(16));
+            (fresh, pick_one_from_pair(streams.parent(0), first_pair))
         }
-    };
-    if random.child().next_int(32) == 0 {
-        main = Gene::from_draw(random.child().next_int(16));
+        (Some(other_pair), true) => (
+            pick_one_from_pair(streams.parent(0), first_pair),
+            pick_one_from_pair(streams.parent(1), other_pair),
+        ),
+        (Some(other_pair), false) => (
+            pick_one_from_pair(streams.parent(1), other_pair),
+            pick_one_from_pair(streams.parent(0), first_pair),
+        ),
     }
-    if random.child().next_int(32) == 0 {
-        hidden = Gene::from_draw(random.child().next_int(16));
+}
+
+/// A 1-in-32 roll from the child's random: only a zero redraws the gene, with a
+/// fresh draw, and the roll is spent either way.
+fn maybe_redraw_after_mutation_roll(child_stream: &mut JavaRandom, current: Gene) -> Gene {
+    if child_stream.next_int(32) == 0 {
+        Gene::from_draw(child_stream.next_int(16))
+    } else {
+        current
     }
-    if let Species::Panda(data) = &mut child.species {
-        data.main_gene = main;
-        data.hidden_gene = hidden;
+}
+
+/// Mix the child's pair: the branch boolean first, then the opening pair, then
+/// the main mutation roll before the hidden one, and the result written in.
+fn mix_child_genes(
+    streams: &mut dyn GeneRandom,
+    child_mob: &mut Mob,
+    first_pair: (Gene, Gene),
+    second_pair: Option<(Gene, Gene)>,
+) {
+    let branch_flag = streams.child().next_boolean();
+    let (mut leading_gene, mut trailing_gene) =
+        draw_initial_pair(streams, branch_flag, first_pair, second_pair);
+    leading_gene = maybe_redraw_after_mutation_roll(streams.child(), leading_gene);
+    trailing_gene = maybe_redraw_after_mutation_roll(streams.child(), trailing_gene);
+    if let Species::Panda(child_posture) = &mut child_mob.species {
+        child_posture.main_gene = leading_gene;
+        child_posture.hidden_gene = trailing_gene;
     }
 }
 

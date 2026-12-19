@@ -93,6 +93,9 @@ pub struct VillagerState {
     pub last_gossip_time: i64,
     /// `lastRestockCheckDay` (not saved): the timeline period of the last restock check.
     pub last_restock_check_day: i64,
+    /// A brain rebuild is due (not saved): a profession change asks for one through
+    /// [`refresh_brain`], and the next AI step does it.
+    pub brain_refresh: bool,
 }
 
 impl VillagerState {
@@ -546,42 +549,43 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     }
 }
 
-/// Whether the brain's packages no longer match the villager (a fresh brain or an age
-/// change): the caller stops its running behaviors before [`refresh_brain`], as the source's
-/// `refreshBrain` does.
+/// Whether the brain's packages no longer match the villager (a fresh brain, an age change
+/// or a profession change): the caller stops its running behaviors before [`refresh_brain`],
+/// as the source's `refreshBrain` does.
 pub(crate) fn refresh_needed(mob: &MobCtx<'_>, brain: &Brain) -> bool {
     use crate::entity::ai::brain::activity::Activity;
-    !brain.has_schedule() || brain.has_activity(Activity::Play) != mob.mob().is_baby()
+    !brain.has_schedule()
+        || brain.has_activity(Activity::Play) != mob.mob().is_baby()
+        || state(mob.mob()).is_some_and(|state| state.brain_refresh)
 }
 
-/// The villager's `refreshBrain` when its age changed the packages (PLAY for a baby, WORK
-/// for an adult): the schedule is set, and a spec swap keeps the memories and the sensor
-/// countdowns (a known difference: the source redraws the sensor delays from the entity
-/// random when it rebuilds the brain). The first tick of a fresh brain rebuilds it once, so
-/// the loaded profession picks its work package; a later profession change does not rebuild
-/// it (the source refreshes only on load and age changes).
-pub(crate) fn refresh_brain(mob: &MobCtx<'_>, brain: &mut Brain) {
-    use crate::entity::ai::brain::activity::Activity;
+/// `Villager.refreshBrain`: the brain is rebuilt from the profession's provider (PLAY for a
+/// baby, the work and core packages of the profession for an adult) and the schedule is set
+/// again. A spec swap keeps the memories and the sensor countdowns (a known difference: the
+/// source makes a new brain whose sensors draw their delays from the entity random again;
+/// see `docs/known-differences.md`).
+pub(crate) fn refresh_brain(mob: &mut MobCtx<'_>, brain: &mut Brain) {
     use crate::entity::ai::brain::villager::{
         ADULT_SCHEDULE, BABY_SCHEDULE, neutral_farmer_spec, neutral_spec,
     };
     let baby = mob.mob().is_baby();
-    if !brain.has_schedule() || brain.has_activity(Activity::Play) != baby {
-        let farmer = state(mob.mob()).is_some_and(|state| {
-            crate::entity::mob::kinds::villager::data::profession_metadata(state.data.profession)
-                .held_job_site
-                == Some(crate::village::poi::PoiKind::Farmer)
-        });
-        let spec = if baby {
-            neutral_spec(true)
-        } else if farmer {
-            neutral_farmer_spec()
-        } else {
-            neutral_spec(false)
-        };
-        brain.rebuild(&spec);
-    }
+    let farmer = state(mob.mob()).is_some_and(|state| {
+        crate::entity::mob::kinds::villager::data::profession_metadata(state.data.profession)
+            .held_job_site
+            == Some(crate::village::poi::PoiKind::Farmer)
+    });
+    let spec = if baby {
+        neutral_spec(true)
+    } else if farmer {
+        neutral_farmer_spec()
+    } else {
+        neutral_spec(false)
+    };
+    brain.rebuild(&spec);
     brain.set_schedule(if baby { BABY_SCHEDULE } else { ADULT_SCHEDULE });
+    if let Some(state) = state_mut(mob.mob_mut()) {
+        state.brain_refresh = false;
+    }
 }
 
 /// `Villager.tick`'s tail: the unhappy counter and the gossip decay clock.

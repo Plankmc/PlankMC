@@ -231,6 +231,94 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         }
     }
 
+    /// One slab described by its near corner and its extent on each axis.
+    fn near_corner_fill(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
+        self.fill(
+            [
+                near[0],
+                near[1],
+                near[2],
+                near[0] + extent[0] - 1,
+                near[1] + extent[1] - 1,
+                near[2] + extent[2] - 1,
+            ],
+            state,
+        );
+    }
+
+    /// [`Self::water`] over one slab described like [`Self::near_corner_fill`].
+    fn water_span(&mut self, near: [i32; 3], extent: [i32; 3]) {
+        self.water([
+            near[0],
+            near[1],
+            near[2],
+            near[0] + extent[0] - 1,
+            near[1] + extent[1] - 1,
+            near[2] + extent[2] - 1,
+        ]);
+    }
+
+    /// [`Self::fill_on_water`] over one slab described like [`Self::near_corner_fill`].
+    fn on_water_span(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
+        self.fill_on_water(
+            [
+                near[0],
+                near[1],
+                near[2],
+                near[0] + extent[0] - 1,
+                near[1] + extent[1] - 1,
+                near[2] + extent[2] - 1,
+            ],
+            state,
+        );
+    }
+
+    /// [`Self::near_corner_fill`] for every (near corner, extent) pair, in order.
+    fn spans(&mut self, slabs: &[([i32; 3], [i32; 3])], state: u16) {
+        for &(near, extent) in slabs {
+            self.near_corner_fill(near, extent, state);
+        }
+    }
+
+    /// Single blocks at the listed points, in list order.
+    fn dot_at(&mut self, state: u16, points: &[(i32, i32, i32)]) {
+        for &(px, py, pz) in points {
+            self.set(state, px, py, pz);
+        }
+    }
+
+    /// Single blocks along a straight dotted line: `count` points starting at
+    /// `start`, each `stride` past the one before.
+    fn dot_run(&mut self, state: u16, start: [i32; 3], stride: [i32; 3], count: i32) {
+        (0..count).for_each(|step| {
+            self.set(
+                state,
+                start[0] + stride[0] * step,
+                start[1] + stride[1] * step,
+                start[2] + stride[2] * step,
+            );
+        });
+    }
+
+    /// Four light lines climbing away from the wall's outer edge: line `t` sits
+    /// `t` blocks in from the edge and `t` blocks above the tier's lowest line,
+    /// running along z from the band's start to its far end, shortened by the
+    /// tier's per-step shortening.
+    fn stepped_ridge(&mut self, tier: &BandTier, side: &BandSide, state: u16) {
+        (0..4).for_each(|step| {
+            let run = tier.ridge_far_z - tier.ridge_shrink * step - tier.start_z + 1;
+            self.near_corner_fill(
+                [
+                    side.edge_x + side.inward * step,
+                    tier.ridge_top + step,
+                    tier.start_z,
+                ],
+                [1, 1, run],
+                state,
+            );
+        });
+    }
+
     /// `placeBlock` at a local position.
     fn set(&mut self, state: u16, x: i32, y: i32, z: i32) {
         self.piece
@@ -318,6 +406,105 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         self.level.add_entity(elder.clone());
         entities.push(elder);
     }
+
+    /// One wall band along z, shared by the three wall tiers: a grey floor slab,
+    /// the water above it, the grey trim strip on the inner side, the climbing
+    /// light lines, and the dotted deco row. `tier` carries what changes between
+    /// tiers and `side` what changes between the two sides of the building.
+    /// Placement order matters: trim before the climbing lines, dots after them,
+    /// and the crossed grey pair (where a tier has one) last of all.
+    fn paint_side_band(&mut self, tier: &BandTier, side: &BandSide) {
+        if !self.intersects(side.guard[0], side.guard[1], side.guard[2], side.guard[3]) {
+            return;
+        }
+        let pal = palette();
+        let band_width = 7;
+        let trim_width = 3;
+        self.near_corner_fill(
+            [side.floor_x, 0, tier.start_z],
+            [band_width, 1, side.floor_depth],
+            pal.gray,
+        );
+        self.water_span(
+            [side.floor_x, 1, tier.water_start_z],
+            [
+                band_width,
+                tier.water_top,
+                side.floor_depth + tier.start_z - tier.water_start_z,
+            ],
+        );
+        self.near_corner_fill(
+            [side.trim_x, tier.trim_y, tier.trim_start_z],
+            [trim_width, 1, tier.trim_depth],
+            pal.gray,
+        );
+        if tier.bright_strip {
+            self.near_corner_fill(
+                [side.trim_x, tier.trim_y, tier.start_z],
+                [trim_width, 1, 1],
+                pal.light,
+            );
+        }
+        self.stepped_ridge(tier, side, pal.light);
+        let dot_x = side.edge_x + side.inward * 5;
+        self.dot_run(
+            pal.light,
+            [dot_x, tier.dot_y, tier.dot_start_z],
+            [0, 0, 3],
+            tier.dot_count,
+        );
+        if let Some(extra_z) = tier.extra_dot_z {
+            self.set(pal.light, dot_x, tier.dot_y, extra_z);
+        }
+        if side.repeat_ridge {
+            self.stepped_ridge(tier, side, pal.light);
+        }
+        if let Some(cross_z) = tier.pair_z {
+            self.near_corner_fill([side.trim_x, 1, cross_z], [trim_width, 3, 1], pal.gray);
+            self.near_corner_fill([dot_x, 1, cross_z - 1], [1, 3, 3], pal.gray);
+        }
+    }
+}
+
+/// What a wall tier adds to its two side bands.
+struct BandTier {
+    /// The z the bands start at.
+    start_z: i32,
+    /// The water extent upward from y 1.
+    water_top: i32,
+    /// The z the water starts at (one past the floor on the top tier).
+    water_start_z: i32,
+    /// The trim strip's height and z run.
+    trim_y: i32,
+    trim_start_z: i32,
+    trim_depth: i32,
+    /// A single bright trim row at the band's start, before the climbing lines.
+    bright_strip: bool,
+    /// The climbing lines: height of the lowest, far z, and per-step shortening.
+    ridge_top: i32,
+    ridge_far_z: i32,
+    ridge_shrink: i32,
+    /// The dotted deco row: height, first z, and how many dots.
+    dot_y: i32,
+    dot_start_z: i32,
+    dot_count: i32,
+    /// One extra dot past the row, where a tier has one.
+    extra_dot_z: Option<i32>,
+    /// The z of the crossed pair painted last, where a tier has one.
+    pair_z: Option<i32>,
+}
+
+/// One side of a wall band: its guard box, floor column, trim column, outer
+/// edge and inward step, and whether the climbing lines are painted twice.
+struct BandSide {
+    /// The chunk-intersection guard box (x0, z0, x1, z1).
+    guard: [i32; 4],
+    floor_x: i32,
+    floor_depth: i32,
+    trim_x: i32,
+    edge_x: i32,
+    inward: i32,
+    repeat_ridge: bool,
 }
 
 /// The NBT of an elder guardian spawned by a monument at `pos`: centred on the block, facing
@@ -490,24 +677,29 @@ impl RoomGraph {
         }
     }
 
-    /// `findSource(scanIndex)`: whether the entry room is reachable through open faces,
+    /// Whether the entry room is reachable from `room` through open faces,
     /// marking visited rooms with `scan`.
     fn find_source(&mut self, room: usize, scan: i32) -> bool {
-        if self.rooms[room].is_source {
-            return true;
+        self.reach_entry(room, scan)
+    }
+
+    /// The reachability walk behind [`Self::find_source`]. Order matters: the
+    /// entry test comes before marking (the entry room itself is never
+    /// marked), marking comes before any neighbour is explored, faces are
+    /// tried in order, and the walk stops at the first successful face.
+    fn reach_entry(&mut self, from: usize, stamp: i32) -> bool {
+        let is_entry = self.rooms[from].is_source;
+        let linked = self.rooms[from].connections;
+        let opened = self.rooms[from].has_opening;
+        is_entry || {
+            self.rooms[from].scan_index = stamp;
+            (0..FACE_STEPS.len()).any(|via| {
+                linked[via].is_some_and(|next_room| {
+                    let unvisited = self.rooms[next_room].scan_index != stamp;
+                    opened[via] && unvisited && self.reach_entry(next_room, stamp)
+                })
+            })
         }
-        self.rooms[room].scan_index = scan;
-        for face in 0..6 {
-            let def = &self.rooms[room];
-            if let Some(next) = def.connections[face]
-                && def.has_opening[face]
-                && self.rooms[next].scan_index != scan
-                && self.find_source(next, scan)
-            {
-                return true;
-            }
-        }
-        false
     }
 }
 
@@ -520,66 +712,80 @@ struct RoomPlan {
     order: Vec<usize>,
 }
 
-/// `MonumentBuilding.generateRoomGraph`.
+/// The planned room graph: the linked rooms, the entry and core rooms, and
+/// the order the fitting step visits them in.
 fn generate_room_graph(random: &mut Random) -> RoomPlan {
+    plan_room_graph(random)
+}
+
+/// Plans the room graph from `random`. The phases run in a fixed order and
+/// the random draws inside them are load-bearing (see the notes at the core
+/// pick, the shuffle and the closing attempts).
+fn plan_room_graph(random: &mut Random) -> RoomPlan {
     let mut graph = RoomGraph::default();
     let mut grid: [Option<usize>; 75] = [None; 75];
-    let mut add = |graph: &mut RoomGraph, x: i32, y: i32, z: i32| {
-        let index = room_index(x, y, z);
-        grid[slot(index)] = Some(graph.add(index));
-    };
-    for x in 0..5 {
-        for z in 0..4 {
-            add(&mut graph, x, 0, z);
-        }
-    }
-    for x in 0..5 {
-        for z in 0..4 {
-            add(&mut graph, x, 1, z);
-        }
-    }
-    for x in 1..4 {
-        for z in 0..2 {
-            add(&mut graph, x, 2, z);
+    // Room creation, floor by floor: two full floors, then the narrower top
+    // floor. Creation order matters: it fixes each room's place in the graph.
+    for (level, cols, rows) in [(0, 0..5, 0..4), (1, 0..5, 0..4), (2, 1..4, 0..2)] {
+        for col in cols {
+            for row in rows.clone() {
+                let index = room_index(col, level, row);
+                grid[slot(index)] = Some(graph.add(index));
+            }
         }
     }
     let at = |index: i32| grid[slot(index)].unwrap_or(0);
     let source = at(SOURCE_INDEX);
 
-    for x in 0..5 {
-        for z in 0..5 {
-            for y in 0..3 {
-                let Some(room) = grid[slot(room_index(x, y, z))] else {
+    // Neighbour connections in column, row, level order, faces in grid order.
+    for col in 0..5 {
+        for row in 0..5 {
+            for level in 0..3 {
+                let Some(room) = grid[slot(room_index(col, level, row))] else {
                     continue;
                 };
-                for (face, (sx, sy, sz)) in FACE_STEPS.into_iter().enumerate() {
-                    let (nx, ny, nz) = (x + sx, y + sy, z + sz);
-                    if !(0..5).contains(&nx) || !(0..5).contains(&nz) || !(0..3).contains(&ny) {
+                for (face, (step_col, step_level, step_row)) in FACE_STEPS.into_iter().enumerate() {
+                    let (next_col, next_level, next_row) =
+                        (col + step_col, level + step_level, row + step_row);
+                    if !(0..5).contains(&next_col)
+                        || !(0..5).contains(&next_row)
+                        || !(0..3).contains(&next_level)
+                    {
                         continue;
                     }
-                    let Some(neighbour) = grid[slot(room_index(nx, ny, nz))] else {
+                    let Some(partner) = grid[slot(room_index(next_col, next_level, next_row))]
+                    else {
                         continue;
                     };
-                    // Grid z grows towards the local north: z steps link the opposite face.
-                    let face = if nz == z { face } else { opposite(face) };
-                    graph.connect(room, face, neighbour);
+                    // Grid rows run opposite to local north, so a step in the
+                    // row direction links through the swapped face.
+                    let via = if next_row == row {
+                        face
+                    } else {
+                        opposite(face)
+                    };
+                    graph.connect(room, via, partner);
                 }
             }
         }
     }
 
-    let roof = graph.add(1003);
-    let left_wing = graph.add(1001);
-    let right_wing = graph.add(1002);
-    graph.connect(at(TOP_CONNECT_INDEX), UP, roof);
-    graph.connect(at(LEFT_WING_CONNECT_INDEX), SOUTH, left_wing);
-    graph.connect(at(RIGHT_WING_CONNECT_INDEX), SOUTH, right_wing);
-    for special in [roof, left_wing, right_wing] {
-        graph.rooms[special].claimed = true;
-    }
+    // The three special rooms, appended after the grid rooms and claimed.
+    let crown = graph.add(1003);
+    let west_flank = graph.add(1001);
+    let east_flank = graph.add(1002);
+    graph.connect(at(TOP_CONNECT_INDEX), UP, crown);
+    graph.connect(at(LEFT_WING_CONNECT_INDEX), SOUTH, west_flank);
+    graph.connect(at(RIGHT_WING_CONNECT_INDEX), SOUTH, east_flank);
+    graph.rooms[crown].claimed = true;
+    graph.rooms[west_flank].claimed = true;
+    graph.rooms[east_flank].claimed = true;
     graph.rooms[source].is_source = true;
 
+    // Draw order matters: the core column is the first draw of the plan,
+    // taken before the fitting order is shuffled below.
     let core = at(room_index(random.next_int_bounded(4), 0, 2));
+    // The core's claimed neighbourhood: every room reachable by these paths.
     for path in [
         &[][..],
         &[EAST],
@@ -593,46 +799,53 @@ fn generate_room_graph(random: &mut Random) -> RoomPlan {
         graph.claim(core, path);
     }
 
+    // Openings follow the connections, grid rooms first, then the crown room.
     let mut order: Vec<usize> = grid.iter().flatten().copied().collect();
     for &room in &order {
         graph.update_openings(room);
     }
-    graph.update_openings(roof);
+    graph.update_openings(crown);
+    // Draw order matters: the shuffle comes before any closing attempt draws.
     crate::structure::shuffle(&mut order, random);
 
-    let mut scan = 1;
+    // Closing attempts, in shuffled order. Each attempt draws its face first;
+    // a closure is kept only when both sides still reach the entry room, and
+    // the scan stamps advance in the same short-circuit order either way.
+    let mut stamp = 1;
     for &room in &order {
-        let mut closed = 0;
-        let mut attempts = 0;
-        while closed < 2 && attempts < 5 {
-            attempts += 1;
-            let face = usize::try_from(random.next_int_bounded(6)).unwrap_or(0);
-            if !graph.rooms[room].has_opening[face] {
-                continue;
+        let mut shut = 0;
+        (0..5).for_each(|_| {
+            if shut >= 2 {
+                return;
             }
-            let Some(other) = graph.link(room, face) else {
-                continue;
+            let side = usize::try_from(random.next_int_bounded(6)).unwrap_or(0);
+            if !graph.rooms[room].has_opening[side] {
+                return;
+            }
+            let Some(partner) = graph.link(room, side) else {
+                return;
             };
-            let back = opposite(face);
-            graph.rooms[room].has_opening[face] = false;
-            graph.rooms[other].has_opening[back] = false;
-            let first = scan;
-            scan += 1;
-            let kept = graph.find_source(room, first) && {
-                let second = scan;
-                scan += 1;
-                graph.find_source(other, second)
+            let reverse_side = opposite(side);
+            graph.rooms[room].has_opening[side] = false;
+            graph.rooms[partner].has_opening[reverse_side] = false;
+            let first_stamp = stamp;
+            stamp += 1;
+            let holds = graph.find_source(room, first_stamp) && {
+                let second_stamp = stamp;
+                stamp += 1;
+                graph.find_source(partner, second_stamp)
             };
-            if kept {
-                closed += 1;
+            if holds {
+                shut += 1;
             } else {
-                graph.rooms[room].has_opening[face] = true;
-                graph.rooms[other].has_opening[back] = true;
+                graph.rooms[room].has_opening[side] = true;
+                graph.rooms[partner].has_opening[reverse_side] = true;
             }
-        }
+        });
     }
 
-    order.extend([roof, left_wing, right_wing]);
+    // The special rooms are visited last, after every shuffled grid room.
+    order.extend([crown, west_flank, east_flank]);
     RoomPlan {
         graph,
         source,
@@ -1512,220 +1725,317 @@ fn closed_room_walls<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>) {
     );
 }
 
-/// `OceanMonumentCoreRoom.postProcess`: the treasure chamber.
+/// The treasure chamber.
 fn core_room<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>) {
-    let k = palette();
-    p.fill_on_water([1, 8, 0, 14, 8, 14], k.gray);
-    p.fill_all(
-        &[
-            [0, 7, 0, 0, 7, 15],
-            [15, 7, 0, 15, 7, 15],
-            [1, 7, 0, 15, 7, 0],
-            [1, 7, 15, 14, 7, 15],
-        ],
-        k.light,
-    );
-    for y in 1..=6 {
-        let state = if y == 2 || y == 6 { k.gray } else { k.light };
-        for x in [0, 15] {
-            p.fill_all(
-                &[[x, y, 0, x, y, 1], [x, y, 6, x, y, 9], [x, y, 14, x, y, 15]],
-                state,
-            );
-        }
-        p.fill_all(
-            &[
-                [1, y, 0, 1, y, 0],
-                [6, y, 0, 9, y, 0],
-                [14, y, 0, 14, y, 0],
-                [1, y, 15, 14, y, 15],
-            ],
-            state,
-        );
-    }
-    p.fill([6, 3, 6, 9, 6, 9], k.black);
-    p.fill([7, 4, 7, 8, 5, 8], k.gold);
-    for y in [3, 6] {
-        for x in [6, 9] {
-            p.set(k.lamp, x, y, 6);
-            p.set(k.lamp, x, y, 9);
-        }
-    }
-    p.fill_all(
-        &[
-            [5, 1, 6, 5, 2, 6],
-            [5, 1, 9, 5, 2, 9],
-            [10, 1, 6, 10, 2, 6],
-            [10, 1, 9, 10, 2, 9],
-            [6, 1, 5, 6, 2, 5],
-            [9, 1, 5, 9, 2, 5],
-            [6, 1, 10, 6, 2, 10],
-            [9, 1, 10, 9, 2, 10],
-            [5, 2, 5, 5, 6, 5],
-            [5, 2, 10, 5, 6, 10],
-            [10, 2, 5, 10, 6, 5],
-            [10, 2, 10, 10, 6, 10],
-            [5, 7, 1, 5, 7, 6],
-            [10, 7, 1, 10, 7, 6],
-            [5, 7, 9, 5, 7, 14],
-            [10, 7, 9, 10, 7, 14],
-            [1, 7, 5, 6, 7, 5],
-            [1, 7, 10, 6, 7, 10],
-            [9, 7, 5, 14, 7, 5],
-            [9, 7, 10, 14, 7, 10],
-            [2, 1, 2, 2, 1, 3],
-            [3, 1, 2, 3, 1, 2],
-            [13, 1, 2, 13, 1, 3],
-            [12, 1, 2, 12, 1, 2],
-            [2, 1, 12, 2, 1, 13],
-            [3, 1, 13, 3, 1, 13],
-            [13, 1, 12, 13, 1, 13],
-            [12, 1, 13, 12, 1, 13],
-        ],
-        k.light,
-    );
+    paint_treasure_room(p);
 }
 
-/// `OceanMonumentWingRoom.postProcess`.
+/// The treasure chamber's blocks. Placement order matters: the grey slab on
+/// the water first, then the ceiling rim, then the wall storeys, the black
+/// slab and gold, the lamps over the slab's corners, and the light pillars
+/// and beams last.
+fn paint_treasure_room<P: Piece + ?Sized>(brush: &mut Painter<'_, '_, '_, P>) {
+    let pal = palette();
+    brush.on_water_span([1, 8, 0], [14, 1, 15], pal.gray);
+    brush.spans(
+        &[
+            ([0, 7, 0], [1, 1, 16]),
+            ([15, 7, 0], [1, 1, 16]),
+            ([1, 7, 0], [15, 1, 1]),
+            ([1, 7, 15], [14, 1, 1]),
+        ],
+        pal.light,
+    );
+    // Wall storeys, lowest first; the second and sixth are grey, the rest light.
+    for (storey, wall_state) in [
+        (1, pal.light),
+        (2, pal.gray),
+        (3, pal.light),
+        (4, pal.light),
+        (5, pal.light),
+        (6, pal.gray),
+    ] {
+        for edge in [0, 15] {
+            brush.spans(
+                &[
+                    ([edge, storey, 0], [1, 1, 2]),
+                    ([edge, storey, 6], [1, 1, 4]),
+                    ([edge, storey, 14], [1, 1, 2]),
+                ],
+                wall_state,
+            );
+        }
+        brush.spans(
+            &[
+                ([1, storey, 0], [1, 1, 1]),
+                ([6, storey, 0], [4, 1, 1]),
+                ([14, storey, 0], [1, 1, 1]),
+                ([1, storey, 15], [14, 1, 1]),
+            ],
+            wall_state,
+        );
+    }
+    brush.near_corner_fill([6, 3, 6], [4, 4, 4], pal.black);
+    brush.near_corner_fill([7, 4, 7], [2, 2, 2], pal.gold);
+    // Lamp order matters: height by height, each corner's near lamp before its
+    // far one, and all lamps after the gold they sit beside.
+    for lamp_y in [3, 6] {
+        for lamp_x in [6, 9] {
+            brush.set(pal.lamp, lamp_x, lamp_y, 6);
+            brush.set(pal.lamp, lamp_x, lamp_y, 9);
+        }
+    }
+    // The light dressing, group by group in placement order: the short
+    // pillars that carry the slab lamps, the tall corner pillars, the
+    // ceiling beams along each axis, then the corner stubs.
+    for pillar_x in [5, 10] {
+        for pillar_z in [6, 9] {
+            brush.near_corner_fill([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
+        }
+    }
+    for pillar_x in [6, 9] {
+        for pillar_z in [5, 10] {
+            brush.near_corner_fill([pillar_x, 1, pillar_z], [1, 2, 1], pal.light);
+        }
+    }
+    for pillar_x in [5, 10] {
+        for pillar_z in [5, 10] {
+            brush.near_corner_fill([pillar_x, 2, pillar_z], [1, 5, 1], pal.light);
+        }
+    }
+    for beam_z in [1, 9] {
+        for beam_x in [5, 10] {
+            brush.near_corner_fill([beam_x, 7, beam_z], [1, 1, 6], pal.light);
+        }
+    }
+    for beam_x in [1, 9] {
+        for beam_z in [5, 10] {
+            brush.near_corner_fill([beam_x, 7, beam_z], [6, 1, 1], pal.light);
+        }
+    }
+    for (corner_x, corner_z, step_x, second_z) in [
+        (2, 2, 1, 2),
+        (13, 2, -1, 2),
+        (2, 12, 1, 13),
+        (13, 12, -1, 13),
+    ] {
+        brush.near_corner_fill([corner_x, 1, corner_z], [1, 1, 2], pal.light);
+        brush.near_corner_fill([corner_x + step_x, 1, second_z], [1, 1, 1], pal.light);
+    }
+}
+
+/// A wing room in one of its two designs.
 fn wing_room<P: Piece + ?Sized>(
     p: &mut Painter<'_, '_, '_, P>,
     design: i32,
     entities: &mut Vec<Compound>,
 ) {
-    let k = palette();
-    if design == 0 {
-        for i in 0..4 {
-            p.fill([10 - i, 3 - i, 20 - i, 12 + i, 3 - i, 20], k.light);
-        }
-        p.fill_all(
-            &[
-                [7, 0, 6, 15, 0, 16],
-                [6, 0, 6, 6, 3, 20],
-                [16, 0, 6, 16, 3, 20],
-                [7, 1, 7, 7, 1, 20],
-                [15, 1, 7, 15, 1, 20],
-                [7, 1, 6, 9, 3, 6],
-                [13, 1, 6, 15, 3, 6],
-                [8, 1, 7, 9, 1, 7],
-                [13, 1, 7, 14, 1, 7],
-                [9, 0, 5, 13, 0, 5],
-            ],
-            k.light,
+    paint_wing_room(p, design, entities);
+}
+
+/// Design dispatch for the wing rooms. Each design paints its own blocks and
+/// spawns its elder guardian last (see the design painters).
+fn paint_wing_room<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    design: i32,
+    entities: &mut Vec<Compound>,
+) {
+    match design {
+        0 => paint_wing_terraced(brush, entities),
+        1 => paint_wing_columned(brush, entities),
+        _ => {}
+    }
+}
+
+/// The terraced wing design: stepped light slabs at the far end, the side
+/// walls and floor dressing, lamps down both sides, corner stacks, and the
+/// elder guardian last.
+fn paint_wing_terraced<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    entities: &mut Vec<Compound>,
+) {
+    let pal = palette();
+    // The steps climb toward the far end, widening as they rise.
+    (0..4).for_each(|step| {
+        brush.near_corner_fill(
+            [10 - step, 3 - step, 20 - step],
+            [3 + step * 2, 1, step + 1],
+            pal.light,
         );
-        p.fill_all(
-            &[
-                [10, 0, 7, 12, 0, 7],
-                [8, 0, 10, 8, 0, 12],
-                [14, 0, 10, 14, 0, 12],
-            ],
-            k.black,
-        );
-        for z in [18, 15, 12, 9] {
-            p.set(k.lamp, 6, 3, z);
-            p.set(k.lamp, 16, 3, z);
-        }
-        for (x, y, z) in [
+    });
+    brush.spans(
+        &[
+            ([7, 0, 6], [9, 1, 11]),
+            ([6, 0, 6], [1, 4, 15]),
+            ([16, 0, 6], [1, 4, 15]),
+            ([7, 1, 7], [1, 1, 14]),
+            ([15, 1, 7], [1, 1, 14]),
+            ([7, 1, 6], [3, 3, 1]),
+            ([13, 1, 6], [3, 3, 1]),
+            ([8, 1, 7], [2, 1, 1]),
+            ([13, 1, 7], [2, 1, 1]),
+            ([9, 0, 5], [5, 1, 1]),
+        ],
+        pal.light,
+    );
+    brush.spans(
+        &[
+            ([10, 0, 7], [3, 1, 1]),
+            ([8, 0, 10], [1, 1, 3]),
+            ([14, 0, 10], [1, 1, 3]),
+        ],
+        pal.black,
+    );
+    // Lamp placement order matters: down each side from the far end, the
+    // west lamp before the east one at every step.
+    for lamp_z in [18, 15, 12, 9] {
+        brush.set(pal.lamp, 6, 3, lamp_z);
+        brush.set(pal.lamp, 16, 3, lamp_z);
+    }
+    brush.dot_at(
+        pal.lamp,
+        &[
             (10, 0, 10),
             (12, 0, 10),
             (10, 0, 12),
             (12, 0, 12),
             (8, 3, 6),
             (14, 3, 6),
-        ] {
-            p.set(k.lamp, x, y, z);
-        }
-        for (x, z) in [(4, 4), (18, 4), (4, 18), (18, 18)] {
-            p.set(k.light, x, 2, z);
-            p.set(k.lamp, x, 1, z);
-            p.set(k.light, x, 0, z);
-        }
-        p.set(k.light, 9, 7, 20);
-        p.set(k.light, 13, 7, 20);
-        p.fill_all(&[[6, 0, 21, 7, 4, 21], [15, 0, 21, 16, 4, 21]], k.light);
-        p.elder(11, 2, 16, entities);
-    } else if design == 1 {
-        p.fill_all(
-            &[
-                [9, 3, 18, 13, 3, 20],
-                [9, 0, 18, 9, 2, 18],
-                [13, 0, 18, 13, 2, 18],
-            ],
-            k.light,
-        );
-        for x in [9, 13] {
-            p.set(k.light, x, 6, 20);
-            p.set(k.lamp, x, 5, 20);
-            p.set(k.light, x, 4, 20);
-        }
-        p.fill([7, 3, 7, 15, 3, 14], k.light);
-        for x in [10, 12] {
-            p.fill([x, 0, 10, x, 6, 10], k.light);
-            p.fill([x, 0, 12, x, 6, 12], k.light);
-            p.set(k.lamp, x, 0, 10);
-            p.set(k.lamp, x, 0, 12);
-            p.set(k.lamp, x, 4, 10);
-            p.set(k.lamp, x, 4, 12);
-        }
-        for x in [8, 14] {
-            p.fill([x, 0, 7, x, 2, 7], k.light);
-            p.fill([x, 0, 14, x, 2, 14], k.light);
-        }
-        p.fill_all(&[[8, 3, 8, 8, 3, 13], [14, 3, 8, 14, 3, 13]], k.black);
-        p.elder(11, 5, 13, entities);
+        ],
+    );
+    // Corner stacks, in corner order: light over lamp over light.
+    for (stack_x, stack_z) in [(4, 4), (18, 4), (4, 18), (18, 18)] {
+        brush.set(pal.light, stack_x, 2, stack_z);
+        brush.set(pal.lamp, stack_x, 1, stack_z);
+        brush.set(pal.light, stack_x, 0, stack_z);
     }
+    brush.dot_at(pal.light, &[(9, 7, 20), (13, 7, 20)]);
+    brush.spans(
+        &[([6, 0, 21], [2, 5, 1]), ([15, 0, 21], [2, 5, 1])],
+        pal.light,
+    );
+    // The elder spawn comes last, after every placement of this design.
+    brush.elder(11, 2, 16, entities);
 }
 
-/// `OceanMonumentPenthouse.postProcess`.
+/// The columned wing design: a light slab at the far end with lamp stacks,
+/// four pillars with lamps set into them, side posts, black bars, and the
+/// elder guardian last.
+fn paint_wing_columned<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    entities: &mut Vec<Compound>,
+) {
+    let pal = palette();
+    brush.spans(
+        &[
+            ([9, 3, 18], [5, 1, 3]),
+            ([9, 0, 18], [1, 3, 1]),
+            ([13, 0, 18], [1, 3, 1]),
+        ],
+        pal.light,
+    );
+    for stack_x in [9, 13] {
+        brush.set(pal.light, stack_x, 6, 20);
+        brush.set(pal.lamp, stack_x, 5, 20);
+        brush.set(pal.light, stack_x, 4, 20);
+    }
+    brush.near_corner_fill([7, 3, 7], [9, 1, 8], pal.light);
+    // Lamp order matters within each pillar: the pillar is painted first,
+    // then its low lamps (near row before far row), then its high lamps.
+    for pillar_x in [10, 12] {
+        brush.near_corner_fill([pillar_x, 0, 10], [1, 7, 1], pal.light);
+        brush.near_corner_fill([pillar_x, 0, 12], [1, 7, 1], pal.light);
+        brush.set(pal.lamp, pillar_x, 0, 10);
+        brush.set(pal.lamp, pillar_x, 0, 12);
+        brush.set(pal.lamp, pillar_x, 4, 10);
+        brush.set(pal.lamp, pillar_x, 4, 12);
+    }
+    for side_x in [8, 14] {
+        brush.spans(
+            &[([side_x, 0, 7], [1, 3, 1]), ([side_x, 0, 14], [1, 3, 1])],
+            pal.light,
+        );
+    }
+    brush.spans(
+        &[([8, 3, 8], [1, 1, 6]), ([14, 3, 8], [1, 1, 6])],
+        pal.black,
+    );
+    // The elder spawn comes last, after every placement of this design.
+    brush.elder(11, 5, 13, entities);
+}
+
+/// The penthouse room.
 fn penthouse<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>, entities: &mut Vec<Compound>) {
-    let k = palette();
-    p.fill([2, -1, 2, 11, -1, 11], k.light);
-    p.fill_all(
+    paint_roof_room(p, entities);
+}
+
+/// The penthouse's blocks. Placement order matters: the light floor, its
+/// grey rim and the light rim above, the lamps over the rim, the floor
+/// dressing, the black insets, the pillar lights over them, and lastly the
+/// black patch below, the water over the floor, and the elder guardian.
+fn paint_roof_room<P: Piece + ?Sized>(
+    brush: &mut Painter<'_, '_, '_, P>,
+    entities: &mut Vec<Compound>,
+) {
+    let pal = palette();
+    brush.near_corner_fill([2, -1, 2], [10, 1, 10], pal.light);
+    brush.spans(
         &[
-            [0, -1, 0, 1, -1, 11],
-            [12, -1, 0, 13, -1, 11],
-            [2, -1, 0, 11, -1, 1],
-            [2, -1, 12, 11, -1, 13],
+            ([0, -1, 0], [2, 1, 12]),
+            ([12, -1, 0], [2, 1, 12]),
+            ([2, -1, 0], [10, 1, 2]),
+            ([2, -1, 12], [10, 1, 2]),
         ],
-        k.gray,
+        pal.gray,
     );
-    p.fill_all(
+    brush.spans(
         &[
-            [0, 0, 0, 0, 0, 13],
-            [13, 0, 0, 13, 0, 13],
-            [1, 0, 0, 12, 0, 0],
-            [1, 0, 13, 12, 0, 13],
+            ([0, 0, 0], [1, 1, 14]),
+            ([13, 0, 0], [1, 1, 14]),
+            ([1, 0, 0], [12, 1, 1]),
+            ([1, 0, 13], [12, 1, 1]),
         ],
-        k.light,
+        pal.light,
     );
-    for i in [2, 5, 8, 11] {
-        p.set(k.lamp, 0, 0, i);
-        p.set(k.lamp, 13, 0, i);
-        p.set(k.lamp, i, 0, 0);
+    // Lamp order matters: at each listed position the west lamp, then the
+    // east lamp, then the front lamp.
+    for lamp_at in [2, 5, 8, 11] {
+        brush.set(pal.lamp, 0, 0, lamp_at);
+        brush.set(pal.lamp, 13, 0, lamp_at);
+        brush.set(pal.lamp, lamp_at, 0, 0);
     }
-    p.fill_all(
-        &[[2, 0, 3, 4, 0, 9], [9, 0, 3, 11, 0, 9], [4, 0, 9, 9, 0, 11]],
-        k.light,
-    );
-    for (x, z) in [(5, 8), (8, 8), (10, 10), (3, 10)] {
-        p.set(k.light, x, 0, z);
-    }
-    p.fill_all(
+    brush.spans(
         &[
-            [3, 0, 3, 3, 0, 7],
-            [10, 0, 3, 10, 0, 7],
-            [6, 0, 10, 7, 0, 10],
+            ([2, 0, 3], [3, 1, 7]),
+            ([9, 0, 3], [3, 1, 7]),
+            ([4, 0, 9], [6, 1, 3]),
         ],
-        k.black,
+        pal.light,
     );
-    for x in [3, 10] {
-        for z in [2, 5, 8] {
-            p.fill([x, 0, z, x, 2, z], k.light);
+    brush.dot_at(pal.light, &[(5, 0, 8), (8, 0, 8), (10, 0, 10), (3, 0, 10)]);
+    brush.spans(
+        &[
+            ([3, 0, 3], [1, 1, 5]),
+            ([10, 0, 3], [1, 1, 5]),
+            ([6, 0, 10], [2, 1, 1]),
+        ],
+        pal.black,
+    );
+    // Pillar columns at the listed x positions, each column's heights in
+    // turn, painted over the black insets.
+    for pillar_x in [3, 10] {
+        for pillar_z in [2, 5, 8] {
+            brush.near_corner_fill([pillar_x, 0, pillar_z], [1, 3, 1], pal.light);
         }
     }
-    p.fill_all(&[[5, 0, 10, 5, 2, 10], [8, 0, 10, 8, 2, 10]], k.light);
-    p.fill([6, -1, 7, 7, -1, 8], k.black);
-    p.water([6, -1, 3, 7, -1, 4]);
-    p.elder(6, 1, 6, entities);
+    brush.spans(
+        &[([5, 0, 10], [1, 3, 1]), ([8, 0, 10], [1, 3, 1])],
+        pal.light,
+    );
+    brush.near_corner_fill([6, -1, 7], [2, 1, 2], pal.black);
+    brush.water_span([6, -1, 3], [2, 1, 2]);
+    // The elder spawn comes last, after every placement of this room.
+    brush.elder(6, 1, 6, entities);
 }
 
 impl Piece for MonumentPart {
@@ -2037,150 +2347,220 @@ impl MonumentBuilding {
         );
     }
 
-    /// `generateLowerWall`.
+    /// The lowest wall band: two side bands at the building's outer edge and
+    /// the front band joining them.
     fn lower_wall(p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        if p.intersects(0, 21, 6, 58) {
-            p.fill([0, 0, 21, 6, 0, 57], k.gray);
-            p.water([0, 1, 21, 6, 7, 57]);
-            p.fill([4, 4, 21, 6, 4, 53], k.gray);
-            for i in 0..4 {
-                p.fill([i, i + 1, 21, i, i + 1, 57 - i], k.light);
-            }
-            for z in (23..53).step_by(3) {
-                p.set(k.light, 5, 5, z);
-            }
-            p.set(k.light, 5, 5, 52);
-            for i in 0..4 {
-                p.fill([i, i + 1, 21, i, i + 1, 57 - i], k.light);
-            }
-            p.fill([4, 1, 52, 6, 3, 52], k.gray);
-            p.fill([5, 1, 51, 5, 3, 53], k.gray);
-        }
-        if p.intersects(51, 21, 58, 58) {
-            p.fill([51, 0, 21, 57, 0, 57], k.gray);
-            p.water([51, 1, 21, 57, 7, 57]);
-            p.fill([51, 4, 21, 53, 4, 53], k.gray);
-            for i in 0..4 {
-                p.fill([57 - i, i + 1, 21, 57 - i, i + 1, 57 - i], k.light);
-            }
-            for z in (23..53).step_by(3) {
-                p.set(k.light, 52, 5, z);
-            }
-            p.set(k.light, 52, 5, 52);
-            p.fill([51, 1, 52, 53, 3, 52], k.gray);
-            p.fill([52, 1, 51, 52, 3, 53], k.gray);
-        }
+        Self::paint_low_band(p);
+    }
+
+    /// The lowest tier's bands. Placement order matters: the two side bands
+    /// first (west, then east), then the front band's floor, water and
+    /// climbing rows.
+    fn paint_low_band(p: &mut Painter<'_, '_, '_, Self>) {
+        let tier = BandTier {
+            start_z: 21,
+            water_top: 7,
+            water_start_z: 21,
+            trim_y: 4,
+            trim_start_z: 21,
+            trim_depth: 33,
+            bright_strip: false,
+            ridge_top: 1,
+            ridge_far_z: 57,
+            ridge_shrink: 1,
+            dot_y: 5,
+            dot_start_z: 23,
+            dot_count: 10,
+            extra_dot_z: Some(52),
+            pair_z: Some(52),
+        };
+        let west = BandSide {
+            guard: [0, 21, 6, 58],
+            floor_x: 0,
+            floor_depth: 37,
+            trim_x: 4,
+            edge_x: 0,
+            inward: 1,
+            repeat_ridge: true,
+        };
+        let east = BandSide {
+            guard: [51, 21, 58, 58],
+            floor_x: 51,
+            floor_depth: 37,
+            trim_x: 51,
+            edge_x: 57,
+            inward: -1,
+            repeat_ridge: false,
+        };
+        p.paint_side_band(&tier, &west);
+        p.paint_side_band(&tier, &east);
         if p.intersects(0, 51, 57, 57) {
-            p.fill([7, 0, 51, 50, 0, 57], k.gray);
-            p.water([7, 1, 51, 50, 10, 57]);
-            for i in 0..4 {
-                p.fill([i + 1, i + 1, 57 - i, 56 - i, i + 1, 57 - i], k.light);
-            }
+            let pal = palette();
+            p.near_corner_fill([7, 0, 51], [44, 1, 7], pal.gray);
+            p.water_span([7, 1, 51], [44, 10, 7]);
+            (0..4).for_each(|step| {
+                let run = 56 - step * 2;
+                p.near_corner_fill([step + 1, step + 1, 57 - step], [run, 1, 1], pal.light);
+            });
         }
     }
 
-    /// `generateMiddleWall`.
+    /// The middle wall band: two side bands one step in from the outer edge
+    /// and the front band joining them.
     fn middle_wall(p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        if p.intersects(7, 21, 13, 50) {
-            p.fill([7, 0, 21, 13, 0, 50], k.gray);
-            p.water([7, 1, 21, 13, 10, 50]);
-            p.fill([11, 8, 21, 13, 8, 53], k.gray);
-            for i in 0..4 {
-                p.fill([i + 7, i + 5, 21, i + 7, i + 5, 54], k.light);
-            }
-            for z in (21..=45).step_by(3) {
-                p.set(k.light, 12, 9, z);
-            }
-        }
-        if p.intersects(44, 21, 50, 54) {
-            p.fill([44, 0, 21, 50, 0, 50], k.gray);
-            p.water([44, 1, 21, 50, 10, 50]);
-            p.fill([44, 8, 21, 46, 8, 53], k.gray);
-            for i in 0..4 {
-                p.fill([50 - i, i + 5, 21, 50 - i, i + 5, 54], k.light);
-            }
-            for z in (21..=45).step_by(3) {
-                p.set(k.light, 45, 9, z);
-            }
-        }
+        Self::paint_mid_band(p);
+    }
+
+    /// The middle tier's bands. Placement order matters: the side bands
+    /// (west, then east), then the front band's floor and water, the dotted
+    /// rows with their clusters, and only then the stepped grey rows, the
+    /// light row and the grey trim.
+    fn paint_mid_band(p: &mut Painter<'_, '_, '_, Self>) {
+        let tier = BandTier {
+            start_z: 21,
+            water_top: 10,
+            water_start_z: 21,
+            trim_y: 8,
+            trim_start_z: 21,
+            trim_depth: 33,
+            bright_strip: false,
+            ridge_top: 5,
+            ridge_far_z: 54,
+            ridge_shrink: 0,
+            dot_y: 9,
+            dot_start_z: 21,
+            dot_count: 9,
+            extra_dot_z: None,
+            pair_z: None,
+        };
+        let west = BandSide {
+            guard: [7, 21, 13, 50],
+            floor_x: 7,
+            floor_depth: 30,
+            trim_x: 11,
+            edge_x: 7,
+            inward: 1,
+            repeat_ridge: false,
+        };
+        let east = BandSide {
+            guard: [44, 21, 50, 54],
+            floor_x: 44,
+            floor_depth: 30,
+            trim_x: 44,
+            edge_x: 50,
+            inward: -1,
+            repeat_ridge: false,
+        };
+        p.paint_side_band(&tier, &west);
+        p.paint_side_band(&tier, &east);
         if p.intersects(8, 44, 49, 54) {
-            p.fill([14, 0, 44, 43, 0, 50], k.gray);
-            p.water([14, 1, 44, 43, 10, 50]);
-            for x in (12..=45).step_by(3) {
-                p.set(k.light, x, 9, 45);
-                p.set(k.light, x, 9, 52);
-                if matches!(x, 12 | 18 | 24 | 33 | 39 | 45) {
-                    for (y, z) in [
-                        (9, 47),
-                        (9, 50),
-                        (10, 45),
-                        (10, 46),
-                        (10, 51),
-                        (10, 52),
-                        (11, 47),
-                        (11, 50),
-                        (12, 48),
-                        (12, 49),
-                    ] {
-                        p.set(k.light, x, y, z);
-                    }
+            let pal = palette();
+            p.near_corner_fill([14, 0, 44], [30, 1, 7], pal.gray);
+            p.water_span([14, 1, 44], [30, 10, 7]);
+            // Dot order matters: each column's two row dots first, then its
+            // cluster (where the column has one) in height order. The cluster
+            // cells are the ones above the row within a small diamond above
+            // the front row, generated level by level.
+            (0..12).for_each(|step| {
+                let col = 12 + step * 3;
+                p.set(pal.light, col, 9, 45);
+                p.set(pal.light, col, 9, 52);
+                if [12, 18, 24, 33, 39, 45].contains(&col) {
+                    (0..4).for_each(|rise| {
+                        (0..8).for_each(|along| {
+                            let in_cluster = match rise {
+                                0 | 2 => along == 2 || along == 5,
+                                1 => !(2..=5).contains(&along),
+                                _ => along == 3 || along == 4,
+                            };
+                            if in_cluster {
+                                p.set(pal.light, col, 9 + rise, 45 + along);
+                            }
+                        });
+                    });
                 }
-            }
-            for i in 0..3 {
-                p.fill([8 + i, 5 + i, 54, 49 - i, 5 + i, 54], k.gray);
-            }
-            p.fill([11, 8, 54, 46, 8, 54], k.light);
-            p.fill([14, 8, 44, 43, 8, 53], k.gray);
+            });
+            (0..3).for_each(|step| {
+                p.near_corner_fill([8 + step, 5 + step, 54], [42 - step * 2, 1, 1], pal.gray);
+            });
+            p.near_corner_fill([11, 8, 54], [36, 1, 1], pal.light);
+            p.near_corner_fill([14, 8, 44], [30, 1, 10], pal.gray);
         }
     }
 
-    /// `generateUpperWall`.
+    /// The upper wall band: two side bands two steps in and the front band
+    /// joining them.
     fn upper_wall(p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        if p.intersects(14, 21, 20, 43) {
-            p.fill([14, 0, 21, 20, 0, 43], k.gray);
-            p.water([14, 1, 22, 20, 14, 43]);
-            p.fill([18, 12, 22, 20, 12, 39], k.gray);
-            p.fill([18, 12, 21, 20, 12, 21], k.light);
-            for i in 0..4 {
-                p.fill([i + 14, i + 9, 21, i + 14, i + 9, 43 - i], k.light);
-            }
-            for z in (23..=39).step_by(3) {
-                p.set(k.light, 19, 13, z);
-            }
-        }
-        if p.intersects(37, 21, 43, 43) {
-            p.fill([37, 0, 21, 43, 0, 43], k.gray);
-            p.water([37, 1, 22, 43, 14, 43]);
-            p.fill([37, 12, 22, 39, 12, 39], k.gray);
-            p.fill([37, 12, 21, 39, 12, 21], k.light);
-            for i in 0..4 {
-                p.fill([43 - i, i + 9, 21, 43 - i, i + 9, 43 - i], k.light);
-            }
-            for z in (23..=39).step_by(3) {
-                p.set(k.light, 38, 13, z);
-            }
-        }
+        Self::paint_high_band(p);
+    }
+
+    /// The top tier's bands. Placement order matters: the side bands (west,
+    /// then east), then the front band's floor, water, grey trim, climbing
+    /// rows and dotted row.
+    fn paint_high_band(p: &mut Painter<'_, '_, '_, Self>) {
+        let tier = BandTier {
+            start_z: 21,
+            water_top: 14,
+            water_start_z: 22,
+            trim_y: 12,
+            trim_start_z: 22,
+            trim_depth: 18,
+            bright_strip: true,
+            ridge_top: 9,
+            ridge_far_z: 43,
+            ridge_shrink: 1,
+            dot_y: 13,
+            dot_start_z: 23,
+            dot_count: 6,
+            extra_dot_z: None,
+            pair_z: None,
+        };
+        let west = BandSide {
+            guard: [14, 21, 20, 43],
+            floor_x: 14,
+            floor_depth: 23,
+            trim_x: 18,
+            edge_x: 14,
+            inward: 1,
+            repeat_ridge: false,
+        };
+        let east = BandSide {
+            guard: [37, 21, 43, 43],
+            floor_x: 37,
+            floor_depth: 23,
+            trim_x: 37,
+            edge_x: 43,
+            inward: -1,
+            repeat_ridge: false,
+        };
+        p.paint_side_band(&tier, &west);
+        p.paint_side_band(&tier, &east);
         if p.intersects(15, 37, 42, 43) {
-            p.fill([21, 0, 37, 36, 0, 43], k.gray);
-            p.water([21, 1, 37, 36, 14, 43]);
-            p.fill([21, 12, 37, 36, 12, 39], k.gray);
-            for i in 0..4 {
-                p.fill([15 + i, i + 9, 43 - i, 42 - i, i + 9, 43 - i], k.light);
-            }
-            for x in (21..=36).step_by(3) {
-                p.set(k.light, x, 13, 38);
-            }
+            let pal = palette();
+            p.near_corner_fill([21, 0, 37], [16, 1, 7], pal.gray);
+            p.water_span([21, 1, 37], [16, 14, 7]);
+            p.near_corner_fill([21, 12, 37], [16, 1, 3], pal.gray);
+            (0..4).for_each(|step| {
+                let run = 28 - step * 2;
+                p.near_corner_fill([15 + step, 9 + step, 43 - step], [run, 1, 1], pal.light);
+            });
+            p.dot_run(pal.light, [21, 13, 38], [3, 0, 0], 6);
         }
     }
 
     /// The building's own blocks (everything but the parts).
     fn shell(&self, p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        let water_height = p.level.sea_level().max(64) - self.header.bbox.min_y;
-        p.water([0, 0, 0, 58, water_height, 58]);
+        Self::paint_outer_shell(self, p);
+    }
+
+    /// The shell in paint order: the water fill first, then the wings, the
+    /// entrance pieces, the roof and the three wall tiers, then the pillars
+    /// under the building and the moat rings around it. Order matters: later
+    /// pieces overwrite the water fill and the wall floors where they meet.
+    fn paint_outer_shell(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let pal = palette();
+        let fill_top = p.level.sea_level().max(64) - self.header.bbox.min_y;
+        p.water_span([0, 0, 0], [59, fill_top + 1, 59]);
         Self::wing_shell(p, false, 0);
         Self::wing_shell(p, true, 33);
         Self::entrance_archs(p);
@@ -2190,39 +2570,39 @@ impl MonumentBuilding {
         Self::middle_wall(p);
         Self::upper_wall(p);
 
-        // The pillars under the building: the outer columns of the 7 × 7 grid of 4 × 4
-        // footprints, without the one under the entrance.
-        for pillar_x in 0..7 {
-            let mut pillar_z = 0;
-            while pillar_z < 7 {
-                if pillar_z == 0 && pillar_x == 3 {
-                    pillar_z = 6;
-                }
-                let (bx, bz) = (pillar_x * 9, pillar_z * 9);
-                for w in 0..4 {
-                    for d in 0..4 {
-                        p.set(k.light, bx + w, 0, bz + d);
-                        p.piece.fill_column_down(
-                            p.level,
-                            k.light,
-                            bx + w,
-                            -1,
-                            bz + d,
-                            &p.chunk_box,
-                        );
-                    }
-                }
-                pillar_z += if pillar_x == 0 || pillar_x == 6 { 1 } else { 6 };
-            }
-        }
+        // The pillars under the building: the outer columns of the 7 by 7 grid
+        // of 4 by 4 footprints, without the one under the entrance. Traversal
+        // order matters: edge columns visit every row, inner columns only the
+        // first and far rows, and the entrance column skips its first row and
+        // paints the far one instead. Within a footprint, each cell's cap is
+        // placed before its column is filled down.
+        (0..7).for_each(|col| {
+            (0..7)
+                .filter(|&row| col == 0 || col == 6 || row == 6 || (row == 0 && col != 3))
+                .for_each(|row| {
+                    (0..4).for_each(|across| {
+                        (0..4).for_each(|along| {
+                            let px = col * 9 + across;
+                            let pz = row * 9 + along;
+                            p.set(pal.light, px, 0, pz);
+                            p.piece
+                                .fill_column_down(p.level, pal.light, px, -1, pz, &p.chunk_box);
+                        });
+                    });
+                });
+        });
 
         // The moat: five water rings, each one step wider and two blocks higher.
-        for i in 0..5 {
-            p.water([-1 - i, i * 2, -1 - i, -1 - i, 23, 58 + i]);
-            p.water([58 + i, i * 2, -1 - i, 58 + i, 23, 58 + i]);
-            p.water([-i, i * 2, -1 - i, 57 + i, 23, -1 - i]);
-            p.water([-i, i * 2, 58 + i, 57 + i, 23, 58 + i]);
-        }
+        (0..5).for_each(|ring| {
+            let rise = ring * 2;
+            let tall = 24 - rise;
+            let along_z = 60 + ring * 2;
+            let along_x = 58 + ring * 2;
+            p.water_span([-1 - ring, rise, -1 - ring], [1, tall, along_z]);
+            p.water_span([58 + ring, rise, -1 - ring], [1, tall, along_z]);
+            p.water_span([-ring, rise, -1 - ring], [along_x, tall, 1]);
+            p.water_span([-ring, rise, 58 + ring], [along_x, tall, 1]);
+        });
     }
 }
 
@@ -2437,6 +2817,246 @@ mod tests {
             assert_eq!(gold, 8, "{direction:?}");
             assert_eq!(water_above_sea, 0, "{direction:?}");
             assert_eq!(entities.len(), 3, "{direction:?}");
+        }
+    }
+
+    /// The source search marks each room it enters before looking at its faces, never
+    /// marks the entry room itself, ignores closed faces without entering, and stops
+    /// as soon as a face reaches the entry room.
+    #[test]
+    fn source_search_marks_rooms_in_face_order() {
+        let mut graph = RoomGraph::default();
+        let start = graph.add(0);
+        let closed = graph.add(1);
+        let middle = graph.add(2);
+        let beyond = graph.add(3);
+        let upper = graph.add(4);
+        let entry = graph.add(5);
+        let late = graph.add(6);
+        graph.connect(start, DOWN, closed);
+        graph.connect(start, UP, middle);
+        graph.connect(start, NORTH, late);
+        graph.connect(middle, EAST, beyond);
+        graph.connect(middle, UP, upper);
+        graph.connect(upper, EAST, entry);
+        for (room, face) in [
+            (start, UP),
+            (start, NORTH),
+            (middle, EAST),
+            (middle, UP),
+            (upper, EAST),
+        ] {
+            graph.rooms[room].has_opening[face] = true;
+        }
+        graph.rooms[entry].is_source = true;
+
+        assert!(graph.find_source(start, 77));
+        for room in [start, middle, upper] {
+            assert_eq!(graph.rooms[room].scan_index, 77, "room {room}");
+        }
+        for room in [closed, beyond, entry, late] {
+            assert_eq!(graph.rooms[room].scan_index, 0, "room {room}");
+        }
+    }
+
+    /// The core column is the graph plan's first draw from its random (before the
+    /// fitting order is shuffled), the special rooms close the fitting order, and
+    /// every room still reaches the entry room.
+    #[test]
+    fn core_pick_uses_the_first_draw() {
+        for seed in 0..16 {
+            let mut probe = Random::legacy(seed);
+            let column = probe.next_int_bounded(4);
+            let plan = generate_room_graph(&mut Random::legacy(seed));
+            assert_eq!(
+                plan.graph.rooms[plan.core].index,
+                room_index(column, 0, 2),
+                "seed {seed}"
+            );
+            let tail: Vec<i32> = plan.order[plan.order.len() - 3..]
+                .iter()
+                .map(|&room| plan.graph.rooms[room].index)
+                .collect();
+            assert_eq!(tail, [1003, 1001, 1002], "seed {seed}");
+        }
+    }
+
+    /// Cells where one placement overwrites another with a different block: the
+    /// treasure room's grey wall levels, lamp over black, and water over the
+    /// penthouse floor; the penthouse lamps over its light rim, black over light
+    /// and pillar light over black; each wing design's lamp interleavings; and the
+    /// shell's wall dots over water, the pillar column skipped under the entrance
+    /// (and painted at the far end instead), a skipped inner pillar footprint, and
+    /// the moat rings. Checked in every orientation on the same seed as
+    /// `placement_builds_the_treasure_and_three_elders`.
+    #[test]
+    fn overwrite_sensitive_cells_keep_their_painted_order() {
+        use rustc_hash::FxHashMap;
+
+        use crate::feature::level::ProtoChunk;
+        use plank_world::Chunk;
+        plank_mojang::testing::install_templates().expect("official server jar");
+
+        let generator = OverworldGenerator::new(0).unwrap();
+        let env = generator.structure_env();
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let pal = palette();
+        for direction in HORIZONTAL_FOR_TEST {
+            let mut chunks = FxHashMap::default();
+            for z in -3..=2 {
+                for x in -3..=2 {
+                    let pos = ChunkPos::new(x, z);
+                    chunks.insert(
+                        pos,
+                        ProtoChunk::new(Chunk::empty(pos, dimension, crate::plains_biome_id())),
+                    );
+                }
+            }
+            let mut building = MonumentBuilding::new(&mut Random::legacy(7), -29, -29, direction);
+            let fallback = |_: i32, _: i32, _: i32| crate::plains_biome_id();
+            for z in -2..=1 {
+                for x in -2..=1 {
+                    let pos = ChunkPos::new(x, z);
+                    let mut level = FeatureLevel::new(&mut chunks, pos, 0, 63, &fallback);
+                    let mut random = Random::legacy(0);
+                    let chunk_box = BoundingBox::writable_area(pos, -64, 384);
+                    let mut context = PostProcessContext {
+                        level: &mut level,
+                        env,
+                        random: &mut random,
+                        chunk_box,
+                        chunk: pos,
+                        reference_pos: BlockPos::new(0, 0, 0),
+                    };
+                    if building.bbox().intersects(&chunk_box) {
+                        building.post_process(&mut context);
+                    }
+                    let _ = building.take_entities();
+                }
+            }
+            let at = |pos: BlockPos| {
+                let chunk = &chunks[&ChunkPos::new(pos.x >> 4, pos.z >> 4)].chunk;
+                let local = |v: i32| usize::try_from(v & 15).unwrap();
+                chunk.block(local(pos.x), pos.y, local(pos.z))
+            };
+            let part_at = |kind: &dyn Fn(PartKind) -> bool| {
+                building
+                    .parts()
+                    .iter()
+                    .find(|part| kind(part.kind()))
+                    .unwrap()
+                    .header
+                    .clone()
+            };
+            let core = part_at(&|kind| kind == PartKind::Core);
+            let penthouse = part_at(&|kind| kind == PartKind::Penthouse);
+            let wing0 = part_at(&|kind| kind == PartKind::Wing { design: 0 });
+            let wing1 = part_at(&|kind| kind == PartKind::Wing { design: 1 });
+            let shell = building.header;
+            let checks: Vec<(&str, BlockPos, u16)> = vec![
+                ("core wall y1", core.world_pos(0, 1, 0), pal.light),
+                ("core wall y2", core.world_pos(0, 2, 0), pal.gray),
+                ("core wall y5", core.world_pos(0, 5, 0), pal.light),
+                ("core wall y6", core.world_pos(0, 6, 0), pal.gray),
+                ("core ceiling", core.world_pos(0, 7, 8), pal.light),
+                ("core black slab", core.world_pos(7, 3, 7), pal.black),
+                ("core gold", core.world_pos(7, 4, 7), pal.gold),
+                ("core lamp corner", core.world_pos(6, 3, 6), pal.lamp),
+                ("core light pillar", core.world_pos(5, 2, 6), pal.light),
+                ("core centre stub", core.world_pos(2, 1, 3), pal.light),
+                ("penthouse floor", penthouse.world_pos(5, -1, 5), pal.light),
+                (
+                    "penthouse black over floor",
+                    penthouse.world_pos(6, -1, 7),
+                    pal.black,
+                ),
+                (
+                    "penthouse water over floor",
+                    penthouse.world_pos(6, -1, 3),
+                    pal.water,
+                ),
+                (
+                    "penthouse side lamp",
+                    penthouse.world_pos(0, 0, 2),
+                    pal.lamp,
+                ),
+                (
+                    "penthouse front lamp",
+                    penthouse.world_pos(2, 0, 0),
+                    pal.lamp,
+                ),
+                (
+                    "penthouse black inset",
+                    penthouse.world_pos(3, 0, 3),
+                    pal.black,
+                ),
+                (
+                    "penthouse pillar over black",
+                    penthouse.world_pos(3, 0, 5),
+                    pal.light,
+                ),
+                (
+                    "penthouse black bar",
+                    penthouse.world_pos(6, 0, 10),
+                    pal.black,
+                ),
+                ("wing0 top step", wing0.world_pos(11, 3, 20), pal.light),
+                (
+                    "wing0 corner stack low",
+                    wing0.world_pos(4, 0, 4),
+                    pal.light,
+                ),
+                ("wing0 corner stack mid", wing0.world_pos(4, 1, 4), pal.lamp),
+                (
+                    "wing0 corner stack top",
+                    wing0.world_pos(4, 2, 4),
+                    pal.light,
+                ),
+                ("wing0 side lamp", wing0.world_pos(6, 3, 18), pal.lamp),
+                ("wing0 far light bar", wing0.world_pos(6, 4, 21), pal.light),
+                ("wing1 top slab", wing1.world_pos(11, 3, 19), pal.light),
+                ("wing1 stack lamp", wing1.world_pos(9, 5, 20), pal.lamp),
+                ("wing1 stack top", wing1.world_pos(9, 6, 20), pal.light),
+                (
+                    "wing1 pillar lamp low",
+                    wing1.world_pos(10, 0, 10),
+                    pal.lamp,
+                ),
+                ("wing1 pillar body", wing1.world_pos(10, 1, 10), pal.light),
+                (
+                    "wing1 pillar lamp high",
+                    wing1.world_pos(10, 4, 12),
+                    pal.lamp,
+                ),
+                ("wing1 black bar", wing1.world_pos(8, 3, 10), pal.black),
+                ("lower wall dot", shell.world_pos(5, 5, 52), pal.light),
+                ("lower wall diagonal", shell.world_pos(2, 3, 30), pal.light),
+                ("lower wall grey pair", shell.world_pos(5, 2, 52), pal.gray),
+                ("front wall diagonal", shell.world_pos(20, 4, 54), pal.light),
+                ("front wall floor", shell.world_pos(20, 0, 52), pal.gray),
+                (
+                    "entrance pillar skipped",
+                    shell.world_pos(27, 0, 0),
+                    pal.water,
+                ),
+                (
+                    "entrance pillar far end",
+                    shell.world_pos(27, 0, 54),
+                    pal.light,
+                ),
+                ("inner pillar skipped", shell.world_pos(9, 0, 9), pal.gray),
+                (
+                    "middle wall cluster dot",
+                    shell.world_pos(12, 10, 45),
+                    pal.light,
+                ),
+                ("upper wall dot", shell.world_pos(21, 13, 38), pal.light),
+                ("moat first ring", shell.world_pos(-1, 0, 30), pal.water),
+                ("moat second ring", shell.world_pos(-2, 2, 30), pal.water),
+            ];
+            for (label, pos, expected) in checks {
+                assert_eq!(at(pos), expected, "{direction:?} {label} at {pos:?}");
+            }
         }
     }
 

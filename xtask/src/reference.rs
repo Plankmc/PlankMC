@@ -1,4 +1,4 @@
-//! Local, git-ignored porting references: a Paper clone and the decompiled vanilla server.
+//! Local, git-ignored references: a Paper clone and the decompiled vanilla server.
 //!
 //! These are *read-only* references for understanding behaviour and wire formats. See the
 //! clean-room rules in CONTRIBUTING.md: nothing under `reference/` may be committed or copied.

@@ -964,6 +964,36 @@ fn m11e_bj_reset_profession_keeps_xp_and_cancels() {
     );
 }
 
+#[test]
+fn m11e_bj_a_profession_change_rebuilds_the_brain() {
+    use crate::entity::ai::brain::Brain;
+    use crate::entity::ai::brain::activity::Activity;
+    use crate::entity::ai::brain::villager::{ADULT_SCHEDULE, neutral_spec};
+
+    let mut h = harness();
+    let (_job, mut memories) = assign_setup(&mut h);
+    let mut kind = VillagerBehavior::AssignProfessionFromJobSite;
+    assert!(h.run(|cx| kind.trigger(cx, &mut memories, 0)));
+    assert_eq!(
+        profession_of(&h, h.id),
+        data::profession_id("farmer").unwrap()
+    );
+
+    // A brain built for the old profession: the next AI step rebuilds it as the farmer's.
+    let mut brain = Brain::new(&neutral_spec(false), &mut JavaRandom::new(0));
+    brain.set_schedule(ADULT_SCHEDULE);
+    h.run(|cx| {
+        if villager::refresh_needed(cx.mob, &brain) {
+            brain.stop_all(cx);
+            villager::refresh_brain(cx.mob, &mut brain);
+        }
+    });
+    assert!(
+        brain.has_behavior(Activity::Work, &VillagerBehavior::WORK_AT_COMPOSTER.node()),
+        "the farmer's work package after the profession change"
+    );
+}
+
 // =============================================================================================
 // GoToPotentialJobSite
 // =============================================================================================

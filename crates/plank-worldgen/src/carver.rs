@@ -287,15 +287,124 @@ impl Carver {
         mask: &mut CarvingMask,
     ) {
         match self {
-            Self::Cave(cave) => cave.carve(random, target, source, settings, mask),
+            Self::Cave(cave) => cave.open_cave_systems(random, target, source, settings, mask),
             Self::Canyon(canyon) => canyon.carve(random, target, source, settings, mask),
         }
     }
 }
 
+/// One cave's rolled starting point and radius factors.
+#[derive(Debug, Clone, Copy)]
+struct CaveSeedRoll {
+    east: f64,
+    up: f64,
+    south: f64,
+    ground_factor: f64,
+    height_factor: f64,
+    start_height_factor: f64,
+    floor: f64,
+}
+
 impl Cave {
-    #[allow(clippy::too_many_lines)]
-    fn carve(
+    /// Rolls one cave's seed. Draw order matters: the east cell, the height and
+    /// the south cell first, then the ground, height, start-height and floor
+    /// factors, in that order.
+    fn roll_cave_seed(
+        &self,
+        random: &mut Random,
+        source: ChunkPos,
+        settings: &CompiledNoiseSettings,
+    ) -> CaveSeedRoll {
+        let east = f64::from(source.x * 16 + random.next_int_bounded(16));
+        let up = f64::from(self.y.sample(random, settings));
+        let south = f64::from(source.z * 16 + random.next_int_bounded(16));
+        let ground_factor = f64::from(self.horizontal_radius_multiplier.sample(random));
+        let height_factor = f64::from(self.vertical_radius_multiplier.sample(random));
+        let start_height_factor = f64::from(self.start_vertical_radius_multiplier.sample(random));
+        let floor = f64::from(self.floor_level.sample(random));
+        CaveSeedRoll {
+            east,
+            up,
+            south,
+            ground_factor,
+            height_factor,
+            start_height_factor,
+            floor,
+        }
+    }
+
+    /// The room gate for one cave: returns how many extra tunnels a room adds.
+    /// Draw order matters: the gate cell first; on a hit, the room's height
+    /// factor and thickness float, the room is stamped, and only then is the
+    /// extra-tunnel count drawn.
+    fn open_room(
+        &self,
+        random: &mut Random,
+        target: ChunkPos,
+        seed: &CaveSeedRoll,
+        mask: &mut CarvingMask,
+    ) -> i32 {
+        if random.next_int_bounded(4) != 0 {
+            return 0;
+        }
+        let room_height_factor = f64::from(self.room_vertical_radius_multiplier.sample(random));
+        let room_thickness = 1.0 + random.next_float() * 6.0;
+        let room_span =
+            1.5 + f64::from(mask.sine.sin(f64::from(std::f32::consts::FRAC_PI_2)) * room_thickness);
+        stamp_cave_pocket(
+            target,
+            seed.east + 1.0,
+            seed.up,
+            seed.south,
+            room_span,
+            room_span * room_height_factor,
+            seed.floor,
+            mask,
+        );
+        random.next_int_bounded(4)
+    }
+
+    /// Launches one tunnel from a cave seed. Draw order matters: the heading
+    /// and tilt floats, the thickness sample (with the bias gate and its two
+    /// floats when the bias fires), the reach draw, and finally the bore's own
+    /// seed draw at the call site.
+    fn launch_tunnel(
+        &self,
+        random: &mut Random,
+        target: ChunkPos,
+        seed: &CaveSeedRoll,
+        mask: &mut CarvingMask,
+    ) {
+        let reach_span = 112;
+        let heading = random.next_float() * std::f32::consts::TAU;
+        let tilt = (random.next_float() - 0.5) / 4.0;
+        let mut thickness = self.thickness.sample(random);
+        if self.weird_thickness_bias && random.next_int_bounded(10) == 0 {
+            thickness *= random.next_float() * random.next_float() * 3.0 + 1.0;
+        }
+        let reach = reach_span - random.next_int_bounded(reach_span / 4);
+        bore_cave_passage(
+            target,
+            random.next_long(),
+            seed.east,
+            seed.up,
+            seed.south,
+            seed.ground_factor,
+            seed.height_factor,
+            thickness,
+            heading,
+            tilt,
+            0,
+            reach,
+            seed.start_height_factor,
+            seed.floor,
+            mask,
+        );
+    }
+
+    /// Opens every cave system this carver starts in the source chunk. The
+    /// system count is drawn once, before any cave is rolled.
+    fn open_cave_systems(
         &self,
         random: &mut Random,
         target: ChunkPos,
@@ -303,76 +412,144 @@ impl Cave {
         settings: &CompiledNoiseSettings,
         mask: &mut CarvingMask,
     ) {
-        let max_distance = 112;
-        let cave_count = self.count.sample(random);
-        for _ in 0..cave_count {
-            let x = f64::from(source.x * 16 + random.next_int_bounded(16));
-            let y = f64::from(self.y.sample(random, settings));
-            let z = f64::from(source.z * 16 + random.next_int_bounded(16));
-            let horizontal_multiplier = f64::from(self.horizontal_radius_multiplier.sample(random));
-            let vertical_multiplier = f64::from(self.vertical_radius_multiplier.sample(random));
-            let start_vertical = f64::from(self.start_vertical_radius_multiplier.sample(random));
-            let floor = f64::from(self.floor_level.sample(random));
-            let mut tunnels = 1;
-            if random.next_int_bounded(4) == 0 {
-                let y_scale = f64::from(self.room_vertical_radius_multiplier.sample(random));
-                let thickness = 1.0 + random.next_float() * 6.0;
-                let horizontal_radius = 1.5
-                    + f64::from(mask.sine.sin(f64::from(std::f32::consts::FRAC_PI_2)) * thickness);
-                carve_cave_ellipsoid(
-                    target,
-                    x + 1.0,
-                    y,
-                    z,
-                    horizontal_radius,
-                    horizontal_radius * y_scale,
-                    floor,
-                    mask,
-                );
-                tunnels += random.next_int_bounded(4);
-            }
-            for _ in 0..tunnels {
-                let horizontal_rotation = random.next_float() * std::f32::consts::TAU;
-                let vertical_rotation = (random.next_float() - 0.5) / 4.0;
-                let mut thickness = self.thickness.sample(random);
-                if self.weird_thickness_bias && random.next_int_bounded(10) == 0 {
-                    thickness *= random.next_float() * random.next_float() * 3.0 + 1.0;
-                }
-                let distance = max_distance - random.next_int_bounded(max_distance / 4);
-                cave_tunnel(
-                    target,
-                    random.next_long(),
-                    x,
-                    y,
-                    z,
-                    horizontal_multiplier,
-                    vertical_multiplier,
-                    thickness,
-                    horizontal_rotation,
-                    vertical_rotation,
-                    0,
-                    distance,
-                    start_vertical,
-                    floor,
-                    mask,
-                );
+        let system_count = self.count.sample(random);
+        for _ in 0..system_count {
+            let seed = self.roll_cave_seed(random, source, settings);
+            let mut tunnels_left = 1 + self.open_room(random, target, &seed, mask);
+            while tunnels_left > 0 {
+                tunnels_left -= 1;
+                self.launch_tunnel(random, target, &seed, mask);
             }
         }
     }
 }
 
+/// How one bore's heading settles from step to step: the tilt droop per step,
+/// how much accumulated sway feeds back into the heading, and how fast each
+/// sway relaxes. Cave and canyon bores differ only in these numbers.
+#[derive(Debug, Clone, Copy)]
+struct DriftTuning {
+    tilt_droop: f32,
+    sway_coupling: f32,
+    tilt_relax: f32,
+    heading_relax: f32,
+}
+
+/// A bore's roving cursor: where it is, where it faces, and the sway it has
+/// accumulated but not yet spent on its heading.
+#[derive(Debug, Clone, Copy)]
+struct RovingCursor {
+    east: f64,
+    up: f64,
+    south: f64,
+    heading: f32,
+    tilt: f32,
+    heading_sway: f32,
+    tilt_sway: f32,
+}
+
+impl RovingCursor {
+    fn new(east: f64, up: f64, south: f64, heading: f32, tilt: f32) -> Self {
+        Self {
+            east,
+            up,
+            south,
+            heading,
+            tilt,
+            heading_sway: 0.0,
+            tilt_sway: 0.0,
+        }
+    }
+
+    /// One step of the rove. The order inside a step is pinned: the position
+    /// advances along the current heading first; then the tilt droops and the
+    /// sways feed back into the heading (tilt before heading); then the sways
+    /// relax; then fresh sway is drawn, the tilt sway's three draws before the
+    /// heading sway's.
+    fn glide(&mut self, sine: Sine, random: &mut Random, tuning: DriftTuning) {
+        let tilt_cos = sine.cos(f64::from(self.tilt));
+        self.east += f64::from(sine.cos(f64::from(self.heading)) * tilt_cos);
+        self.up += f64::from(sine.sin(f64::from(self.tilt)));
+        self.south += f64::from(sine.sin(f64::from(self.heading)) * tilt_cos);
+        self.tilt *= tuning.tilt_droop;
+        self.tilt += self.tilt_sway * tuning.sway_coupling;
+        self.heading += self.heading_sway * tuning.sway_coupling;
+        self.tilt_sway *= tuning.tilt_relax;
+        self.heading_sway *= tuning.heading_relax;
+        // Draw order matters: tilt sway first, then heading sway.
+        self.tilt_sway += (random.next_float() - random.next_float()) * random.next_float() * 2.0;
+        self.heading_sway +=
+            (random.next_float() - random.next_float()) * random.next_float() * 4.0;
+    }
+}
+
+/// A cave passage's spans at one step: the ground span swells and settles with
+/// the sine of the travelled fraction; the vertical span follows by the start
+/// scale. No draws happen here.
+fn cave_passage_spans(
+    sine: Sine,
+    current_step: i32,
+    distance: i32,
+    thickness: f32,
+    y_scale: f64,
+) -> (f64, f64) {
+    let span_east = 1.5
+        + f64::from(
+            sine.sin(f64::from(
+                std::f32::consts::PI * current_step as f32 / distance as f32,
+            )) * thickness,
+        );
+    (span_east, span_east * y_scale)
+}
+
+/// Runs both forks of a cave passage, the left one completely before the right
+/// one's seed is drawn. Inside each fork the draws are pinned in argument
+/// order: the fork's seed first, then its thickness.
+#[allow(clippy::too_many_arguments)]
+fn fork_cave_passage(
+    target: ChunkPos,
+    random: &mut Random,
+    cursor: &RovingCursor,
+    horizontal_multiplier: f64,
+    vertical_multiplier: f64,
+    current_step: i32,
+    distance: i32,
+    floor: f64,
+    mask: &mut CarvingMask,
+) {
+    for turn in [-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2] {
+        bore_cave_passage(
+            target,
+            random.next_long(),
+            cursor.east,
+            cursor.up,
+            cursor.south,
+            horizontal_multiplier,
+            vertical_multiplier,
+            random.next_float() * 0.5 + 0.5,
+            cursor.heading + turn,
+            cursor.tilt / 3.0,
+            current_step,
+            distance,
+            1.0,
+            floor,
+            mask,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn cave_tunnel(
+fn bore_cave_passage(
     target: ChunkPos,
     tunnel_seed: i64,
-    mut x: f64,
-    mut y: f64,
-    mut z: f64,
+    start_east: f64,
+    start_up: f64,
+    start_south: f64,
     horizontal_multiplier: f64,
     vertical_multiplier: f64,
     thickness: f32,
-    mut horizontal_rotation: f32,
-    mut vertical_rotation: f32,
+    start_heading: f32,
+    start_tilt: f32,
     step: i32,
     distance: i32,
     y_scale: f64,
@@ -380,77 +557,54 @@ fn cave_tunnel(
     mask: &mut CarvingMask,
 ) {
     let mut random = Random::legacy(tunnel_seed);
-    let split = random.next_int_bounded(distance / 2) + distance / 4;
+    // Draw order matters: the fork step first, then the steepness coin.
+    let fork_at = random.next_int_bounded(distance / 2) + distance / 4;
     let steep = random.next_int_bounded(6) == 0;
-    let mut y_rota = 0.0f32;
-    let mut x_rota = 0.0f32;
-    for current in step..distance {
-        let horizontal_radius = 1.5
-            + f64::from(
-                mask.sine.sin(f64::from(
-                    std::f32::consts::PI * current as f32 / distance as f32,
-                )) * thickness,
-            );
-        let vertical_radius = horizontal_radius * y_scale;
-        let cos_x = mask.sine.cos(f64::from(vertical_rotation));
-        x += f64::from(mask.sine.cos(f64::from(horizontal_rotation)) * cos_x);
-        y += f64::from(mask.sine.sin(f64::from(vertical_rotation)));
-        z += f64::from(mask.sine.sin(f64::from(horizontal_rotation)) * cos_x);
-        vertical_rotation *= if steep { 0.92 } else { 0.7 };
-        vertical_rotation += x_rota * 0.1;
-        horizontal_rotation += y_rota * 0.1;
-        x_rota *= 0.9;
-        y_rota *= 0.75;
-        x_rota += (random.next_float() - random.next_float()) * random.next_float() * 2.0;
-        y_rota += (random.next_float() - random.next_float()) * random.next_float() * 4.0;
-        if current == split && thickness > 1.0 {
-            cave_tunnel(
+    let tuning = DriftTuning {
+        tilt_droop: if steep { 0.92 } else { 0.7 },
+        sway_coupling: 0.1,
+        tilt_relax: 0.9,
+        heading_relax: 0.75,
+    };
+    let mut cursor =
+        RovingCursor::new(start_east, start_up, start_south, start_heading, start_tilt);
+    for current_step in step..distance {
+        let (span_east, span_up) =
+            cave_passage_spans(mask.sine, current_step, distance, thickness, y_scale);
+        cursor.glide(mask.sine, &mut random, tuning);
+        if current_step == fork_at && thickness > 1.0 {
+            fork_cave_passage(
                 target,
-                random.next_long(),
-                x,
-                y,
-                z,
+                &mut random,
+                &cursor,
                 horizontal_multiplier,
                 vertical_multiplier,
-                random.next_float() * 0.5 + 0.5,
-                horizontal_rotation - std::f32::consts::FRAC_PI_2,
-                vertical_rotation / 3.0,
-                current,
+                current_step,
                 distance,
-                1.0,
-                floor,
-                mask,
-            );
-            cave_tunnel(
-                target,
-                random.next_long(),
-                x,
-                y,
-                z,
-                horizontal_multiplier,
-                vertical_multiplier,
-                random.next_float() * 0.5 + 0.5,
-                horizontal_rotation + std::f32::consts::FRAC_PI_2,
-                vertical_rotation / 3.0,
-                current,
-                distance,
-                1.0,
                 floor,
                 mask,
             );
             return;
         }
+        // Draw order matters: the carve gate draw comes after the glide's draws.
         if random.next_int_bounded(4) != 0 {
-            if !can_reach(target, x, z, current, distance, thickness) {
+            if !passage_within_reach(
+                target,
+                cursor.east,
+                cursor.south,
+                current_step,
+                distance,
+                thickness,
+            ) {
                 return;
             }
-            carve_cave_ellipsoid(
+            stamp_cave_pocket(
                 target,
-                x,
-                y,
-                z,
-                horizontal_radius * horizontal_multiplier,
-                vertical_radius * vertical_multiplier,
+                cursor.east,
+                cursor.up,
+                cursor.south,
+                span_east * horizontal_multiplier,
+                span_up * vertical_multiplier,
                 floor,
                 mask,
             );
@@ -476,7 +630,7 @@ impl Canyon {
         let y_scale = f64::from(self.y_scale.sample(random));
         let thickness = self.thickness.sample(random);
         let distance = (max_distance as f32 * self.distance_factor.sample(random)) as i32;
-        canyon_tunnel(
+        bore_canyon_passage(
             self,
             settings,
             target,
@@ -494,70 +648,108 @@ impl Canyon {
     }
 }
 
+/// The canyon's width profile over height: runs of equal width, re-rolled at
+/// random slots. Draw order matters: the first slot takes no smoothness draw
+/// (the re-roll check short-circuits there), and a re-roll draws two floats.
+fn canyon_width_profile(random: &mut Random, smoothness: i32, height: i32) -> Vec<f32> {
+    let mut profile = vec![0.0f32; usize::try_from(height).unwrap_or(0)];
+    let mut running = 1.0;
+    for (slot, cell) in profile.iter_mut().enumerate() {
+        if slot == 0 || random.next_int_bounded(smoothness) == 0 {
+            running = 1.0 + random.next_float() * random.next_float();
+        }
+        *cell = running * running;
+    }
+    profile
+}
+
+/// A canyon passage's spans at one step. Draw order matters, and both draws
+/// happen here, before the glide's: the horizontal radius factor sample first,
+/// then the vertical jitter float. The vertical span is taken from the ground
+/// span before the factor is applied to it.
+fn canyon_passage_spans(
+    canyon: &Canyon,
+    sine: Sine,
+    random: &mut Random,
+    current_step: i32,
+    distance: i32,
+    thickness: f32,
+    y_scale: f64,
+) -> (f64, f64) {
+    let mut span_east = 1.5
+        + f64::from(
+            sine.sin(f64::from(
+                current_step as f32 * std::f32::consts::PI / distance as f32,
+            )) * thickness,
+        );
+    let mut span_up = span_east * y_scale;
+    span_east *= f64::from(canyon.horizontal_radius_factor.sample(random));
+    let centred = 1.0 - (0.5 - current_step as f32 / distance as f32).abs() * 2.0;
+    let vertical_factor =
+        canyon.vertical_radius_default_factor + canyon.vertical_radius_center_factor * centred;
+    span_up *= f64::from(vertical_factor * (random.next_float() * (1.0 - 0.75) + 0.75));
+    (span_east, span_up)
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn canyon_tunnel(
+fn bore_canyon_passage(
     canyon: &Canyon,
     settings: &CompiledNoiseSettings,
     target: ChunkPos,
     seed: i64,
-    mut x: f64,
-    mut y: f64,
-    mut z: f64,
+    start_east: f64,
+    start_up: f64,
+    start_south: f64,
     thickness: f32,
-    mut horizontal_rotation: f32,
-    mut vertical_rotation: f32,
+    start_heading: f32,
+    start_tilt: f32,
     distance: i32,
     y_scale: f64,
     mask: &mut CarvingMask,
 ) {
     let mut random = Random::legacy(seed);
-    let mut widths = vec![0.0f32; usize::try_from(settings.height()).unwrap_or(0)];
-    let mut width = 1.0;
-    for (index, value) in widths.iter_mut().enumerate() {
-        if index == 0 || random.next_int_bounded(canyon.width_smoothness) == 0 {
-            width = 1.0 + random.next_float() * random.next_float();
-        }
-        *value = width * width;
-    }
-    let mut y_rota = 0.0f32;
-    let mut x_rota = 0.0f32;
-    for current in 0..distance {
-        let mut horizontal_radius = 1.5
-            + f64::from(
-                mask.sine.sin(f64::from(
-                    current as f32 * std::f32::consts::PI / distance as f32,
-                )) * thickness,
-            );
-        let mut vertical_radius = horizontal_radius * y_scale;
-        horizontal_radius *= f64::from(canyon.horizontal_radius_factor.sample(&mut random));
-        let vertical_multiplier = 1.0 - (0.5 - current as f32 / distance as f32).abs() * 2.0;
-        let factor = canyon.vertical_radius_default_factor
-            + canyon.vertical_radius_center_factor * vertical_multiplier;
-        vertical_radius *= f64::from(factor * (random.next_float() * (1.0 - 0.75) + 0.75));
-        let xc = mask.sine.cos(f64::from(vertical_rotation));
-        x += f64::from(mask.sine.cos(f64::from(horizontal_rotation)) * xc);
-        y += f64::from(mask.sine.sin(f64::from(vertical_rotation)));
-        z += f64::from(mask.sine.sin(f64::from(horizontal_rotation)) * xc);
-        vertical_rotation *= 0.7;
-        vertical_rotation += x_rota * 0.05;
-        horizontal_rotation += y_rota * 0.05;
-        x_rota *= 0.8;
-        y_rota *= 0.5;
-        x_rota += (random.next_float() - random.next_float()) * random.next_float() * 2.0;
-        y_rota += (random.next_float() - random.next_float()) * random.next_float() * 4.0;
+    let profile = canyon_width_profile(&mut random, canyon.width_smoothness, settings.height());
+    let tuning = DriftTuning {
+        tilt_droop: 0.7,
+        sway_coupling: 0.05,
+        tilt_relax: 0.8,
+        heading_relax: 0.5,
+    };
+    let mut cursor =
+        RovingCursor::new(start_east, start_up, start_south, start_heading, start_tilt);
+    for current_step in 0..distance {
+        let (span_east, span_up) = canyon_passage_spans(
+            canyon,
+            mask.sine,
+            &mut random,
+            current_step,
+            distance,
+            thickness,
+            y_scale,
+        );
+        cursor.glide(mask.sine, &mut random, tuning);
+        // Draw order matters: the gate draw comes after the spans' and the
+        // glide's draws.
         if random.next_int_bounded(4) != 0 {
-            if !can_reach(target, x, z, current, distance, thickness) {
+            if !passage_within_reach(
+                target,
+                cursor.east,
+                cursor.south,
+                current_step,
+                distance,
+                thickness,
+            ) {
                 return;
             }
-            carve_canyon_ellipsoid(
+            stamp_canyon_cut(
                 target,
-                x,
-                y,
-                z,
-                horizontal_radius,
-                vertical_radius,
+                cursor.east,
+                cursor.up,
+                cursor.south,
+                span_east,
+                span_up,
                 settings.min_y(),
-                &widths,
+                &profile,
                 mask,
             );
         }
@@ -625,7 +817,7 @@ impl CarvingMask {
     }
 }
 
-fn carve_cave_ellipsoid(
+fn stamp_cave_pocket(
     chunk: ChunkPos,
     x: f64,
     y: f64,
@@ -635,7 +827,7 @@ fn carve_cave_ellipsoid(
     floor: f64,
     mask: &mut CarvingMask,
 ) {
-    carve_ellipsoid(
+    stamp_ellipsoid_region(
         chunk,
         x,
         y,
@@ -643,12 +835,12 @@ fn carve_cave_ellipsoid(
         horizontal,
         vertical,
         mask,
-        |xd, yd, zd, _| yd <= floor || xd * xd + yd * yd + zd * zd >= 1.0,
+        |side, up, along, _| up <= floor || side * side + up * up + along * along >= 1.0,
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn carve_canyon_ellipsoid(
+fn stamp_canyon_cut(
     chunk: ChunkPos,
     x: f64,
     y: f64,
@@ -659,7 +851,7 @@ fn carve_canyon_ellipsoid(
     widths: &[f32],
     mask: &mut CarvingMask,
 ) {
-    carve_ellipsoid(
+    stamp_ellipsoid_region(
         chunk,
         x,
         y,
@@ -667,15 +859,68 @@ fn carve_canyon_ellipsoid(
         horizontal,
         vertical,
         mask,
-        |xd, yd, zd, block_y| {
+        |side, up, along, block_y| {
             let index = usize::try_from(block_y - min_gen_y - 1).unwrap_or(0);
-            (xd * xd + zd * zd) * f64::from(widths[index]) + yd * yd / 6.0 >= 1.0
+            (side * side + along * along) * f64::from(widths[index]) + up * up / 6.0 >= 1.0
         },
     );
 }
 
+/// The clamped cell span of one axis of an ellipsoid: the floored centre±radius
+/// reach, measured from `base`, widened by the per-side trims and clamped to the
+/// hard limits. The arithmetic (and its asymmetries between the low and high
+/// side) is exactly the reach computation the stamp has always used.
+fn axis_span(
+    centre: f64,
+    radius: f64,
+    base: i32,
+    low_trim: i32,
+    high_trim: i32,
+    clamp_lo: i32,
+    clamp_hi: i32,
+) -> (i32, i32) {
+    let low_edge = (centre - radius).floor() as i32 - base - low_trim;
+    let high_edge = (centre + radius).floor() as i32 - base + high_trim;
+    (low_edge.max(clamp_lo), high_edge.min(clamp_hi))
+}
+
+/// The cell window an ellipsoid stamp may touch, or `None` when the ellipsoid's
+/// centre is too far from the chunk for any of its cells to reach it.
+#[derive(Debug, Clone, Copy)]
+struct EllipsoidWindow {
+    east: (i32, i32),
+    up: (i32, i32),
+    south: (i32, i32),
+}
+
+fn ellipsoid_window(
+    chunk: ChunkPos,
+    x: f64,
+    y: f64,
+    z: f64,
+    horizontal: f64,
+    vertical: f64,
+    mask: &CarvingMask,
+) -> Option<EllipsoidWindow> {
+    let centre_east = f64::from(chunk.x * 16 + 8);
+    let centre_south = f64::from(chunk.z * 16 + 8);
+    let reach = 16.0 + horizontal * 2.0;
+    if (x - centre_east).abs() > reach || (z - centre_south).abs() > reach {
+        return None;
+    }
+    Some(EllipsoidWindow {
+        east: axis_span(x, horizontal, chunk.x * 16, 1, 0, 0, 15),
+        up: axis_span(y, vertical, 0, 1, 1, mask.min_y, mask.max_y),
+        south: axis_span(z, horizontal, chunk.z * 16, 1, 0, 0, 15),
+    })
+}
+
+/// Stamps one ellipsoid into the mask. Visit order is pinned: east cells from low
+/// to high, then south cells from low to high, then height cells from high to low;
+/// a column is only asked about its cells once its normalised ground offsets pass
+/// the unit-circle test, and the caller's `skip` test decides per cell.
 #[allow(clippy::too_many_arguments)]
-fn carve_ellipsoid(
+fn stamp_ellipsoid_region(
     chunk: ChunkPos,
     x: f64,
     y: f64,
@@ -685,32 +930,23 @@ fn carve_ellipsoid(
     mask: &mut CarvingMask,
     skip: impl Fn(f64, f64, f64, i32) -> bool,
 ) {
-    let center_x = f64::from(chunk.x * 16 + 8);
-    let center_z = f64::from(chunk.z * 16 + 8);
-    let max_delta = 16.0 + horizontal * 2.0;
-    if (x - center_x).abs() > max_delta || (z - center_z).abs() > max_delta {
+    let Some(window) = ellipsoid_window(chunk, x, y, z, horizontal, vertical, mask) else {
         return;
-    }
-    let min_x = ((x - horizontal).floor() as i32 - chunk.x * 16 - 1).max(0);
-    let max_x = ((x + horizontal).floor() as i32 - chunk.x * 16).min(15);
-    let min_y = ((y - vertical).floor() as i32 - 1).max(mask.min_y);
-    let max_y = ((y + vertical).floor() as i32 + 1).min(mask.max_y);
-    let min_z = ((z - horizontal).floor() as i32 - chunk.z * 16 - 1).max(0);
-    let max_z = ((z + horizontal).floor() as i32 - chunk.z * 16).min(15);
-    for local_x in min_x..=max_x {
-        let world_x = chunk.x * 16 + local_x;
-        let xd = (f64::from(world_x) + 0.5 - x) / horizontal;
-        for local_z in min_z..=max_z {
-            let world_z = chunk.z * 16 + local_z;
-            let zd = (f64::from(world_z) + 0.5 - z) / horizontal;
-            if xd * xd + zd * zd < 1.0 {
-                for block_y in ((min_y + 1)..=max_y).rev() {
-                    let yd = (f64::from(block_y) - 0.5 - y) / vertical;
-                    if !skip(xd, yd, zd, block_y) {
+    };
+    for east_cell in window.east.0..=window.east.1 {
+        let world_east = chunk.x * 16 + east_cell;
+        let off_east = (f64::from(world_east) + 0.5 - x) / horizontal;
+        for south_cell in window.south.0..=window.south.1 {
+            let world_south = chunk.z * 16 + south_cell;
+            let off_south = (f64::from(world_south) + 0.5 - z) / horizontal;
+            if off_east * off_east + off_south * off_south < 1.0 {
+                for up_cell in ((window.up.0 + 1)..=window.up.1).rev() {
+                    let off_up = (f64::from(up_cell) - 0.5 - y) / vertical;
+                    if !skip(off_east, off_up, off_south, up_cell) {
                         mask.carve(
-                            usize::try_from(local_x).unwrap_or(0),
-                            block_y,
-                            usize::try_from(local_z).unwrap_or(0),
+                            usize::try_from(east_cell).unwrap_or(0),
+                            up_cell,
+                            usize::try_from(south_cell).unwrap_or(0),
                         );
                     }
                 }
@@ -719,13 +955,23 @@ fn carve_ellipsoid(
     }
 }
 
-fn can_reach(chunk: ChunkPos, x: f64, z: f64, current: i32, total: i32, thickness: f32) -> bool {
-    let dx = x - f64::from(chunk.x * 16 + 8);
-    let dz = z - f64::from(chunk.z * 16 + 8);
-    let remaining = f64::from(total - current);
-    // Vanilla adds the two constants one after the other in float arithmetic.
-    let radius = f64::from(thickness + 2.0 + 16.0);
-    dx * dx + dz * dz - remaining * remaining <= radius * radius
+/// Whether a bore at this step can still come back within reach of the target
+/// chunk in the steps it has left.
+fn passage_within_reach(
+    chunk: ChunkPos,
+    east: f64,
+    south: f64,
+    current_step: i32,
+    total_steps: i32,
+    thickness: f32,
+) -> bool {
+    let east_offset = east - f64::from(chunk.x * 16 + 8);
+    let south_offset = south - f64::from(chunk.z * 16 + 8);
+    let steps_left = f64::from(total_steps - current_step);
+    // The two constants are added one after the other in float arithmetic.
+    let reach_radius = f64::from(thickness + 2.0 + 16.0);
+    east_offset * east_offset + south_offset * south_offset - steps_left * steps_left
+        <= reach_radius * reach_radius
 }
 
 fn large_feature_random(seed: i64, chunk: ChunkPos) -> Random {
@@ -1002,4 +1248,208 @@ fn float(object: &Map<String, Value>, name: &str) -> Result<f32, CarverError> {
         .as_f64()
         .map(|value| value as f32)
         .ok_or_else(|| error(format!("carver field '{name}' must be a number")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// The carved-cell count and a position-sensitive hash of a mask, in storage order.
+    fn mask_fingerprint(mask: &CarvingMask) -> (usize, u64) {
+        let mut carved = 0usize;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &bit in &mask.bits {
+            if bit {
+                carved += 1;
+            }
+            hash ^= u64::from(bit);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+        (carved, hash)
+    }
+
+    #[test]
+    fn ellipsoid_visits_columns_in_axis_order_top_down() {
+        // The mask only records final bits, so the visit order of the stamp is only
+        // visible through the skip test: pin the sequence it is asked about. Draw-free,
+        // but the visit order across the outer, middle and inner axes is pinned here.
+        let mut mask = CarvingMask::new(0, 20);
+        let seen: RefCell<Vec<(i32, i32, i32)>> = RefCell::new(Vec::new());
+        stamp_ellipsoid_region(
+            ChunkPos::new(0, 0),
+            8.0,
+            10.0,
+            8.0,
+            2.0,
+            2.0,
+            &mut mask,
+            |side, up, along, block_y| {
+                seen.borrow_mut()
+                    .push(((side * 4.0) as i32, (along * 4.0) as i32, block_y));
+                let _ = up;
+                false
+            },
+        );
+        // Columns whose normalised offsets pass the ellipse test, in visit order:
+        // outer axis ascending, middle axis ascending, inner axis descending.
+        let columns = [
+            (-3, -1),
+            (-3, 1),
+            (-1, -3),
+            (-1, -1),
+            (-1, 1),
+            (-1, 3),
+            (1, -3),
+            (1, -1),
+            (1, 1),
+            (1, 3),
+            (3, -1),
+            (3, 1),
+        ];
+        let mut expected = Vec::new();
+        for &(side, along) in &columns {
+            for block_y in (8..=13).rev() {
+                expected.push((side, along, block_y));
+            }
+        }
+        assert_eq!(*seen.borrow(), expected);
+
+        // A centre far from the chunk stamps nothing and asks nothing.
+        let mut far_mask = CarvingMask::new(0, 20);
+        let far_seen: RefCell<Vec<(i32, i32, i32)>> = RefCell::new(Vec::new());
+        stamp_ellipsoid_region(
+            ChunkPos::new(0, 0),
+            100.0,
+            10.0,
+            8.0,
+            2.0,
+            2.0,
+            &mut far_mask,
+            |side, _up, along, block_y| {
+                far_seen
+                    .borrow_mut()
+                    .push(((side * 4.0) as i32, (along * 4.0) as i32, block_y));
+                false
+            },
+        );
+        assert!(far_seen.borrow().is_empty());
+        assert_eq!(mask_fingerprint(&far_mask).0, 0);
+    }
+
+    #[test]
+    fn cave_tunnel_mask_is_pinned() {
+        // Pins the per-step draw sequence, the fork order (left fork fully before the
+        // right one) and the carve order of one winding tunnel.
+        let mut mask = CarvingMask::new(-8, 40);
+        bore_cave_passage(
+            ChunkPos::new(0, 0),
+            4242,
+            8.0,
+            10.0,
+            8.0,
+            1.3,
+            0.7,
+            2.5,
+            0.7,
+            0.05,
+            0,
+            60,
+            1.2,
+            -0.5,
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (647, 15_979_558_932_789_551_328));
+
+        let mut mask = CarvingMask::new(-8, 40);
+        bore_cave_passage(
+            ChunkPos::new(0, 0),
+            999,
+            8.0,
+            10.0,
+            8.0,
+            1.1,
+            1.0,
+            0.8,
+            2.0,
+            -0.04,
+            0,
+            40,
+            1.0,
+            0.0,
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (53, 16_049_439_665_033_344_376));
+    }
+
+    #[test]
+    fn cave_system_mask_is_pinned() {
+        // Pins the per-cave draw order (position, radius factors, room gate, tunnel
+        // settings and the tunnel seed draw) of a whole cave system.
+        let generator = crate::density::NoiseGenerator::new(0, "minecraft:overworld").unwrap();
+        let cave = Cave {
+            probability: 1.0,
+            y: HeightProvider {
+                min: VerticalAnchor::Absolute(8),
+                max: VerticalAnchor::Absolute(20),
+            },
+            count: IntProvider { min: 2, max: 3 },
+            thickness: FloatProvider::Uniform(0.5, 2.0),
+            weird_thickness_bias: true,
+            room_vertical_radius_multiplier: FloatProvider::Uniform(1.0, 2.0),
+            horizontal_radius_multiplier: FloatProvider::Uniform(0.8, 1.4),
+            vertical_radius_multiplier: FloatProvider::Uniform(0.6, 1.2),
+            start_vertical_radius_multiplier: FloatProvider::Uniform(0.5, 1.5),
+            floor_level: FloatProvider::Constant(-0.5),
+        };
+        let mut mask = CarvingMask::new(-8, 40);
+        let mut random = Random::legacy(777);
+        cave.open_cave_systems(
+            &mut random,
+            ChunkPos::new(0, 0),
+            ChunkPos::new(0, 0),
+            generator.settings(),
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (982, 17_171_444_669_986_016_997));
+    }
+
+    #[test]
+    fn canyon_tunnel_mask_is_pinned() {
+        // Pins the width-profile draws, the per-step radius/rotation draws and the
+        // carve order of one canyon passage.
+        let generator = crate::density::NoiseGenerator::new(0, "minecraft:overworld").unwrap();
+        let canyon = Canyon {
+            probability: 1.0,
+            y: HeightProvider {
+                min: VerticalAnchor::Absolute(8),
+                max: VerticalAnchor::Absolute(20),
+            },
+            vertical_rotation: FloatProvider::Constant(0.0),
+            distance_factor: FloatProvider::Constant(1.0),
+            thickness: FloatProvider::Uniform(1.0, 3.0),
+            width_smoothness: 10,
+            horizontal_radius_factor: FloatProvider::Uniform(0.5, 1.5),
+            vertical_radius_default_factor: 1.0,
+            vertical_radius_center_factor: 0.5,
+            y_scale: FloatProvider::Constant(3.0),
+        };
+        let mut mask = CarvingMask::new(-8, 40);
+        bore_canyon_passage(
+            &canyon,
+            generator.settings(),
+            ChunkPos::new(0, 0),
+            31337,
+            8.0,
+            10.0,
+            8.0,
+            2.0,
+            0.9,
+            0.03,
+            50,
+            3.0,
+            &mut mask,
+        );
+        assert_eq!(mask_fingerprint(&mask), (635, 2_991_361_376_450_765_198));
+    }
 }

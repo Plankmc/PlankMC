@@ -799,6 +799,425 @@ fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
     }));
 }
 
+fn place_at_origin(
+    chunks: &mut FxHashMap<ChunkPos, ProtoChunk>,
+    feature: &plank_worldgen::feature::ConfiguredFeature,
+    random: &mut Random,
+    origin: BlockPos,
+    fallback: &dyn Fn(i32, i32, i32) -> u32,
+) -> bool {
+    let mut level = FeatureLevel::new(chunks, ChunkPos::new(-1, -1), 0, 63, fallback);
+    let mut context = FeatureContext {
+        level: &mut level,
+        heights: heights(),
+    };
+    feature.place(&mut context, random, origin)
+}
+
+/// Changed count, state hash and per-state counts over a box, in y, z, x order.
+fn surface_region_hash(
+    region: &FxHashMap<ChunkPos, ProtoChunk>,
+    x_range: std::ops::RangeInclusive<i32>,
+    y_range: std::ops::RangeInclusive<i32>,
+    z_range: std::ops::RangeInclusive<i32>,
+    base: u16,
+) -> (usize, i64, FxHashMap<u16, usize>) {
+    let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut changed = 0;
+    for y in y_range {
+        for z in z_range.clone() {
+            for x in x_range.clone() {
+                let state = block_at(region, x, y, z);
+                *counts.entry(state).or_insert(0) += 1;
+                if state != base {
+                    changed += 1;
+                }
+                hash ^= u64::from(oracle_state(state).cast_unsigned());
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    (changed, hash.cast_signed(), counts)
+}
+
+fn set_region_block(
+    region: &mut FxHashMap<ChunkPos, ProtoChunk>,
+    x: i32,
+    y: i32,
+    z: i32,
+    state: u16,
+) {
+    let proto = region.get_mut(&ChunkPos::new(x >> 4, z >> 4)).unwrap();
+    proto.chunk.set_block(
+        usize::try_from(x & 15).unwrap(),
+        y,
+        usize::try_from(z & 15).unwrap(),
+        state,
+    );
+}
+
+fn fill_region_below(region: &mut FxHashMap<ChunkPos, ProtoChunk>, top: i32, state: u16) {
+    for cx in -2..=1 {
+        for cz in -2..=1 {
+            let proto = region.get_mut(&ChunkPos::new(cx, cz)).unwrap();
+            for y in -64..=top {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        proto.chunk.set_block(x, y, z, state);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn prime_region_heightmaps(
+    region: &mut FxHashMap<ChunkPos, ProtoChunk>,
+    kinds: &[plank_world::HeightmapKind],
+) {
+    for proto in region.values_mut() {
+        proto.chunk.prime_heightmaps(kinds);
+    }
+}
+
+/// A region whose chunks carry the snowy plains biome, with stone up to `stone_top`
+/// (and a water layer at y=0 when asked), air above.
+fn snowy_surface_region(stone_top: i32, water_layer: bool) -> FxHashMap<ChunkPos, ProtoChunk> {
+    let dimension = dimension_type("minecraft:overworld").unwrap();
+    let snowy = plank_worldgen::biome_id("minecraft:snowy_plains").unwrap();
+    let stone = default_state("minecraft:stone").unwrap();
+    let water = default_state("minecraft:water").unwrap();
+    let mut chunks = FxHashMap::default();
+    for chunk_z in -2..=1 {
+        for chunk_x in -2..=1 {
+            let mut chunk = Chunk::empty(ChunkPos::new(chunk_x, chunk_z), dimension, snowy);
+            for y in -64..=stone_top {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        chunk.set_block(x, y, z, stone);
+                    }
+                }
+            }
+            if water_layer {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        chunk.set_block(x, 0, z, water);
+                    }
+                }
+            }
+            chunks.insert(chunk.pos(), ProtoChunk::new(chunk));
+        }
+    }
+    chunks
+}
+
+fn count_named(counts: &FxHashMap<u16, usize>, name: &str) -> usize {
+    counts
+        .get(&default_state(name).unwrap())
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The spike on its snow support: descent, the height and width draws (including the
+/// conditional tall draw), the edge-cell float draws in visit order, up-then-down
+/// placement and the pillar below are all pinned by the random tail, the packed ice
+/// count and the region hash.
+#[test]
+fn spike_matches_pinned_draws_placements_and_pillar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:ice_spike").unwrap();
+    // seed, random tail, packed ice blocks, region hash
+    let cases = [
+        (
+            12_345_i64,
+            -7_535_015_702_201_045_030_i64,
+            299,
+            -5_100_364_336_970_632_160_i64,
+        ),
+        (
+            999,
+            6_378_623_687_657_100_505,
+            334,
+            8_086_960_955_171_890_861,
+        ),
+        (
+            42,
+            -5_286_721_520_629_762_393,
+            193,
+            5_097_591_791_560_822_934,
+        ),
+    ];
+    for (seed, tail, packed, hash) in cases {
+        let mut region = filled_region(default_state("minecraft:air").unwrap());
+        fill_region_below(
+            &mut region,
+            70,
+            default_state("minecraft:snow_block").unwrap(),
+        );
+        let mut random = Random::legacy(seed);
+        let placed = place_at_origin(
+            &mut region,
+            feature,
+            &mut random,
+            BlockPos::new(-1, 76, -1),
+            &plains_fallback,
+        );
+        assert!(placed, "seed {seed}");
+        assert_eq!(random.next_long(), tail, "seed {seed}");
+        let (_changed, region_hash, counts) = surface_region_hash(
+            &region,
+            -20..=20,
+            40..=115,
+            -20..=20,
+            default_state("minecraft:air").unwrap(),
+        );
+        assert_eq!(
+            count_named(&counts, "minecraft:packed_ice"),
+            packed,
+            "seed {seed}"
+        );
+        assert_eq!(region_hash, hash, "seed {seed}");
+    }
+}
+
+/// Icebergs in water (and one in air): shape draws with their conditionals, the
+/// per-cell radius draws interleaved with cell decisions, smoothing between the
+/// above-water and underwater passes, and the notch cut-out are pinned by the
+/// random tail, changed and packed counts and the region hash.
+#[test]
+fn iceberg_matches_pinned_draws_and_placements() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:iceberg_packed").unwrap();
+    // fill, seed, random tail, changed blocks, packed ice blocks, region hash
+    let cases = [
+        (
+            "minecraft:water",
+            12_345_i64,
+            7_942_643_361_401_409_474_i64,
+            30,
+            19,
+            -6_310_659_641_697_061_075_i64,
+        ),
+        (
+            "minecraft:water",
+            42,
+            -1_116_917_590_013_287_439,
+            155,
+            144,
+            3_865_774_961_935_580_369,
+        ),
+        (
+            "minecraft:water",
+            7,
+            -8_349_995_362_552_846_829,
+            1_352,
+            1_314,
+            4_869_415_423_117_166_378,
+        ),
+        (
+            "minecraft:water",
+            999,
+            -2_142_820_263_254_172_469,
+            1_024,
+            1_020,
+            -4_941_845_085_336_482_778,
+        ),
+        (
+            "minecraft:water",
+            2_024,
+            -8_149_583_468_048_617_364,
+            616,
+            362,
+            6_093_761_594_690_377_862,
+        ),
+        (
+            "minecraft:air",
+            12_345,
+            7_942_643_361_401_409_474,
+            19,
+            19,
+            -5_031_827_404_516_943_218,
+        ),
+    ];
+    for (fill, seed, tail, changed_expected, packed, hash) in cases {
+        let base = default_state(fill).unwrap();
+        let mut region = filled_region(base);
+        let mut random = Random::legacy(seed);
+        let placed = place_at_origin(
+            &mut region,
+            feature,
+            &mut random,
+            BlockPos::new(-1, 0, -1),
+            &plains_fallback,
+        );
+        assert!(placed, "{fill} seed {seed}");
+        assert_eq!(random.next_long(), tail, "{fill} seed {seed}");
+        let (changed, region_hash, counts) =
+            surface_region_hash(&region, -25..=25, 35..=95, -25..=25, base);
+        assert_eq!(changed, changed_expected, "{fill} seed {seed}");
+        assert_eq!(
+            count_named(&counts, "minecraft:packed_ice"),
+            packed,
+            "{fill} seed {seed}"
+        );
+        assert_eq!(region_hash, hash, "{fill} seed {seed}");
+    }
+}
+
+/// Blue ice growth: the 200 attempts draw their vertical offset first (two draws),
+/// skip the sideways draws when the spread is too small, then draw sideways offsets,
+/// and only a candidate touching blue ice grows. The tail and hash pin that order.
+#[test]
+fn blue_ice_matches_pinned_attempt_draws() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:blue_ice").unwrap();
+    // seed, random tail, blue ice blocks, region hash
+    let cases = [
+        (
+            12_345_i64,
+            -2_419_247_239_576_851_228_i64,
+            52,
+            -6_641_908_592_798_852_336_i64,
+        ),
+        (
+            42,
+            9_092_361_902_935_745_947,
+            62,
+            -7_188_691_187_508_573_330,
+        ),
+        (7, -450_240_482_055_935_934, 71, 5_173_019_644_399_169_959),
+    ];
+    for (seed, tail, blue, hash) in cases {
+        let mut region = filled_region(default_state("minecraft:water").unwrap());
+        set_region_block(
+            &mut region,
+            -1,
+            61,
+            -1,
+            default_state("minecraft:packed_ice").unwrap(),
+        );
+        let mut random = Random::legacy(seed);
+        let placed = place_at_origin(
+            &mut region,
+            feature,
+            &mut random,
+            BlockPos::new(-1, 60, -1),
+            &plains_fallback,
+        );
+        assert!(placed, "seed {seed}");
+        assert_eq!(random.next_long(), tail, "seed {seed}");
+        let (_changed, region_hash, counts) = surface_region_hash(
+            &region,
+            -12..=12,
+            50..=70,
+            -12..=12,
+            default_state("minecraft:water").unwrap(),
+        );
+        assert_eq!(
+            count_named(&counts, "minecraft:blue_ice"),
+            blue,
+            "seed {seed}"
+        );
+        assert_eq!(region_hash, hash, "seed {seed}");
+    }
+}
+
+/// The fossil: rotation draw before the template index draw, the ocean-floor scan
+/// before the depth draw, the empty-corner guard, then the base template stamped
+/// before its overlay. The tail, stamped block count and full-height hash pin it.
+#[test]
+fn fossil_matches_pinned_draws_and_stamping_order() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:fossil_coal").unwrap();
+    // seed, random tail, changed blocks, full-height region hash
+    let cases = [
+        (
+            12_345_i64,
+            -6_276_016_906_610_412_947_i64,
+            77,
+            -4_845_244_662_536_251_191_i64,
+        ),
+        (42, -905_134_758_997_926_863, 35, 4_154_550_469_477_834_901),
+    ];
+    for (seed, tail, changed_expected, hash) in cases {
+        let base = default_state("minecraft:stone").unwrap();
+        let mut region = filled_region(base);
+        prime_region_heightmaps(&mut region, &[plank_world::HeightmapKind::OceanFloorWg]);
+        let mut random = Random::legacy(seed);
+        let placed = place_at_origin(
+            &mut region,
+            feature,
+            &mut random,
+            BlockPos::new(-1, 0, -1),
+            &plains_fallback,
+        );
+        assert!(placed, "seed {seed}");
+        assert_eq!(random.next_long(), tail, "seed {seed}");
+        let (changed, region_hash, _counts) =
+            surface_region_hash(&region, -32..=31, -64..=319, -32..=31, base);
+        assert_eq!(changed, changed_expected, "seed {seed}");
+        assert_eq!(region_hash, hash, "seed {seed}");
+    }
+}
+
+/// Snow-and-freeze on a snowy surface: snow settles on the stone surface and the
+/// water surface freezes to ice, in the precipitation, build-height, cover-type
+/// and survive order of the snow test.
+#[test]
+fn freeze_top_layer_snows_and_freezes_on_a_snowy_surface() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let snowy = plank_worldgen::biome_id("minecraft:snowy_plains").unwrap();
+    let fallback = move |_: i32, _: i32, _: i32| snowy;
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:freeze_top_layer").unwrap();
+
+    let mut region = snowy_surface_region(0, false);
+    prime_region_heightmaps(&mut region, &[plank_world::HeightmapKind::MotionBlocking]);
+    let mut random = Random::legacy(12_345);
+    assert!(place_at_origin(
+        &mut region,
+        feature,
+        &mut random,
+        BlockPos::new(-1, 0, -1),
+        &fallback
+    ));
+    let (_changed, hash, counts) = surface_region_hash(
+        &region,
+        -1..=14,
+        -2..=4,
+        -1..=14,
+        default_state("minecraft:air").unwrap(),
+    );
+    assert_eq!(count_named(&counts, "minecraft:snow"), 256);
+    assert_eq!(hash, -882_643_378_699_704_027);
+
+    let mut region = snowy_surface_region(-1, true);
+    prime_region_heightmaps(&mut region, &[plank_world::HeightmapKind::MotionBlocking]);
+    let mut random = Random::legacy(12_345);
+    assert!(place_at_origin(
+        &mut region,
+        feature,
+        &mut random,
+        BlockPos::new(-1, 0, -1),
+        &fallback
+    ));
+    let (_changed, hash, counts) = surface_region_hash(
+        &region,
+        -1..=14,
+        -2..=4,
+        -1..=14,
+        default_state("minecraft:air").unwrap(),
+    );
+    assert_eq!(count_named(&counts, "minecraft:ice"), 256);
+    assert_eq!(count_named(&counts, "minecraft:snow"), 0);
+    assert_eq!(hash, -1_461_005_267_067_635_675);
+}
+
 #[test]
 fn all_26_4_feature_graphs_compile_and_resolve() {
     use plank_data::GameVersion;

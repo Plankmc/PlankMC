@@ -311,6 +311,96 @@ fn circling_near_the_ground_rises_and_under_a_roof_sinks() {
     assert!(fields(&mut h.world, h.id).move_target.y > 50.0);
 }
 
+#[test]
+fn circling_under_a_roof_sinks_the_height_and_repicks() {
+    let mut h = harness();
+    base(&mut h.world, h.id).pos = Vec3::new(0.5, 64.0, 0.5);
+    h.world.context().entities.moved(h.id);
+    h.world
+        .put(BlockPos::new(0, 65, 0), fixture::state("stone"));
+    fields(&mut h.world, h.id).anchor = Some(BlockPos::new(0, 60, 0));
+    fields(&mut h.world, h.id).move_target = Vec3::new(0.5, 80.0, 0.5);
+    let mut goal = PhantomGoal::CircleAroundAnchor {
+        angle: 0.0,
+        distance: 5.0,
+        height: 4.0,
+        clockwise: 1.0,
+    };
+    h.world.context().entity_random.set_seed(77);
+    h.run(|cx| goal.tick(cx));
+    let PhantomGoal::CircleAroundAnchor { height, .. } = goal else {
+        unreachable!()
+    };
+    assert!(height <= -1.0, "{height}");
+    assert!(fields(&mut h.world, h.id).move_target.y < 80.0);
+}
+
+/// Pinned draw order for one circling tick: the height gate (with its float on a hit), then
+/// the radius gate, then the heading gate (with its float on a hit). A seed search drives
+/// the real goal and a hand simulation of that order; any reordering changes the fields or
+/// the stream position.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the pinned narrowing to single precision"
+)]
+fn circling_draws_in_height_radius_heading_order() {
+    // Seed where the height and heading gates hit and the radius gate misses, so both
+    // conditional floats are drawn between the three gate draws.
+    let (seed, height_draw, heading_draw) = (0_i64..3_000_000)
+        .find_map(|seed| {
+            let mut sim = JavaRandom::new(seed);
+            let height_hit = sim.next_int(175) == 0;
+            let height_draw = if height_hit { sim.next_float() } else { 0.0 };
+            let radius_hit = sim.next_int(125) == 0;
+            let heading_hit = sim.next_int(225) == 0;
+            let heading_draw = if heading_hit { sim.next_float() } else { 0.0 };
+            if height_hit && !radius_hit && heading_hit {
+                Some((seed, height_draw, heading_draw))
+            } else {
+                None
+            }
+        })
+        .expect("a seed with the height and heading gates hitting");
+    let mut h = harness();
+    base(&mut h.world, h.id).pos = Vec3::new(0.5, 100.0, 0.5);
+    h.world.context().entities.moved(h.id);
+    fields(&mut h.world, h.id).anchor = Some(BlockPos::new(0, 110, 0));
+    fields(&mut h.world, h.id).move_target = Vec3::new(20.5, 100.0, 0.5);
+    let mut goal = PhantomGoal::CircleAroundAnchor {
+        angle: 0.7,
+        distance: 5.0,
+        height: 0.0,
+        clockwise: 1.0,
+    };
+    h.world.context().entity_random.set_seed(seed);
+    h.run(|cx| goal.tick(cx));
+    let PhantomGoal::CircleAroundAnchor {
+        angle,
+        distance,
+        height,
+        clockwise,
+    } = goal
+    else {
+        unreachable!()
+    };
+    let expected_angle = heading_draw * 2.0 * std::f32::consts::PI
+        + 1.0_f32 * 15.0 * (std::f64::consts::PI / 180.0) as f32;
+    assert_eq!(height, -4.0 + height_draw * 9.0);
+    assert_eq!(distance, 5.0);
+    assert_eq!(clockwise, 1.0);
+    assert_eq!(angle, expected_angle);
+    // The stream sits exactly after the three gates and the two conditional floats:
+    // no reselection path above drew anything.
+    let mut sim = JavaRandom::new(seed);
+    let _ = sim.next_int(175);
+    let _ = sim.next_float();
+    let _ = sim.next_int(125);
+    let _ = sim.next_int(225);
+    let _ = sim.next_float();
+    assert_eq!(h.world.context().entity_random.state(), sim.state());
+}
+
 // =============================================================================================
 // Attacking
 // =============================================================================================
@@ -575,6 +665,57 @@ fn the_move_control_turns_around_after_a_collision_and_idles_on_its_target() {
     assert_eq!(base(&mut h.world, h.id).yaw, 190.0);
     assert_eq!(fields(&mut h.world, h.id).move_speed, 0.1);
     assert_eq!(base(&mut h.world, h.id).motion, Vec3::ZERO);
+}
+
+/// With a diagonal, climbing marker the turn, pace, pitch and blended motion are pinned
+/// bit for bit: each arithmetic grouping and the float narrowing points matter.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the pinned narrowing to single precision"
+)]
+fn the_move_control_pins_its_float_grouping_on_a_climb() {
+    let mut h = harness();
+    base(&mut h.world, h.id).pos = Vec3::new(0.5, 64.0, 0.5);
+    base(&mut h.world, h.id).yaw = 0.0;
+    fields(&mut h.world, h.id).move_target = Vec3::new(10.5, 68.0, 8.5);
+    fields(&mut h.world, h.id).move_speed = 0.7;
+    // Pinned groupings, step by step.
+    let (ox, oy, oz) = (10.0_f64, 4.0_f64, 8.0_f64);
+    let flat0 = (ox * ox + oz * oz).sqrt();
+    let taper = 1.0 - (oy * f64::from(0.7_f32)).abs() / flat0;
+    let (sx, sz) = (ox * taper, oz * taper);
+    let flat = (sx * sx + sz * sz).sqrt();
+    let full = (sx * sx + sz * sz + oy * oy).sqrt();
+    let stem = crate::util::mth::atan2(sz, sx) as f32;
+    let deg = 180.0_f32 / std::f32::consts::PI;
+    let from_side = crate::entity::ai::control::wrap_degrees(90.0_f32);
+    let to_side = crate::entity::ai::control::wrap_degrees(stem * deg);
+    let heading = super::approach_degrees(from_side, to_side, 4.0) - 90.0;
+    let pace = if crate::entity::ai::control::degrees_difference(0.0, heading).abs() < 3.0 {
+        super::approach(0.7, 1.8, 0.005 * (1.8 / 0.7))
+    } else {
+        super::approach(0.7, 0.2, 0.025)
+    };
+    let nose = (-(crate::util::mth::atan2(-oy, flat) * f64::from(deg))) as f32;
+    let to_rad = (std::f64::consts::PI / 180.0) as f32;
+    let along = heading + 90.0;
+    let tx = f64::from(pace * crate::util::mth::cos(along * to_rad)) * (sx / full).abs();
+    let tz = f64::from(pace * crate::util::mth::sin(along * to_rad)) * (sz / full).abs();
+    let ty = f64::from(pace * crate::util::mth::sin(nose * to_rad)) * (oy / full).abs();
+    control(&mut h);
+    assert_eq!(base(&mut h.world, h.id).yaw, heading);
+    assert_eq!(mob(&mut h.world, h.id).mob.body.body_yaw, heading);
+    assert_eq!(base(&mut h.world, h.id).pitch, nose);
+    assert_eq!(fields(&mut h.world, h.id).move_speed, pace);
+    assert_eq!(
+        base(&mut h.world, h.id).motion,
+        Vec3::new(
+            0.0 + (tx - 0.0) * 0.2,
+            0.0 + (ty - 0.0) * 0.2,
+            0.0 + (tz - 0.0) * 0.2
+        )
+    );
 }
 
 #[test]

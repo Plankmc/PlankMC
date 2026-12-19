@@ -174,7 +174,8 @@ impl PlayerChatState {
     }
 
     /// Consumes one chat-chain index per signed command argument without verifying it (the
-    /// command is inert until M6). Keeping the counter in step avoids breaking a later chat.
+    /// arguments are relayed unsigned). Keeping the counter in step avoids breaking a later
+    /// chat.
     pub fn advance_unverified(&mut self, count: usize) {
         let Some(decoder) = self.decoder.as_mut() else {
             return;

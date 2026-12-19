@@ -14,7 +14,7 @@
 //! (igniting them) and, after 25% of its health taken from a player, takes off. The killing
 //! blow keeps it at one health and starts the dying phase unless it is sitting.
 //!
-//! **Crystals** ([`movement`]'s `check_crystals`): the nearest crystal within 32 blocks heals
+//! **Crystals** ([`movement`]'s `tend_beacon_link`): the nearest crystal within 32 blocks heals
 //! one health every ten ticks; the crystal entity is M10's static one, the fight (DF) owns its
 //! explosion and respawn.
 //!
@@ -131,9 +131,9 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 }
 
 /// The dragon's `hurt` rules before the living pipeline: a sitting dragon refuses the
-/// `#cannot_hurt_perching_ender_dragon` damage types (26.4) or arrow and wind charge hits
-/// (26.3), igniting the hit's direct entity for a second. `Some` answers the hurt without the
-/// pipeline.
+/// `#cannot_hurt_perching_ender_dragon` damage types (26.4) or arrow and player wind charge
+/// hits (26.3), igniting the hit's direct entity for a second. `Some` answers the hurt without
+/// the pipeline.
 pub fn before_hurt(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -159,23 +159,28 @@ pub fn before_hurt(
                 return Some(HurtOutcome::default());
             }
         } else if let Some(EntityRef::Stored(projectile)) = source.direct {
-            // `AbstractDragonSittingPhase.onHurt` (26.3): arrows and wind charges only
-            // (the thrown trident is an `AbstractArrow` too).
-            let is_arrow_or_wind = world.context_ref().entities.get(projectile).is_some_and(
-                |entity| {
-                    matches!(
-                        &entity.kind,
-                        crate::entity::EntityKind::Projectile(projectile)
-                            if matches!(
-                                projectile.kind,
-                                crate::entity::projectile::ProjectileKind::Arrow(_)
-                                    | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
-                                    | crate::entity::projectile::ProjectileKind::Trident(_)
-                                    | crate::entity::projectile::ProjectileKind::WindCharge(_)
-                            )
-                    )
-                },
-            );
+            // `AbstractDragonSittingPhase.onHurt` (26.3): arrows and the player's wind charge
+            // only (the thrown trident is an `AbstractArrow` too; the breeze's charge is an
+            // `AbstractWindCharge`, a sibling class of `WindCharge`).
+            let is_arrow_or_wind =
+                world
+                    .context_ref()
+                    .entities
+                    .get(projectile)
+                    .is_some_and(|entity| {
+                        let crate::entity::EntityKind::Projectile(projectile) = &entity.kind else {
+                            return false;
+                        };
+                        match &projectile.kind {
+                            crate::entity::projectile::ProjectileKind::Arrow(_)
+                            | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
+                            | crate::entity::projectile::ProjectileKind::Trident(_) => true,
+                            crate::entity::projectile::ProjectileKind::WindCharge(charge) => {
+                                !charge.breeze
+                            }
+                            _ => false,
+                        }
+                    });
             if is_arrow_or_wind {
                 ignite(world, projectile);
                 return Some(HurtOutcome::default());
