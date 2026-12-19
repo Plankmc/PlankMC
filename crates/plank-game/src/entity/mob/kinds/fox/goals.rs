@@ -573,25 +573,18 @@ impl SleepGoal {
         clear_states(cx.mob);
     }
 
-    /// Take the sleeping pose: every waking pose cleared, sleeping set, and the
-    /// jump released.
-    fn settle_into_sleep(mob: &mut MobCtx<'_>) {
-        set(mob, |data| {
+    /// `start`: sleeps, stops the navigation and the movement.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        set(cx.mob, |data| {
             data.set_sitting(false);
             data.set_crouching(false);
             data.set_interested(false);
             data.set_sleeping(true);
         });
-        mob.mob_mut().mob.body.jumping = false;
-    }
-
-    /// Sleep here: pose first, then the navigator stops, then the movement holds
-    /// the current position at zero speed.
-    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        Self::settle_into_sleep(cx.mob);
+        cx.mob.mob_mut().mob.body.jumping = false;
         cx.nav.stop();
-        let here = cx.mob.base().pos;
-        cx.moves.set_wanted_position(here.x, here.y, here.z, 0.0);
+        let pos = cx.mob.base().pos;
+        cx.moves.set_wanted_position(pos.x, pos.y, pos.z, 0.0);
     }
 
     /// `tick`.
