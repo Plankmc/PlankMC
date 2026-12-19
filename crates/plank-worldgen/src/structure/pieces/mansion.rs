@@ -1720,6 +1720,104 @@ mod tests {
         );
     }
 
+    /// `clean_edges`: three house neighbours convert outright; exactly two convert only
+    /// with at most one house diagonal; the scan is in place, so a cell converted
+    /// earlier in the row counts as a house neighbour for the next cell.
+    #[test]
+    fn clean_edges_thresholds_and_in_place_scan() {
+        // Three orthogonal house neighbours: converts.
+        let mut grid = SimpleGrid::new(3, 3, BLOCKED);
+        for (x, y) in [(0, 1), (2, 1), (1, 0)] {
+            grid.set(x, y, ROOM);
+        }
+        assert!(clean_edges(&mut grid));
+        assert_eq!(grid.get(1, 1), ROOM);
+
+        // Exactly two orthogonal and two diagonal house neighbours: stays clear,
+        // and nothing in this grid changes.
+        let mut grid = SimpleGrid::new(3, 3, BLOCKED);
+        for (x, y) in [(0, 1), (2, 1), (0, 0), (2, 0)] {
+            grid.set(x, y, ROOM);
+        }
+        assert!(!clean_edges(&mut grid));
+        assert_eq!(grid.get(1, 1), CLEAR);
+
+        // In place: (1, 1) has two house neighbours (west and north) and no house
+        // diagonal, so it converts; (2, 1) then sees it as a house neighbour and
+        // reaches two orthogonal neighbours with one house diagonal, so it
+        // converts too in the same pass. Without the in-place update (2, 1) would
+        // have only one house neighbour.
+        let mut grid = SimpleGrid::new(5, 3, BLOCKED);
+        for (x, y) in [(0, 1), (1, 0), (3, 1)] {
+            grid.set(x, y, ROOM);
+        }
+        assert!(clean_edges(&mut grid));
+        assert_eq!(grid.get(1, 1), ROOM);
+        assert_eq!(grid.get(2, 1), ROOM);
+    }
+
+    /// `recursive_corridor` with no depth left draws nothing and writes nothing.
+    #[test]
+    fn recursive_corridor_without_depth_draws_nothing() {
+        let mut grid = SimpleGrid::new(5, 5, BLOCKED);
+        let mut random = Random::legacy(7);
+        let before = random.clone();
+        recursive_corridor(&mut random, &mut grid, 2, 2, Direction::East, 0);
+        assert_eq!(random, before);
+        assert_eq!(grid.get(2, 2), CLEAR);
+    }
+
+    /// The eight extension attempts draw a direction each; a boolean is drawn only
+    /// when the drawn direction is east (east is not the opposite of the east
+    /// heading). With every target blocked no attempt recurses, so the consumed
+    /// draws are exactly those.
+    #[test]
+    fn recursive_corridor_draws_boolean_only_for_east() {
+        for seed in 0..100 {
+            let mut probe = Random::legacy(seed);
+            let mut saw_east = false;
+            for _ in 0..8 {
+                if probe.next_int_bounded(4) == 3 {
+                    saw_east = true;
+                    probe.next_boolean();
+                }
+            }
+            if !saw_east {
+                continue;
+            }
+            let mut grid = SimpleGrid::new(9, 9, BLOCKED);
+            grid.fill(0, 0, 8, 8, BLOCKED);
+            grid.set(4, 4, CLEAR);
+            let mut random = Random::legacy(seed);
+            recursive_corridor(&mut random, &mut grid, 4, 4, Direction::East, 3);
+            assert_eq!(random, probe, "seed {seed}");
+            assert_eq!(grid.get(4, 4), CORRIDOR);
+            return;
+        }
+        panic!("no seed in 0..100 drew east in eight attempts");
+    }
+
+    /// `identify_rooms` on a single room cell next to a corridor: the cell becomes a
+    /// 1x1 room with id 10, a door and the origin flag; exactly two booleans are
+    /// drawn (the door corner's x then y picks), the one-cell shuffle draws none.
+    #[test]
+    fn identify_rooms_single_room_door_and_draws() {
+        let mut from = SimpleGrid::new(3, 3, BLOCKED);
+        from.set(1, 1, ROOM);
+        from.set(2, 1, CORRIDOR);
+        let mut rooms = SimpleGrid::new(3, 3, BLOCKED);
+        let mut random = Random::legacy(11);
+        let mut expected = random.clone();
+        expected.next_boolean();
+        expected.next_boolean();
+        identify_rooms(&mut random, &from, &mut rooms);
+        assert_eq!(
+            rooms.get(1, 1),
+            ROOM_ORIGIN_FLAG | ROOM_DOOR_FLAG | ROOM_1X1 | 0xA
+        );
+        assert_eq!(random, expected);
+    }
+
     #[test]
     fn save_writes_rotation_and_mirror() {
         plank_mojang::testing::install_templates().expect("official server jar");
