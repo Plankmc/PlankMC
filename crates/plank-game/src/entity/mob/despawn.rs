@@ -135,7 +135,33 @@ fn is_animal(species: &Species) -> bool {
         )
 }
 
+/// The raider state of a raider species (`Raider`'s fields from its saved data), for the
+/// raid-aware despawn rules.
+fn raider_state(species: &Species) -> Option<crate::village::raid_raider::RaiderState> {
+    species
+        .raider()
+        .map(|data| crate::village::raid_raider::RaiderState {
+            raid: data.raid,
+            wave: data.wave,
+            can_join_raid: data.can_join_raid,
+            patrol_leader: data.patrol_leader,
+            ticks_outside_raid: 0,
+            celebrating: false,
+        })
+}
+
+/// Whether a raider species is in a raid (`Raider.getCurrentRaid() != null` as Plank stores
+/// it): such raiders never despawn and never count toward the caps.
+pub(super) fn raider_in_raid(species: &Species) -> bool {
+    raider_state(species).is_some_and(|state| state.requires_custom_persistence(false))
+}
+
 fn requires_custom_persistence(species: &Species) -> bool {
+    // `Raider.requiresCustomPersistence`: `super`'s rule (a passenger or leash, handled by
+    // the caller) or being in a raid.
+    if let Some(state) = raider_state(species) {
+        return state.requires_custom_persistence(false);
+    }
     match species {
         Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
         Species::Skeleton(data) => data.freezing.converting,
@@ -160,6 +186,11 @@ fn requires_custom_persistence(species: &Species) -> bool {
 pub(super) fn remove_when_far_away(species: &Species, named: bool, tick_count: i32) -> bool {
     if let Some(remove) = super::kinds::fish::remove_when_far_away(species, named) {
         return remove;
+    }
+    // `Raider.removeWhenFarAway`: never while in a raid (the patrol rule for a raidless
+    // raider is the `patrolling_stays` gate in `check_despawn`).
+    if let Some(state) = raider_state(species) {
+        return state.remove_when_far_away(true);
     }
     if let Some(remove) = super::kinds::remove_when_far_away(species, named, tick_count) {
         return remove;

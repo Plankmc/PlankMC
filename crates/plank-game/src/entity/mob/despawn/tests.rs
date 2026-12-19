@@ -51,6 +51,18 @@ fn player_at_origin(world: &mut MemoryWorld) {
     world.add_player(PlayerFacts::standing(1000, Vec3::new(0.0, 64.0, 0.0)));
 }
 
+fn pillager(world: &mut MemoryWorld, pos: Vec3, raid: Option<i32>) -> i32 {
+    let ty = crate::entity::types::type_id("minecraft:pillager").unwrap();
+    let mut entity = spawn::create(world, ty, pos);
+    spawn::sync_data(&mut entity);
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(data) = mob.species.raider_mut()
+    {
+        data.raid = raid;
+    }
+    crate::entity::add_fresh_entity(world, entity)
+}
+
 fn set_persistent(world: &mut MemoryWorld, id: i32) {
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
         mob.mob.persistence_required = true;
@@ -111,6 +123,36 @@ fn persistence_and_conversion_gate_far_removal_without_a_draw() {
         assert!(exists(&world, id), "{id}");
     }
     assert_eq!(world.context().entity_random.next_int(800), 0);
+}
+
+/// `Raider.removeWhenFarAway`/`requiresCustomPersistence`: a raider in a raid neither
+/// hard-despawns beyond 128 blocks nor draws the soft despawn; the same pillager without a
+/// raid is removed beyond the hard range.
+#[test]
+fn a_raider_in_a_raid_never_despawns_far_away() {
+    let mut world = MemoryWorld::new();
+    player_at_origin(&mut world);
+    let in_raid = pillager(&mut world, Vec3::new(129.0, 64.0, 0.0), Some(1));
+    let soft = pillager(&mut world, Vec3::new(40.0, 64.0, 0.0), Some(1));
+    let raiderless = pillager(&mut world, Vec3::new(129.0, 64.0, 2.0), None);
+    set_idle(&mut world, soft, 601);
+    world.context().entity_random = JavaRandom::new(923);
+
+    check_despawn(&mut world, in_raid);
+    check_despawn(&mut world, soft);
+    check_despawn(&mut world, raiderless);
+
+    assert!(
+        exists(&world, in_raid),
+        "in-raid raider beyond the hard range"
+    );
+    assert!(exists(&world, soft), "in-raid raider in the soft range");
+    assert!(!exists(&world, raiderless), "raidless pillager beyond 128");
+    assert_eq!(
+        world.context().entity_random.next_int(800),
+        0,
+        "no soft draw is consumed for either in-raid raider"
+    );
 }
 
 fn set_name(world: &mut MemoryWorld, id: i32) {

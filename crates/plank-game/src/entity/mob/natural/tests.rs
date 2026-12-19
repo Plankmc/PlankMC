@@ -134,6 +134,34 @@ fn spawn_state_counts_only_natural_and_chunk_generation_spawns() {
     );
 }
 
+/// A naturally spawned pillager that has joined a raid counts nowhere (`Raider`'s
+/// `requiresCustomPersistence`); the same pillager without a raid counts.
+#[test]
+fn spawn_state_skips_a_raider_in_an_active_raid() {
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    let in_raid = add_with_reason(&mut world, "pillager", 0.5, SpawnReason::Natural);
+    let free = add_with_reason(&mut world, "pillager", 1.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(in_raid).unwrap().kind
+        && let Some(data) = mob.species.raider_mut()
+    {
+        data.raid = Some(1);
+    }
+    assert!(world.context_ref().entities.get(free).is_some());
+
+    let nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let state = SpawnState::build(&mut world, &[ChunkPos::new(0, 0)], &nearby);
+
+    assert_eq!(
+        state.category_counts[0], 1,
+        "only the raidless pillager counts"
+    );
+    assert_eq!(*nearby.existing.borrow(), vec![(0, MobCategory::Monster)]);
+}
+
 #[test]
 fn m11b_spawn_state_build_does_not_seed_caps_for_unowned_chunks() {
     let mut world = MemoryWorld::new();

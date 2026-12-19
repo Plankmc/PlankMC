@@ -96,7 +96,7 @@ fn run_with(kind: Kind, setup: &TickSetup, body: Body, started: Option<&dyn Fn()
 }
 
 /// Both servers' lines.
-fn both(setup: &TickSetup, body: Body) -> (Vec<String>, Vec<String>) {
+pub(crate) fn both(setup: &TickSetup, body: Body) -> (Vec<String>, Vec<String>) {
     side_by_side(
         |started| run_with(Kind::Paper, setup, body, Some(&|| started.now())),
         || run_with(Kind::Plank, setup, body, None),

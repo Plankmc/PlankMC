@@ -98,6 +98,14 @@ impl SpawnState {
                 ) {
                     return None;
                 }
+                // `Raider.requiresCustomPersistence`: a raider in a raid does not count.
+                if matches!(
+                    &entity.kind,
+                    crate::entity::EntityKind::Mob(mob)
+                        if super::despawn::raider_in_raid(&mob.species)
+                ) {
+                    return None;
+                }
                 // Paper's `count-all-mobs-for-spawning` defaults to false: only natural and
                 // chunk-generation spawns count (toward the caps and the spawn-cost
                 // potential alike).
