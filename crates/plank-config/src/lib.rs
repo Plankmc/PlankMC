@@ -449,25 +449,27 @@ impl ServerProperties {
             key: key.to_owned(),
             value: value.to_owned(),
         };
-        let parse_bool = |key: &str| -> Result<bool, ConfigError> {
-            let value = get(key);
-            match value.as_str() {
-                "true" => Ok(true),
-                "false" => Ok(false),
-                _ => Err(invalid(key, &value)),
-            }
-        };
-        macro_rules! parse_num {
-            ($key:expr) => {{
-                let value = get($key);
-                value.trim().parse().map_err(|_| invalid($key, &value))?
-            }};
-        }
-        // Vanilla reads booleans with `Boolean.valueOf`: any text other than a
-        // case-insensitive "true" is false. Used for keys whose typo is not fatal
-        // (`sync-chunk-writes`, `prevent-proxy-connections`, `accepts-transfers`); the keys
-        // Plank's core behaviour depends on stay strict.
+        // Vanilla's lenient readers (`Settings.get`): booleans go through
+        // `Boolean.valueOf` (case-insensitive "true", anything else false, never an
+        // error) and numbers that do not parse fall back to the default. Paper wraps
+        // these readers and throws only on exceptions, which they do not raise. The
+        // Plank-only pregen key stays strict below.
         let java_bool = |key: &str| get(key).eq_ignore_ascii_case("true");
+        let num = |key: &str| -> i64 {
+            let fallback = DEFAULTS
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(0, |(_, v)| {
+                    v.replace("\\:", ":").trim().parse().unwrap_or(0)
+                });
+            get(key).trim().parse::<i64>().unwrap_or(fallback)
+        };
+        // A port keeps the strict range check: vanilla stores any int and then fails to
+        // bind, so refusing an out-of-range port at load matches the outcome.
+        let port = |key: &str| -> Result<u16, ConfigError> {
+            let value = num(key);
+            u16::try_from(value).map_err(|_| invalid(key, &value.to_string()))
+        };
         let pregen_radius = match props.get(PREGEN_RADIUS_KEY) {
             None => None,
             Some(value) => Some(
@@ -479,57 +481,84 @@ impl ServerProperties {
                     .ok_or_else(|| invalid(PREGEN_RADIUS_KEY, value))?,
             ),
         };
-        // `PermissionLevel.byId` clamps out-of-range levels.
-        let permission_level = |key: &str| -> Result<u8, ConfigError> {
-            let value = get(key);
-            let level: i32 = value.trim().parse().map_err(|_| invalid(key, &value))?;
-            Ok(u8::try_from(level.clamp(0, 4)).unwrap_or(4))
+        // `PermissionLevel.byId` clamps out-of-range levels; an unparsable level falls
+        // back to the key's default (the deserializer returns null, like the numbers).
+        let permission_level =
+            |key: &str| -> u8 { u8::try_from(num(key).clamp(0, 4)).unwrap_or(4) };
+        // `dispatchNumberOrString`: a number is read by id (gamemode out-of-range falls
+        // to survival, difficulty wraps modulo 4, as their `byId` maps do), anything
+        // else by name, and unknown names fall back to the default.
+        let game_mode = {
+            let raw = get("gamemode");
+            match raw.trim().parse::<i32>() {
+                Ok(id) => GameMode::from_id(u8::try_from(id).unwrap_or(0xff))
+                    .unwrap_or(GameMode::Survival),
+                Err(_) => GameMode::from_name(raw.trim()).unwrap_or(GameMode::Survival),
+            }
         };
-        let game_mode_raw = get("gamemode");
-        let difficulty_raw = get("difficulty");
+        let difficulty = {
+            let raw = get("difficulty");
+            match raw.trim().parse::<i32>() {
+                Ok(id) => Difficulty::from_id(u8::try_from(id.rem_euclid(4)).unwrap_or(0))
+                    .unwrap_or(Difficulty::Easy),
+                Err(_) => Difficulty::from_name(raw.trim()).unwrap_or(Difficulty::Easy),
+            }
+        };
         let generator_settings = read_generator_settings(props)?;
         Ok(Self {
             server_ip: get("server-ip"),
-            server_port: parse_num!("server-port"),
+            server_port: port("server-port")?,
             motd: get("motd"),
-            max_players: parse_num!("max-players"),
-            online_mode: parse_bool("online-mode")?,
+            max_players: u32::try_from(num("max-players").max(0)).unwrap_or(u32::MAX),
+            online_mode: java_bool("online-mode"),
             prevent_proxy_connections: java_bool("prevent-proxy-connections"),
-            enforce_secure_profile: parse_bool("enforce-secure-profile")?,
+            enforce_secure_profile: java_bool("enforce-secure-profile"),
             accepts_transfers: java_bool("accepts-transfers"),
-            view_distance: parse_num!("view-distance"),
-            simulation_distance: parse_num!("simulation-distance"),
-            force_gamemode: parse_bool("force-gamemode")?,
-            game_mode: GameMode::from_name(&game_mode_raw)
-                .ok_or_else(|| invalid("gamemode", &game_mode_raw))?,
-            difficulty: Difficulty::from_name(&difficulty_raw)
-                .ok_or_else(|| invalid("difficulty", &difficulty_raw))?,
-            hardcore: parse_bool("hardcore")?,
+            view_distance: u8::try_from(num("view-distance").clamp(0, 255)).unwrap_or(255),
+            simulation_distance: u8::try_from(num("simulation-distance").clamp(0, 255))
+                .unwrap_or(255),
+            force_gamemode: java_bool("force-gamemode"),
+            game_mode,
+            difficulty,
+            hardcore: java_bool("hardcore"),
             level_name: get("level-name"),
             level_seed: get("level-seed"),
             level_type: get("level-type"),
             generator_settings,
             generate_structures: java_bool("generate-structures"),
-            network_compression_threshold: parse_num!("network-compression-threshold"),
+            network_compression_threshold: i32::try_from(
+                num("network-compression-threshold")
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(256),
             region_file_compression: get("region-file-compression"),
-            allow_flight: parse_bool("allow-flight")?,
+            allow_flight: java_bool("allow-flight"),
             sync_chunk_writes: java_bool("sync-chunk-writes"),
-            white_list: parse_bool(WHITE_LIST_KEY)?,
-            enforce_whitelist: parse_bool("enforce-whitelist")?,
-            op_permission_level: permission_level("op-permission-level")?,
-            function_permission_level: permission_level("function-permission-level")?,
-            broadcast_console_to_ops: parse_bool("broadcast-console-to-ops")?,
-            broadcast_rcon_to_ops: parse_bool("broadcast-rcon-to-ops")?,
-            enable_rcon: parse_bool("enable-rcon")?,
-            rcon_port: parse_num!("rcon.port"),
+            white_list: java_bool(WHITE_LIST_KEY),
+            enforce_whitelist: java_bool("enforce-whitelist"),
+            op_permission_level: permission_level("op-permission-level"),
+            function_permission_level: permission_level("function-permission-level"),
+            broadcast_console_to_ops: java_bool("broadcast-console-to-ops"),
+            broadcast_rcon_to_ops: java_bool("broadcast-rcon-to-ops"),
+            enable_rcon: java_bool("enable-rcon"),
+            rcon_port: port("rcon.port")?,
             rcon_password: get("rcon.password"),
             // Paper reads the raw value: only an absent key falls back to `server-ip`.
             rcon_ip: props
                 .get("rcon.ip")
                 .map_or_else(|| get("server-ip"), str::to_owned),
-            spawn_protection: parse_num!("spawn-protection"),
-            player_idle_timeout: parse_num!("player-idle-timeout"),
-            max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
+            spawn_protection: i32::try_from(
+                num("spawn-protection").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(16),
+            player_idle_timeout: i32::try_from(
+                num("player-idle-timeout").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(0),
+            max_chained_neighbor_updates: i32::try_from(
+                num("max-chained-neighbor-updates").clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            )
+            .unwrap_or(1_000_000),
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
@@ -631,8 +660,17 @@ mod tests {
         assert_eq!(props.spawn_protection, 0);
         assert_eq!(props.max_chained_neighbor_updates, -1);
         assert_eq!(parse("spawn-protection= 4\n").unwrap().spawn_protection, 4);
-        assert!(parse("spawn-protection=far\n").is_err());
-        assert!(parse("max-chained-neighbor-updates=lots\n").is_err());
+        // Unparsable numbers fall back to the defaults, as vanilla's readers do.
+        assert_eq!(
+            parse("spawn-protection=far\n").unwrap().spawn_protection,
+            16
+        );
+        assert_eq!(
+            parse("max-chained-neighbor-updates=lots\n")
+                .unwrap()
+                .max_chained_neighbor_updates,
+            1_000_000
+        );
 
         let dir = TempDir::new("interaction");
         let path = dir.0.join("server.properties");
@@ -654,7 +692,7 @@ mod tests {
         assert!(parse("force-gamemode=true\n").unwrap().force_gamemode);
         assert!(!parse("force-gamemode=false\n").unwrap().force_gamemode);
         assert!(!parse("gamemode=creative\n").unwrap().force_gamemode);
-        assert!(parse("force-gamemode=yes\n").is_err());
+        assert!(!parse("force-gamemode=yes\n").unwrap().force_gamemode);
 
         let dir = TempDir::new("forcegamemode");
         let path = dir.0.join("server.properties");
@@ -669,8 +707,8 @@ mod tests {
         let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
         assert!(parse("allow-flight=true\n").unwrap().allow_flight);
         assert!(!parse("allow-flight=false\n").unwrap().allow_flight);
-        // A key Plank acts on stays strict (see `java_bool`).
-        assert!(parse("allow-flight=yes\n").is_err());
+        // `Boolean.valueOf`: anything but case-insensitive "true" is false.
+        assert!(!parse("allow-flight=yes\n").unwrap().allow_flight);
 
         let dir = TempDir::new("flight");
         let path = dir.0.join("server.properties");
@@ -944,8 +982,14 @@ region-file-compression=lz4
         assert_eq!(props.rcon_port, 25576);
         assert_eq!(props.rcon_password, "secret");
         assert!(!props.white_list);
-        assert!(parse("op-permission-level=owner\n").is_err());
-        assert!(parse("white-list=yes\n").is_err());
+        assert_eq!(
+            parse("op-permission-level=owner\n")
+                .unwrap()
+                .op_permission_level,
+            4,
+            "an unparsable level falls back to the default"
+        );
+        assert!(!parse("white-list=yes\n").unwrap().white_list);
     }
 
     #[test]
@@ -1055,6 +1099,41 @@ region-file-compression=lz4
     }
 
     #[test]
+    fn lenient_values_parse_like_vanilla() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // Numeric gamemode and difficulty (`dispatchNumberOrString`): ids map like
+        // `byId` (gamemode out-of-range falls to survival, difficulty wraps), names still
+        // work, and unknown text falls back to the default.
+        assert_eq!(parse("gamemode=1\n").game_mode, GameMode::Creative);
+        assert_eq!(parse("gamemode=0\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("gamemode=5\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("gamemode=-1\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("gamemode=adventure\n").game_mode, GameMode::Adventure);
+        assert_eq!(parse("gamemode=banana\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("difficulty=3\n").difficulty, Difficulty::Hard);
+        assert_eq!(parse("difficulty=9\n").difficulty, Difficulty::Easy);
+        assert_eq!(parse("difficulty=-1\n").difficulty, Difficulty::Hard);
+        assert_eq!(parse("difficulty=banana\n").difficulty, Difficulty::Easy);
+        // Booleans go through `Boolean.valueOf`: case-insensitive "true", else false.
+        assert!(parse("online-mode=TRUE\n").online_mode);
+        assert!(!parse("online-mode=yes\n").online_mode);
+        assert!(parse("force-gamemode=True\n").force_gamemode);
+        assert!(!parse("white-list=yes\n").white_list);
+        // Empty or unparsable numbers fall back to the default instead of failing.
+        assert_eq!(parse("server-port=\n").server_port, 25565);
+        // A port outside the bindable range still refuses to start (vanilla fails to bind).
+        assert!(
+            ServerProperties::from_properties(&Properties::parse("server-port=99999\n")).is_err()
+        );
+        assert_eq!(parse("max-players=lots\n").max_players, 20);
+        assert_eq!(parse("spawn-protection=\n").spawn_protection, 16);
+        assert_eq!(parse("view-distance=300\n").view_distance, 255);
+        assert_eq!(parse("view-distance=-2\n").view_distance, 0);
+        assert_eq!(parse("op-permission-level=owner\n").op_permission_level, 4);
+    }
+
+    #[test]
     fn reads_overrides_and_rejects_garbage() {
         let props = Properties::parse("online-mode=false\nmax-players=5\ngamemode=creative\n");
         let parsed = ServerProperties::from_properties(&props).unwrap();
@@ -1062,8 +1141,12 @@ region-file-compression=lz4
         assert_eq!(parsed.max_players, 5);
         assert_eq!(parsed.game_mode, GameMode::Creative);
 
+        // Garbage numbers fall back to the defaults instead of refusing to start.
         let bad = Properties::parse("max-players=lots\n");
-        assert!(ServerProperties::from_properties(&bad).is_err());
+        assert_eq!(
+            ServerProperties::from_properties(&bad).unwrap().max_players,
+            20
+        );
     }
 
     #[test]
