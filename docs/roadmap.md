@@ -92,6 +92,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `force-gamemode` work since the v1 blocks-and-items package (brushing and the
   bookshelf/pot flows compared with Paper by `differential_blocks_items`); each
   item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
+- Area damage now reaches every living entity its source names (firework explosions,
+  falling blocks, the mace smash, minecart pushes and end-crystal placement; see the audit
+  row in [`known-differences.md`](known-differences.md)); the bell's resonance particles
+  and one splash-potion ordering residue stay open.
 - Server administration: statistics and advancements exist (per-player persistence, the packets,
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
   trigger call sites and `/advancement`); every data trigger but `impossible` has a firing
