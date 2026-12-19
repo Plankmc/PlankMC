@@ -393,7 +393,7 @@ impl MineshaftPiece {
                     _ => (bb.max_x + 1, bb.min_z + pos),
                 };
                 let child =
-                    generate_and_add_piece(start, builder, random, (x, y, z), direction, depth);
+                    grow_piece_from_foot(start, builder, random, (x, y, z), direction, depth);
                 if let Some(c) = child {
                     entrances.push(match direction {
                         Direction::North => BoundingBox::new(
@@ -465,7 +465,7 @@ impl MineshaftPiece {
             },
         };
         let y = bb.min_y - 1 + random.next_int_bounded(3);
-        generate_and_add_piece(
+        grow_piece_from_foot(
             start,
             builder,
             random,
@@ -482,7 +482,7 @@ impl MineshaftPiece {
                 match random.next_int_bounded(5) {
                     0 => {
                         let foot = (bb.min_x - 1, bb.min_y, z);
-                        generate_and_add_piece(
+                        grow_piece_from_foot(
                             start,
                             builder,
                             random,
@@ -493,7 +493,7 @@ impl MineshaftPiece {
                     }
                     1 => {
                         let foot = (bb.max_x + 1, bb.min_y, z);
-                        generate_and_add_piece(
+                        grow_piece_from_foot(
                             start,
                             builder,
                             random,
@@ -512,7 +512,7 @@ impl MineshaftPiece {
                 match random.next_int_bounded(5) {
                     0 => {
                         let foot = (x, bb.min_y, bb.min_z - 1);
-                        generate_and_add_piece(
+                        grow_piece_from_foot(
                             start,
                             builder,
                             random,
@@ -523,7 +523,7 @@ impl MineshaftPiece {
                     }
                     1 => {
                         let foot = (x, bb.min_y, bb.max_z + 1);
-                        generate_and_add_piece(
+                        grow_piece_from_foot(
                             start,
                             builder,
                             random,
@@ -561,7 +561,7 @@ impl MineshaftPiece {
             _ => [north, west, east],
         };
         for (foot, side) in exits {
-            generate_and_add_piece(start, builder, random, foot, side, depth);
+            grow_piece_from_foot(start, builder, random, foot, side, depth);
         }
         if two_floored {
             let y = bb.min_y + 3 + 1;
@@ -573,7 +573,7 @@ impl MineshaftPiece {
             ];
             for (foot, side) in upper {
                 if random.next_boolean() {
-                    generate_and_add_piece(start, builder, random, foot, side, depth);
+                    grow_piece_from_foot(start, builder, random, foot, side, depth);
                 }
             }
         }
@@ -591,32 +591,58 @@ impl MineshaftPiece {
             Direction::East => (bb.max_x + 1, bb.min_y, bb.min_z),
             _ => (bb.min_x, bb.min_y, bb.min_z - 1),
         };
-        generate_and_add_piece(start, builder, random, foot, orientation, depth);
+        grow_piece_from_foot(start, builder, random, foot, orientation, depth);
     }
 }
 
-/// `generateAndAddPiece`: a random piece at depth `depth + 1` whose foot is `foot`, added
-/// with its children; returns its box. Nothing past depth 8 or more than 80 blocks (on x or
-/// z) from the room's corner.
-fn generate_and_add_piece(
-    start: &Start,
-    builder: &mut PiecesBuilder,
-    random: &mut Random,
+/// Grows one random piece from its foot at generation depth `depth + 1`, inserts it, then
+/// grows its children; returns the piece's box. The reach guards run before any creation
+/// draw: nothing past depth 8, and nothing more than 80 blocks (sideways or along) from
+/// the room's corner. A foot where no piece fits grows nothing and inserts nothing.
+fn grow_piece_from_foot(
+    anchor: &Start,
+    placed: &mut PiecesBuilder,
+    draws: &mut Random,
     foot: (i32, i32, i32),
-    direction: Direction,
+    facing: Direction,
     depth: i32,
 ) -> Option<BoundingBox> {
-    if depth > MAX_DEPTH
-        || (foot.0 - start.min_x).abs() > MAX_DISTANCE
-        || (foot.2 - start.min_z).abs() > MAX_DISTANCE
-    {
+    if !foot_within_reach(anchor, foot, depth) {
         return None;
     }
-    let piece = create_random_shaft_piece(builder, random, foot, direction, depth + 1, start.kind)?;
-    let bbox = piece.header.bbox;
-    builder.add(Box::new(piece.clone()));
-    piece.add_children(start, builder, random);
-    Some(bbox)
+    // Creation before insertion before children: the piece is drafted first, and only a
+    // successfully drafted piece is placed and then grown from.
+    let grown_piece =
+        create_random_shaft_piece(placed, draws, foot, facing, depth + 1, anchor.kind)?;
+    Some(insert_piece_and_grow_children(
+        placed,
+        &grown_piece,
+        anchor,
+        draws,
+    ))
+}
+
+/// Whether a foot at `depth` is within reach: not past the depth cap, and not more than
+/// `MAX_DISTANCE` blocks from the room's corner on either horizontal axis.
+fn foot_within_reach(anchor: &Start, foot: (i32, i32, i32), depth: i32) -> bool {
+    let too_deep = depth > MAX_DEPTH;
+    let sideways_gap = (foot.0 - anchor.min_x).abs();
+    let along_gap = (foot.2 - anchor.min_z).abs();
+    !too_deep && sideways_gap <= MAX_DISTANCE && along_gap <= MAX_DISTANCE
+}
+
+/// Inserts a drafted piece among the placed pieces, grows its children, and reports the
+/// box the drafted piece occupies.
+fn insert_piece_and_grow_children(
+    placed: &mut PiecesBuilder,
+    drafted: &MineshaftPiece,
+    anchor: &Start,
+    draws: &mut Random,
+) -> BoundingBox {
+    let placed_box = drafted.header.bbox;
+    placed.add(Box::new(drafted.clone()));
+    drafted.add_children(anchor, placed, draws);
+    placed_box
 }
 
 /// `createRandomShaftPiece`: a crossing (20%), stairs (10%) or a corridor (70%) that fits
@@ -2135,7 +2161,7 @@ mod tests {
             let mut builder = PiecesBuilder::new();
             let mut draws = Random::legacy(3);
             assert_eq!(
-                generate_and_add_piece(
+                grow_piece_from_foot(
                     &start,
                     &mut builder,
                     &mut draws,
@@ -2153,7 +2179,7 @@ mod tests {
         for seed in 0_i64..64 {
             let mut builder = PiecesBuilder::new();
             let mut draws = Random::legacy(seed);
-            let placed = generate_and_add_piece(
+            let placed = grow_piece_from_foot(
                 &start,
                 &mut builder,
                 &mut draws,
