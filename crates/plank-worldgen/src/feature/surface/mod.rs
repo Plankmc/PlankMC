@@ -112,7 +112,7 @@ fn is_air(state: u16) -> bool {
 // ---------------------------------------------------------------------------------------------
 // freeze_top_layer
 
-/// Freeze top layer: over the 16×16 columns from the origin, freezes the water below the
+/// `SnowAndFreezeFeature`: over the 16×16 columns from the origin, freezes the water below the
 /// `MOTION_BLOCKING` surface and lays snow on it where the biome allows, marking snowy blocks.
 #[derive(Debug)]
 struct FreezeTopLayer;
@@ -206,7 +206,7 @@ fn bare_or_snowy_cover(state: u16) -> bool {
 // ---------------------------------------------------------------------------------------------
 // spike
 
-/// Ice spikes: a tapering spike mirrored below its base, on a pillar reaching
+/// `SpikeFeature` (ice spikes): a tapering spike mirrored below its base, on a pillar reaching
 /// down to Y 50.
 #[derive(Debug)]
 struct Spike {
@@ -391,7 +391,7 @@ fn mth_ceil(value: f32) -> i32 {
 // ---------------------------------------------------------------------------------------------
 // blue_ice
 
-/// Blue ice: a blue ice seed in water next to packed ice, grown by 200 random attempts
+/// `BlueIceFeature`: a blue ice seed in water next to packed ice, grown by 200 random attempts
 /// that each need a blue ice neighbour.
 #[derive(Debug)]
 struct BlueIce;
@@ -540,7 +540,7 @@ impl Placer for BlockBlob {
 // ---------------------------------------------------------------------------------------------
 // iceberg
 
-/// Icebergs: a round or elliptic iceberg of `state` at sea level, its part below the
+/// `IcebergFeature`: a round or elliptic iceberg of `state` at sea level, its part below the
 /// water steeper, optionally snow-capped and with a carved-out notch.
 #[derive(Debug)]
 struct Iceberg {
@@ -1092,7 +1092,7 @@ fn clear_layer_cell(level: &mut FeatureLevel<'_>, pos: BlockPos, under_water: bo
 // ---------------------------------------------------------------------------------------------
 // fossil
 
-/// Fossils: a random fossil and its overlay (ores), in a random rotation, buried 15 to
+/// `FossilFeature`: a random fossil and its overlay (ores), in a random rotation, buried 15 to
 /// 24 blocks under the lowest ocean floor of its footprint, unless too many corners of its box
 /// are open.
 #[derive(Debug)]
