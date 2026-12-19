@@ -1385,7 +1385,8 @@ fn score_condition(
         board.score(&target_objective, &target.name),
         board.score(&source_objective, &source.name),
     ) else {
-        return Ok(false);
+        // A missing score makes the condition false; `negate` is `unless`.
+        return Ok(negate);
     };
     Ok(compare.test(target_score.value, source_score.value) != negate)
 }
@@ -1423,8 +1424,12 @@ fn score_condition_node(
                     .then(
                         argument("sourceObjective", ObjectiveArgument)
                             .runs(registry, move |context, exec| {
-                                let matched = score_condition(context, exec, compare, negate)?;
-                                Ok(if matched { 1.into() } else { 0.into() })
+                                if score_condition(context, exec, compare, negate)? {
+                                    exec.success(pass(), false);
+                                    Ok(1.into())
+                                } else {
+                                    Err(conditional_failed())
+                                }
                             })
                             .fork_game(registry, execute, move |context, exec| {
                                 let matched = score_condition(context, exec, compare, negate)?;
@@ -1442,8 +1447,12 @@ fn score_condition_node(
         literal("matches").then(
             argument("range", IntRangeArgument)
                 .runs(registry, move |context, exec| {
-                    let matched = score_matches(context, exec, negate)?;
-                    Ok(if matched { 1.into() } else { 0.into() })
+                    if score_matches(context, exec, negate)? {
+                        exec.success(pass(), false);
+                        Ok(1.into())
+                    } else {
+                        Err(conditional_failed())
+                    }
                 })
                 .fork_game(registry, execute, move |context, exec| {
                     let matched = score_matches(context, exec, negate)?;
@@ -1469,13 +1478,15 @@ fn score_matches(
     let target = holder_of(context, exec, "target")?;
     let objective = context.argument::<String>("targetObjective")?.clone();
     let range = *context.argument::<IntBounds>("range")?;
-    let value = exec
-        .state()
-        .scoreboard
-        .board
-        .score(&objective, &target.name)
-        .map_or(0, |score| score.value);
-    Ok(range.matches(value) != negate)
+    let board = &exec.state().scoreboard.board;
+    if board.objective(&objective).is_none() {
+        return Err(objective_not_found(&objective));
+    }
+    let Some(score) = board.score(&objective, &target.name) else {
+        // A missing score makes the condition false; `negate` is `unless`.
+        return Ok(negate);
+    };
+    Ok(range.matches(score.value) != negate)
 }
 
 /// The source's anchor position (feet, or eyes at 1.62 above for a player).

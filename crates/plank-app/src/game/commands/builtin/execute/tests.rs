@@ -881,3 +881,43 @@ fn store_narrows_like_java() {
     assert_eq!(storage.get("s"), Some(&plank_nbt::Tag::Short(-25536)));
 }
 
+#[test]
+fn if_score_reads_missing_scores_like_vanilla() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("scoreboard players set Alex points 5");
+    // A missing score is false even when the range contains 0, so `unless` passes.
+    levels.rcon("execute if score Nobody points matches 0.. run setblock 23 64 23 minecraft:stone");
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(23, 64, 23)),
+        stone()
+    );
+    levels.rcon(
+        "execute unless score Nobody points matches 0.. run setblock 24 64 24 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(24, 64, 24)),
+        stone()
+    );
+    // The comparator form too.
+    levels.rcon(
+        "execute unless score Alex points = Nobody points run setblock 25 64 25 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(25, 64, 25)),
+        stone()
+    );
+    // An unknown objective is an error, also for `matches` (bare: a forked chain swallows
+    // modifier errors, like vanilla).
+    let answer = levels.rcon("execute if score Alex nope matches 0");
+    assert!(
+        answer.contains("Unknown scoreboard objective 'nope'"),
+        "{answer}"
+    );
+    // The bare condition reports vanilla's pass or fail.
+    let answer = levels.rcon("execute if score Alex points matches 0..");
+    assert!(answer.contains("Test passed"), "{answer}");
+    let answer = levels.rcon("execute if score Alex points matches 10..");
+    assert!(answer.contains("Test failed"), "{answer}");
+}
+
