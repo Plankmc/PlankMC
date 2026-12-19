@@ -528,6 +528,31 @@ fn failed_release_backs_off_to_half_the_minimum() {
     );
 }
 
+/// The anger box is the hive block's cube inflated (8, 6, 8): [pos-8, pos+9] on
+/// each axis. A player 7.7 west is inside it; a player 9.3 east is outside it.
+#[test]
+fn anger_box_is_the_block_cube_inflated() {
+    let pos = BlockPos::new(64, 64, 64);
+    let angered = |player_x: f64| -> bool {
+        let mut world = MemoryWorld::new();
+        let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+        world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+        let bee = world.add_mob("minecraft:bee", Vec3::new(64.5, 64.5, 64.5));
+        world.add_player(crate::world::PlayerFacts::standing(
+            5,
+            Vec3::new(player_x, 64.5, 64.5),
+        ));
+        crate::blocks::beehive::anger_nearby_bees(&mut world, pos);
+        let entity = world.context_ref().entities.get(bee).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob")
+        };
+        mob.mob.target.is_some()
+    };
+    assert!(angered(64.0 - 7.7), "7.7 west is inside [pos-8, pos+9]");
+    assert!(!angered(64.0 + 9.3), "9.3 east is outside [pos-8, pos+9]");
+}
+
 /// A baby bee that grows up inside the hive leaves as an adult: age 0 with the
 /// adult box and the baby flag cleared (`AgeableMob.setAge` crossing zero).
 #[test]
