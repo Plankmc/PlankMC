@@ -1228,3 +1228,198 @@ fn normalize(a: Vec3) -> Vec3 {
         scale(a, 1.0 / length)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::Harness;
+
+    const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
+
+    fn stone_at(h: &mut Harness, x: i32, y: i32, z: i32) {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        h.world.put(BlockPos::new(x, y, z), stone);
+    }
+
+    /// The launch arithmetic keeps its operation grouping: the vector for a level
+    /// four-block shot at 70 degrees is pinned bit for bit, the speed cap and the
+    /// impossible-velocity case reject, and a wall on the arc rejects only when the
+    /// collision check runs.
+    #[test]
+    fn frog_ai6_jump_vector_pins_the_launch_arithmetic() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let gravity = h.mob(|cx| cx.attribute("minecraft:gravity"));
+        assert_eq!(gravity, 0.08, "the scenario gravity");
+        let target = Vec3::new(12.5, 64.0, 8.5);
+        let open = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, false));
+        let open = open.expect("a level shot");
+        assert_eq!(
+            (open.x.to_bits(), open.y.to_bits(), open.z.to_bits()),
+            (4_596_894_296_674_731_527, 4_603_482_164_017_080_697, 0),
+            "launch vector {open:?}"
+        );
+        let capped = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 0.1, 70, false));
+        assert_eq!(capped, None, "over the speed cap");
+        let overhead = h.run(|cx| {
+            calculate_jump_vector_for_angle(cx, Vec3::new(8.5, 70.0, 8.5), 100.0, 70, false)
+        });
+        assert_eq!(overhead, None, "straight up has no level distance");
+        let clear = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, true));
+        assert_eq!(clear, Some(open), "an empty level does not change the shot");
+        for y in 64..=67 {
+            stone_at(&mut h, 10, y, 8);
+        }
+        let blocked = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, true));
+        assert_eq!(blocked, None, "a wall on the arc");
+        let unchecked = h.run(|cx| calculate_jump_vector_for_angle(cx, target, 100.0, 70, false));
+        assert_eq!(unchecked, Some(open), "the same wall is ignored unchecked");
+    }
+
+    /// The sampled walk along a segment: intermediate points step by the smallest
+    /// dimension, the last point checked is the target itself, and a non-positive
+    /// dimension skips the walk.
+    #[test]
+    fn frog_ai6_clear_transition_checks_the_final_point() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let from = Vec3::new(8.5, 64.5, 8.5);
+        let to = Vec3::new(12.5, 64.5, 8.5);
+        let clear = h.run(|cx| is_clear_transition(cx, 0.5, 0.5, from, to));
+        assert!(clear, "open air");
+        stone_at(&mut h, 10, 64, 8);
+        let blocked = h.run(|cx| is_clear_transition(cx, 0.5, 0.5, from, to));
+        assert!(!blocked, "a stone on an intermediate sample");
+        let mut h = Harness::new("minecraft:frog", AT);
+        stone_at(&mut h, 13, 64, 8);
+        let far_to = Vec3::new(13.0, 64.5, 8.5);
+        let at_target = h.run(|cx| is_clear_transition(cx, 0.5, 0.5, from, far_to));
+        assert!(
+            !at_target,
+            "only the final point (the target) touches the stone"
+        );
+        let skipped = h.run(|cx| is_clear_transition(cx, 0.0, 0.5, from, far_to));
+        assert!(skipped, "a zero dimension skips the walk");
+    }
+
+    /// The unreachable list: membership is tested before eviction, the oldest entry
+    /// drops only when a new target arrives at the cap, and every write refreshes
+    /// the 100-tick expiry.
+    #[test]
+    fn frog_ai6_unreachable_targets_evict_only_for_newcomers() {
+        let mut memories = Memories::default();
+        memories.register(MemoryId::UnreachableTongueTargets);
+        let stored = |id: i32| EntityRef::Stored(id);
+        for id in 1..=5 {
+            add_unreachable_target(&mut memories, stored(id));
+        }
+        assert_eq!(
+            memories.entities(MemoryId::UnreachableTongueTargets),
+            [stored(1), stored(2), stored(3), stored(4), stored(5)],
+            "filled to the cap"
+        );
+        assert_eq!(
+            memories.ttl(MemoryId::UnreachableTongueTargets),
+            Some(UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION)
+        );
+        memories.set_with_expiry(
+            MemoryId::UnreachableTongueTargets,
+            MemoryValue::Entities(vec![stored(1), stored(2), stored(3), stored(4), stored(5)]),
+            7,
+        );
+        add_unreachable_target(&mut memories, stored(3));
+        assert_eq!(
+            memories.entities(MemoryId::UnreachableTongueTargets),
+            [stored(1), stored(2), stored(3), stored(4), stored(5)],
+            "an existing target evicts nobody and duplicates nothing"
+        );
+        assert_eq!(
+            memories.ttl(MemoryId::UnreachableTongueTargets),
+            Some(UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION),
+            "the expiry is refreshed"
+        );
+        add_unreachable_target(&mut memories, stored(9));
+        assert_eq!(
+            memories.entities(MemoryId::UnreachableTongueTargets),
+            [stored(2), stored(3), stored(4), stored(5), stored(9)],
+            "the oldest drops for the newcomer"
+        );
+    }
+
+    /// The launch tick: before the prepare time passes nothing moves; at the prepare
+    /// time the chosen vector becomes the motion (unboosted here, so the scale is
+    /// one) and the mid-jump memory is set. Without a chosen jump the tick spends
+    /// one find try.
+    #[test]
+    fn frog_ai6_long_jump_tick_waits_then_launches() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let mut memories = Memories::default();
+        for memory in [MemoryId::LongJumpMidJump, MemoryId::LookTarget] {
+            memories.register(memory);
+        }
+        let chosen = Vec3::new(0.3, 0.6, 0.0);
+        let BehaviorNode::Leaf(leaf) = LongJumpToPreferredBlock::frog_node() else {
+            panic!("a timed leaf");
+        };
+        let BehaviorKind::LongJumpToPreferredBlock(mut jumper) = leaf.behavior else {
+            panic!("a long jump");
+        };
+        jumper.chosen_jump = Some(chosen);
+        jumper.prepare_jump_start = 1000;
+        jumper.find_jump_tries = 5;
+        h.run(|cx| jumper.tick(cx, &mut memories, 1039));
+        assert_eq!(h.mob(|cx| cx.base().motion), Vec3::ZERO, "not yet launched");
+        assert!(!memories.has(MemoryId::LongJumpMidJump), "no mid jump yet");
+        assert_eq!(jumper.find_jump_tries, 5, "no try spent while waiting");
+        h.run(|cx| jumper.tick(cx, &mut memories, 1040));
+        assert_eq!(
+            h.mob(|cx| cx.base().motion),
+            chosen,
+            "launched one prepare duration after the pick"
+        );
+        assert!(memories.has(MemoryId::LongJumpMidJump), "mid jump set");
+        jumper.chosen_jump = None;
+        h.run(|cx| jumper.tick(cx, &mut memories, 1041));
+        assert_eq!(jumper.find_jump_tries, 4, "one try spent looking");
+    }
+
+    /// The tongue tick away from eating range: the path counter runs down, then a
+    /// walk target is set and the counter resets; a target exactly at the eating
+    /// distance is not yet eaten.
+    #[test]
+    fn frog_ai6_tongue_tick_counts_down_then_walks() {
+        let mut h = Harness::new("minecraft:frog", AT);
+        let prey = h
+            .world
+            .add_mob("minecraft:magma_cube", Vec3::new(10.25, 64.0, 8.5));
+        let mut memories = Memories::default();
+        for memory in [MemoryId::WalkTarget, MemoryId::AttackTarget] {
+            memories.register(memory);
+        }
+        memories.set(
+            MemoryId::AttackTarget,
+            MemoryValue::Entity(EntityRef::Stored(prey)),
+        );
+        let mut tongue = ShootTongue {
+            eat_animation_timer: 0,
+            calculate_path_counter: 2,
+            tongue_sound: "minecraft:entity.frog.tongue",
+            eat_sound: "minecraft:entity.frog.eat",
+            state: TongueState::MoveToTarget,
+        };
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+        assert_eq!(
+            tongue.state,
+            TongueState::MoveToTarget,
+            "exactly 1.75 is not eaten"
+        );
+        assert_eq!(tongue.calculate_path_counter, 1, "counting down");
+        assert!(!memories.has(MemoryId::WalkTarget), "no walk target yet");
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+        assert_eq!(tongue.calculate_path_counter, 0);
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+        assert_eq!(
+            tongue.calculate_path_counter, 10,
+            "reset after the walk order"
+        );
+        assert!(memories.has(MemoryId::WalkTarget), "walking to the prey");
+    }
+}
