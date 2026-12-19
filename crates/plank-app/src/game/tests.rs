@@ -888,6 +888,45 @@ fn one_of_two_riders_logging_out_keeps_the_vehicle_with_the_other() {
     );
 }
 
+/// At shutdown a riding player's vehicle stack is saved with them (vanilla's `saveAll`
+/// writes `RootVehicle` through `saveParentVehicle`, and the shutdown disconnect then takes
+/// the stack out of the level before the chunks save), so the next join remounts instead of
+/// finding them dismounted beside a vehicle kept in the chunk records.
+#[test]
+fn a_rider_at_shutdown_saves_the_vehicle_stack() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let pig = state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    state.shutdown();
+    let saved = storage.player(uuid_of("Alex")).expect("the shutdown save");
+    let raw = saved.raw.as_ref().expect("the saved document");
+    let root = raw
+        .compound("RootVehicle")
+        .expect("the RootVehicle the shutdown save carries");
+    assert_eq!(
+        root.compound("Entity").unwrap().string("id"),
+        Some("minecraft:pig")
+    );
+    assert!(
+        state.block_changes.context.entities.get(pig).is_none(),
+        "the stack leaves the level with the save, so the chunk save cannot duplicate it"
+    );
+}
+
 /// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
 /// pig's UUID: `Attach` is written unless `attach` is false (the oracle's `boat_missing`).
 fn paper_root_vehicle(attach: bool) -> (plank_nbt::Compound, u128) {
