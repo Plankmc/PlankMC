@@ -256,6 +256,45 @@ pub(crate) fn is_unobstructed(world: &dyn BlockWorld, aabb: &plank_data::shapes:
         })
 }
 
+/// Whether the type's `checkSpawnObstruction` override drops the default liquid test and
+/// asks only for an unobstructed box: the water animals and the schooling fish, the
+/// ageable water creatures (squid, glow squid, dolphin), the nautiluses, the axolotl, the
+/// guardians, the strider and the drowned. Every other mob keeps the default test.
+fn skips_liquid_test(type_id: i32) -> bool {
+    matches!(
+        crate::entity::types::type_name(type_id),
+        Some(
+            "minecraft:squid"
+                | "minecraft:glow_squid"
+                | "minecraft:cod"
+                | "minecraft:salmon"
+                | "minecraft:pufferfish"
+                | "minecraft:tropical_fish"
+                | "minecraft:dolphin"
+                | "minecraft:axolotl"
+                | "minecraft:nautilus"
+                | "minecraft:zombie_nautilus"
+                | "minecraft:guardian"
+                | "minecraft:elder_guardian"
+                | "minecraft:strider"
+                | "minecraft:drowned"
+        )
+    )
+}
+
+/// The ocelot's part of its obstruction override beyond the box: at or above sea level
+/// with a grass block or leaves directly under it.
+fn ocelot_ground_ok(world: &dyn BlockWorld, mob: &Entity) -> bool {
+    let pos = mob.base.block_pos();
+    if pos.y < world.context_ref().environment.sea_level {
+        return false;
+    }
+    let below_pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    let below = world.state(below_pos);
+    crate::blocks::families::state::name(below) == "minecraft:grass_block"
+        || crate::blocks::families::state::in_tag(below, "minecraft:leaves")
+}
+
 /// The constructed mob's collision/obstruction gate.
 pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     let aabb = mob.base.bounding_box();
@@ -271,22 +310,18 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     ) {
         return super::kinds::iron_golem::check_spawn_obstruction(world, mob);
     }
+    // The ocelot's own override: the default test plus its ground rule.
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ocelot") {
+        return is_unobstructed(world, &aabb)
+            && !contains_liquid(world, &aabb)
+            && ocelot_ground_ok(world, mob);
+    }
     if !is_unobstructed(world, &aabb) {
         return false;
     }
-    // M11c1 GS, IP, PH: the shulker, the vindicator (no restrictions) and the phantom keep
-    // `Mob.checkSpawnObstruction`'s liquid test too; M11c2 WD: the warden (NO_RESTRICTIONS).
-    let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
-        || matches!(
-            crate::entity::types::type_name(mob.base.type_id),
-            Some(
-                "minecraft:shulker"
-                    | "minecraft:vindicator"
-                    | "minecraft:phantom"
-                    | "minecraft:warden"
-            )
-        );
-    !(liquid_test && contains_liquid(world, &aabb))
+    // The default `Mob.checkSpawnObstruction`: no liquid in the box and unobstructed, for
+    // every mob whose override does not drop the liquid test.
+    skips_liquid_test(mob.base.type_id) || !contains_liquid(world, &aabb)
 }
 
 /// `Mob.checkSpawnObstruction` in a generation region (`WorldGenRegion`): such a region sees
@@ -303,17 +338,10 @@ pub fn check_spawn_obstruction_in_generation(world: &dyn BlockWorld, mob: &Entit
     ) {
         return super::kinds::iron_golem::check_spawn_obstruction(world, mob);
     }
-    let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
-        || matches!(
-            crate::entity::types::type_name(mob.base.type_id),
-            Some(
-                "minecraft:shulker"
-                    | "minecraft:vindicator"
-                    | "minecraft:phantom"
-                    | "minecraft:warden"
-            )
-        );
-    !(liquid_test && contains_liquid(world, &aabb))
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ocelot") {
+        return !contains_liquid(world, &aabb) && ocelot_ground_ok(world, mob);
+    }
+    skips_liquid_test(mob.base.type_id) || !contains_liquid(world, &aabb)
 }
 
 /// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):

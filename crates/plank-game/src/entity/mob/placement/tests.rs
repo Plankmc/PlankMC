@@ -396,6 +396,51 @@ fn mv_b2_stray_reads_the_cold_variant_biome_only_in_26_4() {
     });
 }
 
+/// The official default obstruction check refuses liquid anywhere in the mob's box for
+/// every mob without an override, the panda included: its `NO_RESTRICTIONS` placement says
+/// nothing about the check. The same rule serves the generation-region check.
+#[test]
+fn spawn_obstruction_liquid_test_applies_to_the_panda() {
+    let mut world = floor_world();
+    let at = Vec3::new(8.5, 0.0, 8.5);
+    let mut e = JavaRandom::new(1000);
+    let panda = spawn::construct(1, ty("panda"), at, &mut e);
+    assert!(check_obstruction(&world, &panda), "dry ground");
+    assert!(
+        check_spawn_obstruction_in_generation(&world, &panda),
+        "dry ground, generation"
+    );
+
+    // Shallow water in the neighbouring column the panda's box reaches into.
+    world.put(BlockPos::new(9, 0, 8), state("water"));
+    assert!(!check_obstruction(&world, &panda), "liquid in the box");
+    assert!(
+        !check_spawn_obstruction_in_generation(&world, &panda),
+        "liquid in the box, generation"
+    );
+}
+
+/// The ocelot's own obstruction override: unobstructed, no liquid, not below sea level,
+/// and grass block or leaves under it.
+#[test]
+fn spawn_obstruction_ocelot_wants_grass_or_leaves_below() {
+    let mut world = floor_world();
+    world.set_sea_level(-63);
+    let at = Vec3::new(8.5, 0.0, 8.5);
+    let mut e = JavaRandom::new(1000);
+    let ocelot = spawn::construct(1, ty("ocelot"), at, &mut e);
+    assert!(
+        !check_obstruction(&world, &ocelot),
+        "stone under the ocelot"
+    );
+    world.put(BlockPos::new(8, -1, 8), state("grass_block"));
+    assert!(check_obstruction(&world, &ocelot), "grass under the ocelot");
+    assert!(
+        check_spawn_obstruction_in_generation(&world, &ocelot),
+        "grass under the ocelot, generation"
+    );
+}
+
 /// Gates audit: brittle ice (26.4) accepts only polar bears as a spawn floor, like ice and
 /// frosted ice; packed ice accepts monsters.
 #[test]
