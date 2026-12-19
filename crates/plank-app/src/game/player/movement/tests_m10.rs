@@ -1606,6 +1606,37 @@ fn teleport_echo_does_not_resend_support_blocks() {
     assert_eq!(rig.pos(), at);
 }
 
+/// Vanilla's `onGround` is one field: the server travel's landing sets it (and a
+/// fall clears it), so ground contact effects see the travel's state between
+/// packets, not only the last packet's flag.
+#[test]
+fn travel_landing_sets_the_ground_state() {
+    let mut rig = Rig::new();
+    let at = rig.spawn;
+    rig.player().on_ground = false;
+    rig.player().teleport_to(at, 0.0, 0.0);
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    assert!(
+        !rig.player().on_ground(),
+        "the echo validates not on the ground"
+    );
+    rig.tick();
+    assert!(
+        rig.player().on_ground(),
+        "the travel landing puts the player back on the ground"
+    );
+}
+
 /// #14: sprinting on the ground inside a climbable block charges no sprint exhaustion
 /// (`checkMovementStatistics` has its climbable branch before the ground branch).
 #[test]
