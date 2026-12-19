@@ -862,12 +862,10 @@ impl ServerState {
             box_min.y + 2.0,
             box_min.z + 1.0,
         ];
-        if !self
-            .block_changes
-            .context
-            .entities
-            .entities_in(&aabb, |_| true)
-            .is_empty()
+        // `level.getEntities(null, box)`: records and player proxies alike, no predicate.
+        let entities = &self.block_changes.context.entities;
+        if !entities.entities_in(&aabb, |_| true).is_empty()
+            || !entities.players_in(&aabb).is_empty()
         {
             return InteractionResult::Fail;
         }
