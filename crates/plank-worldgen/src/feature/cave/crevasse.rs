@@ -213,42 +213,134 @@ impl Crevasse {
             .collect();
     }
 
-    /// `appendBranchColumns`: walk a branch from the origin, collecting the carvable columns
-    /// under its tapering footprint.
+    /// Moves the branch cursor one step and turns the heading. Draw order
+    /// matters: the gaussian turn first, then the float it is scaled by; the
+    /// cursor moves along the old heading before either draw.
     #[allow(
         clippy::too_many_arguments,
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
         clippy::cast_sign_loss,
-        reason = "vanilla's float-heavy branch walk"
+        reason = "float-heavy branch heading"
     )]
-    fn append_branch_columns(
+    fn advance_along_branch(
+        &self,
+        cursor_x: &mut f64,
+        cursor_z: &mut f64,
+        heading: &mut f32,
+        heading_acceleration: &mut f32,
+        random: &mut Random,
+    ) -> (i32, i32) {
+        *cursor_x += f64::from(*heading).cos();
+        *cursor_z += f64::from(*heading).sin();
+        let turn_direction = random.next_gaussian() as f32;
+        let turn_magnitude = random.next_float();
+        let half_acceleration = *heading_acceleration * 0.5;
+        *heading_acceleration =
+            half_acceleration + turn_direction * turn_magnitude * self.twistiness;
+        *heading += *heading_acceleration * self.turn_factor;
+        (cursor_x.floor() as i32, cursor_z.floor() as i32)
+    }
+
+    /// How many further carvable blocks lie below a column surface, capped so
+    /// the stored depth (the carved cells below the surface) stays in bounds.
+    fn carvable_depth_below(&self, level: &FeatureLevel<'_>, surface: BlockPos, limit: i32) -> i32 {
+        let mut stored_depth = 0;
+        let mut probe = offset(surface, 0, -1, 0);
+        while stored_depth + 1 < limit && self.carvable_blocks.test(level, probe) {
+            stored_depth += 1;
+            probe = offset(probe, 0, -1, 0);
+        }
+        stored_depth
+    }
+
+    /// Stamps one step's tapered footprint: every cell inside the radius that
+    /// is not already collected gets a column on its own carvable surface.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "one footprint stamp needs its centre, radius and depth cap"
+    )]
+    fn stamp_the_tapered_footprint(
+        &self,
+        columns: &mut HashMap<i64, CarveColumn>,
+        level: &FeatureLevel<'_>,
+        centre_x: i32,
+        centre_z: i32,
+        guide_surface_y: i32,
+        radius: f32,
+        depth_limit: i32,
+    ) {
+        let radius_squared = radius * radius;
+        let reach = radius.ceil() as i32;
+        for x in centre_x - reach..=centre_x + reach {
+            for z in centre_z - reach..=centre_z + reach {
+                let dx = x - centre_x;
+                let dz = z - centre_z;
+                if ((dx * dx + dz * dz) as f32) > radius_squared {
+                    continue;
+                }
+                let index = ChunkPos::new(x, z).pack();
+                if columns.contains_key(&index) {
+                    continue;
+                }
+                let Some((column_surface, column_block)) = self.highest_carvable_block_in_window(
+                    level,
+                    BlockPos::new(x, guide_surface_y, z),
+                    self.column_surface_search_range,
+                ) else {
+                    continue;
+                };
+                columns.insert(
+                    index,
+                    CarveColumn {
+                        surface: column_surface,
+                        original_surface: column_block,
+                        depth: self.carvable_depth_below(level, column_surface, depth_limit),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Walks a branch from the origin, collecting the carvable columns under
+    /// its tapering footprint; the heading update of each step happens before
+    /// that step's surface is looked up under the cursor.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "float-heavy branch walk"
+    )]
+    fn walk_a_branch_collecting_its_columns(
         &self,
         columns: &mut HashMap<i64, CarveColumn>,
         level: &FeatureLevel<'_>,
         origin: BlockPos,
         branch_length: i32,
         carve_depth: i32,
-        mut yaw: f32,
+        heading: f32,
         random: &mut Random,
     ) {
         let mut cursor_x = f64::from(origin.x);
         let mut cursor_z = f64::from(origin.z);
-        let mut previous_surface_y = origin.y;
-        let mut yaw_acceleration = 0.0f32;
+        let mut last_surface_y = origin.y;
+        let mut heading = heading;
+        let mut heading_acceleration = 0.0f32;
         for step_index in 0..branch_length {
-            cursor_x += f64::from(yaw).cos();
-            cursor_z += f64::from(yaw).sin();
-            let turn_direction = random.next_gaussian() as f32;
-            let turn_magnitude = random.next_float();
-            let half = yaw_acceleration * 0.5;
-            yaw_acceleration = half + turn_direction * turn_magnitude * self.twistiness;
-            yaw += yaw_acceleration * self.turn_factor;
-            let block_x = cursor_x.floor() as i32;
-            let block_z = cursor_z.floor() as i32;
-            let Some((surface_pos, _)) = self.highest_carvable_block_in_window(
+            let (block_x, block_z) = self.advance_along_branch(
+                &mut cursor_x,
+                &mut cursor_z,
+                &mut heading,
+                &mut heading_acceleration,
+                random,
+            );
+            let Some((guide_pos, _)) = self.highest_carvable_block_in_window(
                 level,
-                BlockPos::new(block_x, previous_surface_y, block_z),
+                BlockPos::new(block_x, last_surface_y, block_z),
                 self.cursor_surface_search_range,
             ) else {
                 continue;
@@ -256,46 +348,17 @@ impl Crevasse {
             let progress = step_index as f32 / branch_length as f32;
             let taper = 1.0 - progress * self.tapering;
             let radius = (self.max_width as f32 * 0.5 * taper).max(0.5);
-            let radius_squared = radius * radius;
-            let max_depth = ((carve_depth as f32 * taper) as i32).max(1);
-            let expanded = radius.ceil() as i32;
-            for x in block_x - expanded..=block_x + expanded {
-                for z in block_z - expanded..=block_z + expanded {
-                    let dx = x - block_x;
-                    let dz = z - block_z;
-                    if ((dx * dx + dz * dz) as f32) > radius_squared {
-                        continue;
-                    }
-                    let index = ChunkPos::new(x, z).pack();
-                    if columns.contains_key(&index) {
-                        continue;
-                    }
-                    let Some((column_surface, column_block)) = self
-                        .highest_carvable_block_in_window(
-                            level,
-                            BlockPos::new(x, surface_pos.y, z),
-                            self.column_surface_search_range,
-                        )
-                    else {
-                        continue;
-                    };
-                    let mut depth = 1;
-                    let mut test_pos = offset(column_surface, 0, -1, 0);
-                    while depth < max_depth && self.carvable_blocks.test(level, test_pos) {
-                        depth += 1;
-                        test_pos = offset(test_pos, 0, -1, 0);
-                    }
-                    columns.insert(
-                        index,
-                        CarveColumn {
-                            surface: column_surface,
-                            original_surface: column_block,
-                            depth: depth - 1,
-                        },
-                    );
-                }
-            }
-            previous_surface_y = surface_pos.y;
+            let depth_limit = ((carve_depth as f32 * taper) as i32).max(1);
+            self.stamp_the_tapered_footprint(
+                columns,
+                level,
+                block_x,
+                block_z,
+                guide_pos.y,
+                radius,
+                depth_limit,
+            );
+            last_surface_y = guide_pos.y;
         }
     }
 
@@ -413,7 +476,7 @@ impl Placer for Crevasse {
         let fill_depth = self.fill_depth.sample(random);
         let mut columns: HashMap<i64, CarveColumn> = HashMap::with_capacity(50);
         for direction in 0..2 {
-            self.append_branch_columns(
+            self.walk_a_branch_collecting_its_columns(
                 &mut columns,
                 level,
                 origin,
@@ -647,7 +710,7 @@ mod tests {
             let crevasse = decoded_ice_crevasse();
             let mut columns: HashMap<i64, CarveColumn> = HashMap::new();
             let mut random = Random::legacy(42);
-            crevasse.append_branch_columns(
+            crevasse.walk_a_branch_collecting_its_columns(
                 &mut columns,
                 &level,
                 BlockPos::new(8, 10, 8),
