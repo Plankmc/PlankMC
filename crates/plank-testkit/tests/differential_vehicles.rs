@@ -62,6 +62,7 @@ async fn ride_long(
         .summon(&format!("ride_{label}"), label, at, &nbt)
         .await?;
     lab.steps("settle vehicle", settle).await?;
+    let mount_from = lab.s.records().len();
     if label == "strider" {
         // Equip the saddle by hand (and clear the main hand again) so the mounting
         // interact that follows runs with an empty main hand on both servers.
@@ -71,7 +72,6 @@ async fn ride_long(
             .await?;
         lab.steps("saddle hand cleared", 1).await?;
     }
-    let mount_from = lab.s.records().len();
     lab.interact("mount vehicle", &vehicle).await?;
     lab.steps("mounted vehicle", 2).await?;
     let passenger_lines: Vec<String> = (mount_from..lab.s.records().len())
@@ -128,7 +128,8 @@ async fn ride_long(
         &vehicle_line,
     );
     lab.cmd(&format!("kill @e[tag={tag}]")).await?;
-    lab.steps("vehicle cleared", 4).await?;
+    // The dismount's boarding cooldown (60 ticks) must pass before the next mount.
+    lab.steps("vehicle cleared", 65).await?;
     Ok(())
 }
 
