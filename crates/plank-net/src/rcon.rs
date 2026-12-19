@@ -7,7 +7,10 @@
 //!   unless that read holds exactly one whole packet of at least 10 bytes (so requests are
 //!   never pipelined);
 //! * type 3 logs in: a non-empty body equal to `rcon.password` is answered with an empty
-//!   type-2 packet carrying the request id; anything else with id -1 (and logs out);
+//!   type-2 packet carrying the request id; anything else with id -1 (and logs out).
+//!   A refused login is answered only after [`AUTH_FAILURE_DELAY`], and a connection is
+//!   closed after [`MAX_FAILED_AUTH`] refusals or [`IDLE_TIMEOUT`] of silence; the packets
+//!   themselves stay vanilla's;
 //! * type 2 runs a command (unauthenticated: the id -1 answer); the output comes back as type-0
 //!   packets of at most 4096 UTF-16 units each, always at least one;
 //! * any other type is answered `Unknown request <hex type>`.
@@ -37,6 +40,12 @@ pub const TYPE_COMMAND: i32 = 2;
 pub const TYPE_RESPONSE: i32 = 0;
 /// The request id of a refused login or an unauthenticated command.
 pub const AUTH_FAILURE_ID: i32 = -1;
+/// How long a failed login is left unanswered before the refusal is sent.
+pub const AUTH_FAILURE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+/// Failed logins after which a connection is closed.
+pub const MAX_FAILED_AUTH: u32 = 3;
+/// How long a connection may stay silent between requests before it is closed.
+pub const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// RCON settings (`enable-rcon`, `rcon.port`, `rcon.password`; the address is `rcon.ip`,
 /// `server-ip` when that key is absent).
@@ -67,6 +76,9 @@ struct Shared {
     password: String,
     gateway: Arc<dyn RconGateway>,
     next_request: AtomicU64,
+    auth_failure_delay: std::time::Duration,
+    max_failed_auth: u32,
+    idle_timeout: std::time::Duration,
 }
 
 impl RconServer {
@@ -92,6 +104,9 @@ impl RconServer {
                 password: settings.password,
                 gateway,
                 next_request: AtomicU64::new(1),
+                auth_failure_delay: AUTH_FAILURE_DELAY,
+                max_failed_auth: MAX_FAILED_AUTH,
+                idle_timeout: IDLE_TIMEOUT,
             }),
         }))
     }
@@ -135,8 +150,13 @@ async fn client(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     // Vanilla reuses one buffer: fields past the end of a short read come from earlier ones.
     let mut buf = [0u8; MAX_REQUEST];
     let mut authed = false;
+    let mut failed_auths: u32 = 0;
     loop {
-        let read = stream.read(&mut buf).await?;
+        // A connection silent past the idle timeout is closed.
+        let read = match tokio::time::timeout(shared.idle_timeout, stream.read(&mut buf)).await {
+            Ok(read) => read?,
+            Err(_) => return Ok(()),
+        };
         if read < 10 {
             return Ok(());
         }
@@ -160,10 +180,18 @@ async fn client(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                 let password = body(&buf, read)?;
                 if !password.is_empty() && password == shared.password {
                     authed = true;
+                    failed_auths = 0;
                     send(&mut stream, id, TYPE_COMMAND, "").await?;
                 } else {
                     authed = false;
+                    failed_auths += 1;
+                    // The refusal is delayed, and too many failures close the connection:
+                    // guessing the password from one connection stays slow and short.
+                    tokio::time::sleep(shared.auth_failure_delay).await;
                     send(&mut stream, AUTH_FAILURE_ID, TYPE_COMMAND, "").await?;
+                    if failed_auths >= shared.max_failed_auth {
+                        return Ok(());
+                    }
                 }
             }
             other => {
@@ -283,6 +311,36 @@ mod tests {
                 self.answer.clone()
             });
         }
+    }
+
+    /// Like [`start`], with the failed-auth delay, attempt limit and idle timeout shrunk
+    /// to test size.
+    async fn start_tuned(
+        delay: Duration,
+        max_failed: u32,
+        idle: Duration,
+    ) -> (SocketAddr, Arc<Echo>) {
+        let gateway = Arc::new(Echo {
+            answer: String::new(),
+            seen: Mutex::new(Vec::new()),
+        });
+        let mut server = RconServer::bind(
+            RconSettings {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                password: "secret".to_owned(),
+            },
+            gateway.clone(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let shared = Arc::get_mut(&mut server.shared).unwrap();
+        shared.auth_failure_delay = delay;
+        shared.max_failed_auth = max_failed;
+        shared.idle_timeout = idle;
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.run(std::future::pending()));
+        (addr, gateway)
     }
 
     async fn start(answer: &str) -> (SocketAddr, Arc<Echo>) {
@@ -429,6 +487,57 @@ mod tests {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream.write_all(&[5, 0, 0, 0, 1]).await.unwrap();
         assert!(closed(&mut stream).await);
+    }
+
+    #[tokio::test]
+    async fn failed_auth_is_delayed_and_the_connection_is_limited() {
+        let (addr, _gateway) =
+            start_tuned(Duration::from_millis(250), 3, Duration::from_secs(60)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        let started = std::time::Instant::now();
+        request(&mut stream, 1, TYPE_AUTH, "wrong").await;
+        assert_eq!(read_packet(&mut stream).await.0, -1);
+        assert!(
+            started.elapsed() >= Duration::from_millis(240),
+            "a failed login is answered only after the delay"
+        );
+
+        // Two more failures reach the limit; the third failure answer closes the connection.
+        request(&mut stream, 2, TYPE_AUTH, "wrong").await;
+        assert_eq!(read_packet(&mut stream).await.0, -1);
+        request(&mut stream, 3, TYPE_AUTH, "wrong").await;
+        assert_eq!(read_packet(&mut stream).await.0, -1);
+        assert!(
+            closed(&mut stream).await,
+            "the connection closes at the limit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successful_auth_before_the_limit_still_works() {
+        let (addr, gateway) =
+            start_tuned(Duration::from_millis(20), 3, Duration::from_secs(60)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        request(&mut stream, 1, TYPE_AUTH, "wrong").await;
+        assert_eq!(read_packet(&mut stream).await.0, -1);
+        request(&mut stream, 2, TYPE_AUTH, "secret").await;
+        assert_eq!(read_packet(&mut stream).await.0, 2);
+        request(&mut stream, 3, TYPE_COMMAND, "list").await;
+        assert_eq!(read_packet(&mut stream).await.2, "ran list");
+        assert_eq!(gateway.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_idle_connection_times_out() {
+        let (addr, _gateway) = start_tuned(Duration::ZERO, 3, Duration::from_millis(150)).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        request(&mut stream, 1, TYPE_AUTH, "secret").await;
+        assert_eq!(read_packet(&mut stream).await.0, 1);
+        assert!(
+            closed(&mut stream).await,
+            "a connection silent past the idle timeout is closed"
+        );
     }
 
     #[test]
