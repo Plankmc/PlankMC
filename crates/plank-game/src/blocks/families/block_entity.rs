@@ -141,6 +141,13 @@ pub fn default_fields(kind: u32) -> Compound {
             // block's own value back (here: not automatic).
             c = crate::blocks::command_block::Fields::fresh_fields(false);
         }
+        "minecraft:structure_block" => {
+            // `newBlockEntity` sets the mode from the block; [`new_for_block`] puts the
+            // block's own mode back (here: the default state's LOAD).
+            c = crate::blocks::structure_block::Fields::fresh_fields(
+                crate::blocks::structure_block::Mode::Load,
+            );
+        }
         "minecraft:sculk_sensor"
         | "minecraft:calibrated_sculk_sensor"
         | "minecraft:sculk_shrieker"
@@ -165,8 +172,9 @@ pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntit
 }
 
 /// [`new_with_defaults`] for the block entity a block change to `state` creates at `pos`
-/// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`, and a
-/// command block its `auto` (the repeating block is automatic).
+/// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`, a
+/// command block its `auto` (the repeating block is automatic), and a structure block
+/// its `mode`.
 pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity> {
     let mut entity = new_with_defaults(kind, pos.x, pos.y, pos.z)?;
     if kind_name(kind) == "minecraft:crafter" {
@@ -179,6 +187,12 @@ pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity
         && crate::blocks::command_block::automatic_of(state)
     {
         entity.nbt.insert("auto", Tag::Byte(1));
+    }
+    if kind_name(kind) == "minecraft:structure_block" {
+        let mode = crate::blocks::structure_block::mode_of(state);
+        entity
+            .nbt
+            .insert("mode", Tag::String(mode.legacy_name().to_owned()));
     }
     Some(entity)
 }

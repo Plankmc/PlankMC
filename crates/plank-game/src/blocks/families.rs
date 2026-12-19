@@ -1398,6 +1398,9 @@ impl BlockBehaviour for FamiliesBehaviour {
                     }),
                 );
             }
+            _ if super::structure_block::is_structure_block(state) => {
+                super::structure_block::set_placed_by(world, pos);
+            }
             // A placed kelp head draws its random age (`growth_plants::placement_head_age`).
             Reactor::Kelp => growth_plants::draw_head_age(world),
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
