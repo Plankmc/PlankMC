@@ -59,6 +59,13 @@ async fn ride_long(
     let start = vehicle_pos(lab).await?;
     lab.interact("mount vehicle", &vehicle).await?;
     lab.steps("mounted vehicle", 2).await?;
+    let passengers = lab
+        .cmd("data get entity @e[tag=m,limit=1] Passengers")
+        .await?;
+    anyhow::ensure!(
+        passengers.contains("player"),
+        "{label}: not mounted after interact: {passengers:?}"
+    );
     let from = lab.s.records().len();
     for i in 1..=steps {
         move_vehicle(
