@@ -5,6 +5,8 @@
 //! [`super::LlamaData::caravan_tail`]) as entity ids; they are not saved. A llama whose head
 //! dies or whose leash breaks leaves the chain.
 
+use plank_types::Vec3;
+
 use crate::entity::ai::AiCx;
 use crate::entity::ai::goal::target::{dist_sqr, inflate};
 use crate::entity::ai::goal::{Flags, MOVE};
@@ -188,64 +190,79 @@ impl Links {
     }
 }
 
+/// The llamas near `me` inside `area`, each with its squared distance from `from`.
+fn neighbouring_llamas(
+    cx: &mut AiCx<'_, '_>,
+    me: i32,
+    area: &plank_data::shapes::Aabb,
+    from: Vec3,
+) -> Vec<Links> {
+    let facts = cx.mob.living_in_of(
+        area,
+        &|type_id, is_player| !is_player && is_llama_type(type_id),
+        &mut |_| true,
+    );
+    let world = &*cx.mob.world;
+    let mut neighbours = Vec::new();
+    for found in facts {
+        let EntityRef::Stored(id) = found.entity else {
+            continue;
+        };
+        if id == me {
+            continue;
+        }
+        let Some(mut links) = Links::of(world, id) else {
+            continue;
+        };
+        links.dist_sqr = dist_sqr(from, found.pos);
+        neighbours.push(links);
+    }
+    neighbours
+}
+
+/// The llama to join: the nearest open caravan tail if there is one, else the nearest
+/// leashed llama with no tail yet. A later candidate at the same distance wins.
+fn closest_joinable(neighbours: &[Links]) -> Option<Links> {
+    let mut best_tail: Option<Links> = None;
+    let mut best_leashed: Option<Links> = None;
+    for candidate in neighbours {
+        if candidate.in_caravan && !candidate.has_tail {
+            match best_tail {
+                Some(current) if candidate.dist_sqr > current.dist_sqr => {}
+                _ => best_tail = Some(*candidate),
+            }
+        }
+        if candidate.leashed && !candidate.has_tail {
+            match best_leashed {
+                Some(current) if candidate.dist_sqr > current.dist_sqr => {}
+                _ => best_leashed = Some(*candidate),
+            }
+        }
+    }
+    best_tail.or(best_leashed)
+}
+
 impl LlamaFollowCaravanGoal {
     /// `canUse`: joins the nearest caravan tail, else the nearest leashed llama.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let me = cx.mob.id;
-        let leashed = is_leashed(&*cx.mob.world, me);
-        let in_caravan = read_llama(&*cx.mob.world, me, LlamaData::in_caravan).unwrap_or(false);
-        if leashed || in_caravan {
+        if is_leashed(&*cx.mob.world, me)
+            || read_llama(&*cx.mob.world, me, LlamaData::in_caravan).unwrap_or(false)
+        {
             return false;
         }
         let area = inflate(cx.mob.base().bounding_box(), 9.0, 4.0, 9.0);
-        let pos = cx.mob.base().pos;
-        let facts = cx.mob.living_in_of(
-            &area,
-            &|type_id, is_player| !is_player && is_llama_type(type_id),
-            &mut |_| true,
-        );
-        let world = &*cx.mob.world;
-        let candidates: Vec<Links> = facts
-            .into_iter()
-            .filter_map(|facts| {
-                let EntityRef::Stored(id) = facts.entity else {
-                    return None;
-                };
-                let mut links = Links::of(world, id)?;
-                if links.id == me {
-                    return None;
-                }
-                links.dist_sqr = dist_sqr(pos, facts.pos);
-                Some(links)
-            })
-            .collect();
-        let nearest = |filter: &dyn Fn(&Links) -> bool| {
-            candidates
-                .iter()
-                .filter(|candidate| filter(candidate))
-                .fold(None::<(f64, i32)>, |best, candidate| match best {
-                    Some((best_dist, _)) if candidate.dist_sqr > best_dist => {
-                        Some((best_dist, candidate.id))
-                    }
-                    _ => Some((candidate.dist_sqr, candidate.id)),
-                })
-                .map(|(_, id)| id)
-        };
-        let closest = nearest(&|candidate| candidate.in_caravan && !candidate.has_tail)
-            .or_else(|| nearest(&|candidate| candidate.leashed && !candidate.has_tail));
-        let Some(closest) = closest else {
+        let neighbours = neighbouring_llamas(cx, me, &area, cx.mob.base().pos);
+        let Some(chosen) = closest_joinable(&neighbours) else {
             return false;
         };
-        let Some(candidate) = candidates.iter().find(|candidate| candidate.id == closest) else {
-            return false;
-        };
-        if candidate.dist_sqr < 4.0 {
+        if chosen.dist_sqr < 4.0 {
             return false;
         }
-        if !candidate.leashed && !first_is_leashed(world, closest, 1) {
+        if !chosen.leashed && !first_is_leashed(&*cx.mob.world, chosen.id, 1) {
             return false;
         }
-        join_caravan(&mut *cx.mob.world, me, closest);
+        join_caravan(&mut *cx.mob.world, me, chosen.id);
         true
     }
 
