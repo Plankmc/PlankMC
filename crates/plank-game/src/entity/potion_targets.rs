@@ -158,27 +158,46 @@ pub fn water_candidate_mobs(world: &dyn BlockWorld, area: &[f64; 6]) -> Vec<Wate
 }
 
 /// `Entity.extinguishFire` of a stored mob: the burning sound when it burns (`volume 0.7`,
-/// pitch `1.6 + (r1 − r2) × 0.4`), then `clearFire`.
+/// pitch `1.6 + (r1 − r2) × 0.4`), then `clearFire`. 26.4 gates the sound on silence and the
+/// 20-tick cooldown (the fire clears either way; 26.3 plays even when silent).
 pub fn extinguish_stored(world: &mut dyn BlockWorld, candidate: &WaterCandidate) {
     let EntityRef::Stored(id) = candidate.entity else {
         return;
     };
     if candidate.on_fire {
-        let random = &mut world.context().entity_random;
-        let first = random.next_float();
-        let second = random.next_float();
-        let pitch = 1.6 + (first - second) * 0.4;
-        if let Some(sound) =
-            crate::blocks::sign::sound_id("minecraft:entity.generic.extinguish_fire")
-        {
-            world.context().events.entities.push(EntityEvent::Sound {
-                sound,
-                source: candidate.source,
-                pos: candidate.feet,
-                volume: 0.7,
-                pitch,
-                except: None,
-            });
+        let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        let play = {
+            let Some(entity) = world.context().entities.get_mut(id) else {
+                return;
+            };
+            if in_26_4 {
+                if entity.base.extinguish_sound_cooldown > 0 {
+                    false
+                } else {
+                    entity.base.extinguish_sound_cooldown = 20;
+                    !entity.base.silent
+                }
+            } else {
+                true
+            }
+        };
+        if play {
+            let random = &mut world.context().entity_random;
+            let first = random.next_float();
+            let second = random.next_float();
+            let pitch = 1.6 + (first - second) * 0.4;
+            if let Some(sound) =
+                crate::blocks::sign::sound_id("minecraft:entity.generic.extinguish_fire")
+            {
+                world.context().events.entities.push(EntityEvent::Sound {
+                    sound,
+                    source: candidate.source,
+                    pos: candidate.feet,
+                    volume: 0.7,
+                    pitch,
+                    except: None,
+                });
+            }
         }
     }
     if let Some(entity) = world.context().entities.get_mut(id) {

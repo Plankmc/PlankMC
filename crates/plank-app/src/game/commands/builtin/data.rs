@@ -10,7 +10,8 @@
 //! from an SNBT value (`value`).
 //!
 //! Differences from vanilla: `compute` (loot number providers) is not registered. A player's
-//! data is the stored document with the live position, rotation and dimension.
+//! data is the stored document with the live position, rotation, dimension, game mode and
+//! tags.
 
 use plank_brigadier::{
     ArgumentType, CommandSyntaxError, Requirement, argument, arguments::double_arg,
@@ -712,6 +713,16 @@ fn player_data(
         .living_save_raw()
         .map_or_default(std::sync::Arc::unwrap_or_clone);
     data.remove("id");
+    // `Entity.saveWithoutId`: `Tags` is the live set, only when it is not empty. The
+    // loaded document may still hold the list it was saved with.
+    if player.tags().is_empty() {
+        data.remove("Tags");
+    } else {
+        data.insert(
+            "Tags",
+            Tag::List(player.tags().iter().cloned().map(Tag::String).collect()),
+        );
+    }
     player.write_sleeping(&mut data);
     let pos = player.pos();
     data.insert(
@@ -947,6 +958,7 @@ mod shape {
 #[cfg(test)]
 mod tests {
     use super::super::setblock::test_support::{args, key, server};
+    use super::player_data;
     use plank_types::Identifier;
 
     /// A target in another level is read and written there, not in the command's level: a
@@ -1411,5 +1423,50 @@ mod tests {
         assert_eq!(server.only_key(), "argument.id.invalid");
         let id = Identifier::parse("minecraft:test").unwrap();
         assert_eq!(id.to_string(), "minecraft:test");
+    }
+
+    /// `/data get entity <player>` builds the document from the stored file plus the live
+    /// state; `Tags` comes from the live set (`Entity.saveWithoutId`), never from the file.
+    #[test]
+    fn a_player_document_builds_tags_from_the_live_set() {
+        use std::sync::Arc;
+
+        use plank_ports::{LevelId, PlayerData, PlayerLoadResult, StoredPlayer};
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, state_with_levels, three_levels};
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        let mut raw = plank_nbt::Compound::new();
+        raw.insert(
+            "Tags",
+            plank_nbt::Tag::List(vec![plank_nbt::Tag::String("stale".to_owned())]),
+        );
+        storage.script_player(
+            plank_types::GameProfile::offline("Alex").id,
+            PlayerLoadResult::Loaded(Box::new(PlayerData {
+                stored: StoredPlayer::default(),
+                raw: Arc::new(raw),
+            })),
+        );
+        let _alex = join(&mut state, &storage, &channel, 1, "Alex");
+        run(&mut state, &storage, &channel, 8);
+        assert_eq!(state.players[&1].tags(), ["stale"]);
+
+        // The live set changes after the join: the file's old list must not come back.
+        state.players.get_mut(&1).unwrap().tags_mut().clear();
+        let data = player_data(&mut state, 1);
+        assert_eq!(data.list("Tags"), None, "an empty set writes no key");
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .tags_mut()
+            .extend(["fresh".to_owned()]);
+        let data = player_data(&mut state, 1);
+        assert_eq!(
+            data.list("Tags"),
+            Some(&[plank_nbt::Tag::String("fresh".to_owned())][..])
+        );
     }
 }

@@ -606,8 +606,56 @@ fn extinguish_sound() {
     let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
     body.ticks_frozen = 10;
     body.silent = true;
+    // 26.3 plays the level sound even for a silent entity; 26.4 skips it (and sets the
+    // 20-tick cooldown).
     tick(&mut host, &mut body);
-    assert!(host.sounds().is_empty());
+    assert_eq!(host.sounds().len(), 1, "26.3 silent still plays");
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+        body.ticks_frozen = 10;
+        body.silent = true;
+        tick(&mut host, &mut body);
+        assert!(host.sounds().is_empty(), "26.4 silent skips");
+        assert_eq!(body.extinguish_sound_cooldown, 20);
+    });
+}
+
+/// 26.4's extinguish sound cooldown: a second extinguish within 20 ticks draws and plays
+/// nothing; the burning tick counts it down.
+#[test]
+fn extinguish_sound_cooldown_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), st("minecraft:water"));
+        world.context().entity_random = JavaRandom::new(5);
+        let mut host = Host::new(world);
+        let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+        body.remaining_fire_ticks = 60;
+        tick(&mut host, &mut body);
+        assert_eq!(host.sounds().len(), 1);
+        assert_eq!(body.extinguish_sound_cooldown, 20);
+        // Burning again at once: put out silently, no pitch draw.
+        body.remaining_fire_ticks = 60;
+        let before = host.world.context_ref().entity_random.state();
+        tick(&mut host, &mut body);
+        assert!(body.remaining_fire_ticks < 0, "still put out");
+        assert!(host.sounds().is_empty(), "cooldown suppresses the sound");
+        assert_eq!(
+            host.world.context_ref().entity_random.state(),
+            before,
+            "no pitch drawn on cooldown"
+        );
+        // Twenty burning ticks count it down to zero; the next extinguish plays again.
+        for _ in 0..20 {
+            burn_tick(&mut host, &mut body, false);
+        }
+        assert_eq!(body.extinguish_sound_cooldown, 0);
+        body.remaining_fire_ticks = 60;
+        tick(&mut host, &mut body);
+        assert_eq!(host.sounds().len(), 1);
+    });
 }
 
 #[test]

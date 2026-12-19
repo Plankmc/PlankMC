@@ -416,16 +416,23 @@ fn m9b_item_use_on(
 /// `MinecartItem.useOn`: a minecart item clicked on a rail spawns its cart at the rail's
 /// centre (0.0625 above it, half a block more on a slope) and is used; on anything else the
 /// use fails. In creative the count is restored by [`use_item_on`].
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the caller's dispatch is by item name; the outcome is always produced here"
+)]
 fn minecart_item_use_on(
     world: &mut dyn BlockWorld,
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
-    let kind = crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())?;
     let state = world.state(hit.pos);
     if !crate::blocks::is_rail(state) {
         return Some(UseOutcome::of(InteractionResult::Fail));
     }
+    // 26.4: the cart's type is the stack's `entity_data` type; absent or not a minecart fails.
+    let Some(kind) = crate::entity::vehicle::VehicleKind::minecart_of_stack(stack) else {
+        return Some(UseOutcome::of(InteractionResult::Fail));
+    };
     let offset = if crate::rail::state::shape(state).is_slope() {
         0.5
     } else {
@@ -1462,6 +1469,124 @@ mod tests {
         let mut stick = item("stick", 1);
         let outcome = use_held(&mut world, &who, &mut stick, &mut ItemUse::new(4.5));
         assert_eq!(outcome.result, InteractionResult::Pass);
+    }
+
+    /// 26.4 `BoatItem`/`MinecartItem`: the spawned type comes from the stack's
+    /// `entity_data` component (absent or not a boat/minecart type fails); 26.3 uses the
+    /// item's own type.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "both items, both versions, three cases each"
+    )]
+    fn boat_and_minecart_types_come_from_entity_data_in_26_4() {
+        use std::sync::Arc;
+
+        use plank_data::{GameVersion, game_data};
+        use plank_items::components::nbt::TypedData;
+        use plank_items::components::{ComponentType, ComponentValue};
+        use plank_items::registry::{EntityTypes, Ref};
+
+        use crate::entity::vehicle::VehicleKind;
+        use crate::entity::vehicle::record::{BoatWood, MinecartKind};
+
+        fn with_entity_data(stack: &mut ItemStack, type_name: &str) {
+            let data = TypedData::<EntityTypes>::new(
+                Ref::from_name(type_name).unwrap(),
+                plank_nbt::Compound::new(),
+            );
+            stack.set(
+                ComponentType::ENTITY_DATA,
+                ComponentValue::EntityData(Arc::new(data)),
+            );
+        }
+        fn boat_kinds(world: &MemoryWorld) -> Vec<crate::entity::vehicle::VehicleKind> {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    crate::entity::EntityKind::Vehicle(v) => Some(v.kind),
+                    _ => None,
+                })
+                .collect()
+        }
+        let boat_run = |version: GameVersion, data: Option<&str>| {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                world.put(p(0, -1, 0), s("stone"));
+                let who = looking_down(GameMode::Survival, 0.5, 0.5);
+                let mut stack = item("oak_boat", 2);
+                match data {
+                    Some(name) => with_entity_data(&mut stack, name),
+                    None => stack.remove(ComponentType::ENTITY_DATA),
+                }
+                let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+                (outcome.result, boat_kinds(&world), stack.count())
+            })
+        };
+        let plain_boat = VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: false,
+        };
+        let chest_boat = VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: true,
+        };
+        assert_eq!(
+            boat_run(GameVersion::V26_3, Some("minecraft:oak_chest_boat")),
+            (SUCCESS, vec![plain_boat], 1),
+            "26.3 ignores the component"
+        );
+        assert_eq!(
+            boat_run(GameVersion::V26_4, Some("minecraft:oak_chest_boat")),
+            (SUCCESS, vec![chest_boat], 1),
+            "26.4 reads the component"
+        );
+        assert_eq!(
+            boat_run(GameVersion::V26_4, None),
+            (InteractionResult::Fail, vec![], 2),
+            "26.4 without entity data fails"
+        );
+
+        let cart_run = |version: GameVersion, data: Option<&str>| {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                world.put(p(0, 0, 0), s("rail"));
+                let who = looking_down(GameMode::Survival, 0.5, 0.5);
+                let mut stack = item("minecart", 1);
+                match data {
+                    Some(name) => with_entity_data(&mut stack, name),
+                    None => stack.remove(ComponentType::ENTITY_DATA),
+                }
+                let outcome = with_context(&who, |context| {
+                    use_item_on(
+                        &mut world,
+                        context,
+                        Hand::Main,
+                        &mut stack,
+                        &ItemStack::EMPTY,
+                        top(p(0, 0, 0)),
+                    )
+                });
+                (outcome.result, boat_kinds(&world))
+            })
+        };
+        assert_eq!(
+            cart_run(GameVersion::V26_3, Some("minecraft:chest_minecart")),
+            (SUCCESS, vec![VehicleKind::Minecart(MinecartKind::Rideable)]),
+            "26.3 ignores the component"
+        );
+        assert_eq!(
+            cart_run(GameVersion::V26_4, Some("minecraft:chest_minecart")),
+            (SUCCESS, vec![VehicleKind::Minecart(MinecartKind::Chest)]),
+            "26.4 reads the component"
+        );
+        assert_eq!(
+            cart_run(GameVersion::V26_4, None),
+            (InteractionResult::Fail, vec![]),
+            "26.4 without entity data fails"
+        );
     }
 
     #[test]

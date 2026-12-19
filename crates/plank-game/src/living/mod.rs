@@ -89,6 +89,16 @@ pub trait LivingCtx {
     fn is_player(&self) -> bool {
         true
     }
+    /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
+    /// food consume sounds are skipped for a silent entity.
+    fn is_silent(&self) -> bool {
+        false
+    }
+    /// `Entity.getSoundSource`: the players category by default; a mob overrides it with its
+    /// own category.
+    fn sound_source(&self) -> crate::world::events::SoundSource {
+        crate::world::events::SoundSource::Players
+    }
     /// The name the scoreboard knows the living entity by (a player's profile name); `None`
     /// when it has none.
     fn scoreboard_name(&self) -> Option<&str> {
@@ -388,6 +398,12 @@ pub enum LivingEvent {
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),
+    /// A stack thrown from the hand (`LivingEntity.drop`): the application swings the main
+    /// hand for the viewers and spawns the item (a bundle's dropped entry).
+    DropItem {
+        /// The stack.
+        stack: ItemStack,
+    },
     /// The awards queued so far go out now, before the events behind this one: a player
     /// hurt that a shield blocked in full fires its hurt triggers inside the hurt (Paper's
     /// duplicate trigger point), so their advancement updates and announcements precede

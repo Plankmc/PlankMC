@@ -37,8 +37,10 @@ pub fn use_item(
     stack: &mut ItemStack,
     range: f64,
 ) -> Option<UseOutcome> {
-    let kind = VehicleKind::of_name(stack.item().name())?;
-    if !matches!(kind, VehicleKind::Boat { .. }) {
+    if !matches!(
+        VehicleKind::of_name(stack.item().name()),
+        Some(VehicleKind::Boat { .. })
+    ) {
         return None;
     }
     let placer = context.placer;
@@ -49,6 +51,11 @@ pub fn use_item(
     if entity_in_the_way(world.as_dyn(), placer) {
         return Some(UseOutcome::of(InteractionResult::Pass));
     }
+    // 26.4: the boat's type is the stack's `entity_data` type; absent or not a boat fails.
+    let Some(kind) = VehicleKind::of_stack(stack).filter(|k| matches!(k, VehicleKind::Boat { .. }))
+    else {
+        return Some(UseOutcome::of(InteractionResult::Fail));
+    };
     let location = hit.location;
     let spot_free = boat_box(kind, location).is_some_and(|box_| {
         crate::entity::physics::collide::no_collision(

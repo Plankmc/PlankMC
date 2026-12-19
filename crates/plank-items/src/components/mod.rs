@@ -56,7 +56,7 @@ pub mod tool;
 use attribute::ItemAttributeModifiers;
 use book::{WritableBookContent, WrittenBookContent};
 use consume::{Consumable, DeathProtection, FoodProperties};
-use container::{BundleWire, ContainerContents, ProjectilesWire};
+use container::{ContainerContents, ProjectilesWire};
 use deep::{ArmorTrim, BannerLayer, BlocksAttacks, KineticWeapon, PiercingWeapon, Weapon};
 use equippable::Equippable;
 use firework::{FireworkExplosion, Fireworks};
@@ -619,7 +619,7 @@ pub enum ComponentValue {
     /// `charged_projectiles`.
     ChargedProjectiles(Arc<Vec<ItemStackTemplate>>),
     /// `bundle_contents`.
-    BundleContents(Arc<Vec<ItemStackTemplate>>),
+    BundleContents(Arc<container::BundleContents>),
     PotionContents(Arc<PotionContents>),
     /// `suspicious_stew_effects`.
     StewEffects(Arc<Vec<StewEffect>>),
@@ -916,7 +916,9 @@ impl ComponentValue {
                 0,
                 container::MAX_PROJECTILES,
             )?)),
-            T::BUNDLE_CONTENTS => Self::BundleContents(Arc::decode(ops, v)?),
+            T::BUNDLE_CONTENTS => {
+                Self::BundleContents(Arc::new(container::BundleContents::decode(ops, v)?))
+            }
             T::POTION_CONTENTS => Self::PotionContents(Arc::decode(ops, v)?),
             T::SUSPICIOUS_STEW_EFFECTS => Self::StewEffects(Arc::decode(ops, v)?),
             T::WRITABLE_BOOK_CONTENT => Self::WritableBook(Arc::decode(ops, v)?),
@@ -1054,7 +1056,7 @@ impl ComponentValue {
                 Self::ChargedProjectiles(Arc::new(<ProjectilesWire as WireAs<_>>::read(r)?))
             }
             T::BUNDLE_CONTENTS => {
-                Self::BundleContents(Arc::new(<BundleWire as WireAs<_>>::read(r)?))
+                Self::BundleContents(Arc::new(container::BundleContents::read(r)?))
             }
             T::POTION_CONTENTS => Self::PotionContents(Arc::new(Wire::read(r)?)),
             T::SUSPICIOUS_STEW_EFFECTS => {
@@ -1131,7 +1133,7 @@ impl ComponentValue {
             Self::PiercingWeapon(v) => v.write(w),
             Self::KineticWeapon(v) => v.write(w),
             Self::ChargedProjectiles(v) => <ProjectilesWire as WireAs<_>>::write(v, w),
-            Self::BundleContents(v) => <BundleWire as WireAs<_>>::write(v, w),
+            Self::BundleContents(v) => v.write(w),
             Self::PotionContents(v) => v.write(w),
             Self::StewEffects(v) => <List<Same> as WireAs<Vec<StewEffect>>>::write(v, w),
             Self::WritableBook(v) => v.write(w),

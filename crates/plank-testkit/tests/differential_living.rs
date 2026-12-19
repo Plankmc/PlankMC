@@ -1677,6 +1677,10 @@ const FIRST_BITE: usize = 30;
 async fn eat(l: &mut Living, case: &str, slot: i16, ticks: i64) -> Result<Marks> {
     select(l, case, slot).await?;
     let m = l.settled().await?;
+    // Align the use to a tick boundary: the answer to an RCON command comes back after
+    // the server handled it, so the use packet arrives within the next tick instead of
+    // racing the living tick of the tick the clock was last seen in.
+    l.rcon("time query gametime").await?;
     l.crew
         .player("Alpha")?
         .use_item(InteractionHand::MainHand)

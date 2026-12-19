@@ -989,8 +989,8 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
 /// flag) before the gap is measured, the heading is turned before the pace is chosen
 /// by ground contact, and only the pace is written - never the forward input. Idle,
 /// gravity comes back (synched) and the inputs stop. This control keeps its own pinned
-/// forms: the double pi divisor, the widened single-precision tiny limit and the
-/// hypotenuse span.
+/// forms: the widened single-precision pi divisor, the widened single-precision tiny
+/// limit and the hypotenuse span.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
@@ -1013,7 +1013,7 @@ pub fn move_control_tick(
         cx,
         moves,
         10.0,
-        std::f64::consts::PI,
+        f64::from(std::f32::consts::PI),
         f64::from(2.500_000_3e-7_f32),
         HorizontalSpan::Hypotenuse,
     );
