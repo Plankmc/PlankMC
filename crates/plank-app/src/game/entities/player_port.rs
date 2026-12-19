@@ -234,6 +234,13 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn position(&self, player: i32) -> Option<Vec3> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map(Player::pos)
+    }
+
     fn teleport_rider(&mut self, player: i32) {
         use plank_protocol::packets::play::relative;
         if let Some(p) = self

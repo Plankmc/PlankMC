@@ -25,7 +25,7 @@ use super::place_context::Placer;
 use super::use_on::{
     GiveItem, InteractionResult, ItemUse, SwingSource, UseContext, UseOutcome, may_interact,
 };
-use crate::award::{stat, trigger};
+use crate::award::trigger;
 use crate::entity::EntityKind;
 use crate::fluids::state::fluid_state;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
@@ -78,7 +78,7 @@ pub fn use_item_with(
                 ..crate::award::TriggerFacts::default()
             },
         );
-        award_item_use(world, placer);
+        award_item_use(world, placer, stack);
         filled_result(stack, placer, one("minecraft:dragon_breath"), item_use);
         return Some(UseOutcome::of(InteractionResult::Success(
             SwingSource::Client,
@@ -98,7 +98,7 @@ pub fn use_item_with(
                 block_center(hit.pos),
                 &GameEventContext::of(crate::entity::EntityRef::Player(placer.entity_id)),
             );
-            award_item_use(world, placer);
+            award_item_use(world, placer, stack);
             filled_result(stack, placer, water_bottle(), item_use);
             return Some(UseOutcome::of(InteractionResult::Success(
                 SwingSource::Client,
@@ -133,11 +133,13 @@ pub fn is_water_bottle(stack: &ItemStack) -> bool {
 }
 
 /// `turnBottleIntoItem`'s statistic: `player.awardStat(Stats.ITEM_USED.get(this))`.
-fn award_item_use(world: &mut dyn BlockWorld, placer: &Placer) {
-    world
-        .context()
-        .award
-        .award_stat(placer.entity_id, stat::ITEM_USED, 1);
+fn award_item_use(world: &mut dyn BlockWorld, placer: &Placer, stack: &ItemStack) {
+    world.context().award.award(
+        placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
 }
 
 /// The first alive area effect cloud within two blocks of the player's box whose owner is an

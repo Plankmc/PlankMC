@@ -847,3 +847,148 @@ fn fire_melts_frozen_players_only_in_26_4() {
         });
     }
 }
+
+/// The movement statistic of an accepted move follows `checkMovementStatistics`'s order and
+/// its centimetre rounding.
+#[test]
+fn movement_statistics_follow_the_official_order() {
+    use crate::award::stat;
+
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let kind = MoveKind {
+        swimming: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(3.0, 4.0, 0.0), kind),
+        Some((stat::SWIM_ONE_CM, 500))
+    );
+    // Nothing for a still player or a passenger.
+    assert_eq!(movement_stat(Vec3::ZERO, kind), None);
+    assert_eq!(
+        movement_stat(
+            at(3.0, 4.0, 0.0),
+            MoveKind {
+                passenger: true,
+                ..kind
+            }
+        ),
+        None
+    );
+    // Under water counts the whole move, on water only the lateral part.
+    let under = MoveKind {
+        eyes_in_water: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(3.0, 4.0, 0.0), under),
+        Some((stat::WALK_UNDER_WATER_ONE_CM, 500))
+    );
+    let on_water = MoveKind {
+        in_water: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(3.0, 4.0, 0.0), on_water),
+        Some((stat::WALK_ON_WATER_ONE_CM, 300))
+    );
+    // Climbing counts only upwards, in the vertical distance.
+    let climb = MoveKind {
+        on_climbable: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(0.0, 0.5, 0.0), climb),
+        Some((stat::CLIMB_ONE_CM, 50))
+    );
+    assert_eq!(movement_stat(at(0.0, -0.5, 0.0), climb), None);
+    // On the ground: sprinting, crouching, walking; nothing under a centimetre.
+    let ground = MoveKind {
+        on_ground: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(0.5, 0.0, 0.0), ground),
+        Some((stat::WALK_ONE_CM, 50))
+    );
+    assert_eq!(
+        movement_stat(
+            at(0.5, 0.0, 0.0),
+            MoveKind {
+                sprinting: true,
+                ..ground
+            }
+        ),
+        Some((stat::SPRINT_ONE_CM, 50))
+    );
+    assert_eq!(
+        movement_stat(
+            at(0.5, 0.0, 0.0),
+            MoveKind {
+                crouching: true,
+                ..ground
+            }
+        ),
+        Some((stat::CROUCH_ONE_CM, 50))
+    );
+    assert_eq!(movement_stat(at(0.004, 0.0, 0.0), ground), None);
+    // Gliding counts the whole move; airborne otherwise only above 25 cm.
+    let air = MoveKind::default();
+    assert_eq!(
+        movement_stat(
+            at(3.0, 4.0, 0.0),
+            MoveKind {
+                fall_flying: true,
+                ..air
+            }
+        ),
+        Some((stat::AVIATE_ONE_CM, 500))
+    );
+    assert_eq!(
+        movement_stat(at(0.26, 0.0, 0.0), air),
+        Some((stat::FLY_ONE_CM, 26))
+    );
+    assert_eq!(movement_stat(at(0.25, 0.0, 0.0), air), None);
+}
+
+/// The riding statistic names the vehicle kind.
+#[test]
+fn riding_statistics_name_the_vehicle() {
+    use crate::award::stat;
+
+    let at = Vec3::new(1.0, 0.0, 0.0);
+    assert_eq!(
+        riding_stat("minecraft:oak_chest_boat", at),
+        Some((stat::BOAT_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:bamboo_raft", at),
+        Some((stat::BOAT_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:chest_minecart", at),
+        Some((stat::MINECART_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:pig", at),
+        Some((stat::PIG_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:donkey", at),
+        Some((stat::HORSE_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:strider", at),
+        Some((stat::STRIDER_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:happy_ghast", at),
+        Some((stat::HAPPY_GHAST_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:nautilus", at),
+        Some((stat::NAUTILUS_ONE_CM, 100))
+    );
+    assert_eq!(riding_stat("minecraft:armor_stand", at), None);
+    assert_eq!(riding_stat("minecraft:pig", Vec3::ZERO), None);
+}

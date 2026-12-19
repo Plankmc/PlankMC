@@ -36,6 +36,7 @@ pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;
 pub mod families;
+pub mod flower_pot;
 pub mod golem_pattern;
 pub mod golem_statue;
 pub mod infested;

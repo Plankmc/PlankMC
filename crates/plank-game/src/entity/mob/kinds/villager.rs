@@ -718,6 +718,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         set_unhappy(cx);
         return InteractionResult::Success(SwingSource::Client);
     }
+    // `mobInteract` counts the talk on the main hand, offers or not.
+    if hand == Hand::Main {
+        cx.world
+            .context()
+            .award
+            .award_stat(player, crate::award::stat::TALKED_TO_VILLAGER, 1);
+    }
     let no_offers = state(cx.mob())
         .and_then(|state| state.offers.as_ref())
         .is_none_or(crate::village::offers::MerchantOffers::is_empty);

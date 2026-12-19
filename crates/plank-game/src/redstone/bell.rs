@@ -110,6 +110,13 @@ pub fn attempt_to_ring(
     );
     let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
     world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
+    // `BellBlock.onHit`: a player who rang the bell counts it.
+    if let Some(EntityRef::Player(player)) = source {
+        world
+            .context()
+            .award
+            .award_stat(player, crate::award::stat::BELL_RING, 1);
+    }
     true
 }
 

@@ -442,19 +442,20 @@ pub(crate) fn take(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
 /// (the click handler calls this right after a click; the tick catches whatever is left): one
 /// packet for all of them, like vanilla's `awardRecipes` of one take's list (a crafting result
 /// awards its recipe, a furnace result every recipe of `RecipesUsed`, M9b D26).
-pub(crate) fn flush_crafted(player: &mut Player) {
+pub(crate) fn flush_crafted(player: &mut Player) -> Vec<(plank_game::stat::StatKey, i32)> {
     let pending = player.recipes().ctx.lock().book.take_pending();
     let crafted = player.recipes().ctx.lock().book.take_pending_results();
     send_added(player, &pending);
+    let mut awards = Vec::new();
     for stack in crafted {
         if !stack.is_empty() {
-            player.stats_mut().award(
+            awards.push((
                 plank_game::stat::StatKey::new(
                     plank_game::stat::StatKind::Crafted,
                     stack.item().name(),
                 ),
                 1,
-            );
+            ));
         }
     }
     let m = manager();
@@ -484,6 +485,7 @@ pub(crate) fn flush_crafted(player: &mut Player) {
             );
         }
     }
+    awards
 }
 
 // =============================================================================================
@@ -563,20 +565,31 @@ pub(crate) fn tick(state: &mut ServerState) {
         if !crafting_table_still_valid(state, connection) {
             close_table(state, connection);
         }
-        let Some(player) = state.players.get_mut(&connection) else {
-            continue;
+        let awards = {
+            let Some(player) = state.players.get_mut(&connection) else {
+                continue;
+            };
+            let table_open = open_table(player).is_some();
+            let recipes = player.recipes_mut();
+            recipes.spam = (recipes.spam - 1).max(0);
+            recipes.ctx.lock().limited_crafting = limited;
+            recipes.ctx.lock().map_scales.clone_from(&map_scales);
+            if !table_open {
+                recipes.table = None;
+            }
+            let awards = flush_crafted(player);
+            inventory_changed(player, announce);
+            super::advancements::trigger(
+                player,
+                None,
+                true,
+                super::advancements::TriggerEvent::Tick,
+            );
+            awards
         };
-        let table_open = open_table(player).is_some();
-        let recipes = player.recipes_mut();
-        recipes.spam = (recipes.spam - 1).max(0);
-        recipes.ctx.lock().limited_crafting = limited;
-        recipes.ctx.lock().map_scales.clone_from(&map_scales);
-        if !table_open {
-            recipes.table = None;
+        for (key, amount) in awards {
+            state.award_stat(connection, key, amount);
         }
-        flush_crafted(player);
-        inventory_changed(player, announce);
-        super::advancements::trigger(player, None, true, super::advancements::TriggerEvent::Tick);
     }
 }
 

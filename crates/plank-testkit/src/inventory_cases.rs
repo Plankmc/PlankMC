@@ -43,7 +43,9 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::{EncodedStack, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 
-use crate::client::{Captured, JoinTrace, Kicked, Session, SystemMessage, plain_text};
+use crate::client::{
+    Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage, plain_text,
+};
 use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
@@ -102,6 +104,36 @@ impl Server {
         let paper = ThrowawayPaper::start_with(world, &props, &ThrowawayExtras::default())?;
         println!("Paper build: {}", paper.build());
         Ok(Self::Paper(paper))
+    }
+
+    /// A throwaway Paper of `version` (26.4 needs its reference container's runtime).
+    pub fn paper_version(world: &Path, version: plank_data::GameVersion) -> Result<Self> {
+        let props = match version {
+            plank_data::GameVersion::V26_3 => {
+                PaperProps::flat(VIEW_DISTANCE).with("spawn-protection", "0")
+            }
+            plank_data::GameVersion::V26_4 => crate::harness::paper_26_4_props(VIEW_DISTANCE),
+        };
+        let paper = ThrowawayPaper::start_with(world, &props, &ThrowawayExtras::default())?;
+        println!("Paper build: {}", paper.build());
+        Ok(Self::Paper(paper))
+    }
+
+    /// Plank of `version` on `world` with the same settings and RCON enabled.
+    pub fn plank_version(world: TempWorld, version: plank_data::GameVersion) -> Result<Self> {
+        let mut settings = reference_settings();
+        settings.view_distance = VIEW_DISTANCE;
+        settings.simulation_distance = VIEW_DISTANCE;
+        settings.spawn_protection = 0;
+        let config = reference_world(world.path());
+        let mut plank = PlankConfig::default();
+        plank.world.game_version = version;
+        let mut launch = launch_config_with(&world, settings, config, None, plank)?;
+        launch.rcon = Some(RconSettings {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            password: THROWAWAY_RCON_PASSWORD.to_owned(),
+        });
+        Ok(Self::Plank(start_plank_launch(world, launch)?))
     }
 
     /// Plank on `world` with the same settings and RCON enabled.
@@ -1079,6 +1111,8 @@ pub struct Script<'a> {
     names: BTreeMap<i32, String>,
     /// How long a player must receive nothing rendered for a step to be complete.
     quiet: Duration,
+    /// The game version the sessions speak.
+    version: plank_data::GameVersion,
 }
 
 impl<'a> Script<'a> {
@@ -1101,7 +1135,15 @@ impl<'a> Script<'a> {
             options,
             names: BTreeMap::new(),
             quiet: QUIET,
+            version: plank_data::GameVersion::default(),
         })
+    }
+
+    /// The same script speaking `version` (the login handshake).
+    #[must_use]
+    pub fn with_version(mut self, version: plank_data::GameVersion) -> Self {
+        self.version = version;
+        self
     }
 
     /// The same script settling after `quiet` instead of [`QUIET`] (a suite whose longest
@@ -1184,7 +1226,9 @@ impl<'a> Script<'a> {
     /// `name` joins and waits until it can act; records nothing.
     pub async fn join(&mut self, name: &str) -> Result<()> {
         let index = self.index(name)?;
-        let mut session = Session::join(self.server.addr(), name).await?;
+        let addr = self.server.addr();
+        let login = LoginOptions::for_version(addr, self.version);
+        let mut session = Session::join_with_login(addr, name, KnownPacks::Echo, &login).await?;
         session.wait_ready().await?;
         if let Some(id) = session.trace().own_entity_id() {
             self.names.insert(id, name.to_owned());

@@ -1010,12 +1010,11 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     notify_trade(state, session.merchant);
     let level_up = apply_trade(state, connection, session.merchant, &completed);
     // `AbstractVillager.notifyTrade`: the traded-with-villager statistic and the trigger.
-    if let Some(player) = state.players.get_mut(&connection) {
-        player.stats_mut().award(
-            plank_game::stat::StatKey::custom(plank_game::stat::custom::TRADED_WITH_VILLAGER),
-            1,
-        );
-    }
+    state.award_stat(
+        connection,
+        plank_game::stat::StatKey::custom(plank_game::stat::custom::TRADED_WITH_VILLAGER),
+        1,
+    );
     state.trigger(
         connection,
         crate::game::advancements::TriggerEvent::VillagerTrade,

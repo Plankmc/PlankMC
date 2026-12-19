@@ -203,6 +203,8 @@ impl ServerState {
         {
             return false;
         }
+        // `EmptyMapItem.use`: the item's use.
+        self.award_stat(connection, StatKey::new(StatKind::Used, "minecraft:map"), 1);
         self.sync_inventory_after_use(connection, placer, hand, before);
         self.swing(connection, hand, SwingSource::Server);
         true
@@ -215,11 +217,7 @@ impl ServerState {
         if name != "minecraft:written_book" && name != "minecraft:writable_book" {
             return false;
         }
-        if let Some(player) = self.players.get_mut(&connection) {
-            player
-                .stats_mut()
-                .award(StatKey::new(StatKind::Used, name), 1);
-        }
+        self.award_stat(connection, StatKey::new(StatKind::Used, name), 1);
         if stack.has(ComponentType::WRITTEN_BOOK_CONTENT)
             && let Some(player) = self.players.get_mut(&connection)
         {

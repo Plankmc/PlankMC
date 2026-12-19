@@ -1050,6 +1050,17 @@ fn sneaking_with_a_block_places_it_against_a_furnace() {
     use_on(&mut setup.state, furnace, 2, [0.5, 0.5, 0.0], 1);
     let front = BlockPos::new(furnace.x, furnace.y, furnace.z - 1);
     assert_eq!(state_name(&mut setup.state, front), "minecraft:stone");
+    setup.state.flush_awards();
+    // `ItemStack.useOn`: the placed block counts the item's use.
+    assert_eq!(
+        setup.state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                "minecraft:stone"
+            )),
+        1
+    );
 }
 
 #[test]

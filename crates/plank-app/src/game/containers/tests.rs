@@ -2031,3 +2031,45 @@ fn entity_container_menu_honours_a_cancelled_inventory_open() {
             > 1
     );
 }
+
+/// Opening a container block counts its statistic (and only it); a furnace counts none.
+#[test]
+fn opening_a_container_awards_its_statistic() {
+    use plank_game::award::stat;
+    use plank_game::stat::StatKey;
+
+    let cases: [(&str, Option<&str>); 9] = [
+        ("minecraft:chest", Some(stat::OPEN_CHEST)),
+        ("minecraft:trapped_chest", Some(stat::TRIGGER_TRAPPED_CHEST)),
+        ("minecraft:barrel", Some(stat::OPEN_BARREL)),
+        ("minecraft:ender_chest", Some(stat::OPEN_ENDERCHEST)),
+        ("minecraft:shulker_box", Some(stat::OPEN_SHULKER_BOX)),
+        ("minecraft:dispenser", Some(stat::INSPECT_DISPENSER)),
+        ("minecraft:dropper", Some(stat::INSPECT_DROPPER)),
+        ("minecraft:hopper", Some(stat::INSPECT_HOPPER)),
+        ("minecraft:furnace", None),
+    ];
+    let all = [
+        stat::OPEN_CHEST,
+        stat::TRIGGER_TRAPPED_CHEST,
+        stat::OPEN_BARREL,
+        stat::OPEN_ENDERCHEST,
+        stat::OPEN_SHULKER_BOX,
+        stat::INSPECT_DISPENSER,
+        stat::INSPECT_DROPPER,
+        stat::INSPECT_HOPPER,
+    ];
+    for (block, expected) in cases {
+        let mut game = Game::new();
+        let pos = game.base;
+        game.place(pos, state_of(block, &[]));
+        assert!(game.use_block(ALEX, pos), "{block}");
+        for stat in all {
+            let count = game.state.players[&ALEX]
+                .stats()
+                .get(&StatKey::custom(stat));
+            let want = i32::from(expected == Some(stat));
+            assert_eq!(count, want, "{block}: {stat}");
+        }
+    }
+}

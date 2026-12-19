@@ -169,8 +169,9 @@ impl ServerState {
         }
     }
 
-    /// `checkMovementStatistics` and the jump (`jumpFromGround`) of one accepted move: food
-    /// exhaustion, through `causeFoodExhaustion` (none with the abilities' invulnerability).
+    /// `checkMovementStatistics` and the jump (`jumpFromGround`) of one accepted move: the
+    /// movement statistic, and food exhaustion through `causeFoodExhaustion` (none with the
+    /// abilities' invulnerability).
     fn move_exhaustion(
         &mut self,
         connection: ConnectionId,
@@ -188,6 +189,9 @@ impl ServerState {
         let flying = player.is_flying();
         let swimming = player.is_swimming();
         let invulnerable = player.abilities.invulnerable;
+        let passenger = player.vehicle().is_some();
+        let crouching = player.shift_key_down() && !flying;
+        let fall_flying = player.living.fall_flying;
         let (eyes_in_water, in_water) = {
             let mut world = self.level_blocks();
             facts
@@ -200,17 +204,22 @@ impl ServerState {
                 })
         };
         let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
-        let mut exhaustion = tick::movement_exhaustion(
-            delta,
-            MoveKind {
-                swimming,
-                eyes_in_water,
-                in_water,
-                on_ground,
-                sprinting,
-                flying,
-            },
-        );
+        let kind = MoveKind {
+            swimming,
+            eyes_in_water,
+            in_water,
+            on_ground,
+            sprinting,
+            flying,
+            passenger,
+            crouching,
+            on_climbable: self.on_climbable(connection),
+            fall_flying,
+        };
+        if let Some((stat, amount)) = tick::movement_stat(delta, kind) {
+            self.award_stat(connection, plank_game::stat::StatKey::custom(stat), amount);
+        }
+        let mut exhaustion = tick::movement_exhaustion(delta, kind);
         // `handleMovePlayer`: leaving the ground upwards is a jump.
         if was_on_ground && !on_ground && delta.y > 0.0 {
             exhaustion += tick::jump_exhaustion(sprinting);
