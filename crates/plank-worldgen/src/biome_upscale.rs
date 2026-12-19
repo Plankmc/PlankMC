@@ -14,6 +14,7 @@ use plank_world::{Chunk, ContainerKind};
 const SIDE: usize = 6;
 
 /// The noise biomes and corner jitters of a chunk and its margin of one cell.
+#[derive(Default)]
 struct Cells {
     biomes: Vec<u32>,
     fiddles: Vec<[f64; 3]>,
@@ -24,6 +25,28 @@ impl Cells {
     fn index(&self, x: usize, y: usize, z: usize) -> usize {
         (x * SIDE + z) * self.height + y
     }
+}
+
+/// Reusable scratch of one upscale: the chunk's cells and one section's 4096 block biomes.
+/// A generation worker keeps one and refills it per chunk, instead of allocating the cell
+/// buffers and every section's values anew.
+#[derive(Default)]
+pub struct UpscaleScratch {
+    cells: Cells,
+    blocks: Vec<u32>,
+}
+
+thread_local! {
+    /// The calling worker's scratch, taken out for one upscale and put back after it.
+    static SCRATCH: std::cell::RefCell<UpscaleScratch> =
+        const { std::cell::RefCell::new(UpscaleScratch {
+            cells: Cells {
+                biomes: Vec::new(),
+                fiddles: Vec::new(),
+                height: 0,
+            },
+            blocks: Vec::new(),
+        }) };
 }
 
 /// The biome of every block of `chunk`, for each section of `sections` from the lowest up: 4096
@@ -46,18 +69,41 @@ pub fn upscale_biomes(
     chunk: ChunkPos,
     sections: Range<i32>,
 ) -> Vec<Vec<u32>> {
+    let mut scratch = UpscaleScratch::default();
+    let mut blocks = Vec::new();
+    upscale_biomes_with_scratch(
+        noise_biome,
+        seed,
+        chunk,
+        sections,
+        &mut scratch,
+        &mut |_, values| blocks.push(values.to_vec()),
+    );
+    blocks
+}
+
+/// [`upscale_biomes`] into `emit` (section index from the lowest, then its 4096 ids in
+/// container index order), reusing `scratch`'s buffers: nothing is allocated per chunk
+/// once the buffers have grown to the chunk's size.
+pub fn upscale_biomes_with_scratch(
+    noise_biome: impl Fn(i32, i32, i32) -> u32,
+    seed: i64,
+    chunk: ChunkPos,
+    sections: Range<i32>,
+    scratch: &mut UpscaleScratch,
+    emit: &mut dyn FnMut(usize, &[u32]),
+) {
     let count = usize::try_from(sections.end - sections.start).unwrap_or(0);
     if count == 0 {
-        return Vec::new();
+        return;
     }
     let zoom_seed = hashed_seed(seed);
     let (low, high) = (sections.start * 4, sections.end * 4 - 1);
     let height = count * 4 + 2;
-    let mut cells = Cells {
-        biomes: Vec::with_capacity(SIDE * SIDE * height),
-        fiddles: Vec::with_capacity(SIDE * SIDE * height),
-        height,
-    };
+    let cells = &mut scratch.cells;
+    cells.biomes.clear();
+    cells.fiddles.clear();
+    cells.height = height;
     for x in chunk.x * 4 - 1..chunk.x * 4 + 5 {
         for z in chunk.z * 4 - 1..chunk.z * 4 + 5 {
             for y in low - 1..=high + 1 {
@@ -66,9 +112,33 @@ pub fn upscale_biomes(
             }
         }
     }
-    (0..count)
-        .map(|section| upscale_section(&cells, section * 4))
-        .collect()
+    scratch.blocks.resize(4096, 0);
+    for section in 0..count {
+        upscale_section_into(&scratch.cells, section * 4, &mut scratch.blocks);
+        emit(section, &scratch.blocks);
+    }
+}
+
+/// [`upscale_biomes_with_scratch`] on the calling thread's own scratch, kept between
+/// chunks: generation workers upscale chunk after chunk on their thread, so their cell
+/// and section buffers are allocated once. A nested upscale on the same thread (one
+/// started from inside `emit`) takes a fresh scratch for its duration.
+pub fn upscale_biomes_reusing(
+    noise_biome: impl Fn(i32, i32, i32) -> u32,
+    seed: i64,
+    chunk: ChunkPos,
+    sections: Range<i32>,
+    emit: &mut dyn FnMut(usize, &[u32]),
+) {
+    let mut scratch = SCRATCH.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    upscale_biomes_with_scratch(noise_biome, seed, chunk, sections, &mut scratch, emit);
+    SCRATCH.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        // Keep the buffers unless a nested upscale already left its own behind.
+        if slot.cells.biomes.is_empty() && slot.blocks.is_empty() {
+            *slot = scratch;
+        }
+    });
 }
 
 /// The 26.4 biomes step from stored noise: the 4096 block biomes of each section of
@@ -110,9 +180,9 @@ pub fn cell_block((x, y, z): (i32, i32, i32), sections: &Range<i32>) -> BlockPos
     BlockPos::new(x * 4, y, z * 4)
 }
 
-/// One section; `bottom` is the cell row below it in `cells`.
-fn upscale_section(cells: &Cells, bottom: usize) -> Vec<u32> {
-    let mut blocks = vec![0; 4096];
+/// One section into `blocks` (4096 entries); `bottom` is the cell row below it in `cells`.
+fn upscale_section_into(cells: &Cells, bottom: usize, blocks: &mut [u32]) {
+    assert_eq!(blocks.len(), 4096, "a section holds 4096 block biomes");
     // The blocks between eight cell centres share their corners; the outer groups are cut off
     // at the section's faces.
     let group = |cell: usize| (cell * 4).saturating_sub(2)..(cell * 4 + 2).min(16);
@@ -143,7 +213,6 @@ fn upscale_section(cells: &Cells, bottom: usize) -> Vec<u32> {
             }
         }
     }
-    blocks
 }
 
 /// The corner nearest to a block given by its coordinates in the section: the first minimum in

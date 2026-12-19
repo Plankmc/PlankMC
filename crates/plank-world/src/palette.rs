@@ -205,6 +205,57 @@ impl PalettedContainer {
         }
     }
 
+    /// Builds a container holding `values` in index order, packed directly: the palette is
+    /// the distinct values in first-occurrence order and the storage holds each entry's
+    /// palette index (or the value itself for a global palette), exactly the container that
+    /// setting every cell in index order produces. Fewer values than the container holds
+    /// are padded with the first value, as setting that many cells leaves the rest at it.
+    pub fn from_values(kind: ContainerKind, values: &[u32]) -> Self {
+        assert!(!values.is_empty(), "a container needs at least one value");
+        assert!(
+            values.len() <= kind.size(),
+            "more values than a container holds"
+        );
+        let first = values[0];
+        let value_at = |index: usize| values.get(index).copied().unwrap_or(first);
+        let mut palette: Vec<u32> = Vec::new();
+        for &value in values {
+            if !palette.contains(&value) {
+                palette.push(value);
+            }
+        }
+        let (palette_type, bits) = kind.configuration(palette.len());
+        match palette_type {
+            PaletteType::Single => Self::filled(kind, first),
+            PaletteType::Linear | PaletteType::HashMap => {
+                let mut storage = BitStorage::new(bits, kind.size());
+                for index in 0..kind.size() {
+                    let at = palette
+                        .iter()
+                        .position(|&id| id == value_at(index))
+                        .unwrap_or_default();
+                    storage.set(index, u32::try_from(at).unwrap_or_default());
+                }
+                Self {
+                    kind,
+                    palette: Palette::Indirect(palette),
+                    storage,
+                }
+            }
+            PaletteType::Global => {
+                let mut storage = BitStorage::new(bits, kind.size());
+                for index in 0..kind.size() {
+                    storage.set(index, value_at(index));
+                }
+                Self {
+                    kind,
+                    palette: Palette::Global,
+                    storage,
+                }
+            }
+        }
+    }
+
     /// Builds a container from its disk form (R14, vanilla `PalettedContainer.unpack`).
     ///
     /// `palette` holds global ids (the codec resolves names first). A single entry makes a
@@ -349,11 +400,7 @@ impl PalettedContainer {
                 }
             }
         }
-        let mut block = Self::filled(ContainerKind::BlockBiomes, values[0]);
-        for (index, value) in values.into_iter().enumerate() {
-            block.set(index, value);
-        }
-        block
+        Self::from_values(ContainerKind::BlockBiomes, &values)
     }
 
     /// The palette.
@@ -965,6 +1012,80 @@ mod tests {
                 data: Some(words)
             }
         );
+    }
+
+    /// The container built by setting every cell in order, the way sections were written
+    /// before values were packed directly.
+    fn by_setting_cells(kind: ContainerKind, values: &[u32]) -> PalettedContainer {
+        let mut container = PalettedContainer::filled(kind, values[0]);
+        for (index, &value) in values.iter().enumerate() {
+            container.set(index, value);
+        }
+        container
+    }
+
+    /// Building a container from its values directly gives the same palette (in
+    /// first-occurrence order), the same packed storage and the same disk form as setting
+    /// every cell in index order, for every palette shape: single, indirect at each width
+    /// and global, on both container sizes.
+    #[test]
+    fn from_values_matches_setting_every_cell() {
+        let patterns = |size: usize, distinct: u32| -> Vec<u32> {
+            // Spread the distinct values over the section, in varying orders.
+            (0..size)
+                .map(|i| {
+                    let i = u32::try_from(i).unwrap();
+                    (i.wrapping_mul(31) + i / 7) % distinct
+                })
+                .collect()
+        };
+        for (kind, distincts) in [
+            (ContainerKind::Biomes, [1u32, 2, 3, 5, 8, 9, 40].as_slice()),
+            (
+                ContainerKind::BlockBiomes,
+                [1u32, 2, 3, 5, 9, 17, 33, 64].as_slice(),
+            ),
+            (
+                ContainerKind::BlockStates,
+                [1u32, 2, 5, 17, 65, 257, 300].as_slice(),
+            ),
+        ] {
+            for &distinct in distincts {
+                let values = patterns(kind.size(), distinct);
+                let direct = PalettedContainer::from_values(kind, &values);
+                let by_cells = by_setting_cells(kind, &values);
+                assert_eq!(direct.palette(), by_cells.palette(), "{kind:?} x{distinct}");
+                assert_eq!(
+                    direct.storage().bits(),
+                    by_cells.storage().bits(),
+                    "{kind:?} x{distinct}"
+                );
+                assert_eq!(
+                    direct.storage().words(),
+                    by_cells.storage().words(),
+                    "{kind:?} x{distinct}"
+                );
+                assert_eq!(direct.to_disk(), by_cells.to_disk(), "{kind:?} x{distinct}");
+                assert_eq!(direct, by_cells, "{kind:?} x{distinct}");
+            }
+        }
+        // Constant and already-ordered extremes.
+        for kind in [ContainerKind::Biomes, ContainerKind::BlockBiomes] {
+            let constant = vec![7u32; kind.size()];
+            assert_eq!(
+                PalettedContainer::from_values(kind, &constant),
+                by_setting_cells(kind, &constant),
+                "{kind:?} constant"
+            );
+            let ordered: Vec<u32> = (0..kind.size())
+                .map(|i| u32::try_from(i % 251).unwrap())
+                .collect();
+            assert_eq!(
+                PalettedContainer::from_values(kind, &ordered),
+                by_setting_cells(kind, &ordered),
+                "{kind:?} ordered"
+            );
+        }
     }
 
     #[test]

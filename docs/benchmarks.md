@@ -5069,3 +5069,50 @@ each 5 s window between 1.1 ms and 4.6 ms, against a standing-still baseline of 
 average in the same session; TPS stayed 20.0 throughout. The still-owing and kept-form
 chunks at the edge of the view do not stall the tick: they are answered from the pool and
 the file, not by polling on the tick thread.
+
+## 2026-12-18 - 26.4 mode generation costs: biome collection, the flags table, the upscale writes
+
+Base `5659a947` (the integration head merged before measuring), then three steps in order:
+collecting a chunk's occurring biomes from its packed storage instead of reading every
+cell; resolving the running version's block-flags table once per write operation instead
+of per block; and packing each upscaled section's container directly with its cell and
+section buffers reused on the generation worker's thread. Arms BASE (base), BASE2 (base
+again, the noise band), S1, S12 and S123 (all three), plus BASE and S123 in 26.3 mode;
+seed 1234567, server pinned to 4 CPUs, three blocks per cell with rotated arm order, on a
+6-vCPU cloud VM. Primary metric: server user+sys CPU per unique chunk. Every run sent the
+expected chunk set (bulk 4,225 in the square, view 3,725 received and 4,489 FULL on disk).
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S1/BASE | S12/S1 | S123/S12 | S123/BASE |
+|---|---:|---:|---:|---:|---:|---:|
+| bulk r32 w1 (26.4) | 18.28 | 1.002 [1.000-1.004], band 0.4 % | 0.846 [0.844-0.848] | 0.990 [0.989-0.995] | 0.994 [0.989-1.003] | 0.836 [0.831-0.837] |
+| bulk r32 w4 (26.4) | 25.50 | 0.995 [0.990-1.005], band 1.0 % | 0.842 [0.840-0.847] | 0.987 [0.984-0.996] | 0.995 [0.993-0.998] | 0.832 [0.825-0.832] |
+| view r32 default (26.4) | 19.90 | 0.999 [0.993-0.999], band 0.7 % | 0.915 [0.913-0.917] | 0.992 [0.982-1.000] | 0.992 [0.989-0.999] | 0.899 [0.899-0.903] |
+
+Absolute medians (CPU ms/chunk): bulk w1 BASE 18.28, S1 15.45, S12 15.37, S123 15.28;
+bulk w4 BASE 25.50, S1 21.42, S12 21.14, S123 21.04; view BASE 19.90, S1 18.17, S12 18.16,
+S123 17.96. Wall time follows CPU in every cell (S123/BASE 0.827 / 0.840 / 0.896).
+
+- Collecting the occurring biomes is the large step: about 16 % of bulk CPU and 9 % of
+  view CPU in 26.4 mode, beyond the band and in the same direction in every block.
+- Resolving the flags table once per operation: about 1 % in bulk (beyond the w1 band of
+  0.4 % and the w4 band of 1.0 %), 0.8 % in view.
+- Packing the upscaled sections directly on reused buffers: 0.5-0.8 % median, beyond the
+  view band (0.7 %) with every block below 1 there; the other two cells sit at their
+  bands. 26.4 bulk CPU ends about 16-17 % below the base (view 10 %), which closes most
+  of the 26.4-over-26.3 gap measured for the base head (18.28 against 14.70 ms/chunk in
+  bulk w1, 25.50 against 19.93 in bulk w4, 19.90 against 17.40 in view).
+
+26.3 mode did not get slower: S123/BASE CPU 0.982 [0.967-0.985] in bulk w1, 0.980
+[0.977-0.982] in bulk w4 and 0.988 [0.981-0.997] in view.
+
+Peak RSS (median of the per-run highs): bulk w1 BASE 398 MiB, S123 400 MiB (S123/BASE
+1.005 [1.004-1.006], band 0.3 %; +2 MiB absolute per block: 398/398/397 against
+400/400/400); bulk w4 BASE 533, S123 541 (1.016 [0.994-1.017], band 2.7 %); view BASE 648,
+S123 644 (0.999 [0.993-1.002], band 0.7 %). The 50-bot footprint cell (50 idle bots, 4
+CPUs, 26.4 mode, three blocks): RSS at the bots moment BASE median 319.13 MiB, BASE2
+300.51 (band 5.96 %), S123 317.59; S123/BASE 1.010 [0.929-1.043], inside the band - no
+measurable RSS change in either direction, and mean tick time likewise inside its band
+(BASE 6.85 ms, S123 6.50 ms, band 6.94 %). Region files: 40.4 MiB in every 26.4 arm and
+36.3 MiB in 26.3, as at the base.

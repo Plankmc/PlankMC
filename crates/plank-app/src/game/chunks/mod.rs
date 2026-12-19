@@ -1184,7 +1184,7 @@ impl ChunkManager {
         // The chunk moves into the result; it is not cloned.
         let mut chunk = *pending.chunk;
         for (index, values) in values.into_iter().enumerate() {
-            chunk.set_section_block_biomes(index, values);
+            chunk.set_section_block_biomes(index, &values);
         }
         self.complete_retrogen(pos, chunk, persistence, intent, now);
         RetrogenOutcome::Finished
@@ -1299,7 +1299,7 @@ impl ChunkManager {
         };
         let mut chunk = *pending.chunk;
         for (index, values) in values.into_iter().enumerate() {
-            chunk.set_section_block_biomes(index, values);
+            chunk.set_section_block_biomes(index, &values);
         }
         self.complete_retrogen(pos, chunk, persistence, intent, now);
     }
