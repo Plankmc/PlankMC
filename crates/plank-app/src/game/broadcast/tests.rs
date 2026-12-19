@@ -213,6 +213,83 @@ fn level_events_reach_players_in_range_except_the_source() {
     assert!(state.block_changes.context.events.events().is_empty());
 }
 
+/// A second player (connection 2) joined to `state`, with its packets.
+fn join_second(
+    state: &mut ServerState,
+    storage: &Arc<MemoryStorage>,
+    channel: &Channel,
+) -> Recorder {
+    let recorder = Recorder::default();
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 2,
+            profile: GameProfile::offline("Bravo"),
+            client_info: None,
+            address: None,
+            sink: Box::new(recorder.clone()),
+        }),
+        Instant::now(),
+    );
+    pump(state, storage, channel);
+    assert!(state.players.contains_key(&2));
+    recorder
+}
+
+/// `global_sound_events` (`ServerLevel.globalLevelEvent`): on, a global level event reaches
+/// every player with `global` set and a position clamped to 32 blocks from each; off, it is a
+/// plain level event within 64 blocks.
+#[test]
+fn global_level_events_follow_global_sound_events() {
+    let (mut state, storage, channel, recorder) = ready();
+    let bravo = join_second(&mut state, &storage, &channel);
+    let far = BlockPos::new(0, -60, 100);
+    state
+        .block_changes
+        .context
+        .events
+        .push(WorldEvent::LevelEvent {
+            event: 1023,
+            pos: far,
+            data: 0,
+            global: true,
+            except: None,
+        });
+    state.tick(Instant::now());
+    for (who, packets) in [("Alex", packets(&recorder)), ("Bravo", packets(&bravo))] {
+        let sent = only(&packets, &[cb::LEVEL_EVENT]);
+        assert_eq!(sent.len(), 1, "{who}");
+        let event: LevelEvent = decode(&sent[0].1);
+        assert!(event.global, "{who}");
+        // The player is at (0.5, -60, 0.5): the event is 100 blocks away, so it moves to
+        // 32 blocks from the player along the line to it.
+        assert_eq!(event.pos, BlockPos::new(0, -60, 32), "{who}");
+    }
+    // Off: the same far event reaches nobody, a near one is local.
+    state.console_command("gamerule global_sound_events false");
+    recorder.0.lock().unwrap().clear();
+    bravo.0.lock().unwrap().clear();
+    let near = BlockPos::new(0, -60, 10);
+    for pos in [far, near] {
+        state
+            .block_changes
+            .context
+            .events
+            .push(WorldEvent::LevelEvent {
+                event: 1023,
+                pos,
+                data: 0,
+                global: true,
+                except: None,
+            });
+        state.tick(Instant::now());
+    }
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert!(!event.global);
+    assert_eq!(event.pos, near);
+}
+
 #[test]
 fn direct_sounds_go_inline_by_name() {
     use plank_game::world::events::SoundSource;

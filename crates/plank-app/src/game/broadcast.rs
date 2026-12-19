@@ -21,7 +21,7 @@
 use bytes::Bytes;
 use plank_game::world::events::{Particle, SoundSource, WorldEvent, relative_to_block};
 use plank_nbt::Tag;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::particles::particle_randomization;
 use plank_protocol::packets::play::{
@@ -341,6 +341,72 @@ fn broadcast_near(
     }
 }
 
+/// `BlockPos.containing`.
+#[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+fn containing(pos: Vec3) -> BlockPos {
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// `ServerLevel.globalLevelEvent` with `global_sound_events` on: every player gets the level
+/// event with `global` set. In the event's level the position is the block centre when within
+/// 32 blocks of the player, else 32 blocks from the player towards it; in another level it is
+/// the player's own position.
+fn broadcast_global_level_event(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    except: Option<i32>,
+    level: LevelId,
+    event: i32,
+    pos: BlockPos,
+    data: i32,
+) {
+    let center = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    let mut ids: Vec<ConnectionId> = players.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let Some(player) = players.get(&id) else {
+            continue;
+        };
+        if Some(player.entity_id()) == except {
+            continue;
+        }
+        let at = player.pos();
+        let sound_pos = if player.level() == level {
+            let (dx, dy, dz) = (center.x - at.x, center.y - at.y, center.z - at.z);
+            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+            if distance < 32.0 {
+                center
+            } else {
+                Vec3::new(
+                    at.x + dx / distance * 32.0,
+                    at.y + dy / distance * 32.0,
+                    at.z + dz / distance * 32.0,
+                )
+            }
+        } else {
+            at
+        };
+        let packet = LevelEvent {
+            event,
+            pos: containing(sound_pos),
+            data,
+            global: true,
+        };
+        if let Some(bytes) = encode(&packet) {
+            if let Some(player) = players.get_mut(&id) {
+                player.send_bytes(&bytes);
+            }
+        }
+    }
+}
+
 /// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: 16
 /// blocks, more for louder sounds; Plank models no fixed-range event) but `except`.
 #[allow(clippy::too_many_arguments)] // the packet's fields
@@ -376,6 +442,7 @@ fn send_sound(
 pub(crate) fn dispatch_events(
     changes: &mut BlockChanges,
     players: &mut FxHashMap<ConnectionId, Player>,
+    level: LevelId,
 ) -> Vec<WorldEvent> {
     let events: Vec<WorldEvent> = changes.context.events.drain().collect();
     let mut items = Vec::new();
@@ -388,20 +455,21 @@ pub(crate) fn dispatch_events(
                 global,
                 except,
             } => {
-                let Some(packet) = encode(&LevelEvent {
-                    event,
-                    pos,
-                    data,
-                    global,
-                }) else {
-                    continue;
-                };
-                let range = if global {
-                    f64::INFINITY
+                // `ServerLevel.globalLevelEvent` reads the rule; off, the event is a plain
+                // `levelEvent`.
+                if global && changes.context.rules.global_sound_events {
+                    broadcast_global_level_event(players, except, level, event, pos, data);
                 } else {
-                    LEVEL_EVENT_RANGE
-                };
-                broadcast_near(players, except, corner(pos), range, &packet);
+                    let Some(packet) = encode(&LevelEvent {
+                        event,
+                        pos,
+                        data,
+                        global: false,
+                    }) else {
+                        continue;
+                    };
+                    broadcast_near(players, except, corner(pos), LEVEL_EVENT_RANGE, &packet);
+                }
             }
             WorldEvent::Sound {
                 sound,

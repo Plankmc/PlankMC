@@ -1718,7 +1718,11 @@ impl ServerState {
         // chunk's block updates and block entity data. Light work stays in the outbox until
         // step 6d.
         self.prepare_world_outbox();
-        let item_events = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let item_events = broadcast::dispatch_events(
+            &mut self.block_changes,
+            &mut self.players,
+            self.world.level,
+        );
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
         self.spawn_from_events(item_events);
         light::broadcast(&mut self.world.chunks, &mut self.players);

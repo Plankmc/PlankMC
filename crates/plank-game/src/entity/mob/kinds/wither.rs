@@ -334,11 +334,12 @@ pub fn custom_server_ai_step(
                     .world
                     .context()
                     .events
-                    .entities
-                    .push(EntityEvent::LevelEvent {
+                    .push(crate::world::events::WorldEvent::LevelEvent {
                         event: 1023,
                         pos,
                         data: 0,
+                        global: true,
+                        except: None,
                     });
             }
         }

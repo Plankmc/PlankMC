@@ -372,7 +372,11 @@ mod tests {
             let mut world = self.state.level_blocks();
             let next = if world.state(AT) == 0 { stone() } else { 0 };
             assert!(world.set_block_default(AT, next, UpdateFlags::ALL));
-            broadcast::dispatch_events(&mut self.state.block_changes, &mut self.state.players);
+            broadcast::dispatch_events(
+                &mut self.state.block_changes,
+                &mut self.state.players,
+                self.state.world.level,
+            );
         }
 
         /// How many events each of `connections` got from one [`Game::cascade`].
@@ -433,7 +437,11 @@ mod tests {
             world.set_block_default(AT, farmland, UpdateFlags::CLIENTS);
             world.set_block_default(relative(AT, Direction::Up), 0, UpdateFlags::CLIENTS);
             world.set_block_default(relative(AT, Direction::Up), stone(), UpdateFlags::ALL);
-            broadcast::dispatch_events(&mut game.state.block_changes, &mut game.state.players);
+            broadcast::dispatch_events(
+                &mut game.state.block_changes,
+                &mut game.state.players,
+                game.state.world.level,
+            );
             game.clear();
             game.tick();
             let sent = game.sent(
@@ -554,7 +562,11 @@ mod tests {
             let mut world = self.state.level_blocks();
             assert!(world.set_block_default(AT, stone(), UpdateFlags::ALL));
             self.state.block_changes.context.events.push(after);
-            broadcast::dispatch_events(&mut self.state.block_changes, &mut self.state.players);
+            broadcast::dispatch_events(
+                &mut self.state.block_changes,
+                &mut self.state.players,
+                self.state.world.level,
+            );
         }
     }
 
