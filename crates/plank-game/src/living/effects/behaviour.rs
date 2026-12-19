@@ -542,8 +542,13 @@ pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, bod
             let world = ctx.world();
             let radius = 3.0 + world.context().entity_random.next_float() * 2.0;
             let center = Vec3::new(body.feet.x, body.feet.y + body.height / 2.0, body.feet.z);
-            // Every living entity of M10 is a player.
-            let source = Some(EntityRef::Player(ctx.entity_id()));
+            // The body is the source: the player for a player's body, the stored
+            // record for a mob's.
+            let source = Some(if ctx.is_player() {
+                EntityRef::Player(ctx.entity_id())
+            } else {
+                EntityRef::Stored(ctx.entity_id())
+            });
             explosion::explode(
                 ctx.world(),
                 ExplosionParams {
