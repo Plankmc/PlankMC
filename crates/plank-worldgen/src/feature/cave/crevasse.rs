@@ -150,15 +150,42 @@ impl Crevasse {
         })
     }
 
-    /// `removeDisconnectedColumns`: keep only the columns connected to the origin through
-    /// columns without a steep neighbour; drop everything when the origin has one.
-    fn remove_disconnected_columns(
+    /// The neighbours of one column that the connected walk may step onto: present
+    /// in the map, not seen before, and flat against all of their own neighbours.
+    /// Neighbours are marked seen as they are collected, in direction order.
+    fn expandable_neighbours(
+        &self,
+        columns: &HashMap<i64, CarveColumn>,
+        column: CarveColumn,
+        seen: &mut HashSet<i64>,
+    ) -> Vec<CarveColumn> {
+        let mut expandable = Vec::new();
+        for direction in HORIZONTAL {
+            let neighbour_pos = step(column.surface, direction);
+            let Some(neighbour) = self
+                .find_column(columns, neighbour_pos.x, neighbour_pos.z)
+                .copied()
+            else {
+                continue;
+            };
+            let index = ChunkPos::new(neighbour_pos.x, neighbour_pos.z).pack();
+            if seen.contains(&index) || self.has_steep_neighbor(columns, neighbour) {
+                continue;
+            }
+            seen.insert(index);
+            expandable.push(neighbour);
+        }
+        expandable
+    }
+
+    /// Keeps only the columns reachable from the origin through flat neighbours;
+    /// a missing or steep origin neighbour drops the whole set.
+    fn keep_only_the_connected_columns(
         &self,
         columns: &mut HashMap<i64, CarveColumn>,
         origin: BlockPos,
     ) {
         let Some(origin_column) = self.find_column(columns, origin.x, origin.z).copied() else {
-            // Vanilla clears the map when the origin has no column: nothing is placed.
             columns.clear();
             return;
         };
@@ -166,33 +193,24 @@ impl Crevasse {
             columns.clear();
             return;
         }
-        let mut connected = vec![origin_column];
-        let mut processed = HashSet::from([ChunkPos::new(origin.x, origin.z).pack()]);
-        let mut queue = VecDeque::from([origin_column]);
-        while let Some(column) = queue.pop_front() {
-            for direction in HORIZONTAL {
-                let neighbor_pos = step(column.surface, direction);
-                let Some(neighbor) = self
-                    .find_column(columns, neighbor_pos.x, neighbor_pos.z)
-                    .copied()
-                else {
-                    continue;
-                };
-                let index = ChunkPos::new(neighbor_pos.x, neighbor_pos.z).pack();
-                if !processed.contains(&index) && !self.has_steep_neighbor(columns, neighbor) {
-                    connected.push(neighbor);
-                    processed.insert(index);
-                    queue.push_back(neighbor);
-                }
+        let mut reached = vec![origin_column];
+        let mut seen = HashSet::from([ChunkPos::new(origin.x, origin.z).pack()]);
+        let mut pending = VecDeque::from([origin_column]);
+        while let Some(column) = pending.pop_front() {
+            for neighbour in self.expandable_neighbours(columns, column, &mut seen) {
+                reached.push(neighbour);
+                pending.push_back(neighbour);
             }
         }
-        columns.clear();
-        for column in connected {
-            columns.insert(
-                ChunkPos::new(column.surface.x, column.surface.z).pack(),
-                column,
-            );
-        }
+        *columns = reached
+            .into_iter()
+            .map(|column| {
+                (
+                    ChunkPos::new(column.surface.x, column.surface.z).pack(),
+                    column,
+                )
+            })
+            .collect();
     }
 
     /// `appendBranchColumns`: walk a branch from the origin, collecting the carvable columns
@@ -405,7 +423,7 @@ impl Placer for Crevasse {
                 random,
             );
         }
-        self.remove_disconnected_columns(&mut columns, origin);
+        self.keep_only_the_connected_columns(&mut columns, origin);
         if i32::try_from(columns.len()).unwrap_or(i32::MAX) < self.min_footprint {
             return false;
         }
@@ -595,7 +613,7 @@ mod tests {
             ]
             .into_iter()
             .collect();
-            crevasse.remove_disconnected_columns(&mut columns, BlockPos::new(0, 10, 0));
+            crevasse.keep_only_the_connected_columns(&mut columns, BlockPos::new(0, 10, 0));
             let mut kept: Vec<i64> = columns.keys().copied().collect();
             kept.sort_unstable();
             assert_eq!(kept, vec![pack(0, 0), pack(1, 0)]);
@@ -606,7 +624,7 @@ mod tests {
             ]
             .into_iter()
             .collect();
-            crevasse.remove_disconnected_columns(&mut steepened, BlockPos::new(0, 10, 0));
+            crevasse.keep_only_the_connected_columns(&mut steepened, BlockPos::new(0, 10, 0));
             assert!(
                 steepened.is_empty(),
                 "a steep origin neighbour keeps nothing"
@@ -838,7 +856,7 @@ mod tests {
                 depth: 3,
             };
             let mut columns = HashMap::from([(ChunkPos::new(40, 40).pack(), column)]);
-            crevasse.remove_disconnected_columns(&mut columns, BlockPos::new(0, 10, 0));
+            crevasse.keep_only_the_connected_columns(&mut columns, BlockPos::new(0, 10, 0));
             assert!(columns.is_empty(), "columns without the origin were kept");
         });
     }
