@@ -226,7 +226,8 @@ fn add(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().custom_bossbars.len()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
@@ -244,7 +245,8 @@ fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().custom_bossbars.len()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 #[allow(
@@ -272,29 +274,40 @@ fn list(exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
-    let message = {
+    let (message, result) = {
         let Some(bar) = exec.state().custom_bossbars.get(id) else {
             return Err(unknown(id));
         };
+        let players = i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX);
         match setting {
-            "max" => TextComponent::translatable_with(
-                "commands.bossbar.get.max",
-                vec![TextComponent::text(id.to_owned()).into(), bar.max.into()],
+            "max" => (
+                TextComponent::translatable_with(
+                    "commands.bossbar.get.max",
+                    vec![TextComponent::text(id.to_owned()).into(), bar.max.into()],
+                ),
+                bar.max,
             ),
-            "value" => TextComponent::translatable_with(
-                "commands.bossbar.get.value",
-                vec![TextComponent::text(id.to_owned()).into(), bar.value.into()],
+            "value" => (
+                TextComponent::translatable_with(
+                    "commands.bossbar.get.value",
+                    vec![TextComponent::text(id.to_owned()).into(), bar.value.into()],
+                ),
+                bar.value,
             ),
             "visible" => {
-                let key = if bar.event.visible() {
+                let visible = bar.event.visible();
+                let key = if visible {
                     "commands.bossbar.get.visible.visible"
                 } else {
                     "commands.bossbar.get.visible.hidden"
                 };
-                TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())])
+                (
+                    TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())]),
+                    i32::from(visible),
+                )
             }
             "players" => {
-                if bar.event.players().is_empty() {
+                let message = if bar.event.players().is_empty() {
                     TextComponent::translatable(
                         "commands.bossbar.get.players.none",
                         vec![TextComponent::text(id.to_owned())],
@@ -304,19 +317,18 @@ fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
                         "commands.bossbar.get.players.some",
                         vec![
                             TextComponent::text(id.to_owned()).into(),
-                            i32::try_from(bar.event.players().len())
-                                .unwrap_or(i32::MAX)
-                                .into(),
+                            players.into(),
                             TextComponent::text(format!("{:?}", bar.event.players())).into(),
                         ],
                     )
-                }
+                };
+                (message, players)
             }
-            _ => TextComponent::text(setting.to_owned()),
+            _ => (TextComponent::text(setting.to_owned()), 0),
         }
     };
-    exec.success(message, false);
-    Ok(1.into())
+    exec.success(message, true);
+    Ok(result.into())
 }
 
 fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
@@ -325,6 +337,13 @@ fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcom
         .custom_bossbars
         .remove(id)
         .ok_or_else(|| unknown(id))?;
+    if bar.event.name() == &name {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        return Err(command_error_key_with(
+            "commands.bossbar.set.name.unchanged",
+            Vec::new(),
+        ));
+    }
     bar.event.set_name(name);
     finish(
         exec,
@@ -334,6 +353,7 @@ fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcom
             "commands.bossbar.set.name.success",
             vec![TextComponent::text(id.to_owned())],
         ),
+        0,
     )
 }
 
@@ -367,6 +387,7 @@ fn set_color(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
             "commands.bossbar.set.color.success",
             vec![TextComponent::text(id.to_owned())],
         ),
+        0,
     )
 }
 
@@ -400,6 +421,7 @@ fn set_style(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
             "commands.bossbar.set.style.success",
             vec![TextComponent::text(id.to_owned())],
         ),
+        0,
     )
 }
 
@@ -425,6 +447,7 @@ fn set_value(exec: &mut Exec<'_>, id: &str, value: i32) -> CommandOutcome {
             "commands.bossbar.set.value.success",
             vec![TextComponent::text(id.to_owned()).into(), value.into()],
         ),
+        value,
     )
 }
 
@@ -450,6 +473,7 @@ fn set_max(exec: &mut Exec<'_>, id: &str, max: i32) -> CommandOutcome {
             "commands.bossbar.set.max.success",
             vec![TextComponent::text(id.to_owned()).into(), max.into()],
         ),
+        max,
     )
 }
 
@@ -479,6 +503,7 @@ fn set_visible(exec: &mut Exec<'_>, id: &str, visible: bool) -> CommandOutcome {
         id,
         bar,
         TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())]),
+        0,
     )
 }
 
@@ -533,7 +558,8 @@ fn set_players(
             ],
         )
     };
-    finish(exec, id, bar, message)
+    let players = i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX);
+    finish(exec, id, bar, message, players)
 }
 
 fn join_names(targets: &[crate::game::commands::arguments::world::PlayerView]) -> String {
@@ -554,6 +580,7 @@ fn finish(
     id: &str,
     mut bar: CustomBossBar,
     message: TextComponent,
+    result: i32,
 ) -> CommandOutcome {
     {
         let state = exec.state();
@@ -561,5 +588,156 @@ fn finish(
         state.custom_bossbars.insert(id.to_owned(), bar);
     }
     exec.success(message, true);
-    Ok(1.into())
+    Ok(result.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kill::tests::two;
+    use super::super::setblock::test_support::Server;
+
+    /// Every subcommand returns its official value (the size after create/remove,
+    /// the value/maximum, the player count, 0 for the renames and toggles), through
+    /// `execute store`, in both versions.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one sequential run over every subcommand"
+    )]
+    fn bossbar_returns_follow_the_value() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                let stored = |server: &Server| {
+                    server
+                        .state
+                        .scoreboard
+                        .board
+                        .score("res", "#res")
+                        .map(|score| score.value)
+                };
+                let store = |server: &mut Server, command: &str| {
+                    server.run(&format!(
+                        "execute store result score #res res run {command}"
+                    ));
+                    server.chats();
+                    stored(server)
+                };
+                server.run("scoreboard objectives add res dummy");
+                server.chats();
+                // Create returns the number of bars after the operation.
+                assert_eq!(
+                    store(&mut server, "bossbar add test:one One"),
+                    Some(1),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar add test:two Two"),
+                    Some(2),
+                    "{version}"
+                );
+                // Set value/max return the new value; the getters read them back.
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one value 7"),
+                    Some(7),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar get test:one value"),
+                    Some(7),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one max 70"),
+                    Some(70),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar get test:one max"),
+                    Some(70),
+                    "{version}"
+                );
+                // Get visible is 1/0; setting visibility returns 0.
+                assert_eq!(
+                    store(&mut server, "bossbar get test:one visible"),
+                    Some(1),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one visible false"),
+                    Some(0),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar get test:one visible"),
+                    Some(0),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one visible true"),
+                    Some(0),
+                    "{version}"
+                );
+                // Rename, color and style return 0; renaming to the same name fails.
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one name Uno"),
+                    Some(0),
+                    "{version}"
+                );
+                server
+                    .run("execute store success score #res res run bossbar set test:one name Uno");
+                assert_eq!(stored(&server), Some(0), "{version}");
+                assert_eq!(
+                    server.only_key(),
+                    "commands.bossbar.set.name.unchanged",
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one color red"),
+                    Some(0),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one style notched_6"),
+                    Some(0),
+                    "{version}"
+                );
+                // Players: set returns the player count, get reads it back, and
+                // setting the same players again fails unchanged.
+                assert_eq!(
+                    store(&mut server, "bossbar set test:one players @a"),
+                    Some(2),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar get test:one players"),
+                    Some(2),
+                    "{version}"
+                );
+                server.run(
+                    "execute store success score #res res run bossbar set test:one players @a",
+                );
+                assert_eq!(stored(&server), Some(0), "{version}");
+                assert_eq!(
+                    server.only_key(),
+                    "commands.bossbar.set.players.unchanged",
+                    "{version}"
+                );
+                // Remove returns the bars left.
+                assert_eq!(
+                    store(&mut server, "bossbar remove test:one"),
+                    Some(1),
+                    "{version}"
+                );
+                assert_eq!(
+                    store(&mut server, "bossbar remove test:two"),
+                    Some(0),
+                    "{version}"
+                );
+            });
+        }
+    }
 }

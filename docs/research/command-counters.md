@@ -77,14 +77,14 @@ is that same value unless noted.
 | `attribute ... base set\|reset`, `modifier add\|remove` | 1 on success; failures for a missing attribute, a present modifier, or no such modifier | Matches |
 | `ban`, `ban-ip`, `deop`, `kick`, `op`, `pardon`, `pardon-ip` | 1 on success, the named failure otherwise (`kick` counts its one target the same way) | Matches |
 | `banlist` | Entries shown (0 with the none message) | Matches |
-| `bossbar add\|remove` | Boss bars existing after the operation | Differs: returns 1 |
-| `bossbar get value\|max` | The value / maximum | Differs: returns 1 |
-| `bossbar get visible` | 1 visible, 0 hidden | Differs: returns 1 |
-| `bossbar get players` | Players on the bar | Differs: returns 1 |
+| `bossbar add\|remove` | Boss bars existing after the operation | Matches |
+| `bossbar get value\|max` | The value / maximum | Matches |
+| `bossbar get visible` | 1 visible, 0 hidden | Matches |
+| `bossbar get players` | Players on the bar | Matches |
 | `bossbar list` | Bars listed | Matches |
-| `bossbar set visible\|color\|style\|name` | 0 on success; the unchanged failure when nothing would change (the name form has one too) | Differs: returns 1, and the name form never fails as unchanged |
-| `bossbar set value\|max` | The new value / maximum; unchanged failure when equal | Differs: returns 1 |
-| `bossbar set players` | Players on the bar after the set; unchanged failure when the set is the same | Differs: returns 1 |
+| `bossbar set visible\|color\|style\|name` | 0 on success; the unchanged failure when nothing would change (the name form has one too) | Matches |
+| `bossbar set value\|max` | The new value / maximum; unchanged failure when equal | Matches |
+| `bossbar set players` | Players on the bar after the set; unchanged failure when the set is the same | Matches |
 | `clone`, `fill` | Blocks placed (the message prints the same count); failure when 0 | Matches |
 | `damage` | 1; the invulnerable failure when the target took no damage | Matches |
 | `data modify` | Values changed at the path; `merge` 1; `remove` values removed; failures when nothing changed | Matches |
