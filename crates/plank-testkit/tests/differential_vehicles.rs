@@ -36,7 +36,7 @@ use crate::differential_mobs::{
 /// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
 async fn vehicle_pos(lab: &mut Lab<'_>) -> Result<[f64; 3]> {
     let answer = lab
-        .cmd("execute at @a[name=Alpha] run data get entity @e[tag=m,distance=..60,limit=1] Pos")
+        .cmd("execute at @a[name=Alpha] run data get entity @e[tag=m,sort=nearest,distance=..60,limit=1] Pos")
         .await?;
     answer_pos(&answer).with_context(|| format!("the vehicle position: {answer:?}"))
 }
@@ -181,6 +181,10 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
         false,
     )
     .await?;
+    // A strider's controlling passenger must hold a warped fungus on a stick.
+    lab.cmd("give Alpha minecraft:warped_fungus_on_a_stick")
+        .await?;
+    lab.steps("stick given", 2).await?;
     ride_long(
         lab,
         "strider",
