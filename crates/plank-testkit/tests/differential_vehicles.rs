@@ -53,7 +53,9 @@ async fn ride_long(
 ) -> Result<()> {
     let tag = format!("rt_{label}");
     let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
-    lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
+    lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
+        .await
+        .with_context(|| format!("{label}: tp back"))?;
     lab.steps("rider back at the lane", 3)
         .await
         .with_context(|| format!("{label}: rider back"))?;
@@ -123,11 +125,15 @@ async fn ride_long(
         Style::QUIET,
         &vehicle_line,
     );
-    lab.cmd(&format!("kill @e[tag={tag}]")).await?;
+    lab.cmd(&format!("kill @e[tag={tag}]"))
+        .await
+        .with_context(|| format!("{label}: kill"))?;
     // The dismount's boarding cooldown (60 ticks) must pass before the next mount.
     // Stand on the lane sending ground moves meanwhile (a passive idle would leave
     // the rider's floating flag from the eject to accumulate).
-    lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
+    lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
+        .await
+        .with_context(|| format!("{label}: tp after kill"))?;
     lab.steps("rider back after kill", 3)
         .await
         .with_context(|| format!("{label}: rider back after kill"))?;
@@ -144,13 +150,14 @@ async fn ride_long(
 /// 30 blocks in one-block packets: no correction packet on either server.
 async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
-    preamble(lab).await?;
+    preamble(lab).await.context("preamble")?;
     lab.cmds(&[
         "gamemode survival Alpha",
         "fill -5 -63 -5 48 -61 9 minecraft:stone",
         "fill -4 -61 -1 47 -60 2 minecraft:water",
     ])
-    .await?;
+    .await
+    .context("body fills")?;
     lab.steps("settle ground", 5)
         .await
         .context("settle ground")?;
