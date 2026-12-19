@@ -14,6 +14,7 @@ use plank_types::TextComponent;
 use crate::game::commands::arguments::ObjectiveArgument;
 use crate::game::commands::command_error_key_with;
 use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Context, Exec};
+use crate::game::scoreboard::formatted_objective_name;
 
 /// What the command does with the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,7 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
             vec![TextComponent::text(objective).into()],
         ));
     }
+    let formatted = formatted_objective_name(entry);
     let enabled = exec
         .state()
         .scoreboard
@@ -104,17 +106,17 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
         number_format: None,
     });
     let message = match mode {
-        Mode::Simple => TextComponent::translatable(
+        Mode::Simple => TextComponent::translatable_with(
             "commands.trigger.simple.success",
-            vec![TextComponent::text(objective)],
+            vec![formatted.into()],
         ),
         Mode::Add => TextComponent::translatable_with(
             "commands.trigger.add.success",
-            vec![TextComponent::text(objective).into(), value.into()],
+            vec![formatted.into(), value.into()],
         ),
         Mode::Set => TextComponent::translatable_with(
             "commands.trigger.set.success",
-            vec![TextComponent::text(objective).into(), value.into()],
+            vec![formatted.into(), value.into()],
         ),
     };
     exec.success(message, true);
