@@ -518,6 +518,114 @@ fn switching_to_spectator_dismounts_and_stops_using_an_item() {
     );
 }
 
+/// Switching to spectator stops the location-based enchantment effects
+/// (`EnchantmentHelper.stopLocationBasedEffects`): the active soul-speed modifiers come
+/// off and the location memory empties.
+#[test]
+fn switching_to_spectator_stops_location_based_effects() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use plank_game::enchant::EQUIPMENT_ORDER;
+    use plank_game::enchant::condition::PlayerFactsPart;
+    use plank_game::enchant::location::{EnchantOutcome, run_location_changed};
+    use plank_game::entity::EntityRef;
+    use plank_game::util::java_random::JavaRandom;
+    use plank_game::world::memory::MemoryWorld;
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::components::records::Enchantments;
+    use plank_items::registry::Ref;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    use plank_types::Vec3;
+
+    let (mut state, _alpha, _bravo) = two_ops();
+    let mut boots = ItemStack::of(ItemId::from_name("minecraft:iron_boots").unwrap(), 1);
+    boots.set(
+        ComponentType::ENCHANTMENTS,
+        ComponentValue::Enchantments(Arc::new(Enchantments {
+            levels: BTreeMap::from([(Ref::from_name("minecraft:soul_speed").unwrap(), 3)]),
+        })),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(36, boots.clone());
+    // Seed the active soul-speed effects (on soul sand) and their attribute modifiers,
+    // as a tick on soul sand leaves them.
+    let mut world = MemoryWorld::new();
+    let soul_sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), soul_sand);
+        }
+    }
+    let mut facts = plank_game::enchant::condition::EntityFacts::at(
+        EntityRef::Player(1),
+        Vec3::new(0.5, 63.875, 0.5),
+    );
+    facts.on_ground = true;
+    facts.player = Some(PlayerFactsPart {
+        game_mode: GameMode::Survival,
+        food_level: 20,
+        saturation: 5.0,
+        experience_level: 0,
+    });
+    let mut equipment: [ItemStack; 8] = std::array::from_fn(|_| ItemStack::EMPTY);
+    let feet = EQUIPMENT_ORDER
+        .iter()
+        .position(|s| *s == EquipmentSlot::Feet)
+        .unwrap();
+    equipment[feet] = boots;
+    let player = state.players.get_mut(&1).unwrap();
+    let mut level_random = JavaRandom::new(31);
+    let mut entity_random = JavaRandom::new(31);
+    let outcomes = run_location_changed(
+        &mut world,
+        &facts,
+        &equipment,
+        &mut player.vitals_mut().body.location,
+        &mut level_random,
+        &mut entity_random,
+    );
+    for outcome in outcomes {
+        if let EnchantOutcome::AddModifier {
+            attribute,
+            modifier,
+        } = outcome
+        {
+            player
+                .living_mut()
+                .attributes
+                .add_modifier(&attribute, modifier, false);
+        }
+    }
+    assert!(
+        player.living().attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet"
+        ),
+        "soul speed is active before the switch"
+    );
+    assert!(!player.vitals().body.location.is_empty());
+
+    command(&mut state, 1, "gamemode spectator");
+    assert_eq!(state.players[&1].game_mode(), GameMode::Spectator);
+    assert!(
+        !state.players[&1].living().attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet"
+        ),
+        "the spectator switch stops the location-based effects"
+    );
+    assert!(
+        state.players[&1].vitals().body.location.is_empty(),
+        "no location effect stays active"
+    );
+}
+
 #[test]
 fn gamemode_from_the_console_needs_a_target() {
     let (mut state, _alpha, bravo) = two_ops();
