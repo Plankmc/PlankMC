@@ -5154,3 +5154,43 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-19 - glibc arena cap and trim threshold: measured, not kept
+
+Base `8d329310`. glibc keeps up to 8 arena reservations per online CPU and trims a heap
+top only past 128 KiB, so pages a join or generation burst touched stay resident across
+many arenas. Arms BASE (base), BASE2 (base again, the noise band) and the arena/trim
+combinations (arena max 2 or 4 with a trim threshold of 64 KiB or 128 KiB, set through
+the environment for the grid), and then the best combination built into the server
+process (arena max 2, trim 128 KiB, set before any thread starts). 26.4 mode, seed
+1234567 (footprint and mobs fixtures keep their own seeds), server pinned to 4 CPUs,
+three blocks per cell with rotated arm order, on a 6-vCPU cloud VM. Every run sent the
+expected chunk set (bulk 4,225 in the square, view 3,725 received).
+
+Grid, footprint cell (0 and 50 idle bots), medians over three blocks: at 50 bots RSS
+BASE 306.7 MiB, BASE2 304.7 (band 15.9 % - one duplicate run read 336.8), arena 2/64 KiB
+281.9, arena 2/128 KiB 274.3, arena 4/64 KiB 282.1, arena 4/128 KiB 303.6; every
+combination read below BASE in every block except arena 4/128 KiB (above in one block).
+Fresh-boot RSS: BASE 97.4, arena 2 (either trim) about 73.7, arena 4/128 KiB 83.0, arena
+4/64 KiB 86.2, so the fresh saving is the arena count; the trim threshold made no
+consistent difference at 50 bots. All four combinations joined 50 bots 3.6-4.9 % slower
+than BASE (band 2.7 %) and spent 1.9-2.2 % more CPU reaching the first Done (band 0.2 %).
+
+The built-in candidate (arena 2, trim 128 KiB) against BASE/BASE2 in every cell. The
+setting took effect as the environment arms measured (fresh RSS 73.7 median, as the
+grid's arena-2 arms). RSS at the bots moment: 0 bots (fresh) 96.5 -> 73.7; 10 idle bots
+248.0 -> 231.0 (ratio 0.934, band 0.4 %); 50 idle bots 318.5 -> 274.1 (ratio 0.861
+[0.856-0.940], band 9.4 %) - beyond the band at every bot count. Chunk generation peak
+RSS also fell (bulk w1 399 -> 359 MiB, w4 541 -> 497, cold view 651 -> 626) and the
+mobs-2200 peak fell from about 570 to about 495 MiB (ratio 0.873, band 1.4 %). But the
+CPU cost is everywhere beyond its band: chunk generation CPU per chunk rose 12.4 % in
+bulk w1 (14.13 -> 15.93 ms, band 0.2 %), 11.7 % in bulk w4 (19.72 -> 22.03, band 0.3 %)
+and 14.1 % in cold view (17.25 -> 19.68, band 0.7 %); mobs CPU per tick rose 2.9 %
+(band 2.8 %) and mean tick time 3.0 % (band 2.9 %, p95 +6.4 %); in the footprint cell
+the 50-bot join took 3.2 % longer (band 1.4 %), the 10-bot join 6.4 % (band 1.5 %) and
+the fresh boot 2.0-2.4 % more CPU (bands 0.4-0.9 %), with the bots-window CPU share and
+mean tick time inside theirs. Fresh-start wall to Done (4.8 -> 5.0 s median, ratio
+1.052) stayed inside its 21 % band. With two arenas the generation workers, the join
+path and the tick contend on the same allocator locks; the resident-memory saving is
+real but the CPU cost is not noise, so the server keeps the glibc defaults and no
+setting was added. A trim-only variant (default arena count) was not measured.
