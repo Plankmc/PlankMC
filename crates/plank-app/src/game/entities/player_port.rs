@@ -653,7 +653,9 @@ impl GamePlayers<'_> {
             motion, on_ground, strength, x, z, resistance, random,
         );
         let body = &mut p.vitals_mut().body;
-        if pushed != motion {
+        // Paper 26.3 syncs even at zero scaled strength (its guard is always entered).
+        let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+        if pushed != motion || paper {
             body.sync_motion = true;
             // `LivingEntity.knockback`: `needsSync`.
             body.needs_sync = true;
