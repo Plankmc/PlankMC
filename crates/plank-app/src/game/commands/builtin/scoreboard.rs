@@ -28,7 +28,8 @@ use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
 use crate::game::scoreboard::{
-    formatted_objective_name, set_objective_add, set_objective_change, set_objective_remove,
+    format_list, formatted_objective_name, set_objective_add, set_objective_change,
+    set_objective_remove,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -200,7 +201,7 @@ fn objective_add(
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.add.success",
-            vec![TextComponent::text(name.to_owned())],
+            vec![formatted_objective_name(&objective)],
         ),
         true,
     );
@@ -208,6 +209,7 @@ fn objective_add(
 }
 
 fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
+    let objective = exec.state().scoreboard.board.objective(name).cloned();
     if exec
         .state()
         .scoreboard
@@ -224,10 +226,14 @@ fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     }
     exec.state()
         .broadcast_scoreboard(&set_objective_remove(name));
+    let display = objective.map_or_else(
+        || TextComponent::text(name.to_owned()),
+        |objective| formatted_objective_name(&objective),
+    );
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.remove.success",
-            vec![TextComponent::text(name.to_owned())],
+            vec![display],
         ),
         true,
     );
@@ -253,7 +259,7 @@ fn objective_set_display_name(
             "commands.scoreboard.objectives.modify.displayname",
             vec![
                 TextComponent::text(name.to_owned()),
-                objective.display_name.clone(),
+                formatted_objective_name(&objective),
             ],
         ),
         true,
@@ -278,7 +284,7 @@ fn objective_set_render_type(
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.modify.rendertype",
-            vec![TextComponent::text(name.to_owned())],
+            vec![formatted_objective_name(&objective)],
         ),
         true,
     );
@@ -320,19 +326,31 @@ fn objective_set_display_auto_update(
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
         };
+        if objective.display_auto_update == value {
+            // `setDisplayAutoUpdate` prints nothing when the value does not change.
+            return Ok(0.into());
+        }
         objective.display_auto_update = value;
         objective.clone()
     };
     exec.state()
         .broadcast_scoreboard(&set_objective_change(&objective));
+    let key = if value {
+        "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
+    } else {
+        "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
+    };
     exec.success(
         TextComponent::translatable(
-            "commands.scoreboard.objectives.modify.displayAutoUpdate",
-            vec![TextComponent::text(name.to_owned())],
+            key,
+            vec![
+                TextComponent::text(name.to_owned()),
+                formatted_objective_name(&objective),
+            ],
         ),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> CommandOutcome {
@@ -366,13 +384,20 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
             slot: packet_slot(slot),
             objective: objective.to_owned(),
         });
+        // The official message prints the objective's display name, not its name.
+        let display = exec
+            .state()
+            .scoreboard
+            .board
+            .objective(objective)
+            .map_or_else(
+                || TextComponent::text(objective.to_owned()),
+                |objective| objective.display_name.clone(),
+            );
         exec.success(
             TextComponent::translatable(
                 "commands.scoreboard.objectives.display.set",
-                vec![
-                    TextComponent::text(slot.name()),
-                    TextComponent::text(objective.to_owned()),
-                ],
+                vec![TextComponent::text(slot.name()), display],
             ),
             true,
         );
@@ -398,7 +423,7 @@ fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
         board
             .objective_names()
             .filter_map(|name| board.objective(name))
-            .map(|objective| objective.display_name.clone())
+            .map(formatted_objective_name)
             .collect()
     };
     if names.is_empty() {
@@ -412,7 +437,7 @@ fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
     exec.success(
         TextComponent::translatable_with(
             "commands.scoreboard.objectives.list.success",
-            vec![count.into(), join(names).into()],
+            vec![count.into(), format_list(names).into()],
         ),
         false,
     );
@@ -1074,14 +1099,23 @@ fn set_score_display(
         count += 1;
     }
     let verb = if display.is_some() { "set" } else { "clear" };
+    let formatted = formatted(exec, &objective);
     let message = match holders.as_slice() {
-        [only] => TextComponent::translatable(
-            format!("commands.scoreboard.players.display.name.{verb}.success.single"),
-            vec![only.display.clone(), TextComponent::text(objective)],
-        ),
+        [only] => {
+            let mut args = Vec::new();
+            if let Some(display) = display {
+                args.push(display.clone().into());
+            }
+            args.push(only.display.clone().into());
+            args.push(formatted.into());
+            TextComponent::translatable_with(
+                format!("commands.scoreboard.players.display.name.{verb}.success.single"),
+                args,
+            )
+        }
         _ => TextComponent::translatable_with(
             format!("commands.scoreboard.players.display.name.{verb}.success.multiple"),
-            vec![count.into(), TextComponent::text(objective).into()],
+            vec![count.into(), formatted.into()],
         ),
     };
     exec.success(message, true);
@@ -1122,14 +1156,15 @@ fn set_score_number_format(
         count += 1;
     }
     let verb = if format.is_some() { "set" } else { "clear" };
+    let formatted = formatted(exec, &objective);
     let message = match holders.as_slice() {
-        [only] => TextComponent::translatable(
+        [only] => TextComponent::translatable_with(
             format!("commands.scoreboard.players.display.numberFormat.{verb}.success.single"),
-            vec![only.display.clone(), TextComponent::text(objective)],
+            vec![only.display.clone().into(), formatted.into()],
         ),
         _ => TextComponent::translatable_with(
             format!("commands.scoreboard.players.display.numberFormat.{verb}.success.multiple"),
-            vec![count.into(), TextComponent::text(objective).into()],
+            vec![count.into(), formatted.into()],
         ),
     };
     exec.success(message, true);
@@ -1180,7 +1215,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         return Ok(0.into());
     }
     if targets.is_empty() {
-        let names = join(holders.iter().map(|(_, display)| display.clone()).collect());
+        let names = format_list(holders.iter().map(|(_, display)| display.clone()).collect());
         exec.success(
             TextComponent::translatable_with(
                 "commands.scoreboard.players.list.success",
@@ -1204,13 +1239,11 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
             .map(str::to_owned)
             .collect();
         for objective in objectives {
+            let display = formatted(exec, &objective);
             if let Some(score) = exec.state().scoreboard.board.score(&objective, holder) {
                 entries.push(TextComponent::translatable_with(
                     "commands.scoreboard.players.list.entity.entry",
-                    vec![
-                        TextComponent::text(objective.clone()).into(),
-                        score.value.into(),
-                    ],
+                    vec![display.into(), score.value.into()],
                 ));
             }
         }
@@ -1273,18 +1306,6 @@ fn require_objective(
     } else {
         Err(objective_not_found(name))
     }
-}
-
-/// Joins components with vanilla's list separator (`, `).
-fn join(components: Vec<TextComponent>) -> TextComponent {
-    let mut joined = TextComponent::default();
-    for (index, component) in components.into_iter().enumerate() {
-        if index > 0 {
-            joined.extra.push(TextComponent::text(", "));
-        }
-        joined.extra.push(component);
-    }
-    joined
 }
 
 fn packet_slot(slot: DisplaySlot) -> plank_protocol::packets::play::DisplaySlot {
@@ -1388,6 +1409,143 @@ mod tests {
                 server.run("scoreboard players set @a[limit=1] points 2");
                 let chats = server.chats();
                 assert_feedback_holder(&chats[0], 1, "Alex", version);
+            });
+        }
+    }
+
+    /// Asserts that argument `index` is the formatted display name of objective `id`
+    /// (`Objective.getFormattedDisplayName`): `display` in square brackets with the
+    /// objective's name as `show_text` hover.
+    fn assert_formatted_objective(
+        component: &plank_types::TextComponent,
+        index: usize,
+        display: &str,
+        id: &str,
+        version: plank_data::GameVersion,
+    ) {
+        use plank_types::text::{Content, HoverEvent, TranslationArg};
+        let formatted = component_arg(component, index);
+        let Content::Translatable { key, args, .. } = &formatted.content else {
+            panic!("{version}: not a bracketed objective: {formatted:?}");
+        };
+        assert_eq!(key, "chat.square_brackets", "{version}");
+        match &args[0] {
+            TranslationArg::Component(inner) => {
+                assert_eq!(inner.to_plain_string(), display, "{version}");
+                match &inner.style.hover_event {
+                    Some(HoverEvent::ShowText(text)) => {
+                        assert_eq!(text.to_plain_string(), id, "{version}");
+                    }
+                    other => panic!("{version}: objective hover is {other:?}, not show_text"),
+                }
+            }
+            other => panic!("{version}: the objective name is not a component: {other:?}"),
+        }
+    }
+
+    /// The objectives messages print display names, never the bare id: add, remove,
+    /// modify (displayname, rendertype, displayautoupdate) and list use the formatted
+    /// display name, setdisplay the raw display name, and the players display
+    /// name/numberformat the formatted objective, in both versions.
+    #[test]
+    fn objective_messages_show_display_names() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                server.run("scoreboard objectives add points dummy");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.add.success",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 0, "points", "points", version);
+                // A rename changes the display name, not the id.
+                server.run("scoreboard objectives modify points displayname Gold");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.modify.displayname",
+                    "{version}"
+                );
+                assert_eq!(args(&chats[0])[0], "points", "{version}");
+                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
+                // Rendertype and displayautoupdate print the formatted name too.
+                server.run("scoreboard objectives modify points rendertype hearts");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.modify.rendertype",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 0, "Gold", "points", version);
+                server.run("scoreboard objectives modify points displayautoupdate true");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.modify.displayAutoUpdate.enable",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
+                // The same value again prints nothing.
+                server.run("scoreboard objectives modify points displayautoupdate true");
+                assert!(server.chats().is_empty(), "{version}");
+                server.run("scoreboard objectives modify points displayautoupdate false");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.modify.displayAutoUpdate.disable",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
+                // setdisplay prints the raw display name (no brackets).
+                server.run("scoreboard objectives setdisplay sidebar points");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.display.set",
+                    "{version}"
+                );
+                assert_eq!(args(&chats[0])[1], "Gold", "{version}");
+                // The list holds the formatted names.
+                server.run("scoreboard objectives list");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.list.success",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
+                // players display name set: (display, holder, formatted objective).
+                server.run("scoreboard players display name Alex points Blue");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.players.display.name.set.success.single",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 2, "Gold", "points", version);
+                // players display numberformat clear: (holder, formatted objective).
+                server.run("scoreboard players display numberformat Alex points");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.players.display.numberFormat.clear.success.single",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
+                // Remove prints the formatted name of the removed objective.
+                server.run("scoreboard objectives remove points");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.scoreboard.objectives.remove.success",
+                    "{version}"
+                );
+                assert_formatted_objective(&chats[0], 0, "Gold", "points", version);
             });
         }
     }

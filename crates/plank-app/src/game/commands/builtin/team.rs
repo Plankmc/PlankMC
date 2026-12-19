@@ -21,7 +21,7 @@ use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
 use crate::game::scoreboard::{
-    formatted_team_name, team_join, team_leave, team_packet, team_remove,
+    format_list, formatted_team_name, team_join, team_leave, team_packet, team_remove,
 };
 
 /// A member's feedback display at message time (`ScoreHolder.getFeedbackDisplayName`
@@ -427,7 +427,7 @@ fn team_list(exec: &mut Exec<'_>, name: Option<&str>) -> CommandOutcome {
                     vec![
                         team_display(exec, name).into(),
                         i32::try_from(count).unwrap_or(i32::MAX).into(),
-                        names(members.iter()),
+                        member_list(&members).into(),
                     ],
                 ),
                 false,
@@ -450,26 +450,35 @@ fn team_list(exec: &mut Exec<'_>, name: Option<&str>) -> CommandOutcome {
         return Ok(0.into());
     }
     let count = i32::try_from(teams.len()).unwrap_or(i32::MAX);
+    let displays: Vec<TextComponent> = {
+        let board = &exec.state().scoreboard.board;
+        teams
+            .iter()
+            .filter_map(|name| board.team(name))
+            .map(formatted_team_name)
+            .collect()
+    };
     exec.success(
         TextComponent::translatable_with(
             "commands.team.list.teams.success",
-            vec![count.into(), names(teams.iter())],
+            vec![count.into(), format_list(displays).into()],
         ),
         false,
     );
     Ok(count.into())
 }
 
-/// The names joined with `, ` as one component.
-fn names<'a>(names: impl Iterator<Item = &'a String>) -> TranslationArg {
-    let mut joined = TextComponent::default();
-    for (index, name) in names.enumerate() {
-        if index > 0 {
-            joined.extra.push(TextComponent::text(", "));
-        }
-        joined.extra.push(TextComponent::text(name.clone()));
-    }
-    joined.into()
+/// `ComponentUtils.formatList(Collection<String>)`: the names sorted, each green,
+/// joined with the gray separator (a single name is the green literal itself).
+fn member_list(members: &[String]) -> TextComponent {
+    use plank_types::text::{NamedColor, TextColor};
+    let mut members = members.to_vec();
+    members.sort();
+    let names: Vec<TextComponent> = members
+        .into_iter()
+        .map(|name| TextComponent::text(name).color(TextColor::Named(NamedColor::Green)))
+        .collect();
+    format_list(names)
 }
 
 // --- options --------------------------------------------------------------------------------
@@ -518,8 +527,8 @@ fn team_set_color_reset(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     exec.state().refresh_team_waypoints(name);
     exec.success(
         TextComponent::translatable(
-            "commands.team.option.color.success",
-            vec![team_display(exec, name), TextComponent::text("reset")],
+            "commands.team.option.color.clear.success",
+            vec![team_display(exec, name)],
         ),
         true,
     );
@@ -827,6 +836,121 @@ mod tests {
                     "{version}: {chats:?}"
                 );
                 assert_eq!(args(&chats[0]), ["0"], "{version}");
+            });
+        }
+    }
+
+    /// Argument `index` of a translatable message, as a component.
+    fn component_arg(
+        component: &plank_types::TextComponent,
+        index: usize,
+    ) -> plank_types::TextComponent {
+        use plank_types::text::{Content, TranslationArg};
+        let Content::Translatable { args, .. } = &component.content else {
+            panic!("not a translatable message: {component:?}");
+        };
+        match &args[index] {
+            TranslationArg::Component(inner) => inner.clone(),
+            other => panic!("argument {index} is not a component: {other:?}"),
+        }
+    }
+
+    /// Asserts that `formatted` is a formatted team name
+    /// (`PlayerTeam.getFormattedDisplayName`): `display` in square brackets with the
+    /// team name as `show_text` hover and insertion.
+    fn assert_team_display(
+        formatted: &plank_types::TextComponent,
+        display: &str,
+        id: &str,
+        version: plank_data::GameVersion,
+    ) {
+        use plank_types::text::{Content, HoverEvent, TranslationArg};
+        let Content::Translatable { key, args, .. } = &formatted.content else {
+            panic!("{version}: not a bracketed team: {formatted:?}");
+        };
+        assert_eq!(key, "chat.square_brackets", "{version}");
+        match &args[0] {
+            TranslationArg::Component(inner) => {
+                assert_eq!(inner.to_plain_string(), display, "{version}");
+                match &inner.style.hover_event {
+                    Some(HoverEvent::ShowText(text)) => {
+                        assert_eq!(text.to_plain_string(), id, "{version}");
+                    }
+                    other => panic!("{version}: team hover is {other:?}, not show_text"),
+                }
+                assert_eq!(inner.style.insertion.as_deref(), Some(id), "{version}");
+            }
+            other => panic!("{version}: the team name is not a component: {other:?}"),
+        }
+    }
+
+    /// The team messages print display names, never the bare id: a colour reset uses
+    /// the clear key with the formatted name, the member list is the sorted green
+    /// names and the team list the formatted team names, in both versions.
+    #[test]
+    fn team_messages_show_display_names() {
+        use plank_types::text::{NamedColor, TextColor};
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                server.run("team add red");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.team.add.success", "{version}");
+                assert_team_display(&component_arg(&chats[0], 0), "red", "red", version);
+                // A colour reset prints the clear message with the formatted name.
+                server.run("team modify red color red");
+                server.chats();
+                server.run("team modify red color reset");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.option.color.clear.success",
+                    "{version}"
+                );
+                assert_team_display(&component_arg(&chats[0], 0), "red", "red", version);
+                // The member list is the sorted names, each green.
+                server.run("team join red Bravo");
+                server.run("team join red Alex");
+                server.chats();
+                server.run("team list red");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.list.members.success",
+                    "{version}"
+                );
+                let list = component_arg(&chats[0], 2);
+                assert_eq!(list.extra.len(), 3, "{version}: {list:?}");
+                assert_eq!(list.extra[0].to_plain_string(), "Alex", "{version}");
+                assert_eq!(
+                    list.extra[0].style.color,
+                    Some(TextColor::Named(NamedColor::Green)),
+                    "{version}"
+                );
+                assert_eq!(list.extra[1].to_plain_string(), ", ", "{version}");
+                assert_eq!(
+                    list.extra[1].style.color,
+                    Some(TextColor::Named(NamedColor::Gray)),
+                    "{version}"
+                );
+                assert_eq!(list.extra[2].to_plain_string(), "Bravo", "{version}");
+                // The team list holds the formatted team names.
+                server.run("team add blue");
+                server.chats();
+                server.run("team list");
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "commands.team.list.teams.success",
+                    "{version}"
+                );
+                let list = component_arg(&chats[0], 1);
+                assert_eq!(list.extra.len(), 3, "{version}: {list:?}");
+                assert_team_display(&list.extra[0], "blue", "blue", version);
+                assert_team_display(&list.extra[2], "red", "red", version);
             });
         }
     }

@@ -22,6 +22,7 @@ use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
+use crate::game::scoreboard::format_list;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -227,26 +228,6 @@ fn display_name(bar: &CustomBossBar, id: &str) -> TextComponent {
     ))));
     formatted.style.insertion = Some(id.to_owned());
     formatted
-}
-
-/// `ComponentUtils.formatList`: nothing for an empty list, the one component itself, or
-/// an empty root joining the components with the gray `, ` separator.
-fn format_list(components: Vec<TextComponent>) -> TextComponent {
-    match components.as_slice() {
-        [] => TextComponent::default(),
-        [only] => only.clone(),
-        _ => {
-            let mut list = TextComponent::default();
-            for (index, component) in components.into_iter().enumerate() {
-                if index > 0 {
-                    list.extra
-                        .push(TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)));
-                }
-                list.extra.push(component);
-            }
-            list
-        }
-    }
 }
 
 fn add(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
