@@ -3210,32 +3210,6 @@ const KNOWN_2: &[Known] = &[
               pre-existing ordering as in the commands-1 group)",
     },
     Known {
-        // The counter rows below pin only the message key: the stored values are checked
-        // by the `execute if score ... run say counter-*` rows, which must match exactly.
-        label: "Alpha: /execute store result score #res counter run scoreboard players set Alpha counter 7 @Alpha",
-        paper: Expect::Has("commands.scoreboard.players.set.success.single"),
-        plank: Expect::Has("commands.scoreboard.players.set.success.single"),
-        why: "the holder's hover differs (Paper's show_text form, Plank's show_entity form), \
-          a pre-existing scoreboard rendering difference; the key, the objective and \
-          the stored 7 agree",
-    },
-    Known {
-        label: "Alpha: /execute store result score #res counter run scoreboard players get Alpha counter @Alpha",
-        paper: Expect::Has("commands.scoreboard.players.get.success"),
-        plank: Expect::Has("commands.scoreboard.players.get.success"),
-        why: "the holder's hover differs (Paper's show_text form, Plank's show_entity form), \
-          a pre-existing scoreboard rendering difference; the stored result (the \
-          score, 18) agrees",
-    },
-    Known {
-        label: "Alpha: /execute store result score #res counter run scoreboard players reset Alpha counter @Alpha",
-        paper: Expect::Has("commands.scoreboard.players.reset.specific.single"),
-        plank: Expect::Has("commands.scoreboard.players.reset.specific.single"),
-        why: "the holder's hover differs (Paper's show_text form, Plank's show_entity form), \
-          a pre-existing scoreboard rendering difference; the objective argument and \
-          the stored 1 agree",
-    },
-    Known {
         label: "Alpha: /execute store result score #res counter run bossbar set counter:bar value 7 @Alpha",
         paper: Expect::Has("commands.bossbar.set.value.success"),
         plank: Expect::Has("commands.bossbar.set.value.success"),

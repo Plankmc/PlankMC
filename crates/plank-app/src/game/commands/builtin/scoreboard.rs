@@ -1141,7 +1141,10 @@ fn set_score_number_format(
     reason = "every command executor returns the same outcome type"
 )]
 fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutcome {
-    let holders: Vec<String> = if targets.is_empty() {
+    // The holders to list with their feedback display: a tracked name is a name-only
+    // holder (`ScoreHolder.forNameOnly`, a plain literal); a resolved target keeps the
+    // display its argument gave it.
+    let holders: Vec<(String, TextComponent)> = if targets.is_empty() {
         let mut holders: Vec<String> = {
             let board = &exec.state().scoreboard.board;
             board
@@ -1157,8 +1160,17 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         holders.sort();
         holders.dedup();
         holders
+            .into_iter()
+            .map(|name| {
+                let display = TextComponent::text(name.clone());
+                (name, display)
+            })
+            .collect()
     } else {
-        targets.iter().map(|target| target.name.clone()).collect()
+        targets
+            .iter()
+            .map(|target| (target.name.clone(), target.display.clone()))
+            .collect()
     };
     if holders.is_empty() {
         exec.success(
@@ -1168,12 +1180,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         return Ok(0.into());
     }
     if targets.is_empty() {
-        let names = join(
-            holders
-                .iter()
-                .map(|h| TextComponent::text(h.clone()))
-                .collect(),
-        );
+        let names = join(holders.iter().map(|(_, display)| display.clone()).collect());
         exec.success(
             TextComponent::translatable_with(
                 "commands.scoreboard.players.list.success",
@@ -1187,7 +1194,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         return Ok(i32::try_from(holders.len()).unwrap_or(i32::MAX).into());
     }
     let mut listed = 0;
-    for holder in &holders {
+    for (holder, display) in &holders {
         let mut entries = Vec::new();
         let objectives: Vec<String> = exec
             .state()
@@ -1212,7 +1219,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
             exec.success(
                 TextComponent::translatable(
                     "commands.scoreboard.players.list.entity.empty",
-                    vec![TextComponent::text(holder.clone())],
+                    vec![display.clone()],
                 ),
                 false,
             );
@@ -1221,7 +1228,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
                 TextComponent::translatable_with(
                     "commands.scoreboard.players.list.entity.success",
                     vec![
-                        TextComponent::text(holder.clone()).into(),
+                        display.clone().into(),
                         i32::try_from(entries.len()).unwrap_or(i32::MAX).into(),
                     ],
                 ),
@@ -1295,6 +1302,95 @@ fn packet_slot(slot: DisplaySlot) -> plank_protocol::packets::play::DisplaySlot 
 mod tests {
     use super::super::kill::tests::two;
     use super::super::setblock::test_support::{Server, args, key};
+
+    /// Argument `index` of a translatable message, as a component.
+    fn component_arg(
+        component: &plank_types::TextComponent,
+        index: usize,
+    ) -> plank_types::TextComponent {
+        use plank_types::text::{Content, TranslationArg};
+        let Content::Translatable { args, .. } = &component.content else {
+            panic!("not a translatable message: {component:?}");
+        };
+        match &args[index] {
+            TranslationArg::Component(inner) => inner.clone(),
+            other => panic!("argument {index} is not a component: {other:?}"),
+        }
+    }
+
+    /// Asserts that argument `index` is the online player `name`'s feedback display
+    /// name: its display name with the `show_text` hover
+    /// (`ScoreHolder.getFeedbackDisplayName`), never the `show_entity` hover of
+    /// `Entity.getDisplayName`.
+    fn assert_feedback_holder(
+        component: &plank_types::TextComponent,
+        index: usize,
+        name: &str,
+        version: plank_data::GameVersion,
+    ) {
+        use plank_types::text::HoverEvent;
+        let holder = component_arg(component, index);
+        assert_eq!(holder.to_plain_string(), name, "{version}: {component:?}");
+        match &holder.style.hover_event {
+            Some(HoverEvent::ShowText(text)) => {
+                assert_eq!(text.to_plain_string(), name, "{version}");
+            }
+            other => panic!("{version}: holder hover is {other:?}, not show_text"),
+        }
+    }
+
+    /// Every scoreboard message that names a holder shows the feedback display name
+    /// (with the `show_text` hover), for a literal online name as for a selector:
+    /// `players set`, `get`, `reset`, `enable`, `list`, `display name` and `display
+    /// numberformat`, in both versions.
+    #[test]
+    fn holder_feedback_uses_the_show_text_hover() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                server.run("scoreboard objectives add points dummy");
+                server.run("scoreboard objectives add trig trigger");
+                server.chats();
+                // set: (formatted objective, holder, value).
+                server.run("scoreboard players set Alex points 7");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 1, "Alex", version);
+                // get: (holder, score, formatted objective).
+                server.run("scoreboard players get Alex points");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 0, "Alex", version);
+                // reset: (formatted objective, holder).
+                server.run("scoreboard players reset Alex points");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 1, "Alex", version);
+                // enable: (formatted objective, holder).
+                server.run("scoreboard players enable Alex trig");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 1, "Alex", version);
+                // list: the holder's summary is (holder, count).
+                server.run("scoreboard players set Alex trig 3");
+                server.chats();
+                server.run("scoreboard players list Alex");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 0, "Alex", version);
+                // display name clear: (holder, formatted objective).
+                server.run("scoreboard players display name Alex points");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 0, "Alex", version);
+                // display numberformat clear: (holder, formatted objective).
+                server.run("scoreboard players display numberformat Alex points");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 0, "Alex", version);
+                // A selector resolves through the same feedback name.
+                server.run("scoreboard players set @a[limit=1] points 2");
+                let chats = server.chats();
+                assert_feedback_holder(&chats[0], 1, "Alex", version);
+            });
+        }
+    }
 
     /// The result counters of the players subcommands, through `execute store`, in
     /// both versions: set tracks the set value per holder, add/remove/operation track
