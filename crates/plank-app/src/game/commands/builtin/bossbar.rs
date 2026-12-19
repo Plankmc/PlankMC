@@ -11,7 +11,7 @@ use plank_game::entity::boss_bar::{
 };
 use plank_types::Identifier;
 use plank_types::TextComponent;
-use plank_types::text::TranslationArg;
+use plank_types::text::{HoverEvent, NamedColor, TextColor, TranslationArg};
 
 use super::admin_common::players;
 use crate::game::boss::BossTracker;
@@ -203,6 +203,52 @@ fn style(name: &str) -> Option<BossBarOverlay> {
     }
 }
 
+/// `BossEvent.BossBarColor.getFormatting`: the chat colour a bar colour shows.
+const fn formatting(color: BossBarColor) -> NamedColor {
+    match color {
+        BossBarColor::Pink => NamedColor::Red,
+        BossBarColor::Blue => NamedColor::Blue,
+        BossBarColor::Red => NamedColor::DarkRed,
+        BossBarColor::Green => NamedColor::Green,
+        BossBarColor::Yellow => NamedColor::Yellow,
+        BossBarColor::Purple => NamedColor::DarkBlue,
+        BossBarColor::White => NamedColor::White,
+    }
+}
+
+/// `CustomBossEvent.getDisplayName`: the bar's name in square brackets, in the bar's
+/// colour, carrying the id as hover text and insertion (never the bare id).
+fn display_name(bar: &CustomBossBar, id: &str) -> TextComponent {
+    let mut formatted =
+        TextComponent::translatable("chat.square_brackets", vec![bar.event.name().clone()]);
+    formatted.style.color = Some(TextColor::Named(formatting(bar.event.color())));
+    formatted.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
+        id.to_owned(),
+    ))));
+    formatted.style.insertion = Some(id.to_owned());
+    formatted
+}
+
+/// `ComponentUtils.formatList`: nothing for an empty list, the one component itself, or
+/// an empty root joining the components with the gray `, ` separator.
+fn format_list(components: Vec<TextComponent>) -> TextComponent {
+    match components.as_slice() {
+        [] => TextComponent::default(),
+        [only] => only.clone(),
+        _ => {
+            let mut list = TextComponent::default();
+            for (index, component) in components.into_iter().enumerate() {
+                if index > 0 {
+                    list.extra
+                        .push(TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)));
+                }
+                list.extra.push(component);
+            }
+            list
+        }
+    }
+}
+
 fn add(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
     if exec.state().custom_bossbars.contains_key(id) {
         return Err(command_error_key_with(
@@ -218,12 +264,10 @@ fn add(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
         BossBarColor::White,
         BossBarOverlay::Progress,
     );
+    let display = display_name(&bar, id);
     exec.state().custom_bossbars.insert(id.to_owned(), bar);
     exec.success(
-        TextComponent::translatable(
-            "commands.bossbar.create.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.create.success", vec![display]),
         true,
     );
     let count = i32::try_from(exec.state().custom_bossbars.len()).unwrap_or(i32::MAX);
@@ -236,13 +280,11 @@ fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
     };
     // A remove to every viewer: hide the bar, then send what it queued.
     bar.event.set_visible(false);
+    let display = display_name(&bar, id);
     let state = exec.state();
     BossTracker.send(&mut bar.event, &mut state.players);
     exec.success(
-        TextComponent::translatable(
-            "commands.bossbar.remove.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.remove.success", vec![display]),
         true,
     );
     let count = i32::try_from(exec.state().custom_bossbars.len()).unwrap_or(i32::MAX);
@@ -263,10 +305,14 @@ fn list(exec: &mut Exec<'_>) -> CommandOutcome {
         return Ok(0.into());
     }
     let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
+    let names = {
+        let bars = &exec.state().custom_bossbars;
+        format_list(bars.iter().map(|(id, bar)| display_name(bar, id)).collect())
+    };
     exec.success(
         TextComponent::translatable_with(
             "commands.bossbar.list.bars.some",
-            vec![count.into(), TextComponent::text(ids.join(", ")).into()],
+            vec![count.into(), names.into()],
         ),
         false,
     );
@@ -275,22 +321,24 @@ fn list(exec: &mut Exec<'_>) -> CommandOutcome {
 
 fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
     let (message, result) = {
-        let Some(bar) = exec.state().custom_bossbars.get(id) else {
+        let state = exec.state();
+        let Some(bar) = state.custom_bossbars.get(id) else {
             return Err(unknown(id));
         };
+        let display = display_name(bar, id);
         let players = i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX);
         match setting {
             "max" => (
                 TextComponent::translatable_with(
                     "commands.bossbar.get.max",
-                    vec![TextComponent::text(id.to_owned()).into(), bar.max.into()],
+                    vec![display.into(), bar.max.into()],
                 ),
                 bar.max,
             ),
             "value" => (
                 TextComponent::translatable_with(
                     "commands.bossbar.get.value",
-                    vec![TextComponent::text(id.to_owned()).into(), bar.value.into()],
+                    vec![display.into(), bar.value.into()],
                 ),
                 bar.value,
             ),
@@ -302,24 +350,18 @@ fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
                     "commands.bossbar.get.visible.hidden"
                 };
                 (
-                    TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())]),
+                    TextComponent::translatable(key, vec![display]),
                     i32::from(visible),
                 )
             }
             "players" => {
+                let names = player_displays(state, bar);
                 let message = if bar.event.players().is_empty() {
-                    TextComponent::translatable(
-                        "commands.bossbar.get.players.none",
-                        vec![TextComponent::text(id.to_owned())],
-                    )
+                    TextComponent::translatable("commands.bossbar.get.players.none", vec![display])
                 } else {
                     TextComponent::translatable_with(
                         "commands.bossbar.get.players.some",
-                        vec![
-                            TextComponent::text(id.to_owned()).into(),
-                            players.into(),
-                            TextComponent::text(format!("{:?}", bar.event.players())).into(),
-                        ],
+                        vec![display.into(), players.into(), names.into()],
                     )
                 };
                 (message, players)
@@ -329,6 +371,30 @@ fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
     };
     exec.success(message, true);
     Ok(result.into())
+}
+
+/// The viewers of `bar` as `Player.getDisplayName` components, joined like
+/// `ComponentUtils.formatList` (the online players, in the bar's viewer order).
+fn player_displays(state: &crate::game::ServerState, bar: &CustomBossBar) -> TextComponent {
+    use crate::game::commands::arguments::world::CommandWorld as _;
+    let views = StateWorld::new(state).players();
+    let players: Vec<TextComponent> = bar
+        .event
+        .players()
+        .iter()
+        .filter_map(|id| {
+            views
+                .iter()
+                .find(|view| {
+                    state
+                        .players
+                        .get(&view.connection)
+                        .is_some_and(|player| player.entity_id() == *id)
+                })
+                .map(|view| view.display_name.clone())
+        })
+        .collect();
+    format_list(players)
 }
 
 fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
@@ -345,14 +411,12 @@ fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcom
         ));
     }
     bar.event.set_name(name);
+    let display = display_name(&bar, id);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(
-            "commands.bossbar.set.name.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.set.name.success", vec![display]),
         0,
     )
 }
@@ -379,14 +443,12 @@ fn set_color(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
         ));
     }
     bar.event.set_color(color);
+    let display = display_name(&bar, id);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(
-            "commands.bossbar.set.color.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.set.color.success", vec![display]),
         0,
     )
 }
@@ -413,14 +475,12 @@ fn set_style(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
         ));
     }
     bar.event.set_overlay(style);
+    let display = display_name(&bar, id);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(
-            "commands.bossbar.set.style.success",
-            vec![TextComponent::text(id.to_owned())],
-        ),
+        TextComponent::translatable("commands.bossbar.set.style.success", vec![display]),
         0,
     )
 }
@@ -439,13 +499,14 @@ fn set_value(exec: &mut Exec<'_>, id: &str, value: i32) -> CommandOutcome {
         ));
     }
     bar.set_value(value);
+    let display = display_name(&bar, id);
     finish(
         exec,
         id,
         bar,
         TextComponent::translatable_with(
             "commands.bossbar.set.value.success",
-            vec![TextComponent::text(id.to_owned()).into(), value.into()],
+            vec![display.into(), value.into()],
         ),
         value,
     )
@@ -465,13 +526,14 @@ fn set_max(exec: &mut Exec<'_>, id: &str, max: i32) -> CommandOutcome {
         ));
     }
     bar.set_max(max);
+    let display = display_name(&bar, id);
     finish(
         exec,
         id,
         bar,
         TextComponent::translatable_with(
             "commands.bossbar.set.max.success",
-            vec![TextComponent::text(id.to_owned()).into(), max.into()],
+            vec![display.into(), max.into()],
         ),
         max,
     )
@@ -498,11 +560,12 @@ fn set_visible(exec: &mut Exec<'_>, id: &str, visible: bool) -> CommandOutcome {
     } else {
         "commands.bossbar.set.visible.success.hidden"
     };
+    let display = display_name(&bar, id);
     finish(
         exec,
         id,
         bar,
-        TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())]),
+        TextComponent::translatable(key, vec![display]),
         0,
     )
 }
@@ -543,31 +606,27 @@ fn set_players(
         bar.event.add_player(*player);
     }
     bar.players = targets.iter().map(|target| target.name.clone()).collect();
+    let display = display_name(&bar, id);
     let message = if targets.is_empty() {
-        TextComponent::translatable(
-            "commands.bossbar.set.players.success.none",
-            vec![TextComponent::text(id.to_owned())],
-        )
+        TextComponent::translatable("commands.bossbar.set.players.success.none", vec![display])
     } else {
         TextComponent::translatable_with(
             "commands.bossbar.set.players.success.some",
             vec![
-                TextComponent::text(id.to_owned()).into(),
+                display.into(),
                 i32::try_from(targets.len()).unwrap_or(i32::MAX).into(),
-                TextComponent::text(join_names(targets)).into(),
+                format_list(
+                    targets
+                        .iter()
+                        .map(|target| target.display_name.clone())
+                        .collect(),
+                )
+                .into(),
             ],
         )
     };
     let players = i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX);
     finish(exec, id, bar, message, players)
-}
-
-fn join_names(targets: &[crate::game::commands::arguments::world::PlayerView]) -> String {
-    targets
-        .iter()
-        .map(|target| target.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// Sends what the bar queued, puts it back and reports `message`.
@@ -737,6 +796,131 @@ mod tests {
                     Some(0),
                     "{version}"
                 );
+            });
+        }
+    }
+
+    /// Argument `index` of a translatable message, as a component.
+    fn component_arg(
+        component: &plank_types::TextComponent,
+        index: usize,
+    ) -> plank_types::TextComponent {
+        use plank_types::text::{Content, TranslationArg};
+        let Content::Translatable { args, .. } = &component.content else {
+            panic!("not a translatable message: {component:?}");
+        };
+        match &args[index] {
+            TranslationArg::Component(inner) => inner.clone(),
+            other => panic!("argument {index} is not a component: {other:?}"),
+        }
+    }
+
+    /// Asserts that argument `index` is the bar's display name
+    /// (`CustomBossEvent.getDisplayName`): `[name]` with the bar colour, the id as
+    /// `show_text` hover and as insertion.
+    fn assert_bar_display(
+        component: &plank_types::TextComponent,
+        index: usize,
+        id: &str,
+        name: &str,
+        color: plank_types::text::NamedColor,
+        version: plank_data::GameVersion,
+    ) {
+        use plank_types::text::{Content, HoverEvent, TextColor, TranslationArg};
+        let display = component_arg(component, index);
+        let Content::Translatable { key, args, .. } = &display.content else {
+            panic!("{version}: the bar is not a bracketed name: {display:?}");
+        };
+        assert_eq!(key, "chat.square_brackets", "{version}");
+        match &args[0] {
+            TranslationArg::Component(inner) => {
+                assert_eq!(inner.to_plain_string(), name, "{version}");
+            }
+            other => panic!("{version}: the name is not a component: {other:?}"),
+        }
+        assert_eq!(
+            display.style.color,
+            Some(TextColor::Named(color)),
+            "{version}: {display:?}"
+        );
+        match &display.style.hover_event {
+            Some(HoverEvent::ShowText(text)) => {
+                assert_eq!(text.to_plain_string(), id, "{version}");
+            }
+            other => panic!("{version}: bar hover is {other:?}, not show_text"),
+        }
+        assert_eq!(display.style.insertion.as_deref(), Some(id), "{version}");
+    }
+
+    /// Every bossbar message names the bar by its display name (never the id), in the
+    /// bar's colour and with its id hover: create, set (name, colour, value, visible,
+    /// players), get and list, in both versions. `set players` also lists the players
+    /// as their display names.
+    #[test]
+    fn bossbar_messages_show_the_bar_display_name() {
+        use plank_types::text::{HoverEvent, NamedColor};
+
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                let id = "test:bar";
+                server.run("bossbar add test:bar Counter");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Counter", NamedColor::White, version);
+                // The colour of the bar is the message's colour (red is dark red).
+                server.run("bossbar set test:bar color red");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Counter", NamedColor::DarkRed, version);
+                // A rename shows the new name.
+                server.run("bossbar set test:bar name Renamed");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Renamed", NamedColor::DarkRed, version);
+                // Values, visibility and getters.
+                server.run("bossbar set test:bar value 7");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Renamed", NamedColor::DarkRed, version);
+                server.run("bossbar get test:bar value");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Renamed", NamedColor::DarkRed, version);
+                server.run("bossbar set test:bar visible false");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Renamed", NamedColor::DarkRed, version);
+                // `set players`: the third argument is the players' display-name list.
+                server.run("bossbar set test:bar players @a");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Renamed", NamedColor::DarkRed, version);
+                let list = component_arg(&chats[0], 2);
+                assert_eq!(list.extra.len(), 3, "{version}: {list:?}");
+                assert_eq!(list.extra[0].to_plain_string(), "Alex", "{version}");
+                assert_eq!(
+                    list.extra[1],
+                    plank_types::TextComponent::text(", ")
+                        .color(plank_types::text::TextColor::Named(NamedColor::Gray)),
+                    "{version}"
+                );
+                assert_eq!(list.extra[2].to_plain_string(), "Bravo", "{version}");
+                assert!(
+                    matches!(
+                        list.extra[0].style.hover_event,
+                        Some(HoverEvent::ShowEntity { .. })
+                    ),
+                    "{version}: the player keeps its entity display name: {list:?}"
+                );
+                // `get players` lists the viewers the same way.
+                server.run("bossbar get test:bar players");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 0, id, "Renamed", NamedColor::DarkRed, version);
+                let list = component_arg(&chats[0], 2);
+                assert_eq!(list.extra.len(), 3, "{version}: {list:?}");
+                assert_eq!(list.extra[0].to_plain_string(), "Alex", "{version}");
+                assert_eq!(list.extra[2].to_plain_string(), "Bravo", "{version}");
+                // `list`: the bar's display name as the list.
+                server.run("bossbar list");
+                let chats = server.chats();
+                assert_bar_display(&chats[0], 1, id, "Renamed", NamedColor::DarkRed, version);
             });
         }
     }

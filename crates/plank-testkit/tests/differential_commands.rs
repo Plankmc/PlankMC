@@ -3200,45 +3200,14 @@ async fn commands_2_script(server: &Server) -> Report {
     s.finish().await
 }
 
-const KNOWN_2: &[Known] = &[
-    Known {
-        label: "rcon: op Alpha @Alpha",
-        paper: Expect::Has("entity_event 28 | system "),
-        plank: Expect::Has("entity_event 28 | commands | system "),
-        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+const KNOWN_2: &[Known] = &[Known {
+    label: "rcon: op Alpha @Alpha",
+    paper: Expect::Has("entity_event 28 | system "),
+    plank: Expect::Has("entity_event 28 | commands | system "),
+    why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
               Plank sends the event and the tree together, before the broadcast (the same \
               pre-existing ordering as in the commands-1 group)",
-    },
-    Known {
-        label: "Alpha: /execute store result score #res counter run bossbar set counter:bar value 7 @Alpha",
-        paper: Expect::Has("commands.bossbar.set.value.success"),
-        plank: Expect::Has("commands.bossbar.set.value.success"),
-        why: "Paper prints the bar's display name ([Counter] with its hover), Plank the id; \
-          a pre-existing bossbar rendering difference. The stored 7 agrees",
-    },
-    Known {
-        label: "Alpha: /execute store result score #res counter run bossbar get counter:bar value @Alpha",
-        paper: Expect::Has("commands.bossbar.get.value"),
-        plank: Expect::Has("commands.bossbar.get.value"),
-        why: "Paper prints the bar's display name ([Counter] with its hover), Plank the id; \
-          a pre-existing bossbar rendering difference. The stored 7 agrees",
-    },
-    Known {
-        label: "Alpha: /execute store result score #res counter run bossbar set counter:bar visible false @Alpha",
-        paper: Expect::Has("commands.bossbar.set.visible.success.hidden"),
-        plank: Expect::Has("commands.bossbar.set.visible.success.hidden"),
-        why: "Paper prints the bar's display name ([Counter] with its hover), Plank the id; \
-          a pre-existing bossbar rendering difference. The stored 0 agrees",
-    },
-    Known {
-        label: "Alpha: /execute store result score #res counter run bossbar set counter:bar players @a @Alpha",
-        paper: Expect::Has("commands.bossbar.set.players.success.some"),
-        plank: Expect::Has("commands.bossbar.set.players.success.some"),
-        why: "Paper prints the bar's display name and a component list of the players, \
-          Plank the id and the joined names; a pre-existing bossbar rendering \
-          difference. The stored 2 agrees",
-    },
-];
+}];
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
