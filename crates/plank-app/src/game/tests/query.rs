@@ -181,8 +181,8 @@ fn a_non_gamemasters_tag_queries_get_no_answer() {
 
 #[test]
 fn a_gamemasters_entity_query_is_answered_without_the_id() {
-    plank_mojang::testing::install_registries().expect("official server jar");
     use plank_game::entity::item::{SpawnSpec, new_entity};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let (mut state, _storage, _channel, recorder) = ready(true);
     let stone = plank_items::ItemId::from_name("minecraft:stone").unwrap();
