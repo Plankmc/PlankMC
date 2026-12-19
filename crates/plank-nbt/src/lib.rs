@@ -20,8 +20,10 @@
 //!
 //! Decoding is defensive: nesting depth is capped at [`MAX_DEPTH`] (like vanilla) without
 //! using the thread's stack, every length is checked against the remaining input before
-//! allocating, and the estimated memory of the decoded tree is capped at [`HEAP_QUOTA`], so
-//! malicious payloads cannot trigger huge allocations or overflow the stack.
+//! allocating, and the estimated memory of the decoded tree is capped while decoding (the
+//! file quota [`HEAP_QUOTA`] for stored documents, vanilla's 2 MiB network quota
+//! [`NETWORK_QUOTA`] for values read from the wire), so oversized payloads cannot trigger
+//! huge allocations or overflow the stack.
 
 #![forbid(unsafe_code)]
 
@@ -35,7 +37,9 @@ pub mod snbt;
 mod tag;
 
 pub use compound::Compound;
-pub use decode::{from_file_bytes, from_file_prefix, from_network_bytes};
+pub use decode::{
+    from_file_bytes, from_file_prefix, from_network_bytes, from_network_bytes_with_quota,
+};
 pub use encode::{to_file_bytes, to_network_bytes, write_network};
 #[cfg(feature = "json")]
 pub use json::from_json;
@@ -51,6 +55,12 @@ pub const MAX_DEPTH: usize = 512;
 /// 72 times, so a 1 GiB decompressed file could demand far more memory than exists and abort
 /// the process. The quota equals the 1 GiB decompression limit Anvil storage applies.
 pub const HEAP_QUOTA: usize = 1 << 30;
+
+/// The estimated heap bytes one NBT value read from the network may use while decoding
+/// (2 MiB): vanilla's `NbtAccounter.defaultQuota()` (`DEFAULT_NBT_QUOTA`), which its
+/// network tag codecs apply during decoding. [`from_network_bytes`] uses it, so an
+/// oversized value from a client is refused as it is read, not after it was built.
+pub const NETWORK_QUOTA: usize = 2 * 1024 * 1024;
 
 /// Errors produced while encoding or decoding NBT.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
