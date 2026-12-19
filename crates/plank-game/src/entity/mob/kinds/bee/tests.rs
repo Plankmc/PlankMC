@@ -1201,7 +1201,7 @@ fn m11d_be_go_to_known_flower_cap_busy_and_too_far() {
     });
     h.nav.done = true;
     let mut goal = goals::GoToKnownFlowerGoal;
-    h.run(|cx| goal.head_for_known_flower(cx));
+    h.run(|cx| goal.tick(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.go_to_flower_travelling_ticks, 1201);
     assert_eq!(data.flower_pos, None, "the capped flower is forgotten");
@@ -1224,7 +1224,7 @@ fn m11d_be_go_to_known_flower_cap_busy_and_too_far() {
     });
     h.nav.done = false;
     let before = h.world.context_ref().entity_random.clone();
-    h.run(|cx| goal.head_for_known_flower(cx));
+    h.run(|cx| goal.tick(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.go_to_flower_travelling_ticks, 1);
     assert_eq!(
@@ -1244,7 +1244,7 @@ fn m11d_be_go_to_known_flower_cap_busy_and_too_far() {
         });
     });
     h.nav.done = true;
-    h.run(|cx| goal.head_for_known_flower(cx));
+    h.run(|cx| goal.tick(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.flower_pos, None, "a too-far flower is forgotten");
     assert_eq!(
@@ -1581,7 +1581,7 @@ fn m11d_be_random_step_reach_and_height_shift() {
         h.mob(|cx| {
             set_bee_fields(cx, |data| data.flower_pos = Some(target));
         });
-        h.run(|cx| goal.head_for_known_flower(cx));
+        h.run(|cx| goal.tick(cx));
         assert_eq!(
             h.nav.requests,
             [NavRequest::MoveToPos {

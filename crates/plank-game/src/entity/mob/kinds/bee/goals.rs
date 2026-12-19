@@ -220,7 +220,7 @@ impl BeeGoal {
             Self::Pollinate(goal) => goal.tend_flower_hover(cx),
             Self::LocateHive(goal) => goal.tick(cx),
             Self::GoToHive(goal) => goal.tick(cx),
-            Self::GoToKnownFlower(goal) => goal.head_for_known_flower(cx),
+            Self::GoToKnownFlower(goal) => goal.tick(cx),
             Self::GrowCrop(goal) => goal.tick(cx),
             Self::Wander(goal) => goal.tick(cx),
             Self::HurtByOther(goal) => goal.tick(cx),
@@ -921,7 +921,7 @@ impl GoToKnownFlowerGoal {
     /// and its cap forgets the flower before any navigation question; a busy
     /// navigation then holds the bee still, and an idle one steps randomly
     /// toward the flower (forgetting one that is too far away).
-    pub fn head_for_known_flower(&mut self, cx: &mut AiCx<'_, '_>) {
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let Some(state) = bee_state(cx) else {
             return;
         };
