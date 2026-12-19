@@ -1742,31 +1742,9 @@ impl<'a> SurfaceGenerator<'a> {
         context: &MaterialContext<'_>,
         column: &mut ColumnConditions,
     ) -> Option<u16> {
-        let program = &*self.program;
-        let mut pc = 0;
-        loop {
-            match *program.ops.get(pc)? {
-                Operation::Condition {
-                    condition: index,
-                    else_pc,
-                } => {
-                    if self.prepared_condition::<V26_4>(index, context, column) {
-                        pc += 1;
-                    } else {
-                        pc = else_pc;
-                    }
-                }
-                Operation::Block(state) => return Some(state),
-                Operation::Bandlands => return Some(self.band(context.x, context.y, context.z)),
-                Operation::OreVein(vein) => {
-                    if let Some(state) = self.evaluate_ore_vein(vein, &program.veins[vein], context)
-                    {
-                        return Some(state);
-                    }
-                    pc += 1;
-                }
-            }
-        }
+        self.run_program(context, |index| {
+            self.evaluate_condition_prepared::<V26_4>(index, context, column)
+        })
     }
 
     /// The program loop: the first returning step wins, with `condition` answering one
@@ -1923,12 +1901,13 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    /// The prepared form of condition `index` in this column, preparing it on its first
-    /// read in the column. Only column-fixed context fields are read while preparing, so
-    /// the entry stays valid for every block of the column. Kept out of line, as the
-    /// evaluator it replaces was: inlined into both passes it costs more than it saves.
+    /// The prepared form of condition `index` evaluated for this block, preparing it on
+    /// its first read in the column. Only column-fixed context fields are read while
+    /// preparing, so the entry stays valid for every block of the column. Kept out of
+    /// line, as the evaluator it replaces was: inlined into both passes it costs more
+    /// than it saves.
     #[inline(never)]
-    fn prepared_condition<const V26_4: bool>(
+    fn evaluate_condition_prepared<const V26_4: bool>(
         &self,
         index: usize,
         context: &MaterialContext<'_>,
