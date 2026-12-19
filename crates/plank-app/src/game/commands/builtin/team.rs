@@ -6,7 +6,7 @@
 
 use plank_brigadier::arguments::{bool_arg, word};
 use plank_brigadier::{Requirement, argument, literal};
-use plank_game::scoreboard::{CollisionRule, Team, TeamColor, Visibility};
+use plank_game::scoreboard::{CollisionRule, Scoreboard, Team, TeamColor, Visibility};
 use plank_protocol::packets::play::TeamMode;
 use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
@@ -42,13 +42,19 @@ fn feedback_member(exec: &mut Exec<'_>, member: &ScoreHolderName) -> TextCompone
 }
 
 /// The formatted display name of team `name` (`PlayerTeam.getFormattedDisplayName`),
-/// as every success message shows it; the plain name when the team is gone.
+/// as every success message shows it.
 fn team_display(exec: &Exec<'_>, name: &str) -> TextComponent {
-    exec.state_ref()
-        .scoreboard
-        .board
+    display_team(&exec.state_ref().scoreboard.board, name)
+}
+
+/// [`team_display`] on a board: the formatted display name, or the plain name when the
+/// team is gone. The official command path shows the `team.notFound` argument error
+/// before any message, so a missing team has no formatted name; its null-team path
+/// (`PlayerTeam.formatNameForTeam`) leaves the name unchanged.
+fn display_team(board: &Scoreboard, name: &str) -> TextComponent {
+    board
         .team(name)
-        .map_or_else(|| team_display(exec, name), formatted_team_name)
+        .map_or_else(|| TextComponent::text(name.to_owned()), formatted_team_name)
 }
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -951,6 +957,42 @@ mod tests {
                 assert_eq!(list.extra.len(), 3, "{version}: {list:?}");
                 assert_team_display(&list.extra[0], "blue", "blue", version);
                 assert_team_display(&list.extra[2], "red", "red", version);
+            });
+        }
+    }
+
+    /// A removed team's display is the plain name, not a recursion: the official
+    /// command path shows the `team.notFound` argument error and never formats a
+    /// missing team.
+    #[test]
+    fn removed_team_display_is_the_plain_name() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                server.run("team add red");
+                server.chats();
+                server.run("team remove red");
+                server.chats();
+                assert_eq!(
+                    super::display_team(&server.state.scoreboard.board, "red"),
+                    plank_types::TextComponent::text("red"),
+                    "{version}"
+                );
+                // An existing team keeps its bracketed formatted name.
+                server.run("team add red");
+                server.chats();
+                let formatted = super::display_team(&server.state.scoreboard.board, "red");
+                assert!(
+                    matches!(
+                        &formatted.content,
+                        plank_types::text::Content::Translatable { key, .. }
+                            if key == "chat.square_brackets"
+                    ),
+                    "{version}: {formatted:?}"
+                );
             });
         }
     }
