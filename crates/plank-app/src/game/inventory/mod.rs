@@ -336,8 +336,11 @@ pub(crate) fn play_sound_now(
     volume: f32,
     pitch: f32,
 ) {
+    let Some(sound) = SoundEventRef::registry(sound) else {
+        return;
+    };
     let packet = Sound {
-        sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+        sound,
         source: VarInt(source as i32),
         x: sound_coord(pos[0]),
         y: sound_coord(pos[1]),

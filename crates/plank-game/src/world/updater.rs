@@ -1,4 +1,4 @@
-//! Neighbour and shape updates: a port of the behaviour of vanilla's
+//! Neighbour and shape updates, following the behaviour of the official
 //! `CollectingNeighborUpdater` with Paper's `max-chained-neighbor-updates` cap (D8, BI §4.4).
 //!
 //! Every shape update (`neighborShapeChanged`) and neighbour update (`neighborChanged`,
