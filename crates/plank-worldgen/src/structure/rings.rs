@@ -328,6 +328,109 @@ mod tests {
         assert_eq!(java_round(f64::NAN), 0);
     }
 
+    /// FNV-1a over the packed positions, in generation order.
+    fn positions_hash(positions: &[ChunkPos]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for pos in positions {
+            for byte in pos.x.to_le_bytes().into_iter().chain(pos.z.to_le_bytes()) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    /// The (set id, positions hash) of every concentric-ring set of a synchronous
+    /// overworld generator for `seed`, under the calling thread's version selection.
+    fn synchronous_ring_hashes(seed: i64) -> Vec<(String, u64)> {
+        use crate::pipeline::OverworldGenerator;
+        let generator = OverworldGenerator::new(seed).unwrap().with_structures(true);
+        let env = generator.structure_env();
+        let sets: Vec<&StructureSet> = env
+            .registry
+            .sets()
+            .iter()
+            .filter(|set| matches!(set.placement, StructurePlacement::ConcentricRings { .. }))
+            .collect();
+        assert!(!sets.is_empty(), "seed {seed}: no ring set");
+        let mut hashes = Vec::new();
+        for set in sets {
+            let StructurePlacement::ConcentricRings { count, .. } = set.placement else {
+                unreachable!("filtered above");
+            };
+            let positions = generator
+                .structure_starts()
+                .rings()
+                .positions(&env, set)
+                .unwrap_or_else(|| panic!("seed {seed}: no positions"))
+                .positions()
+                .to_vec();
+            assert_eq!(
+                positions.len(),
+                usize::try_from(count).unwrap(),
+                "seed {seed} set {}",
+                set.id
+            );
+            hashes.push((set.id.clone(), positions_hash(&positions)));
+        }
+        hashes
+    }
+
+    /// The ring positions of every concentric-ring set are pinned per seed and version:
+    /// the hash of the positions in generation order, as the synchronous computation
+    /// produces them today. Starting the computation in the background, on another thread
+    /// or at another time, must not change them (each candidate keeps the random forked
+    /// for it in ring order).
+    #[test]
+    fn ring_positions_are_pinned_per_seed_and_version() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        use plank_data::GameVersion;
+        const SEEDS: [i64; 3] = [0, 1_234_567_890, -987_654_321];
+        const EXPECTED_26_3: [u64; 3] = [
+            0x96b6_488d_a452_29e0,
+            0xcd17_e413_69ae_303a,
+            0x4ff8_a76f_8cab_f94e,
+        ];
+        const EXPECTED_26_4: [u64; 3] = [
+            0x110e_51ab_d02a_2ddd,
+            0x4f5f_5f01_68cd_f3d8,
+            0xcb42_a618_f79d_7dac,
+        ];
+        let mut actual = Vec::new();
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let hashes = plank_data::game_data::with_version(version, || {
+                let mut all = Vec::new();
+                for &seed in &SEEDS {
+                    for (set_id, hash) in synchronous_ring_hashes(seed) {
+                        all.push((seed, set_id, hash));
+                    }
+                }
+                all
+            });
+            actual.push((version, hashes));
+        }
+        let mut mismatches = Vec::new();
+        for (version, expected) in [
+            (GameVersion::V26_3, EXPECTED_26_3),
+            (GameVersion::V26_4, EXPECTED_26_4),
+        ] {
+            let hashes = &actual
+                .iter()
+                .find(|(known, _)| *known == version)
+                .expect("both versions measured")
+                .1;
+            assert_eq!(hashes.len(), SEEDS.len(), "{version:?}: one entry per seed");
+            for ((seed, set_id, got), want) in hashes.iter().zip(expected.iter()) {
+                if got != want {
+                    mismatches.push(format!(
+                        "{version:?} seed {seed} set {set_id} hash {got:#018x} want {want:#018x}"
+                    ));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
     #[test]
     fn ring_spread_grows_per_circle() {
         plank_mojang::testing::install_templates().expect("official server jar");
