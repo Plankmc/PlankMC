@@ -1134,6 +1134,23 @@ pub struct TagQuery {
     pub tag: Nbt,
 }
 
+/// One entry of [`SetGameRule`]: a game rule's registry id and the text of its new value.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct GameRuleEntry {
+    /// The rule's id, e.g. `minecraft:keep_inventory`.
+    pub game_rule: Identifier,
+    /// The value in the rule's serialized form (`GameRule.deserialize` reads it).
+    pub value: String,
+}
+
+/// `minecraft:set_game_rule` (serverbound): the changes made on the game rules screen.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SET_GAME_RULE)]
+pub struct SetGameRule {
+    /// The changed rules, in screen order.
+    pub entries: Vec<GameRuleEntry>,
+}
+
 serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
@@ -1183,6 +1200,7 @@ serverbound_enum! {
         SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
+        SetGameRule(SetGameRule),
         SignUpdate(SignUpdate),
         SpectatorAction(SpectatorAction),
         UseItem(UseItem),
@@ -1453,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_queries_round_trip() {
+    fn tag_queries_and_the_game_rule_screen_round_trip() {
         let block = BlockEntityTagQuery {
             transaction_id: VarInt(3),
             pos: BlockPos::new(1, 64, -2),
@@ -1491,5 +1509,24 @@ mod tests {
         };
         let bytes = encode_packet(&empty).unwrap();
         assert_eq!(decode_exact::<TagQuery>(&bytes[1..]).unwrap(), empty);
+
+        let rules = SetGameRule {
+            entries: vec![
+                GameRuleEntry {
+                    game_rule: Identifier::parse("minecraft:keep_inventory").unwrap(),
+                    value: "true".to_owned(),
+                },
+                GameRuleEntry {
+                    game_rule: Identifier::parse("minecraft:random_tick_speed").unwrap(),
+                    value: "5".to_owned(),
+                },
+            ],
+        };
+        let bytes = encode_packet(&rules).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::SET_GAME_RULE).unwrap());
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::SetGameRule(rules)
+        );
     }
 }

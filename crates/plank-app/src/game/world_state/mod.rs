@@ -18,7 +18,7 @@ use plank_game::environment::attributes;
 use plank_ports::{ConnectionId, LevelId, SpawnPoint};
 use plank_protocol::packets::play::{self, GameEvent, game_event};
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, Difficulty};
+use plank_types::{BlockPos, Difficulty, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::warn;
 
@@ -34,6 +34,9 @@ use weather::Weather;
 const REDUCED_DEBUG_INFO: i8 = 22;
 /// `EntityEvent.FULL_DEBUG_INFO`: when it turns off.
 const FULL_DEBUG_INFO: i8 = 23;
+
+/// `Commands.LEVEL_GAMEMASTERS`: the permission `/gamerule` and the game rules screen need.
+const GAMEMASTER_LEVEL: u8 = 2;
 
 /// The server ticks between two game time packets (`MinecraftServer.tickChildren`).
 const TIME_SYNC_INTERVAL: u64 = 20;
@@ -90,6 +93,27 @@ impl ServerState {
         value: RuleValue,
     ) -> Result<RuleValue, GameRuleError> {
         let rule = self.world.level_state.rules_mut().set(name, value)?;
+        self.on_game_rule_changed(rule, value);
+        Ok(value)
+    }
+
+    /// The game rules screen's change (`ServerboundSetGameRulePacket`): sets the rule even
+    /// when the value is unchanged, like vanilla's `GameRules.set` (which has no "not set"
+    /// refusal), and applies its side effects. `false` for a rule this world does not have.
+    pub(crate) fn apply_game_rule(&mut self, name: &str, value: RuleValue) -> bool {
+        let Ok(rule) = self.world.level_state.rules_mut().force_set(name, value) else {
+            return false;
+        };
+        self.on_game_rule_changed(rule, value);
+        true
+    }
+
+    /// `MinecraftServer.onGameRuleChanged`: the packets a rule change causes.
+    fn on_game_rule_changed(
+        &mut self,
+        rule: &'static plank_data::game_rules::GameRule,
+        value: RuleValue,
+    ) {
         // The block rules read the change at once, also through views that do not refresh it.
         self.refresh_rules();
         match (rule.name, value) {
@@ -124,7 +148,64 @@ impl ServerState {
             }
             _ => {}
         }
-        Ok(value)
+    }
+
+    /// `ServerGamePacketListenerImpl.handleSetGameRule`: a gamemaster's entries are parsed
+    /// and applied (each change announced to operators as `commands.gamerule.set`); a player
+    /// without the gamemaster permission is refused (the official server only logs it), and
+    /// an unknown rule or a value that does not parse is logged or skipped.
+    pub(crate) fn set_game_rule_packet(
+        &mut self,
+        connection: ConnectionId,
+        packet: &play::SetGameRule,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if self.op_level(player.uuid()) < GAMEMASTER_LEVEL {
+            warn!(
+                "Player {} tried to set game rule values without required permissions",
+                player.name()
+            );
+            return;
+        }
+        for entry in &packet.entries {
+            let key = entry.game_rule.as_str();
+            let Some(rule) = plank_data::game_rules::by_name(key) else {
+                warn!("Received request to set unknown game rule: {key}");
+                continue;
+            };
+            let Ok(value) = game_rules::parse_value(rule, &entry.value) else {
+                continue;
+            };
+            if !self.apply_game_rule(rule.name, value) {
+                // The rule is registered but not in this world (an experimental rule).
+                warn!(
+                    "Tried to set invalid game rule '{}' to value '{}'",
+                    rule.name,
+                    value.serialize()
+                );
+            }
+            // The official server announces every parsed entry, even one the world refused.
+            let message = TextComponent::translatable(
+                "commands.gamerule.set",
+                vec![
+                    TextComponent::text(rule.name),
+                    TextComponent::text(value.serialize()),
+                ],
+            );
+            for op in self.online_ops() {
+                let Some(player) = self.players.get_mut(&op) else {
+                    continue;
+                };
+                if player.chat().accepts_system_messages() {
+                    player.send(&play::SystemChat {
+                        content: message.clone(),
+                        overlay: false,
+                    });
+                }
+            }
+        }
     }
 
     // --- difficulty ---------------------------------------------------------------------------
