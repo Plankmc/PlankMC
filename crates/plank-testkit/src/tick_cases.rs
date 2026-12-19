@@ -2830,7 +2830,14 @@ impl<'a> TickScript<'a> {
         for (name, read) in join_all(reads).await {
             match read {
                 Ok(true) => {}
-                Ok(false) => bail!("{name} was not quiet within {STEP_MAX:?}"),
+                Ok(false) => {
+                    let signal = self
+                        .players
+                        .iter()
+                        .find(|p| p.name == name)
+                        .and_then(|p| p.session.last_settle_signal.as_ref());
+                    bail!("{name} was not quiet within {STEP_MAX:?} (last signal {signal:?})")
+                }
                 Err(e) => bail!("{name} lost its connection: {e:#}"),
             }
         }

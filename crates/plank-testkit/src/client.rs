@@ -1835,6 +1835,9 @@ pub struct Session {
     /// When each packet of the trace was received (filled while pumping; packets recorded
     /// before the session existed get the session's start time).
     arrivals: Vec<std::time::Instant>,
+    /// The last packet that kept a settle busy (`pump_until_signal_quiet` timeouts), for
+    /// the settle failure message.
+    pub last_settle_signal: Option<(i32, String)>,
 }
 
 /// How long [`Session::run_command`] waits for the server to go quiet after a command.
@@ -1898,6 +1901,7 @@ impl Session {
             next_suggestion_id: 1,
             sequence: 0,
             arrivals,
+            last_settle_signal: None,
         };
         let play_login = version_ids::table(session.client.version.name(), "play", "clientbound")
             .and_then(|table| table.id_of("minecraft:login"))
@@ -2062,7 +2066,8 @@ impl Session {
         loop {
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                anyhow::bail!("not quiet within {max:?}; last signal packet {last_signal:?}");
+                self.last_settle_signal = last_signal;
+                return Ok(false);
             }
             let window = quiet.min(deadline - now);
             // Only the packets added since the last check are looked at.
@@ -2081,7 +2086,8 @@ impl Session {
                 .await?;
             if !busy {
                 if window < quiet {
-                    anyhow::bail!("not quiet within {max:?}; last signal packet {last_signal:?}");
+                    self.last_settle_signal = last_signal;
+                    return Ok(false);
                 }
                 return Ok(true);
             }
