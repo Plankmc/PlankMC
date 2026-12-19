@@ -52,9 +52,6 @@ async fn ride_long(
     steps: u32,
     on_ground: bool,
 ) -> Result<()> {
-    lab.cmd(&format!("tp Alpha {} {} {} 0 0", at[0] - 2.0, at[1], at[2]))
-        .await?;
-    lab.steps("teleported rider", 3).await?;
     let vehicle = lab.summon(&format!("ride_{label}"), label, at, nbt).await?;
     lab.steps("settle vehicle", 6).await?;
     let start = vehicle_pos(lab).await?;
@@ -110,41 +107,48 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
         "gamemode survival Alpha",
-        "fill -5 -62 -5 48 -61 34 minecraft:stone",
-        "fill -4 -61 -4 46 -60 8 minecraft:water",
-        "fill 0 -61 12 46 -61 18 minecraft:blue_ice",
+        "fill -5 -62 -5 48 -61 9 minecraft:stone",
+        "fill -4 -61 -1 47 -60 2 minecraft:water",
     ])
     .await?;
     lab.steps("settle ground", 5).await?;
     ride_long(
         lab,
         "oak_boat",
-        [4.5, -59.0, 4.5],
+        [2.5, -59.0, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
         1.0,
         35,
         false,
     )
     .await?;
+    lab.cmds(&[
+        "fill -4 -61 -1 47 -60 2 minecraft:air",
+        "fill 0 -61 -1 47 -61 2 minecraft:blue_ice",
+    ])
+    .await?;
+    lab.steps("ice laid", 3).await?;
     ride_long(
         lab,
         "oak_boat",
-        [4.5, -60.0, 14.5],
+        [2.5, -60.0, 0.5],
         "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
         1.2,
         30,
         true,
     )
     .await?;
+    lab.cmd("fill -4 -61 -1 47 -61 2 minecraft:stone").await?;
+    lab.steps("stone relaid", 3).await?;
     let owner = crate::differential_mobs::uuid_ints(plank_types::offline_uuid(ALPHA));
     let horse_nbt = format!(
         "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{owner},Variant:257,equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
     );
-    ride_long(lab, "horse", [4.5, -60.0, 20.5], &horse_nbt, 1.0, 35, true).await?;
+    ride_long(lab, "horse", [2.5, -60.0, 0.5], &horse_nbt, 1.0, 35, true).await?;
     ride_long(
         lab,
         "strider",
-        [4.5, -60.0, 24.5],
+        [2.5, -60.0, 0.5],
         "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
         1.0,
         35,
@@ -154,7 +158,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     ride_long(
         lab,
         "camel",
-        [4.5, -60.0, 28.5],
+        [2.5, -60.0, 0.5],
         "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
         1.0,
         35,
