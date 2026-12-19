@@ -311,21 +311,6 @@ impl PounceGoal {
         });
     }
 
-    /// Watch the prey's eyes during the leap and remember where it stands: the target
-    /// and its feet position, when there is a living target to watch.
-    fn watched_prey_during_leap(cx: &mut AiCx<'_, '_>) -> Option<(EntityRef, Vec3)> {
-        let target = cx.mob.target()?;
-        let facts = cx.mob.living(target)?;
-        cx.look.set_look_at(
-            facts.eye_pos.x,
-            facts.eye_pos.y,
-            facts.eye_pos.z,
-            60.0,
-            30.0,
-        );
-        Some((target, facts.pos))
-    }
-
     /// The nose angle for the current motion. Nearly level vertical drift eases the
     /// existing angle back towards level; anything else follows the travel direction,
     /// with the rise weighted while jumping. The grouping of each product is fixed.
@@ -355,43 +340,45 @@ impl PounceGoal {
         nose_angle
     }
 
-    /// Contact at the end of the leap, once the nose angle is written: a bite when the
-    /// prey is within reach, otherwise a nose-down landing in snow faceplants.
-    fn settle_leap_contact(
-        cx: &mut AiCx<'_, '_>,
-        watched: Option<(EntityRef, Vec3)>,
-        nose_angle: f32,
-    ) {
-        let striking = watched
-            .is_some_and(|(_, prey_pos)| dist_sqr(cx.mob.base().pos, prey_pos).sqrt() <= 2.0);
-        if striking {
-            if let Some((target, _)) = watched {
-                crate::entity::mob::attack::do_hurt_target(cx.mob, target);
-            }
-        } else if nose_angle > 0.0 {
-            let base = cx.mob.base();
-            let snow_under =
-                plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
-                    .is_some_and(|block| block.name == "minecraft:snow");
-            if base.on_ground && base.motion.y != 0.0 && snow_under {
-                cx.mob.base_mut().pitch = 60.0;
-                cx.mob.set_target(None, TargetReason::Unknown);
-                set(cx.mob, |data| data.set_faceplanted(true));
-            }
-        }
-    }
-
-    /// Watch the prey, then follow the motion with the nose and settle the contact.
+    /// Watch the prey, follow the motion with the nose, then settle the contact.
     /// A faceplanted fox ends the tick before its pitch is rewritten; otherwise the
     /// pitch lands on the body before the bite or the faceplant can overwrite it.
+    /// Contact is a match: a bite within reach, else a nose-down landing in snow
+    /// faceplants, else nothing.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let watched = Self::watched_prey_during_leap(cx);
+        let target = cx.mob.target();
+        let prey = target.and_then(|target| cx.mob.living(target));
+        if let Some(facts) = &prey {
+            cx.look.set_look_at(
+                facts.eye_pos.x,
+                facts.eye_pos.y,
+                facts.eye_pos.z,
+                60.0,
+                30.0,
+            );
+        }
         if fox(cx.mob).is_some_and(|data| data.faceplanted()) {
             return;
         }
         let nose_angle = Self::pitch_along_leap(cx.mob);
         cx.mob.base_mut().pitch = nose_angle;
-        Self::settle_leap_contact(cx, watched, nose_angle);
+        match (target, prey) {
+            (Some(target), Some(facts)) if dist_sqr(cx.mob.base().pos, facts.pos).sqrt() <= 2.0 => {
+                crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+            }
+            _ if nose_angle > 0.0 => {
+                let base = cx.mob.base();
+                let snow_under =
+                    plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
+                        .is_some_and(|block| block.name == "minecraft:snow");
+                if base.on_ground && base.motion.y != 0.0 && snow_under {
+                    cx.mob.base_mut().pitch = 60.0;
+                    cx.mob.set_target(None, TargetReason::Unknown);
+                    set(cx.mob, |data| data.set_faceplanted(true));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `requiresUpdateEveryTick`.
