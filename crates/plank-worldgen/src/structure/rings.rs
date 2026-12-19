@@ -7,13 +7,15 @@
 //! threads with the same forks.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use plank_game::loot::random::RandomSource;
 use plank_types::{BlockPos, ChunkPos};
 
 use super::StructureEnv;
 use super::types::{BiomeSet, StructurePlacement, StructureSet};
+use crate::biome::BiomeSource;
+use crate::density::{CompiledNoiseSettings, DensityCompiler, NoiseRouter};
 use crate::random::Random;
 
 /// The radius in blocks of the biome search around each initial ring position.
@@ -47,6 +49,64 @@ impl RingPositions {
 /// A set's positions, filled once (`None` when the set has no ring positions).
 type RingCell = Arc<OnceLock<Option<Arc<RingPositions>>>>;
 
+/// Ring positions computed in the background before the generator that will use them
+/// existed ([`prefetch_rings`]): the shared result a [`RingCache`] joins on when it is
+/// asked for a set's positions. The computation is the same one first use runs, from
+/// the same seed, settings and biome source, so the positions are identical whichever
+/// computation (prefetch or first use) a set's positions come from.
+#[derive(Debug, Clone)]
+pub struct PrefetchedRings {
+    inner: Arc<PrefetchedInner>,
+}
+
+#[derive(Debug)]
+struct PrefetchedInner {
+    results: Mutex<Option<HashMap<usize, Option<Arc<RingPositions>>>>>,
+    ready: Condvar,
+}
+
+impl PrefetchedRings {
+    /// A pending prefetch, to be completed by [`Self::complete`].
+    fn pending() -> Self {
+        Self {
+            inner: Arc::new(PrefetchedInner {
+                results: Mutex::new(None),
+                ready: Condvar::new(),
+            }),
+        }
+    }
+
+    /// Publishes the computed positions (keyed by set index) and wakes the joiners.
+    fn complete(&self, results: HashMap<usize, Option<Arc<RingPositions>>>) {
+        let mut held = self
+            .inner
+            .results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *held = Some(results);
+        drop(held);
+        self.inner.ready.notify_all();
+    }
+
+    /// The computed positions by set index, waiting until the background computation
+    /// publishes them.
+    fn wait_results(&self) -> HashMap<usize, Option<Arc<RingPositions>>> {
+        let mut held: MutexGuard<'_, Option<HashMap<usize, Option<Arc<RingPositions>>>>> = self
+            .inner
+            .results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while held.is_none() {
+            held = self
+                .inner
+                .ready
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        held.clone().unwrap_or_default()
+    }
+}
+
 /// The ring positions of every `concentric_rings` set, computed on first use and kept for the
 /// generator's lifetime. Thread safe: the first thread computes a set's positions, the others
 /// wait for it.
@@ -55,6 +115,9 @@ pub struct RingCache {
     sets: Mutex<HashMap<usize, RingCell>>,
     /// The seed of the ring random when it is not the level seed (flat worlds use 0).
     seed: Option<i64>,
+    /// Positions started before this cache existed ([`prefetch_rings`]), joined on
+    /// first use in place of computing them here.
+    prefetched: Option<PrefetchedRings>,
 }
 
 impl RingCache {
@@ -69,7 +132,15 @@ impl RingCache {
         Self {
             sets: Mutex::default(),
             seed: Some(seed),
+            prefetched: None,
         }
+    }
+
+    /// Uses `prefetched` (started from the same seed, settings and biome source this
+    /// cache will read) for every set's positions, joining it on first use instead of
+    /// computing here. Call it before the generator generates anything.
+    pub fn install_prefetched(&mut self, prefetched: PrefetchedRings) {
+        self.prefetched = Some(prefetched);
     }
 
     /// The ring positions of `set` (`getRingPositionsFor`), computing them on first use;
@@ -95,6 +166,13 @@ impl RingCache {
             Err(_) => Arc::new(OnceLock::new()),
         };
         cell.get_or_init(|| {
+            // Positions prefetched before this generator existed join here: the same
+            // result the computation below would produce for this set.
+            if let Some(prefetched) = &self.prefetched
+                && let Some(result) = prefetched.wait_results().get(&set.index)
+            {
+                return result.clone();
+            }
             let possible = env.biomes.possible_biomes();
             let placeable = set.structures.iter().any(|entry| {
                 entry
@@ -119,6 +197,77 @@ impl RingCache {
     }
 }
 
+/// Starts computing the ring positions of every `concentric_rings` set in the
+/// background, from the owned inputs alone: the world `seed` (the ring random's seed
+/// and the compiled settings' seed), the noise settings id and the biome source. A
+/// generator needs more than these to exist (its feature and structure tables are
+/// compiled from the downloaded game assets), but the searches read nothing else, so
+/// they can overlap that asset preparation; the generator built afterwards installs
+/// the result ([`RingCache::install_prefetched`]) and joins it where a placement
+/// first needs a set. The computation and its forked randoms are
+/// [`RingCache::positions`]'s, so the positions are identical either way; a set with
+/// no structure the biome source can produce maps to `None`, as first use would
+/// cache. Returns `Err` only when the background thread cannot be started (the
+/// caller then simply computes on first use, as before).
+pub fn prefetch_rings(
+    seed: i64,
+    settings_id: &str,
+    biomes: BiomeSource,
+) -> Result<PrefetchedRings, String> {
+    let prefetched = PrefetchedRings::pending();
+    let worker = prefetched.clone();
+    let version = plank_data::game_data::current();
+    let settings_id = settings_id.to_owned();
+    std::thread::Builder::new()
+        .name("Plank structure rings".into())
+        .spawn(move || {
+            plank_data::game_data::with_version(version, || {
+                worker.complete(compute_prefetched_rings(seed, &settings_id, &biomes));
+            });
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(prefetched)
+}
+
+/// The prefetched positions by set index: each concentric-ring set's positions under
+/// the same placeability rule first use applies. A set list or settings compilation
+/// that fails yields an empty map, so the join falls back to computing on first use.
+fn compute_prefetched_rings(
+    seed: i64,
+    settings_id: &str,
+    biomes: &BiomeSource,
+) -> HashMap<usize, Option<Arc<RingPositions>>> {
+    let Ok(specs) = super::registry::concentric_ring_specs() else {
+        return HashMap::new();
+    };
+    let Ok(compiled) = DensityCompiler::new(seed).compile_settings(settings_id) else {
+        return HashMap::new();
+    };
+    let settings: &'static CompiledNoiseSettings = Box::leak(Box::new(compiled));
+    let router = settings.router();
+    let possible = biomes.possible_biomes();
+    let mut results = HashMap::new();
+    for spec in specs {
+        let placeable = spec
+            .structure_biomes
+            .iter()
+            .any(|ids| ids.ids().iter().any(|biome| possible.contains(biome)));
+        let result = placeable.then(|| {
+            Arc::new(RingPositions::new(ring_positions_with(
+                biomes,
+                Some(router),
+                seed,
+                spec.distance,
+                spec.spread,
+                spec.count,
+                &spec.preferred_biomes,
+            )))
+        });
+        results.insert(spec.set_index, result);
+    }
+    results
+}
+
 /// One initial ring position and the random its biome search uses.
 struct RingCandidate {
     x: i32,
@@ -137,10 +286,35 @@ pub fn ring_positions(
     count: i32,
     preferred_biomes: &BiomeSet,
 ) -> Vec<ChunkPos> {
+    ring_positions_with(
+        env.biomes,
+        env.router,
+        rings_seed,
+        distance,
+        spread,
+        count,
+        preferred_biomes,
+    )
+}
+
+/// [`ring_positions`] from the biome source and router alone (the only parts of the
+/// environment the searches read), for a computation started before the generator
+/// whose environment they belong to exists ([`prefetch_rings`]). The candidates, their
+/// forked randoms and the scan order are exactly [`ring_positions`]'s.
+pub(crate) fn ring_positions_with(
+    biomes: &BiomeSource,
+    router: Option<&NoiseRouter>,
+    rings_seed: i64,
+    distance: i32,
+    spread: i32,
+    count: i32,
+    preferred_biomes: &BiomeSet,
+) -> Vec<ChunkPos> {
     let candidates = ring_candidates(rings_seed, distance, spread, count);
     let search = |candidate: &mut RingCandidate| -> ChunkPos {
-        find_biome_horizontal(
-            env,
+        find_biome_horizontal_with(
+            biomes,
+            router,
             (candidate.x << 4) + 8,
             0,
             (candidate.z << 4) + 8,
@@ -263,7 +437,58 @@ pub fn find_biome_horizontal(
     random: &mut Random,
     find_closest: bool,
 ) -> Option<BlockPos> {
-    if let crate::biome::BiomeSource::Fixed(biome) = env.biomes {
+    find_biome_horizontal_with(
+        env.biomes,
+        env.router,
+        x,
+        y,
+        z,
+        radius,
+        skip_steps,
+        allowed,
+        random,
+        find_closest,
+    )
+}
+
+/// The noise biome at quart coordinates from the biome source and router alone
+/// (`StructureEnv::noise_biome`, which this mirrors exactly).
+fn noise_biome_with(
+    biomes: &BiomeSource,
+    router: Option<&NoiseRouter>,
+    quart_x: i32,
+    quart_y: i32,
+    quart_z: i32,
+) -> u32 {
+    if let BiomeSource::Fixed(biome) = biomes {
+        return *biome;
+    }
+    router
+        .and_then(|router| biomes.biome_at(router, quart_x, quart_y, quart_z))
+        .unwrap_or_else(crate::plains_biome_id)
+}
+
+/// [`find_biome_horizontal`] from the biome source and router alone, for a computation
+/// started before the generator whose environment it belongs to exists
+/// ([`prefetch_rings`]). The scan, the fixed-source shortcut and the random draws are
+/// exactly [`find_biome_horizontal`]'s.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the vanilla search signature"
+)]
+pub(crate) fn find_biome_horizontal_with(
+    biomes: &BiomeSource,
+    router: Option<&NoiseRouter>,
+    x: i32,
+    y: i32,
+    z: i32,
+    radius: i32,
+    skip_steps: i32,
+    allowed: impl Fn(u32) -> bool,
+    random: &mut Random,
+    find_closest: bool,
+) -> Option<BlockPos> {
+    if let BiomeSource::Fixed(biome) = biomes {
         if !allowed(*biome) {
             return None;
         }
@@ -293,7 +518,7 @@ pub fn find_biome_horizontal(
                 if !find_closest || x_edge || z_edge {
                     let noise_x = center_x + dx;
                     let noise_z = center_z + dz;
-                    if allowed(env.noise_biome(noise_x, noise_y, noise_z)) {
+                    if allowed(noise_biome_with(biomes, router, noise_x, noise_y, noise_z)) {
                         if result.is_none() || random.next_int_bounded(found + 1) == 0 {
                             let pos = BlockPos::new(noise_x << 2, y, noise_z << 2);
                             if find_closest {
@@ -494,6 +719,51 @@ mod tests {
                         .to_vec();
                     assert_eq!(again, joined, "{version:?} seed {seed}");
                 }
+            });
+        }
+    }
+
+    /// Positions prefetched from the owned inputs alone (seed, settings id, biome
+    /// source), installed into a generator that did not exist when they were started,
+    /// equal the pinned synchronous ones.
+    #[test]
+    fn prefetched_rings_match_the_pinned_positions() {
+        use crate::biome::BiomeSource;
+        use crate::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+        use plank_data::GameVersion;
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases = [(0, 0x96b6_488d_a452_29e0u64, 0x110e_51ab_d02a_2ddd)];
+        for (version, want) in [
+            (GameVersion::V26_3, cases[0].1),
+            (GameVersion::V26_4, cases[0].2),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let seed = cases[0].0;
+                let prefetched = prefetch_rings(
+                    seed,
+                    "minecraft:overworld",
+                    BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+                )
+                .unwrap();
+                let generator = NoiseChunkGenerator::new(seed, GeneratorSpec::overworld().unwrap())
+                    .unwrap()
+                    .with_structures(true)
+                    .with_prefetched_rings(prefetched);
+                let env = generator.structure_env();
+                let set = env
+                    .registry
+                    .sets()
+                    .iter()
+                    .find(|set| matches!(set.placement, StructurePlacement::ConcentricRings { .. }))
+                    .expect("a ring set");
+                let joined = generator
+                    .structure_starts()
+                    .rings()
+                    .positions(&env, set)
+                    .expect("ring positions")
+                    .positions()
+                    .to_vec();
+                assert_eq!(positions_hash(&joined), want, "{version:?} seed {seed}");
             });
         }
     }

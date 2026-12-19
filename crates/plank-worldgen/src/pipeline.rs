@@ -825,6 +825,19 @@ impl NoiseChunkGenerator {
         self.structures
     }
 
+    /// Uses ring positions prefetched in the background from this generator's seed,
+    /// settings and biome source ([`crate::structure::rings::prefetch_rings`]) instead
+    /// of computing them on first use; the joins read the same positions either way.
+    /// Call it before generating anything.
+    #[must_use]
+    pub fn with_prefetched_rings(
+        mut self,
+        prefetched: crate::structure::rings::PrefetchedRings,
+    ) -> Self {
+        self.starts.install_prefetched_rings(prefetched);
+        self
+    }
+
     /// The structure and structure set registries.
     pub const fn structure_registry(&self) -> &StructureRegistry {
         &self.structure_registry
