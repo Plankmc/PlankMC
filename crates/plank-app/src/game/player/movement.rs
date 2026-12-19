@@ -107,6 +107,9 @@ pub(super) struct Movement {
     client_is_floating: bool,
     /// Consecutive ticks spent floating.
     above_ground_ticks: i32,
+    /// Consecutive ticks spent floating with a controlled vehicle
+    /// (`aboveGroundVehicleTickCount`).
+    above_ground_vehicle_ticks: i32,
     /// Move packets that reached the speed check, ever.
     received_move_packets: i32,
     /// `received_move_packets` at the start of the current tick.
@@ -189,6 +192,13 @@ pub(super) struct VehicleMove {
     /// from the start of the current tick (vanilla's `vehicleFirstGood*` reset), never
     /// from where the ride began.
     reset_pending: bool,
+    /// Whether the last accepted vehicle move left the vehicle floating
+    /// (`clientVehicleIsFloating`), `controlling` whether the player controls the
+    /// vehicle, and `max_flying_ticks` its `getMaximumFlyingTicks` (captured at the
+    /// move, where the vehicle is reachable).
+    floating: bool,
+    controlling: bool,
+    max_flying_ticks: i32,
 }
 
 /// A step sound of the server-side travel (`playStepSound`), heard by the other players.
@@ -227,6 +237,7 @@ impl Movement {
             awaiting_time: 0,
             client_is_floating: false,
             above_ground_ticks: 0,
+            above_ground_vehicle_ticks: 0,
             received_move_packets: 0,
             known_move_packets: 0,
             received_position_this_tick: false,
@@ -829,21 +840,39 @@ impl Player {
             self.movement.client_is_floating = false;
             self.movement.above_ground_ticks = 0;
         }
+        // `tickPlayer`'s vehicle half: while the player controls its root vehicle, a
+        // floating vehicle counts up to its own maximum; otherwise the vehicle is
+        // forgotten (`lastVehicle` null) and the counters clear.
+        if self.vehicle.is_some()
+            && self.movement.vehicle.last.is_some()
+            && self.movement.vehicle.controlling
+        {
+            if self.movement.vehicle.floating {
+                self.movement.above_ground_vehicle_ticks += 1;
+                if self.movement.above_ground_vehicle_ticks > self.movement.vehicle.max_flying_ticks
+                {
+                    warn!(
+                        "{} was kicked for floating a vehicle too long!",
+                        self.profile.name
+                    );
+                    self.kick(TextComponent::translatable(FLYING, vec![]));
+                    return true;
+                }
+            } else {
+                self.movement.vehicle.floating = false;
+                self.movement.above_ground_vehicle_ticks = 0;
+            }
+        } else {
+            self.movement.vehicle.floating = false;
+            self.movement.above_ground_vehicle_ticks = 0;
+            self.movement.vehicle.last = None;
+        }
         false
     }
 
-    /// `getMaximumFlyingTicks`: `ceil(80 × max(0.08 / gravity, 1))`, unbounded without
-    /// gravity.
+    /// `getMaximumFlyingTicks` of the player.
     fn max_flying_ticks(&self) -> i32 {
-        let gravity = self.gravity();
-        if gravity < f64::from(1.0e-5_f32) {
-            return i32::MAX;
-        }
-        let modifier = 0.08 / gravity;
-        // At most 80 × 0.08 / 1e-5 = 640 000 ticks.
-        #[allow(clippy::cast_possible_truncation, reason = "bounded above")]
-        let ticks = (f64::from(MAX_FLYING_TICKS) * modifier.max(1.0)).ceil() as i32;
-        ticks
+        maximum_flying_ticks(self.gravity())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1660,6 +1689,8 @@ impl Player {
         let old = entity.base.pos;
         let motion = entity.base.motion;
         let old_box = entity.base.bounding_box();
+        // `vehicleRestsOnSomething`: the vehicle's vertical collision flag before the move.
+        let vehicle_rests = entity.base.vertical_collision_below;
         let controls = entity.base.passenger_ids.first() == Some(&player_id);
         let target = clamp_horizontal(Vec3::new(
             packet.x,
@@ -1679,12 +1710,16 @@ impl Player {
                 last_good: old,
                 reset_at: tick,
                 reset_pending: false,
+                floating: false,
+                controlling: controls,
+                max_flying_ticks: MAX_FLYING_TICKS,
             };
         } else if self.movement.vehicle.reset_pending {
             self.movement.vehicle.first_good = old;
             self.movement.vehicle.last_good = old;
             self.movement.vehicle.reset_pending = false;
         }
+        self.movement.vehicle.controlling = controls;
         if controls {
             let first_good = self.movement.vehicle.first_good;
             let last_good = self.movement.vehicle.last_good;
@@ -1769,6 +1804,22 @@ impl Player {
             }
             snap_vehicle(world, root, target, target_yaw, target_pitch);
             self.movement.vehicle.last_good = target;
+            // `clientVehicleIsFloating`: the move's vertical delta from the last good
+            // position, not resting on anything before it, flight not allowed, not a
+            // flying or gravity-less vehicle, and no blocks around it.
+            let no_gravity = world
+                .context_ref()
+                .entities
+                .get(root)
+                .is_some_and(|e| e.base.no_gravity);
+            self.movement.vehicle.floating = delta.y >= -0.03125
+                && !vehicle_rests
+                && !settings.allow_flight
+                && !is_flying_vehicle(world.as_dyn(), root)
+                && !no_gravity
+                && vehicle_no_blocks_around(world.as_dyn(), root);
+            self.movement.vehicle.max_flying_ticks =
+                maximum_flying_ticks(vehicle_gravity(world.as_dyn(), root));
 
             // `handleMoveVehicle` after the move: `setOnGroundWithMovement` and
             // `doCheckFallDamage` (26.3) / `updateFallDistanceAndCheckFallDamageForClientControlledEntity`
@@ -1956,6 +2007,76 @@ impl ServerState {
             }
         }
     }
+}
+
+/// `getMaximumFlyingTicks(entity)`: `ceil(80 × max(0.08 / gravity, 1))`, unbounded
+/// without gravity.
+fn maximum_flying_ticks(gravity: f64) -> i32 {
+    if gravity < f64::from(1.0e-5_f32) {
+        return i32::MAX;
+    }
+    let modifier = 0.08 / gravity;
+    // At most 80 × 0.08 / 1e-5 = 640 000 ticks.
+    #[allow(clippy::cast_possible_truncation, reason = "bounded above")]
+    let ticks = (f64::from(MAX_FLYING_TICKS) * modifier.max(1.0)).ceil() as i32;
+    ticks
+}
+
+/// The gravity `getMaximumFlyingTicks` reads for a vehicle: none with `NoGravity`, a
+/// living vehicle's gravity attribute, a boat's or minecart's default 0.04, else none.
+fn vehicle_gravity(world: &dyn BlockWorld, root: i32) -> f64 {
+    let Some(entity) = world.context_ref().entities.get(root) else {
+        return 0.0;
+    };
+    if entity.base.no_gravity {
+        return 0.0;
+    }
+    match &entity.kind {
+        plank_game::entity::EntityKind::Mob(mob) => {
+            mob.living.attributes.value("minecraft:gravity")
+        }
+        plank_game::entity::EntityKind::Vehicle(_) => 0.04,
+        _ => 0.0,
+    }
+}
+
+/// `Entity.isFlyingVehicle`: an adult happy ghast and nothing else.
+fn is_flying_vehicle(world: &dyn BlockWorld, root: i32) -> bool {
+    let Some(entity) = world.context_ref().entities.get(root) else {
+        return false;
+    };
+    let flying = u16::try_from(entity.base.type_id).ok().and_then(|id| {
+        plank_data::entities::entity_type(id).map(|t| t.name == "minecraft:happy_ghast")
+    });
+    flying.is_some_and(|is_ghast| is_ghast)
+        && !matches!(&entity.kind, plank_game::entity::EntityKind::Mob(mob) if mob.is_baby())
+}
+
+/// `noBlocksAround` of a vehicle at its current box (Paper's loaded-blocks loop): every
+/// block state in the box inflated by 0.0625 and extended 0.55 down is air; a block in a
+/// chunk that is not loaded is skipped.
+fn vehicle_no_blocks_around(world: &dyn BlockWorld, root: i32) -> bool {
+    let Some(entity) = world.context_ref().entities.get(root) else {
+        return true;
+    };
+    let aabb = entity.bounding_box();
+    let min = [aabb[0] - 0.0625, aabb[1] - 0.0625 - 0.55, aabb[2] - 0.0625];
+    let max = [aabb[3] + 0.0625, aabb[4] + 0.0625, aabb[5] + 0.0625];
+    let [x0, y0, z0, x1, y1, z1] =
+        [min[0], min[1], min[2], max[0], max[1], max[2]].map(floor_block);
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            if world.chunk_at(ChunkPos::new(x >> 4, z >> 4)).is_none() {
+                continue;
+            }
+            for y in y0..=y1 {
+                if !blocks::is_air(world.state(BlockPos::new(x, y, z))) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// `containsInvalidValues`: NaN coordinates (infinite ones are clamped later) or non-finite

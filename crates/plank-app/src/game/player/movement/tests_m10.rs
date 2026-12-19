@@ -1283,3 +1283,17 @@ fn bunched_vehicle_packets_use_papers_allowance() {
     assert_eq!(vehicle_corrections(&rig), 1, "too fast corrected");
 }
 
+/// #3: a controlled vehicle that floats (vertical delta at least -0.03125, not resting on
+/// anything) is kicked after `getMaximumFlyingTicks(vehicle)` ticks, as `tickPlayer` does.
+#[test]
+fn a_floating_vehicle_kicks_after_the_maximum_ticks() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    send_vehicle(&mut rig, Vec3::new(start.x, start.y + 2.0, start.z), false);
+    rig.ticks(80);
+    assert!(rig.online(), "80 floating vehicle ticks are allowed");
+    rig.tick();
+    assert!(rig.kicked_for_flying(), "the floating vehicle is kicked");
+}
+
