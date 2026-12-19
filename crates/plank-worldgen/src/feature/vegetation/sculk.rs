@@ -576,4 +576,77 @@ mod tests {
             });
         }
     }
+
+    /// The decay charge: nothing inside the quiet radius, a growing share up to the full
+    /// reach, capped there, always at least one. Distances along one axis are exact, so the
+    /// expected charges follow from the squared excess over the squared reach.
+    #[test]
+    fn decay_penalty_follows_the_squared_excess_share() {
+        let origin = BlockPos::new(0, 0, 0);
+        let at = |x: i32, y: i32, z: i32, charge: i32| {
+            decay_penalty(BlockPos::new(x, y, z), origin, charge)
+        };
+        // No excess: the share is zero and the floor of one applies.
+        assert_eq!(at(0, 0, 0, 1000), 1);
+        assert_eq!(at(1, 0, 0, 1000), 1);
+        assert_eq!(at(24, 0, 0, -10), 1);
+        // Part way out: (12-1)^2 / (24-1)^2 of half the charge, truncated.
+        assert_eq!(at(12, 0, 0, 100), 11);
+        assert_eq!(at(0, 3, 4, 1000), 15);
+        // At the full reach the share is one; past it the cap keeps it there.
+        assert_eq!(at(24, 0, 0, 10), 5);
+        assert_eq!(at(24, 0, 0, 11), 5);
+        assert_eq!(at(25, 0, 0, 100), 50);
+        assert_eq!(at(0, 0, -40, 100), 50);
+    }
+
+    /// Where sculk may start: a sculk block itself spreads anywhere, air and source water
+    /// only next to a full-collision block, flowing water and other blocks never.
+    #[test]
+    fn spread_starts_from_sculk_air_and_source_water_only() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let chunk = ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+        let floor = BlockPos::new(8, 0, 8);
+        let pos = BlockPos::new(8, 1, 8);
+        let stone = default_state("minecraft:stone");
+        let air = default_state("minecraft:air");
+        let set = |level: &mut FeatureLevel<'_>, at: BlockPos, state: u16| {
+            level.set_block(at, state, UPDATE_ALL);
+        };
+        // A sculk block is accepted on its own, with no solid neighbour at all.
+        set(&mut level, floor, air);
+        set(&mut level, pos, default_state("minecraft:sculk"));
+        assert!(SculkPatch::can_spread_from(&level, pos), "sculk origin");
+        // Air needs a full-collision neighbour.
+        set(&mut level, pos, air);
+        assert!(
+            !SculkPatch::can_spread_from(&level, pos),
+            "air without support"
+        );
+        set(&mut level, floor, stone);
+        assert!(SculkPatch::can_spread_from(&level, pos), "air on stone");
+        // Source water behaves like air; flowing water does not.
+        let source = with_property(default_state("minecraft:water"), "level", "0");
+        set(&mut level, pos, source);
+        assert!(
+            SculkPatch::can_spread_from(&level, pos),
+            "source water on stone"
+        );
+        for amount in ["1", "8"] {
+            let flowing = with_property(default_state("minecraft:water"), "level", amount);
+            set(&mut level, pos, flowing);
+            assert!(
+                !SculkPatch::can_spread_from(&level, pos),
+                "flowing water level {amount}"
+            );
+        }
+        // Any other block is refused outright.
+        set(&mut level, pos, stone);
+        assert!(!SculkPatch::can_spread_from(&level, pos), "stone origin");
+    }
 }

@@ -1164,6 +1164,57 @@ mod tests {
         );
     }
 
+    /// The two-corner box under every turn and mirror, about a pivot, moved to its place:
+    /// each expected box spans the transformed origin and far corners of a 3x2x4 template.
+    #[test]
+    fn bounding_boxes_span_the_transformed_corners() {
+        let at = BlockPos::new(10, 20, 30);
+        let zero = BlockPos::new(0, 0, 0);
+        for (rotation, mirror, pivot, place, expected) in [
+            (
+                Rotation::None,
+                Mirror::None,
+                zero,
+                at,
+                BoundingBox::new(10, 20, 30, 12, 21, 33),
+            ),
+            (
+                Rotation::None,
+                Mirror::LeftRight,
+                zero,
+                zero,
+                BoundingBox::new(0, 0, -3, 2, 1, 0),
+            ),
+            (
+                Rotation::Clockwise90,
+                Mirror::None,
+                zero,
+                zero,
+                BoundingBox::new(-3, 0, 0, 0, 1, 2),
+            ),
+            (
+                Rotation::Clockwise180,
+                Mirror::None,
+                BlockPos::new(5, 0, 7),
+                BlockPos::new(1, 2, 3),
+                BoundingBox::new(9, 2, 14, 11, 3, 17),
+            ),
+            (
+                Rotation::Counterclockwise90,
+                Mirror::LeftRight,
+                BlockPos::new(2, 0, 3),
+                zero,
+                BoundingBox::new(-4, 0, 3, -1, 1, 5),
+            ),
+        ] {
+            assert_eq!(
+                bounding_box_with((3, 2, 4), place, rotation, pivot, mirror),
+                expected,
+                "{rotation:?} {mirror:?} about {pivot:?} at {place:?}"
+            );
+        }
+    }
+
     #[test]
     fn data_markers_and_jigsaws_are_found() {
         plank_mojang::testing::install_templates().expect("official server jar");
