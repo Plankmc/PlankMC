@@ -1251,3 +1251,35 @@ fn a_long_vehicle_ride_is_never_corrected() {
     assert!(rig.online());
 }
 
+/// #2: Paper's vehicle speed limit is `max(100, (multiplier * packets * speed)^2)` with
+/// `speed = walk_speed * 10 * 2`: bunched packets in one tick (an ice boat after a hiccup)
+/// and a single fast packet inside 400 squared blocks are accepted.
+#[test]
+fn bunched_vehicle_packets_use_papers_allowance() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    // Three packets in one tick, 3.5 blocks each (10.5 from the tick start).
+    for step in 1..=3 {
+        send_vehicle(
+            &mut rig,
+            Vec3::new(start.x + 3.5 * f64::from(step), start.y, start.z),
+            true,
+        );
+    }
+    assert_eq!(vehicle_corrections(&rig), 0, "bunched packets accepted");
+    let at = entity_pos(&rig, horse);
+    assert!(
+        (at.x - (start.x + 10.5)).abs() < 1e-9,
+        "the horse moved to {at:?}"
+    );
+    // One packet of 15 blocks in a fresh tick: 225 < 400 with the doubled speed.
+    rig.tick();
+    send_vehicle(&mut rig, Vec3::new(start.x + 25.5, start.y, start.z), true);
+    assert_eq!(vehicle_corrections(&rig), 0, "one fast packet accepted");
+    // 21 blocks in one packet exceeds (10 * 1 * 2)^2 = 400 and is corrected.
+    rig.tick();
+    send_vehicle(&mut rig, Vec3::new(start.x + 46.5, start.y, start.z), true);
+    assert_eq!(vehicle_corrections(&rig), 1, "too fast corrected");
+}
+

@@ -1624,6 +1624,7 @@ impl Player {
         &mut self,
         packet: &play::MoveVehicle,
         world: &mut dyn BlockWorld,
+        settings: &ServerSettings,
     ) {
         if !packet.x.is_finite()
             || !packet.y.is_finite()
@@ -1686,9 +1687,29 @@ impl Player {
         }
         if controls {
             let first_good = self.movement.vehicle.first_good;
-            let moved = target.distance_squared(first_good);
+            let last_good = self.movement.vehicle.last_good;
+            // Paper's "large move vectors" maxima, then its allowance: packets are
+            // counted like player moves (the wall-clock `allowedPlayerTicks`), the
+            // speed is the player's walk (or fly) speed doubled, and only a move past
+            // `max(100, (multiplier * packets * speed)^2)` is too quick.
+            let moved = target
+                .distance_squared(first_good)
+                .max(target.distance_squared(old) - 1.0)
+                .max(target.distance_squared(last_good) - 1.0);
             let expected = motion.distance_squared(Vec3::ZERO);
-            if moved - expected > 100.0 {
+            let delta_packets = self.movement.count_move_packet(wall_ticks(), moved > 0.0);
+            let speed = if self.abilities.flying {
+                self.abilities.fly_speed * 20.0
+            } else {
+                self.abilities.walk_speed * 10.0
+            } * 2.0;
+            if moved_too_quickly(
+                moved - expected,
+                delta_packets,
+                f64::from(speed),
+                settings.moved_too_quickly_multiplier,
+                METERS_PER_TICK,
+            ) {
                 warn!(
                     "{} (vehicle {root}) moved too quickly! {},{},{}",
                     self.profile.name,
@@ -1699,7 +1720,6 @@ impl Player {
                 self.send_vehicle_correction(root, world);
                 return;
             }
-            let last_good = self.movement.vehicle.last_good;
             let delta = Vec3::new(
                 target.x - last_good.x,
                 target.y - last_good.y,

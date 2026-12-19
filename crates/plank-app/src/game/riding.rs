@@ -84,11 +84,12 @@ pub(crate) fn on_move_vehicle(
     connection: ConnectionId,
     packet: &play::MoveVehicle,
 ) {
+    let settings = state.settings.clone();
     let (mut world, players) = state.entity_phase_parts();
     let Some(player) = players.players.get_mut(&connection) else {
         return;
     };
-    player.handle_move_vehicle(packet, &mut world);
+    player.handle_move_vehicle(packet, &mut world, &settings);
     // The vehicle moved: the chunk manager's disk form of the records follows.
     state.refresh_store_records();
 }
