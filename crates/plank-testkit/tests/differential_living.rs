@@ -39,7 +39,8 @@
 //! * [`effects_and_totems`]: `/effect give` flags and their packets to the player and an
 //!   observer, a refused weaker effect, `/effect clear`, the hidden chain, the 600-tick refresh,
 //!   absorption removed at zero, poison stopping at 1, instant health at full and instant damage,
-//!   a totem in each hand and weaving on death (D27, D31, D33's `update_attributes` snapshot).
+//!   a totem in each hand, weaving on a player's and on a mob's death, and infested
+//!   letting silverfish out under repeated hurts (D27, D31, D33's `update_attributes` snapshot).
 //! * [`death_and_respawn`]: the death order with an inventory, armor, experience and an open
 //!   chest, the body removed after 20 ticks, the respawn sequence, `keep_inventory`,
 //!   `show_death_messages false`, a fall death, a plain `/spawnpoint`, a bed, a missing bed, an
@@ -2119,6 +2120,53 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.put(
         format!("{CHECK}death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),
+    );
+
+    // Weaving on a mob's death: a killed weaving pig drops cobwebs around its body.
+    let weave_pig = "@e[type=minecraft:pig,x=5,y=-60,z=5,distance=..2,limit=1]";
+    l.rcons(&[
+        "summon minecraft:pig 5.5 -60 5.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
+        &format!("effect give {weave_pig} minecraft:weaving 30 0"),
+    ])
+    .await?;
+    l.pump(0.6).await?;
+    let m = l.marks();
+    l.rcon(&format!("kill {weave_pig}")).await?;
+    l.pump(1.5).await?;
+    let webs =
+        l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
+    l.put(
+        format!("{CHECK}mob_death:weaving @Bravo cobwebs placed"),
+        (webs > 0).to_string(),
+    );
+
+    // Infested: a pig with Resistance V takes no damage, but every hurt rolls (one in
+    // ten) to let silverfish out.
+    let infested_pig = "@e[type=minecraft:pig,x=9,y=-60,z=5,distance=..2,limit=1]";
+    l.rcons(&[
+        "summon minecraft:pig 9.5 -60 5.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
+        &format!("effect give {infested_pig} minecraft:infested 60 0"),
+        &format!("effect give {infested_pig} minecraft:resistance 60 4"),
+    ])
+    .await?;
+    l.pump(0.6).await?;
+    let m = l.marks();
+    // Rising amounts: equal hits inside the damage cooldown are refused before they
+    // land; rising ones each exceed `lastHurt` and land (Resistance V still deals 0).
+    let hits: Vec<String> = (1..=60)
+        .map(|n| format!("damage {infested_pig} {n} minecraft:generic"))
+        .collect();
+    let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
+    l.crew.rcon_burst(&hits).await?;
+    l.pump(1.5).await?;
+    let spawned = l
+        .crew
+        .lines(&m, "Bravo")?
+        .iter()
+        .any(|line| line.text.starts_with("add_entity") && line.text.contains("silverfish"));
+    l.put(
+        format!("{CHECK}infested @Bravo silverfish spawned"),
+        spawned.to_string(),
     );
     l.finish_clocked().await
 }
