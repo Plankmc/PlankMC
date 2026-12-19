@@ -162,30 +162,38 @@ pub fn neighbor_signal(world: &dyn BlockWorld, piston_pos: BlockPos, front: Dire
 }
 
 /// `checkIfExtend`: queues event 0, 1 or 2; see the module documentation.
-pub fn check_if_extend(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let facing = facing(state);
-    let powered = neighbor_signal(world.as_dyn(), pos, facing);
-    let extended = get_bool(state, "extended");
-    if powered && !extended {
-        if resolver::resolve(world.as_dyn(), pos, facing, true).is_some() {
-            block_event(world, pos, state, 0, data_3d(facing));
+pub fn check_if_extend(world: &mut dyn BlockWorld, base_state: u16, piston_pos: BlockPos) {
+    let front = facing(base_state);
+    let receiving_power = neighbor_signal(world.as_dyn(), piston_pos, front);
+    let arm_is_out = get_bool(base_state, "extended");
+    if receiving_power && !arm_is_out {
+        if resolver::resolve(world.as_dyn(), piston_pos, front, true).is_some() {
+            block_event(world, piston_pos, base_state, 0, data_3d(front));
         }
-    } else if !powered && extended {
-        let ahead = offset(pos, facing, 2);
-        let ahead_state = world.state(ahead);
-        let mut event = 1;
-        if is_moving(ahead_state)
-            && super::facing(ahead_state) == facing
-            && let Some(arm) = moving::get(world, ahead)
-            && arm.extending
-            && (arm.previous_progress < 0.5
-                || world.game_time() == arm.last_ticked
-                || world.context_ref().handling_tick)
-        {
-            event = 2;
-        }
-        block_event(world, pos, state, event, data_3d(facing));
+        return;
     }
+    if !receiving_power && arm_is_out {
+        let queued_number = retract_event_number(world, piston_pos, front);
+        block_event(world, piston_pos, base_state, queued_number, data_3d(front));
+    }
+}
+
+/// The event number a retracted, extended piston queues (1, or 2 while the arm two ahead is still moving out).
+fn retract_event_number(world: &mut dyn BlockWorld, piston_pos: BlockPos, front: Direction) -> i32 {
+    let two_ahead = offset(piston_pos, front, 2);
+    let state_two_ahead = world.state(two_ahead);
+    let mut queued_number = 1;
+    if is_moving(state_two_ahead)
+        && super::facing(state_two_ahead) == front
+        && let Some(moving_arm) = moving::get(world, two_ahead)
+        && moving_arm.extending
+        && (moving_arm.previous_progress < 0.5
+            || world.game_time() == moving_arm.last_ticked
+            || world.context_ref().handling_tick)
+    {
+        queued_number = 2;
+    }
+    queued_number
 }
 
 /// `triggerEvent` (pistons): runs event 0, 1 or 2; `true` sends the `block_event` packet. See
