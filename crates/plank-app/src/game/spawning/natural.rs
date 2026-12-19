@@ -57,6 +57,7 @@ impl SpawnScheduler {
         chunks: &mut ChunkManager,
         context: &mut WorldContext,
         players: &[PlayerFacts],
+        tick_radius: i32,
         level_spawn: BlockPos,
         game_time: i64,
     ) {
@@ -65,7 +66,7 @@ impl SpawnScheduler {
             let radius = chunks.view_distance().clamp(0, MAX_SPAWN_RADIUS);
             self.spawn_radii = players.iter().map(|p| (p.entity_id, radius)).collect();
         }
-        self.nearby.rebuild(players);
+        self.nearby.rebuild(players, tick_radius);
         let spawnable: Vec<ChunkPos> = chunks
             .ticking
             .entity_ticking()

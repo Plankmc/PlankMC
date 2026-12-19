@@ -1702,6 +1702,7 @@ impl ServerState {
                 &mut self.world.chunks,
                 &mut self.block_changes.context,
                 &players,
+                level_tick::tick_distance(&self.settings),
                 level_spawn,
                 game_time,
             );

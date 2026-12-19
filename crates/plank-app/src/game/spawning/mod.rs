@@ -22,7 +22,7 @@ mod tests {
 
     #[test]
     fn m11b_seam_app_types_and_tick_signature() {
-        let nearby = NearbyPlayers::new(&[]);
+        let nearby = NearbyPlayers::new(&[], 10);
         assert!(nearby.is_empty());
         let _ = SpawnScheduler::default();
         let _: fn(
@@ -30,6 +30,7 @@ mod tests {
             &mut ChunkManager,
             &mut WorldContext,
             &[PlayerFacts],
+            i32,
             BlockPos,
             i64,
         ) = SpawnScheduler::tick;

@@ -691,6 +691,7 @@ mod tests {
                 &mut chunks,
                 &mut changes.context,
                 &[standing(7, 8.0, 8.0)],
+                2,
                 plank_types::BlockPos::new(0, 64, 0),
                 game_time,
             );
@@ -731,7 +732,7 @@ mod tests {
             at,
         );
         for elapsed in 1..=3 {
-            scheduler.tick(&mut chunks, &mut changes.context, &players, at, 0);
+            scheduler.tick(&mut chunks, &mut changes.context, &players, 2, at, 0);
             assert_eq!(inhabited(&chunks, origin), elapsed);
             assert_eq!(inhabited(&chunks, ChunkPos::new(-1, 0)), elapsed);
             assert_eq!(inhabited(&chunks, corner), 0);
@@ -761,7 +762,7 @@ mod tests {
         let at = plank_types::BlockPos::new(0, 64, 0);
         let mut spectator = standing(7, 8.0, 8.0);
         spectator.spectator = true;
-        scheduler.tick(&mut chunks, &mut changes.context, &[spectator], at, 0);
+        scheduler.tick(&mut chunks, &mut changes.context, &[spectator], 2, at, 0);
         assert_eq!(inhabited(&chunks, origin), 0);
 
         changes.context.rules.spawn_mobs = false;
@@ -772,6 +773,7 @@ mod tests {
             &mut chunks,
             &mut changes.context,
             &[standing(8, 8.0, 8.0)],
+            2,
             at,
             0,
         );
@@ -784,11 +786,12 @@ mod tests {
             &mut chunks,
             &mut changes.context,
             &[standing(7, 8.0, 8.0)],
+            2,
             at,
             0,
         );
         assert_eq!(inhabited(&chunks, origin), 1);
-        fresh.tick(&mut chunks, &mut changes.context, &[], at, 0);
+        fresh.tick(&mut chunks, &mut changes.context, &[], 2, at, 0);
         assert_eq!(inhabited(&chunks, origin), 1);
     }
 
