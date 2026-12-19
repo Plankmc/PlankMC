@@ -1215,7 +1215,8 @@ fn set_wolf(world: &mut MemoryWorld, id: i32, tame: bool, sitting: bool) {
     data.tame.sitting = sitting;
 }
 
-/// `Wolf.canMate`: a tamed wolf only, and never with a sitting partner.
+/// `Wolf.canMate`: a tamed wolf only, a tamed partner only, and never with a
+/// sitting partner.
 #[test]
 fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
     let mut world = MemoryWorld::new();
@@ -1251,6 +1252,16 @@ fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
             id: me,
         };
         assert!(!mate_allowed(&cx, partner), "an untamed wolf");
+    }
+    set_wolf(&mut world, me, true, false);
+    set_wolf(&mut world, partner, false, false);
+    {
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: me,
+        };
+        assert!(!mate_allowed(&cx, partner), "a wild partner");
     }
 }
 
