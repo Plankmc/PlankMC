@@ -217,7 +217,7 @@ impl BeeGoal {
             Self::EnterHive(goal) => goal.tick(cx),
             Self::ValidateHive(goal) => goal.tick(cx),
             Self::ValidateFlower(goal) => goal.tick(cx),
-            Self::Pollinate(goal) => goal.tend_flower_hover(cx),
+            Self::Pollinate(goal) => goal.tick(cx),
             Self::LocateHive(goal) => goal.tick(cx),
             Self::GoToHive(goal) => goal.tick(cx),
             Self::GoToKnownFlower(goal) => goal.tick(cx),
@@ -1076,7 +1076,7 @@ impl PollinateGoal {
     /// the flower top and stops there for this tick; close in it tends the
     /// hover spot, now and then shifting it, gathers a successful tick and
     /// may sound.
-    pub fn tend_flower_hover(&mut self, cx: &mut AiCx<'_, '_>) {
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let Some(state) = bee_state(cx) else {
             return;
         };
