@@ -179,14 +179,23 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct TestConfiguration {
         initial: Vec<Bytes>,
+        known_packs: Vec<plank_protocol::packets::configuration::KnownPack>,
+        registries: Vec<Bytes>,
+        registries_with_data: Vec<Bytes>,
+        finish: Bytes,
     }
 
     impl TestConfiguration {
         fn empty() -> Arc<Self> {
             Arc::new(Self {
                 initial: Vec::new(),
+                known_packs: Vec::new(),
+                registries: Vec::new(),
+                registries_with_data: Vec::new(),
+                finish: Bytes::new(),
             })
         }
     }
@@ -195,10 +204,10 @@ mod tests {
         fn plan(&self) -> Arc<ConfigurationPlan> {
             Arc::new(ConfigurationPlan {
                 initial: self.initial.clone(),
-                known_packs: Vec::new(),
-                registries: Vec::new(),
-                registries_with_data: Vec::new(),
-                finish: Bytes::new(),
+                known_packs: self.known_packs.clone(),
+                registries: self.registries.clone(),
+                registries_with_data: self.registries_with_data.clone(),
+                finish: self.finish.clone(),
             })
         }
     }
@@ -1135,6 +1144,7 @@ mod tests {
         );
         let configuration = Arc::new(TestConfiguration {
             initial: vec![keep_alive],
+            ..TestConfiguration::default()
         });
         let server = TestServer::start_with(
             settings(TIMEOUT),
@@ -1852,6 +1862,161 @@ mod tests {
             forwarded, 0,
             "the reader of a closed connection forwarded {forwarded} packets"
         );
+        server.stop();
+    }
+
+    async fn offline_to_configuration(server: &TestServer) -> TestClient {
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let login::Clientbound::LoginFinished(_) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        client.send(&login::LoginAcknowledged).await;
+        client
+    }
+
+    #[tokio::test]
+    async fn an_oversized_known_packs_answer_closes_the_configuration() {
+        let finish =
+            Bytes::from(encode_packet(&cfg::FinishConfiguration).expect("encode finish marker"));
+        let configuration = Arc::new(TestConfiguration {
+            finish,
+            ..TestConfiguration::default()
+        });
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            configuration,
+            TestGame::new(false),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        // 65 packs: one over the 64 the response list may hold.
+        let packs = (0..65)
+            .map(|_| cfg::KnownPack {
+                namespace: String::new(),
+                id: String::new(),
+                version: String::new(),
+            })
+            .collect();
+        client.send(&cfg::SelectKnownPacksResponse { packs }).await;
+        // The connection closes without the finish packet an accepted answer would
+        // eventually produce (the spawn gate is ready at once in this harness).
+        let mut buffer = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(2), client.stream.read(&mut buffer))
+            .await
+            .expect("the connection stayed open after the oversized answer")
+            .expect("read");
+        assert_eq!(read, 0, "the oversized answer was accepted");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_second_known_packs_answer_is_not_accepted_twice() {
+        let marker = Bytes::from(
+            encode_packet(&cfg::KeepAlive { id: 555 }).expect("encode registry marker"),
+        );
+        let finish =
+            Bytes::from(encode_packet(&cfg::FinishConfiguration).expect("encode finish marker"));
+        let configuration = Arc::new(TestConfiguration {
+            registries_with_data: vec![marker],
+            finish,
+            ..TestConfiguration::default()
+        });
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            configuration,
+            TestGame::new(false),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        let answer = cfg::SelectKnownPacksResponse {
+            packs: vec![cfg::KnownPack {
+                namespace: "other".to_owned(),
+                id: "pack".to_owned(),
+                version: "1".to_owned(),
+            }],
+        };
+        client.send(&answer).await;
+        // The registries with data, then the finish packet once the spawn is ready.
+        let first = client.read_packet().await;
+        let (id, body) = split_packet_id(&first).expect("marker packet");
+        assert_eq!(
+            (id, decode_exact::<cfg::KeepAlive>(body).expect("marker").id),
+            (
+                plank_protocol::ids_26_3::configuration::clientbound::KEEP_ALIVE,
+                555
+            )
+        );
+        let finish_packet = client.read_packet().await;
+        assert_eq!(
+            split_packet_id(&finish_packet).expect("finish packet").0,
+            plank_protocol::ids_26_3::configuration::clientbound::FINISH_CONFIGURATION
+        );
+
+        // The same answer again must not send the registries a second time: the next
+        // packet after finishing configuration is the play keep-alive from the join.
+        client.send(&answer).await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        let play_packet = client.read_packet().await;
+        let (id, body) = split_packet_id(&play_packet).expect("play packet");
+        assert_eq!(
+            (
+                id,
+                decode_exact::<play::KeepAlive>(body)
+                    .expect("play keep-alive")
+                    .id
+            ),
+            (plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE, 77),
+            "the second known-packs answer was accepted again"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_configuration_packet_flood_is_rate_kicked() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+
+        let info = encode_packet(&cfg::ClientInformationPacket(cfg::ClientInformation {
+            language: BoundedString::from("en_us"),
+            view_distance: 10,
+            chat_visibility: VarInt(0),
+            chat_colors: true,
+            skin_parts: 0,
+            main_hand: VarInt(1),
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: VarInt(0),
+        }))
+        .expect("encode client information");
+        let mut wire = Vec::new();
+        for _ in 0..600 {
+            frame_play_packet(&mut client, &info, &mut wire);
+        }
+        let _ = client.stream.write_all(&wire).await;
+
+        let disconnect = tokio::time::timeout(Duration::from_secs(2), client.read_packet())
+            .await
+            .expect("no configuration disconnect within the deadline");
+        assert!(
+            String::from_utf8_lossy(&disconnect).contains("exceeded_packet_rate"),
+            "no rate disconnect reached the client"
+        );
+        client.expect_eof().await;
         server.stop();
     }
 

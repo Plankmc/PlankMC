@@ -1204,6 +1204,7 @@ async fn configuration_phase(
     result
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per configuration packet")]
 async fn configuration_loop(
     conn: &mut Conn,
     shared: &Shared,
@@ -1226,26 +1227,35 @@ async fn configuration_loop(
     );
     // The spawn preparation's answer, while the game prepares it.
     let mut gate: Option<flume::Receiver<SpawnGate>> = None;
+    // The same packet rate limit as in play, applied to every configuration packet before
+    // it is decoded, and the known-packs answer is accepted once (vanilla's registries
+    // task finishes on the first answer).
+    let mut limiter = PacketLimiter::default();
+    let mut packs_answered = false;
 
     loop {
         // Drain every complete packet before waiting for more bytes.
         while let Some(packet) = conn.decoder.next_packet()? {
+            if !limiter.allow(Instant::now()) {
+                return config_disconnect(conn, packet_rate_reason()).await;
+            }
             let packet = conn.translate_serverbound(&packet)?;
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
+                cfg::Serverbound::SelectKnownPacks(_) if packs_answered => {
+                    trace!("ignoring a second select_known_packs answer");
+                }
                 cfg::Serverbound::SelectKnownPacks(response) => {
+                    packs_answered = true;
                     // Like vanilla's `SynchronizeRegistriesTask`: only an exact echo of the
-                    // offer lets us omit entry data; anything else gets full data.
+                    // offer lets us omit entry data; anything else gets full data. Only
+                    // the count is logged, never the received list.
                     let registries = if response.packs == plan.known_packs {
                         &plan.registries
                     } else {
-                        let packs: Vec<String> = response
-                            .packs
-                            .iter()
-                            .map(|p| format!("{}:{}:{}", p.namespace, p.id, p.version))
-                            .collect();
                         info!(
-                            "Client answered known packs {packs:?} instead of the core pack;                              sending full registry data"
+                            "Client answered {} known packs instead of the core pack; sending full registry data",
+                            response.packs.len()
                         );
                         &plan.registries_with_data
                     };
