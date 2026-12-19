@@ -178,13 +178,10 @@ Plank files: `crates/plank-game/src/block_entity/beehive.rs` (the hive),
 * Official: in `Bee.tick()`, while the bee carries nectar and grew fewer than 10
   crops, one bee float per tick; below 0.05, `nextInt(2) + 1` particles, each
   drawing two level doubles (Bee.java:252-265).
-* Plank: no such particle, so neither the bee float nor the level doubles are
-  drawn.
-* Verdict: differs. It does not change the honey formula, but it consumes the
-  level random in the same stream as the honey draw, so the two servers' honey
-  draws are offset whenever bees carry nectar. It is a client-visible particle gap
-  as well (the known-differences document already lists missing particles in
-  other places).
+* Plank: `post_tick` in `bee.rs` draws the same way (the bee float, then
+  `nextInt(2) + 1` drips with two level doubles each) and sends one
+  `falling_nectar` particle per drip at the bee's middle height.
+* Verdict: matches since the animals-2 package.
 
 ### 2.7 The natural nest
 
@@ -208,15 +205,13 @@ Plank files: `crates/plank-game/src/block_entity/beehive.rs` (the hive),
 
 ### 2.9 Paper's patches
 
-* `exitTickCounter` (`cooldown-failed-beehive-releases`, default on): not in
-  Plank. Paper compares a separate attempt counter and resets it to
-  `minTicksInHive / 2` after a failed release; Plank retries every tick. A
-  release fails at night, in rain or with a blocked front, so in a run with rain
-  Paper can leave a nectar bee inside up to half the minimum longer than Plank,
-  and Plank can deliver honey earlier. The committed hive digest is an oracle of
-  the official server (a failed case with a zero minimum releases on the same
-  tick in both), and adding the back-off changes the `night_day` case by one
-  tick, so it cannot be added without changing the oracle: reported, not changed.
+* `exitTickCounter` (`cooldown-failed-beehive-releases`, default on): ported in
+  the animals-2 package as the level setting
+  `cooldown_failed_beehive_releases` (Paper's default, on). Paper compares a
+  separate attempt counter (saved nowhere; a loaded occupant restarts it at its
+  real ticks) and resets it to `minTicksInHive / 2` after a failed release. The
+  committed hive digest is an oracle of the official server, so its replay runs
+  with the setting off and its expectation is unchanged.
 * Bukkit `maxBees` and the plugin events (`CreatureSpawnEvent`,
   `EntityChangeBlockEvent`): Plank has no plugin API; the capacity stays 3 and
   the honey write is unconditional. Not a honey difference for a server without
@@ -268,12 +263,11 @@ runs stayed lower.
   is decided by the bee randoms, so per-run equality of the honey level is not
   attainable by construction.
 * **The differences found can only move it slightly.** Paper's failed-release
-  back-off can make Paper later after rain or night (Plank earlier). The missing
-  nectar particle shifts the level-random sequence without a direction. The
-  flower-search bug (fixed here) changed which flower is chosen and how quickly a
-  flower is found, which moves the delivery times too. None of them makes Plank
-  systematically faster in a way that would explain 2/10 against lower without
-  more samples.
+  back-off can make Paper later after rain or night (Plank earlier) — both
+  differences are ported now. The flower-search bug (fixed here) changed which
+  flower is chosen and how quickly a flower is found, which moves the delivery
+  times too. None of them makes Plank systematically faster in a way that would
+  explain 2/10 against lower without more samples.
 
 ### The measurement proposed
 
