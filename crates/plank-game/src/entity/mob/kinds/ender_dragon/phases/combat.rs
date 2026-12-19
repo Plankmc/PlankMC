@@ -93,7 +93,7 @@ impl StrafePhase {
                 -f64::from(mth_cos(f64::from(yaw_rad))),
             ));
             let dot = (dir.x * aim.x + dir.y * aim.y + dir.z * aim.z) as f32;
-            let angle = (f64::from(dot).acos() * 180.0 / std::f64::consts::PI) as f32 + 0.5;
+            let angle = strafe_angle_degrees(dot);
             if self.fireball_charge >= FIREBALL_CHARGE_AMOUNT && (0.0..10.0).contains(&angle) {
                 self.fireball_charge = 0;
                 if let Some(path) = &mut self.path {
@@ -235,6 +235,12 @@ impl ChargingPhase {
         }
         PhaseOutcome::NONE
     }
+}
+
+/// The strafe's aim angle in degrees: `(float)(acos(dot) * 180.0F / (float)π) + 0.5F` —
+/// the divisor is the float π widened to double.
+pub(crate) fn strafe_angle_degrees(dot: f32) -> f32 {
+    (f64::from(dot).acos() * 180.0 / f64::from(std::f32::consts::PI)) as f32 + 0.5
 }
 
 /// `DragonStrafePlayerPhase`'s shot: the level event 1017 at the dragon, then a dragon

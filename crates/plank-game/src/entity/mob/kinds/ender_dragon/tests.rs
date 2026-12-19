@@ -1309,6 +1309,26 @@ fn m11c2_de_hover_does_not_move_paper() {
     assert_eq!(travel, 0.0, "a hovering dragon has no path length");
 }
 
+/// The strafe aim angle divides by `(float)π` widened to double, as officially; with the
+/// double-precision π these dots land one f32 ulp lower.
+#[test]
+fn strafe_angle_uses_the_float_pi() {
+    // The f32 dots nearest cos(0.8°), cos(1.5°) and cos(2.0°).
+    for dot in [
+        f32::from_bits(0x3f7f_f99d),
+        f32::from_bits(0x3f7f_e98b),
+        f32::from_bits(0x3f7f_d814),
+    ] {
+        let expected =
+            (f64::from(dot).acos() * 180.0 / f64::from(std::f32::consts::PI)) as f32 + 0.5;
+        assert_eq!(
+            phases::combat::strafe_angle_degrees(dot),
+            expected,
+            "dot {dot}"
+        );
+    }
+}
+
 /// MV-B2: 26.4 pushes the dragon vertically ten times harder toward its target; 26.3 keeps
 /// the old push.
 #[test]
