@@ -1073,7 +1073,7 @@ fn m11d_be_go_to_hive_cap_before_navigation_busy_check() {
         });
     });
     let mut goal = goals::GoToHiveGoal;
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.head_for_hive(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(
         data.go_to_hive_travelling_ticks, 1201,
@@ -1094,7 +1094,7 @@ fn m11d_be_go_to_hive_cap_before_navigation_busy_check() {
         });
     });
     h.nav.done = false;
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.head_for_hive(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.go_to_hive_travelling_ticks, 1);
     assert_eq!(
@@ -1117,7 +1117,7 @@ fn m11d_be_go_to_hive_far_drop_vs_close_failure_blacklist() {
         set_bee_fields(cx, |data| data.hive_pos = Some(far_hive));
     });
     let mut goal = goals::GoToHiveGoal;
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.head_for_hive(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.hive_pos, None, "the too-far hive is forgotten");
     assert!(data.blacklisted_hives.is_empty(), "but not blacklisted");
@@ -1133,7 +1133,7 @@ fn m11d_be_go_to_hive_far_drop_vs_close_failure_blacklist() {
             data.remaining_cooldown_before_locating_new_hive = 0;
         });
     });
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.head_for_hive(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(
         data.hive_pos, None,
@@ -1159,7 +1159,7 @@ fn m11d_be_go_to_hive_stuck_watch_after_direct_path() {
         });
     });
     let mut goal = goals::GoToHiveGoal;
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.head_for_hive(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(
         data.go_to_hive_ticks_stuck, 5,
@@ -1170,7 +1170,7 @@ fn m11d_be_go_to_hive_stuck_watch_after_direct_path() {
     h.mob(|cx| {
         set_bee_fields(cx, |data| data.go_to_hive_ticks_stuck = 60);
     });
-    h.run(|cx| goal.tick(cx));
+    h.run(|cx| goal.head_for_hive(cx));
     let data = h.mob(|cx| bee_data(cx).expect("the bee"));
     assert_eq!(data.hive_pos, None, "the stuck hive is dropped");
     assert_eq!(

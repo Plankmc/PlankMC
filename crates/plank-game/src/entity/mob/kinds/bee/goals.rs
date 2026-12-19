@@ -219,7 +219,7 @@ impl BeeGoal {
             Self::ValidateFlower(goal) => goal.tick(cx),
             Self::Pollinate(goal) => goal.tick(cx),
             Self::LocateHive(goal) => goal.tick(cx),
-            Self::GoToHive(goal) => goal.tick(cx),
+            Self::GoToHive(goal) => goal.head_for_hive(cx),
             Self::GoToKnownFlower(goal) => goal.tick(cx),
             Self::GrowCrop(goal) => goal.tick(cx),
             Self::Wander(goal) => goal.tick(cx),
@@ -687,52 +687,80 @@ impl GoToHiveGoal {
         cx.nav.reset_visited_nodes_multiplier();
     }
 
-    /// `tick`: travel counting with a 2400-tick cap (the hive dropped and blacklisted), then
-    /// random pathing while far and direct pathing when close, with the stuck rule.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(data) = bee_state(cx) else {
+    /// `tick`: head for the hive. The journey is counted first and its cap
+    /// drops and blacklists the hive before any navigation question; a busy
+    /// navigation then holds the bee still. Far off it wanders toward the hive
+    /// (or drops a too-far one); close in it presses a direct path and watches
+    /// that path for a stall.
+    pub fn head_for_hive(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(state) = bee_state(cx) else {
             return;
         };
-        let Some(hive) = data.hive_pos else {
+        let Some(hive) = state.hive_pos else {
             return;
         };
-        let travelling = data.go_to_hive_travelling_ticks + 1;
-        set(cx, |data| data.go_to_hive_travelling_ticks = travelling);
-        if travelling > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
-            drop_and_blacklist(cx);
+        if spend_hive_travel_tick(cx, &state) || !cx.nav.is_done() {
             return;
         }
-        if !cx.nav.is_done() {
-            return;
-        }
-        if !closer_than(cx, hive, 16) {
-            if bee::is_too_far_away(cx.mob.base().pos, hive) {
-                bee::drop_hive(cx.mob);
-            } else {
-                seek_air_position_toward(cx, hive);
-            }
-        } else if !pathfind_directly_towards(cx, hive) {
-            drop_and_blacklist(cx);
+        if closer_than(cx, hive, 16) {
+            close_in_on_hive(cx, &state, hive);
         } else {
-            let now = cx.nav.path().map(|path| (path.target, path.is_done()));
-            if let (Some(last), Some(now)) = (data.go_to_hive_last_path, now)
-                && last == now
-            {
-                let stuck = data.go_to_hive_ticks_stuck + 1;
-                set(cx, |data| data.go_to_hive_ticks_stuck = stuck);
-                if stuck > TICKS_BEFORE_HIVE_DROP {
-                    bee::drop_hive(cx.mob);
-                    set(cx, |data| data.go_to_hive_ticks_stuck = 0);
-                }
-            } else {
-                set(cx, |data| data.go_to_hive_last_path = now);
-            }
+            seek_distant_hive(cx, hive);
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+/// Count one hive-journey tick; past the cap the hive is dropped and blacklisted.
+fn spend_hive_travel_tick(cx: &mut AiCx<'_, '_>, state: &BeeData) -> bool {
+    let spent = state.go_to_hive_travelling_ticks + 1;
+    set(cx, |data| data.go_to_hive_travelling_ticks = spent);
+    if spent > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
+        drop_and_blacklist(cx);
+        true
+    } else {
+        false
+    }
+}
+
+/// Wander toward a hive that is not close, or drop it when it is too far away.
+fn seek_distant_hive(cx: &mut AiCx<'_, '_>, hive: BlockPos) {
+    if bee::is_too_far_away(cx.mob.base().pos, hive) {
+        bee::drop_hive(cx.mob);
+    } else {
+        seek_air_position_toward(cx, hive);
+    }
+}
+
+/// Press a direct path to a close hive, then watch the path for a stall.
+fn close_in_on_hive(cx: &mut AiCx<'_, '_>, state: &BeeData, hive: BlockPos) {
+    if !pathfind_directly_towards(cx, hive) {
+        drop_and_blacklist(cx);
+        return;
+    }
+    watch_hive_path_for_stall(cx, state);
+}
+
+/// Track the current path against the last one: an unchanged path counts stuck
+/// ticks (past sixty the hive is dropped and the counter resets), a changed or
+/// absent path becomes the one to compare against next.
+fn watch_hive_path_for_stall(cx: &mut AiCx<'_, '_>, state: &BeeData) {
+    let current = cx.nav.path().map(|path| (path.target, path.is_done()));
+    if let (Some(previous), Some(now)) = (state.go_to_hive_last_path, current)
+        && previous == now
+    {
+        let stuck = state.go_to_hive_ticks_stuck + 1;
+        set(cx, |data| data.go_to_hive_ticks_stuck = stuck);
+        if stuck > TICKS_BEFORE_HIVE_DROP {
+            bee::drop_hive(cx.mob);
+            set(cx, |data| data.go_to_hive_ticks_stuck = 0);
+        }
+    } else {
+        set(cx, |data| data.go_to_hive_last_path = current);
     }
 }
 
