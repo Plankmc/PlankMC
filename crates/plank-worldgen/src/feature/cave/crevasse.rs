@@ -91,24 +91,25 @@ impl Crevasse {
             .any(|direction| !level.fluid(step(pos, direction)).is_empty())
     }
 
-    /// `findCarvableSurface`: from half a search range above `center`, the first carvable block
-    /// whose block above is air.
-    fn find_carvable_surface(
+    /// The highest carvable block in a window that starts half the search range above
+    /// the centre: a cell counts only while the cell above it was open, and the
+    /// openness is refreshed from each tested cell as the scan descends.
+    fn highest_carvable_block_in_window(
         &self,
         level: &FeatureLevel<'_>,
-        center: BlockPos,
+        centre: BlockPos,
         search_range: i32,
     ) -> Option<(BlockPos, u16)> {
-        let mut pos = offset(center, 0, search_range / 2, 0);
-        let mut block_above_empty = is_air(level.block(offset(pos, 0, 1, 0)));
-        let min_y = level.min_y().max(pos.y - search_range);
-        while pos.y >= min_y {
-            let block = level.block(pos);
-            if self.carvable_blocks.test(level, pos) && block_above_empty {
-                return Some((pos, block));
+        let window_top = offset(centre, 0, search_range / 2, 0);
+        let lowest_y = level.min_y().max(window_top.y - search_range);
+        let mut above_open = is_air(level.block(offset(window_top, 0, 1, 0)));
+        for steps_down in 0..=(window_top.y - lowest_y) {
+            let cell = offset(window_top, 0, -steps_down, 0);
+            let block = level.block(cell);
+            if self.carvable_blocks.test(level, cell) && above_open {
+                return Some((cell, block));
             }
-            block_above_empty = is_air(block);
-            pos = offset(pos, 0, -1, 0);
+            above_open = is_air(block);
         }
         None
     }
@@ -227,7 +228,7 @@ impl Crevasse {
             yaw += yaw_acceleration * self.turn_factor;
             let block_x = cursor_x.floor() as i32;
             let block_z = cursor_z.floor() as i32;
-            let Some((surface_pos, _)) = self.find_carvable_surface(
+            let Some((surface_pos, _)) = self.highest_carvable_block_in_window(
                 level,
                 BlockPos::new(block_x, previous_surface_y, block_z),
                 self.cursor_surface_search_range,
@@ -251,11 +252,13 @@ impl Crevasse {
                     if columns.contains_key(&index) {
                         continue;
                     }
-                    let Some((column_surface, column_block)) = self.find_carvable_surface(
-                        level,
-                        BlockPos::new(x, surface_pos.y, z),
-                        self.column_surface_search_range,
-                    ) else {
+                    let Some((column_surface, column_block)) = self
+                        .highest_carvable_block_in_window(
+                            level,
+                            BlockPos::new(x, surface_pos.y, z),
+                            self.column_surface_search_range,
+                        )
+                    else {
                         continue;
                     };
                     let mut depth = 1;
@@ -546,23 +549,23 @@ mod tests {
             let crevasse = decoded_ice_crevasse();
             let top = BlockPos::new(8, 10, 8);
             assert_eq!(
-                crevasse.find_carvable_surface(&level, top, 6),
+                crevasse.highest_carvable_block_in_window(&level, top, 6),
                 Some((top, ice))
             );
             assert_eq!(
-                crevasse.find_carvable_surface(&level, top, 2),
+                crevasse.highest_carvable_block_in_window(&level, top, 2),
                 Some((top, ice)),
                 "a short range still reaches the top from half a range above"
             );
             assert_eq!(
-                crevasse.find_carvable_surface(&level, BlockPos::new(8, 20, 8), 4),
+                crevasse.highest_carvable_block_in_window(&level, BlockPos::new(8, 20, 8), 4),
                 None,
                 "cells below the range floor are not tested"
             );
             let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
             level.set_block(BlockPos::new(8, 11, 8), stone, 2);
             assert_eq!(
-                crevasse.find_carvable_surface(&level, top, 0),
+                crevasse.highest_carvable_block_in_window(&level, top, 0),
                 None,
                 "the first cell test uses whether the block above the start is open"
             );
