@@ -244,7 +244,7 @@ impl MoveToBlock {
     }
 
     /// `nextStartTick`: half of 200 + nextInt(200).
-    fn next_start(cx: &mut AiCx<'_, '_>) -> i32 {
+    fn restart_delay(cx: &mut AiCx<'_, '_>) -> i32 {
         let draw = cx.mob.e().next_int(200);
         reduced_tick_delay(200 + draw)
     }
@@ -253,21 +253,26 @@ impl MoveToBlock {
     pub fn can_use(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        valid: impl Fn(&mut AiCx<'_, '_>, BlockPos) -> bool,
+        is_goal_block: impl Fn(&mut AiCx<'_, '_>, BlockPos) -> bool,
     ) -> bool {
-        if self.next_start_tick > 0 {
-            self.next_start_tick -= 1;
-            return false;
+        match self.next_start_tick {
+            // While the timer runs the goal refuses, without taking an interval draw.
+            ticks_left if ticks_left > 0 => {
+                self.next_start_tick = ticks_left - 1;
+                false
+            }
+            _ => {
+                self.next_start_tick = Self::restart_delay(cx);
+                self.search_for_target_block(cx, is_goal_block)
+            }
         }
-        self.next_start_tick = Self::next_start(cx);
-        self.find_nearest_block(cx, valid)
     }
 
     /// `findNearestBlock`: the rings and layers in vanilla's order.
-    fn find_nearest_block(
+    fn search_for_target_block(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        mut valid: impl FnMut(&mut AiCx<'_, '_>, BlockPos) -> bool,
+        mut is_goal_block: impl FnMut(&mut AiCx<'_, '_>, BlockPos) -> bool,
     ) -> bool {
         let origin = cx.mob.base().block_pos();
         let mut y = self.vertical_search_start;
@@ -279,7 +284,7 @@ impl MoveToBlock {
                     while z <= r {
                         let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
                         if crate::entity::ai::goal::target::within_home(cx.mob, pos)
-                            && valid(cx, pos)
+                            && is_goal_block(cx, pos)
                         {
                             self.block_pos = pos;
                             return true;
