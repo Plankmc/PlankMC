@@ -462,13 +462,22 @@ impl ChunkManager {
     }
 
     /// A player entered the level with their chunk at `center`.
+    #[cfg(test)]
     pub fn add_player(&mut self, id: ConnectionId, center: ChunkPos, now: u64) {
+        self.add_player_with(id, center, now, false);
+    }
+
+    /// [`ChunkManager::add_player`] with `ignored` = `ChunkMap.skipPlayer` (a spectator
+    /// while `spectators_generate_chunks` is off), who owns no tickets.
+    pub fn add_player_with(&mut self, id: ConnectionId, center: ChunkPos, now: u64, ignored: bool) {
         if self.players.contains_key(&id) {
-            self.move_player(id, center, now);
+            self.move_player_with(id, center, now, ignored);
             return;
         }
-        for pos in self.square(center) {
-            self.add_ref(pos);
+        if !ignored {
+            for pos in self.square(center) {
+                self.add_ref(pos);
+            }
         }
         self.players.insert(
             id,
@@ -476,32 +485,51 @@ impl ChunkManager {
                 center,
                 queue: VecDeque::new(),
                 in_flight: 0,
+                ignored,
             },
         );
         self.rebuild_queue(id);
     }
 
     /// A player's chunk changed: tickets move by the difference of the two squares.
+    #[cfg(test)]
     pub fn move_player(&mut self, id: ConnectionId, center: ChunkPos, now: u64) {
-        let Some(old) = self.players.get(&id).map(|p| p.center) else {
+        self.move_player_with(id, center, now, false);
+    }
+
+    /// [`ChunkManager::move_player`] with `ignored` (see [`ChunkManager::add_player_with`]):
+    /// an ignored player's square is only remembered.
+    pub fn move_player_with(
+        &mut self,
+        id: ConnectionId,
+        center: ChunkPos,
+        now: u64,
+        ignored: bool,
+    ) {
+        let Some((old, was_ignored)) = self.players.get(&id).map(|p| (p.center, p.ignored)) else {
             return;
         };
-        if old == center {
+        if old == center && was_ignored == ignored {
             return;
         }
         // Add before removing, so a position in both squares never drops to zero refs.
-        for pos in self.square(center) {
-            if !self.in_square(old, pos) {
-                self.add_ref(pos);
+        if !ignored {
+            for pos in self.square(center) {
+                if was_ignored || !self.in_square(old, pos) {
+                    self.add_ref(pos);
+                }
             }
         }
-        for pos in self.square(old) {
-            if !self.in_square(center, pos) {
-                self.remove_ref(pos, now);
+        if !was_ignored {
+            for pos in self.square(old) {
+                if ignored || !self.in_square(center, pos) {
+                    self.remove_ref(pos, now);
+                }
             }
         }
         if let Some(player) = self.players.get_mut(&id) {
             player.center = center;
+            player.ignored = ignored;
         }
         self.rebuild_queue(id);
     }
@@ -512,8 +540,10 @@ impl ChunkManager {
         let Some(player) = self.players.remove(&id) else {
             return;
         };
-        for pos in self.square(player.center) {
-            self.remove_ref(pos, now);
+        if !player.ignored {
+            for pos in self.square(player.center) {
+                self.remove_ref(pos, now);
+            }
         }
         if self.next_player == Some(id) {
             self.next_player = None;
@@ -562,9 +592,15 @@ impl ChunkManager {
     /// Rebuilds a player's load queue: the `Queued` positions of their square, nearest first
     /// by `(d², x, z)`.
     fn rebuild_queue(&mut self, id: ConnectionId) {
-        let Some(center) = self.players.get(&id).map(|p| p.center) else {
+        let Some((center, ignored)) = self.players.get(&id).map(|p| (p.center, p.ignored)) else {
             return;
         };
+        if ignored {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.queue.clear();
+            }
+            return;
+        }
         let mut queue: Vec<ChunkPos> = self
             .square(center)
             .filter(|pos| {
@@ -694,6 +730,7 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let sink = CollectingSink::new();
             let tuning = StorageTuning::default();
             let overworld = dimension_type("minecraft:overworld").unwrap();
@@ -857,6 +894,29 @@ mod tests {
             h.tick();
         }
         assert!(h.chunks.holders.is_empty());
+    }
+
+    /// `spectators_generate_chunks` off: an ignored player's square loads nothing and moving
+    /// keeps none; no longer ignored, the square loads, and ignoring again releases it.
+    #[test]
+    fn an_ignored_player_loads_no_chunk() {
+        let mut h = Harness::new();
+        let first = ChunkPos::new(0, 0);
+        h.chunks.add_player_with(1, first, h.now, true);
+        h.tick();
+        assert!(
+            h.chunks.holders.is_empty(),
+            "an ignored player loads nothing"
+        );
+        let second = ChunkPos::new(4, 0);
+        h.chunks.move_player_with(1, second, h.now, true);
+        h.tick();
+        assert!(h.chunks.holders.is_empty());
+        h.chunks.move_player_with(1, second, h.now, false);
+        h.tick_until_ready(second);
+        assert!(h.refs(second) > 0);
+        h.chunks.move_player_with(1, second, h.now, true);
+        assert_eq!(h.refs(second), 0, "ignored again, the refs go");
     }
 
     /// A position a player loads and a pearl ticket also wants stays loaded after the player

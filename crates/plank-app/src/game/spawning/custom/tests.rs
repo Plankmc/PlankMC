@@ -8,6 +8,7 @@ use super::{CustomSpawner, CustomSpawners, ORDER};
 
 #[test]
 fn m11c1_seam_custom_spawners_tick_in_vanilla_order_and_draw_nothing() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     assert_eq!(
         ORDER,
         [

@@ -14,6 +14,9 @@ use plank_testkit::client::TestClient;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Decoding the joined sessions' packets translates item stacks through the
+    // registries read from the official server jars.
+    plank_mojang::testing::install_registries()?;
     let mut args = std::env::args().skip(1);
     let addr: SocketAddr = args.next().context("address")?.parse()?;
     let bots: usize = args.next().map_or(Ok(5), |s| s.parse())?;

@@ -220,28 +220,26 @@ impl OceanRuinGenerator {
         rotation: Rotation,
         position: BlockPos,
     ) {
-        let parent = BlockPos::new(position.x, 90, position.z);
-        let parent_corner = rotated_corner(parent, (15, 0, 15), rotation);
-        let parent_box = BoundingBox::from_corners(parent, parent_corner);
-        let bottom_left = BlockPos::new(
-            parent.x.min(parent_corner.x),
-            parent.y,
-            parent.z.min(parent_corner.z),
+        let anchor = BlockPos::new(position.x, 90, position.z);
+        let large_ruin_box = ruin_footprint(anchor, (15, 0, 15), rotation);
+        let cluster_origin = BlockPos::new(
+            large_ruin_box.min_x,
+            large_ruin_box.min_y,
+            large_ruin_box.min_z,
         );
-        let mut spots = cluster_spots(random, bottom_left);
-        let ruins = random.next_int_between(4, 8);
-        for _ in 0..ruins {
-            if spots.is_empty() {
+        // Draw order matters: the spots around the large ruin come first, then the count.
+        let mut candidate_spots = cluster_spots(random, cluster_origin);
+        let ruin_count = 4 + random.next_int_bounded(5);
+        for _ in 0..ruin_count {
+            let Some((spot, spot_rotation)) = next_cluster_spot(&mut candidate_spots, random)
+            else {
+                continue;
+            };
+            let spot_box = ruin_footprint(spot, (5, 0, 6), spot_rotation);
+            if spot_box.intersects(&large_ruin_box) {
                 continue;
             }
-            let index = random.next_int_bounded(i32::try_from(spots.len()).unwrap_or(1));
-            let spot = spots.remove(usize::try_from(index).unwrap_or(0));
-            let next_rotation = Rotation::random(random);
-            let next_corner = rotated_corner(spot, (5, 0, 6), next_rotation);
-            let next_box = BoundingBox::from_corners(spot, next_corner);
-            if !next_box.intersects(&parent_box) {
-                self.add_piece(builder, random, spot, next_rotation, false, 0.8);
-            }
+            self.add_piece(builder, random, spot, spot_rotation, false, 0.8);
         }
     }
 
@@ -255,41 +253,87 @@ impl OceanRuinGenerator {
         large: bool,
         integrity: f32,
     ) {
-        let mut add = |name: &str, integrity: f32| {
-            builder.add(Box::new(OceanRuinPiece::new(
-                name,
-                position,
-                rotation,
-                integrity,
-                self.temperature,
-                large,
-            )));
-        };
         match self.temperature {
             OceanRuinType::Warm => {
-                let name = if large {
-                    pick(&BIG_WARM_RUINS, random)
-                } else {
-                    pick(&WARM_RUINS, random)
-                };
-                add(name, integrity);
+                // One template, drawn from the size's list.
+                let choices: &[&str] = if large { &BIG_WARM_RUINS } else { &WARM_RUINS };
+                self.append_piece(
+                    builder,
+                    pick(choices, random),
+                    position,
+                    rotation,
+                    integrity,
+                    large,
+                );
             }
             OceanRuinType::Cold => {
-                let (bricks, cracked, mossy): (&[&str], &[&str], &[&str]) = if large {
-                    (&BIG_RUINS_BRICK, &BIG_RUINS_CRACKED, &BIG_RUINS_MOSSY)
+                // The same index in all three stacked lists, from a single shared draw.
+                let strata: [&[&str]; 3] = if large {
+                    [&BIG_RUINS_BRICK, &BIG_RUINS_CRACKED, &BIG_RUINS_MOSSY]
                 } else {
-                    (&RUINS_BRICK, &RUINS_CRACKED, &RUINS_MOSSY)
+                    [&RUINS_BRICK, &RUINS_CRACKED, &RUINS_MOSSY]
                 };
-                let index = usize::try_from(
-                    random.next_int_bounded(i32::try_from(bricks.len()).unwrap_or(1)),
+                let layer_index = usize::try_from(
+                    random.next_int_bounded(i32::try_from(strata[0].len()).unwrap_or(1)),
                 )
                 .unwrap_or(0);
-                add(bricks[index], integrity);
-                add(cracked[index], 0.7);
-                add(mossy[index], 0.5);
+                let layer_integrities = [integrity, 0.7, 0.5];
+                for (layer, layer_integrity) in strata.iter().zip(layer_integrities) {
+                    self.append_piece(
+                        builder,
+                        layer[layer_index],
+                        position,
+                        rotation,
+                        layer_integrity,
+                        large,
+                    );
+                }
             }
         }
     }
+
+    /// Builds one ruin piece and hands it to the start's list.
+    fn append_piece(
+        &self,
+        builder: &mut PiecesBuilder,
+        template_name: &str,
+        position: BlockPos,
+        rotation: Rotation,
+        integrity: f32,
+        large: bool,
+    ) {
+        builder.add(Box::new(OceanRuinPiece::new(
+            template_name,
+            position,
+            rotation,
+            integrity,
+            self.temperature,
+            large,
+        )));
+    }
+}
+
+/// The box a ruin at `anchor` with the rotated `far_offset` corner covers.
+fn ruin_footprint(
+    anchor: BlockPos,
+    far_offset: (i32, i32, i32),
+    rotation: Rotation,
+) -> BoundingBox {
+    BoundingBox::from_corners(anchor, rotated_corner(anchor, far_offset, rotation))
+}
+
+/// Takes a random remaining cluster spot and rolls its rotation, in that order. `None`
+/// (with no draw) once every spot has been taken.
+fn next_cluster_spot(
+    spots: &mut Vec<BlockPos>,
+    random: &mut Random,
+) -> Option<(BlockPos, Rotation)> {
+    if spots.is_empty() {
+        return None;
+    }
+    let chosen = random.next_int_bounded(i32::try_from(spots.len()).unwrap_or(1));
+    let spot = spots.remove(usize::try_from(chosen).unwrap_or(0));
+    Some((spot, Rotation::random(random)))
 }
 
 /// `allPositions(random, origin)`: the eight cluster spots around the large ruin.
@@ -414,37 +458,61 @@ impl OceanRuinPiece {
     /// `getHeight(pos, level, corner)`: the ruin's height, or one above the lowest floor under
     /// its footprint when that floor lies more than two blocks below and enough columns are
     /// deep.
-    fn height(level: &FeatureLevel<'_>, pos: BlockPos, corner: BlockPos) -> i32 {
-        let ice = ice();
-        let mut new_y = pos.y;
-        let mut min_y = 512;
-        let top_y = new_y - 1;
-        let mut area = 0;
-        for z in pos.z.min(corner.z)..=pos.z.max(corner.z) {
-            for x in pos.x.min(corner.x)..=pos.x.max(corner.x) {
-                let mut floor_y = pos.y - 1;
-                loop {
-                    let at = BlockPos::new(x, floor_y, z);
-                    let state = level.block(at);
-                    let water = matches!(level.fluid(at), Fluid::Water | Fluid::FlowingWater);
-                    let open = plank_data::blocks::is_air(state) || water || ice.contains(state);
-                    if !(open && floor_y > level.min_y() + 1) {
-                        break;
-                    }
-                    floor_y -= 1;
-                }
-                min_y = min_y.min(floor_y);
-                if floor_y < top_y - 2 {
-                    area += 1;
+    fn height(level: &FeatureLevel<'_>, origin_pos: BlockPos, opposite_corner: BlockPos) -> i32 {
+        let frozen = ice();
+        let mut settled_y = origin_pos.y;
+        let mut lowest_floor = 512;
+        let reference_top = settled_y - 1;
+        let mut deep_columns = 0;
+        for row in origin_pos.z.min(opposite_corner.z)..=origin_pos.z.max(opposite_corner.z) {
+            for column_x in
+                origin_pos.x.min(opposite_corner.x)..=origin_pos.x.max(opposite_corner.x)
+            {
+                let column_floor = floor_below_column(level, column_x, row, origin_pos.y, frozen);
+                lowest_floor = lowest_floor.min(column_floor);
+                if column_floor < reference_top - 2 {
+                    deep_columns += 1;
                 }
             }
         }
-        let width = (pos.x - corner.x).abs();
-        if top_y - min_y > 2 && area > width - 2 {
-            new_y = min_y + 1;
+        let footprint_width = (origin_pos.x - opposite_corner.x).abs();
+        if reference_top - lowest_floor > 2 && deep_columns > footprint_width - 2 {
+            settled_y = lowest_floor + 1;
         }
-        new_y
+        settled_y
     }
+}
+
+/// Whether the cell at (`column_x`, `probe_y`, `row`) lets the descent pass: air,
+/// water or ice.
+fn column_cell_is_open(
+    level: &FeatureLevel<'_>,
+    column_x: i32,
+    probe_y: i32,
+    row: i32,
+    frozen: &BlockSet,
+) -> bool {
+    let cell = BlockPos::new(column_x, probe_y, row);
+    let cell_state = level.block(cell);
+    let in_water = matches!(level.fluid(cell), Fluid::Water | Fluid::FlowingWater);
+    plank_data::blocks::is_air(cell_state) || in_water || frozen.contains(cell_state)
+}
+
+/// The floor level under one column, descending from just below `start_y` through open
+/// cells and stopping above the world's bottom two levels.
+fn floor_below_column(
+    level: &FeatureLevel<'_>,
+    column_x: i32,
+    row: i32,
+    start_y: i32,
+    frozen: &BlockSet,
+) -> i32 {
+    let mut probe_y = start_y - 1;
+    while probe_y > level.min_y() + 1 && column_cell_is_open(level, column_x, probe_y, row, frozen)
+    {
+        probe_y -= 1;
+    }
+    probe_y
 }
 
 /// `#minecraft:ice`.
@@ -575,5 +643,38 @@ mod tests {
         let large = start.pieces[0].downcast_ref::<OceanRuinPiece>().unwrap();
         assert!(large.template.position.y < 90);
         let _ = loot_containers(&chunks, "minecraft:chests/underwater_ruin_big");
+    }
+
+    /// The cluster's pieces in build order: the large ruin first, then the small ruins on
+    /// their drawn spots. The spots are drawn before the ruin count, and each ruin removes
+    /// its spot, draws its rotation and index in that order — any change moves them.
+    #[test]
+    fn cluster_pieces_keep_their_spot_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = OverworldGenerator::new(0).unwrap();
+        let env = generator.structure_env();
+        let start = start(&env, "minecraft:ocean_ruin_warm", (28, 21));
+        let order: Vec<String> = start
+            .pieces
+            .iter()
+            .map(|piece| {
+                let ruin = piece.downcast_ref::<OceanRuinPiece>().unwrap();
+                let at = ruin.template.position;
+                format!("{} {} {} {}", ruin.template_name(), at.x, at.y, at.z)
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "minecraft:underwater_ruin/big_warm_4 448 90 336",
+                "minecraft:underwater_ruin/warm_7 439 90 353",
+                "minecraft:underwater_ruin/warm_8 470 90 325",
+                "minecraft:underwater_ruin/warm_4 433 90 328",
+                "minecraft:underwater_ruin/warm_6 450 90 359",
+                "minecraft:underwater_ruin/warm_1 438 90 340",
+                "minecraft:underwater_ruin/warm_8 455 90 324",
+                "minecraft:underwater_ruin/warm_4 469 90 342",
+            ]
+        );
     }
 }

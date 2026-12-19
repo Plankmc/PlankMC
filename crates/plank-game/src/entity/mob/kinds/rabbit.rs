@@ -562,70 +562,108 @@ pub fn custom_server_ai_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
     if rabbit_data(cx.mob).is_none() {
         return;
     }
+    count_down_hop_clocks(cx);
+    if cx.mob.base().on_ground {
+        apply_landing_delay(cx);
+        killer_bunny_lunge(cx);
+        start_wanted_hop(cx);
+    }
+    let grounded_now = cx.mob.base().on_ground;
+    set_rabbit_fields(cx.mob, |data| data.was_on_ground = grounded_now);
+    move_control_pre_step(cx);
+}
+
+/// Counts the hop delay and the carrot ticks down; the carrot clock draws its next
+/// step only while ticks remain, clamped at zero.
+fn count_down_hop_clocks(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
     if rabbit_data(cx.mob).is_some_and(|data| data.jump_delay_ticks > 0) {
         set_rabbit_fields(cx.mob, |data| data.jump_delay_ticks -= 1);
     }
     if rabbit_data(cx.mob).is_some_and(|data| data.more_carrot_ticks > 0) {
-        let draw = cx.mob.e().next_int(3);
+        let carrot_draw = cx.mob.e().next_int(3);
         set_rabbit_fields(cx.mob, |data| {
-            data.more_carrot_ticks -= draw;
+            data.more_carrot_ticks -= carrot_draw;
             if data.more_carrot_ticks < 0 {
                 data.more_carrot_ticks = 0;
             }
         });
     }
-    if cx.mob.base().on_ground {
-        let was_on_ground = rabbit_data(cx.mob).is_some_and(|data| data.was_on_ground);
-        if !was_on_ground {
-            cx.mob.mob_mut().mob.body.jumping = false;
-            // `checkLandingDelay`: the delay by the move control's speed, jump control off.
-            let speed = cx.moves.speed_modifier;
-            set_rabbit_fields(cx.mob, |data| {
-                data.jump_delay_ticks = if speed < 2.2 {
-                    JUMP_DELAY_TICKS
-                } else {
-                    PANIC_JUMP_DELAY_TICKS
-                };
-                data.can_jump = false;
-            });
-        }
-        // The killer bunny lunges at a target within four blocks.
-        let data = rabbit_data(cx.mob).unwrap_or_default();
-        if data.variant == RabbitVariant::Evil && data.jump_delay_ticks == 0 {
-            let target = cx.mob.target();
-            let facts = target.and_then(|target| cx.mob.living(target));
-            let pos = cx.mob.base().pos;
-            if let Some(facts) = facts
-                && dist_sqr(pos, facts.pos) < 16.0
-            {
-                face_point(&mut cx.mob.base_mut().yaw, facts.pos.x, facts.pos.z, pos);
-                let speed = cx.moves.speed_modifier;
-                cx.moves
-                    .set_wanted_position(facts.pos.x, facts.pos.y, facts.pos.z, speed);
-                start_jumping(cx.mob);
-                set_rabbit_fields(cx.mob, |data| data.was_on_ground = true);
-            }
-        }
-        if !cx.jump.jump {
-            let jump_delay = rabbit_data(cx.mob).map_or(0, |data| data.jump_delay_ticks);
-            if cx.moves.has_wanted() && jump_delay == 0 {
-                let width = cx.mob.base().width;
-                let next = cx
-                    .nav
-                    .path()
-                    .filter(|path| !path.is_done())
-                    .map_or(cx.moves.wanted, |path| path.entity_pos_at(path.next, width));
-                let pos = cx.mob.base().pos;
-                face_point(&mut cx.mob.base_mut().yaw, next.x, next.z, pos);
-                start_jumping(cx.mob);
-            }
-        } else if !rabbit_data(cx.mob).is_some_and(|data| data.can_jump) {
+}
+
+/// On a fresh touchdown the jump is switched off and the next hop waits, longer at
+/// a calm move speed than at a panicked one.
+fn apply_landing_delay(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
+    if rabbit_data(cx.mob).is_some_and(|data| data.was_on_ground) {
+        return;
+    }
+    cx.mob.mob_mut().mob.body.jumping = false;
+    let control_speed = cx.moves.speed_modifier;
+    set_rabbit_fields(cx.mob, |data| {
+        data.jump_delay_ticks = if control_speed < 2.2 {
+            JUMP_DELAY_TICKS
+        } else {
+            PANIC_JUMP_DELAY_TICKS
+        };
+        data.can_jump = false;
+    });
+}
+
+/// The killer bunny lunges at a target within four blocks: face it, want its
+/// position at the current speed, then jump.
+fn killer_bunny_lunge(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
+    let rabbit = rabbit_data(cx.mob).unwrap_or_default();
+    if rabbit.variant != RabbitVariant::Evil || rabbit.jump_delay_ticks != 0 {
+        return;
+    }
+    let Some(facts) = cx.mob.target().and_then(|target| cx.mob.living(target)) else {
+        return;
+    };
+    let rabbit_pos = cx.mob.base().pos;
+    if dist_sqr(rabbit_pos, facts.pos) >= 16.0 {
+        return;
+    }
+    face_point(
+        &mut cx.mob.base_mut().yaw,
+        facts.pos.x,
+        facts.pos.z,
+        rabbit_pos,
+    );
+    let lunge_speed = cx.moves.speed_modifier;
+    cx.moves
+        .set_wanted_position(facts.pos.x, facts.pos.y, facts.pos.z, lunge_speed);
+    start_jumping(cx.mob);
+    set_rabbit_fields(cx.mob, |data| data.was_on_ground = true);
+}
+
+/// A wanted move starts a hop toward the path's next point (or the wanted position
+/// when there is no path); a jump-control request instead arms the next jump.
+fn start_wanted_hop(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
+    if cx.jump.jump {
+        if !rabbit_data(cx.mob).is_some_and(|data| data.can_jump) {
             set_rabbit_fields(cx.mob, |data| data.can_jump = true);
         }
+        return;
     }
-    let on_ground = cx.mob.base().on_ground;
-    set_rabbit_fields(cx.mob, |data| data.was_on_ground = on_ground);
-    move_control_pre_step(cx);
+    let hop_delay = rabbit_data(cx.mob).map_or(0, |data| data.jump_delay_ticks);
+    if !(cx.moves.has_wanted() && hop_delay == 0) {
+        return;
+    }
+    let body_width = cx.mob.base().width;
+    let hop_towards = cx
+        .nav
+        .path()
+        .filter(|path| !path.is_done())
+        .map_or(cx.moves.wanted, |path| {
+            path.entity_pos_at(path.next, body_width)
+        });
+    let rabbit_pos = cx.mob.base().pos;
+    face_point(
+        &mut cx.mob.base_mut().yaw,
+        hop_towards.x,
+        hop_towards.z,
+        rabbit_pos,
+    );
+    start_jumping(cx.mob);
 }
 
 /// `RabbitMoveControl.tick`'s pre-step: zero the speed on the ground without a jump, else
@@ -654,20 +692,22 @@ fn move_control_pre_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
 }
 
 /// `Rabbit.setSpeedModifier`: the navigation's speed and the move control's wanted position.
-pub(super) fn set_speed_modifier(cx: &mut crate::entity::ai::AiCx<'_, '_>, speed: f64) {
-    cx.nav.set_speed_modifier(speed);
-    let wanted = cx.moves.wanted;
-    // `RabbitMoveControl.setWantedPosition`: 1.5 in water, and the next jump speed from a
-    // positive one.
-    let speed = if cx.mob.base().physics.in_water {
-        1.5
-    } else {
-        speed
+pub(super) fn set_speed_modifier(cx: &mut crate::entity::ai::AiCx<'_, '_>, requested_speed: f64) {
+    cx.nav.set_speed_modifier(requested_speed);
+    let destination = cx.moves.wanted;
+    // `RabbitMoveControl.setWantedPosition`: in water the hop speed is fixed at
+    // 1.5 whatever was requested, and a positive speed becomes the next jump speed.
+    let effective_speed = match (cx.mob.base().physics.in_water, requested_speed) {
+        (true, _) => 1.5,
+        (false, speed) => speed,
     };
     cx.moves
-        .set_wanted_position(wanted.x, wanted.y, wanted.z, speed);
-    if speed > 0.0 {
-        set_rabbit_fields(cx.mob, |data| data.next_jump_speed = speed);
+        .set_wanted_position(destination.x, destination.y, destination.z, effective_speed);
+    match effective_speed {
+        speed if speed > 0.0 => {
+            set_rabbit_fields(cx.mob, |data| data.next_jump_speed = speed);
+        }
+        _ => {}
     }
 }
 
@@ -808,33 +848,48 @@ fn jump_snapshot(world: &dyn BlockWorld, id: i32) -> Option<JumpSnapshot> {
     reason = "the AI option is forwarded through the jump chain by value"
 )]
 pub fn jump_from_ground(world: &mut dyn BlockWorld, id: i32, ai: Option<&mut MobAi>) -> bool {
-    let Some(snap) = jump_snapshot(world.as_dyn(), id) else {
+    let Some(pre_jump) = jump_snapshot(world.as_dyn(), id) else {
         return false;
     };
-    let factor = travel::block_jump_factor(world.as_dyn(), snap.pos, &snap.bounding_box);
-    let base = base_jump_power(
-        snap.next_jump_speed,
-        snap.pos.y,
-        snap.width,
-        snap.horizontal_collision,
-        snap.jumping,
+    let surface_factor =
+        travel::block_jump_factor(world.as_dyn(), pre_jump.pos, &pre_jump.bounding_box);
+    let base_power = base_jump_power(
+        pre_jump.next_jump_speed,
+        pre_jump.pos.y,
+        pre_jump.width,
+        pre_jump.horizontal_collision,
+        pre_jump.jumping,
         ai.as_deref(),
     );
-    let power = jump_power(base, snap.jump_strength, factor, snap.jump_boost);
-    let mut after = travel::jump_from_ground(snap.motion, power, snap.yaw, snap.sprinting);
-    if snap.next_jump_speed > 0.0 {
-        let horizontal = after.x * after.x + after.z * after.z;
-        if horizontal < 0.01 {
-            let height = if snap.baby {
+    let hop_power = jump_power(
+        base_power,
+        pre_jump.jump_strength,
+        surface_factor,
+        pre_jump.jump_boost,
+    );
+    let mut launched =
+        travel::jump_from_ground(pre_jump.motion, hop_power, pre_jump.yaw, pre_jump.sprinting);
+    // A slow hop that launched without sideways motion gets a forward push on top,
+    // half as tall for a baby as for an adult.
+    let sideways_sqr = launched.x * launched.x + launched.z * launched.z;
+    launched = match (pre_jump.next_jump_speed > 0.0, sideways_sqr < 0.01) {
+        (true, true) => {
+            let push_height = if pre_jump.baby {
                 BABY_JUMP_HEIGHT
             } else {
                 ADULT_JUMP_HEIGHT
             };
-            after = travel::move_relative(after, 0.1, Vec3::new(0.0, height, 1.0), snap.yaw);
+            travel::move_relative(
+                launched,
+                0.1,
+                Vec3::new(0.0, push_height, 1.0),
+                pre_jump.yaw,
+            )
         }
-    }
+        _ => launched,
+    };
     if let Some(entity) = world.context().entities.get_mut(id) {
-        entity.base.motion = after;
+        entity.base.motion = launched;
         entity.base.needs_sync = true;
     }
     world

@@ -266,9 +266,7 @@ pub fn block_in_version(name: &str) -> Option<&'static Block> {
     if crate::game_data::current() != crate::GameVersion::V26_3 {
         return Some(block);
     }
-    let translation = crate::translation::REGISTRIES
-        .iter()
-        .find(|table| table.registry == "minecraft:block")?;
+    let translation = crate::translation::registry("minecraft:block")?;
     let index = u32::try_from(block_index(block.first_state)?).ok()?;
     translation.has_26_3(index).then_some(block)
 }

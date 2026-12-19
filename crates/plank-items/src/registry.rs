@@ -91,29 +91,53 @@ pub fn registry(name: &str) -> Option<&'static Registry> {
         .or_else(|| plank_data::registry::synced_registry(name))
 }
 
-/// `name -> network id` for every entry of every registry, built on first use.
-fn index() -> &'static HashMap<&'static str, HashMap<&'static str, u32>> {
+fn entries_by_name(
+    registries: &[plank_data::Registry],
+) -> HashMap<&'static str, HashMap<&'static str, u32>> {
+    registries
+        .iter()
+        .map(|registry| {
+            let entries = registry
+                .entries
+                .iter()
+                .zip(0u32..)
+                .map(|(name, id)| (*name, id))
+                .collect();
+            (registry.name, entries)
+        })
+        .collect()
+}
+
+/// `name -> network id` for every entry of every built-in registry, built on first use.
+/// The built-in tables are compiled in, so this index needs no install.
+fn static_index() -> &'static HashMap<&'static str, HashMap<&'static str, u32>> {
+    static INDEX: OnceLock<HashMap<&'static str, HashMap<&'static str, u32>>> = OnceLock::new();
+    INDEX.get_or_init(|| entries_by_name(plank_data::registry::STATIC_REGISTRIES))
+}
+
+/// `name -> network id` for every entry of every synchronized registry, built on first
+/// use. The synchronized tables are read from the official server jar, so building this
+/// index before the install panics.
+fn synced_index() -> &'static HashMap<&'static str, HashMap<&'static str, u32>> {
     static INDEX: OnceLock<HashMap<&'static str, HashMap<&'static str, u32>>> = OnceLock::new();
     INDEX.get_or_init(|| {
-        plank_data::registry::STATIC_REGISTRIES
-            .iter()
-            .chain(plank_data::registry::SYNCED_REGISTRIES)
-            .map(|registry| {
-                let entries = registry
-                    .entries
-                    .iter()
-                    .zip(0u32..)
-                    .map(|(name, id)| (*name, id))
-                    .collect();
-                (registry.name, entries)
-            })
-            .collect()
+        #[cfg(test)]
+        plank_mojang::testing::install_registries().expect("official server jar");
+        entries_by_name(&plank_data::registry::SYNCED_REGISTRIES)
     })
 }
 
 /// The network id of `entry` (a full identifier) in registry `registry`.
 pub fn id_of(registry: &str, entry: &str) -> Option<u32> {
-    index().get(registry)?.get(entry).copied()
+    if plank_data::registry::static_registry(registry).is_some() {
+        return static_index().get(registry)?.get(entry).copied();
+    }
+    if plank_data::registry::synced_registry_names(plank_data::translation::canonical_version())
+        .any(|name| name == registry)
+    {
+        return synced_index().get(registry)?.get(entry).copied();
+    }
+    None
 }
 
 /// The identifier of entry `id` of registry `name`.

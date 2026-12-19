@@ -63,6 +63,7 @@ fn bits(mask: &BitSet, limit: usize) -> Vec<usize> {
 
 #[test]
 fn gp1_paper_flat_chunk_encodes_like_the_generated_one() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let overworld = dimension("minecraft:overworld");
     let paper = packet(&decode_fixture("flat.full.0.0", overworld));
     let generated = packet(&FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld));
@@ -72,6 +73,7 @@ fn gp1_paper_flat_chunk_encodes_like_the_generated_one() {
 
 #[test]
 fn gp6_light_masks_match_paper() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let nether = packet(&decode_fixture(
         "nether.full.0.0",
         dimension("minecraft:the_nether"),

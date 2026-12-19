@@ -154,42 +154,53 @@ fn available_speleothem_height(
     available
 }
 
-/// `getSpeleothemHeight`.
-fn speleothem_height(distance: f64, radius: f64, scale: f64, bluntness: f64) -> f64 {
-    let distance = if distance < bluntness {
-        bluntness
-    } else {
-        distance
-    };
-    let r = distance / radius * 0.384;
-    let part1 = 0.75 * r.powf(1.333_333_333_333_333_3);
-    let part2 = r.powf(0.666_666_666_666_666_6);
-    let part3 = 0.333_333_333_333_333_3 * r.ln();
-    let height = scale * (part1 - part2 - part3);
-    let height = height.max(0.0);
-    height / 0.384 * radius
+/// `getSpeleothemHeight`: the tapered profile of a wide dripstone column: a reach below the blunt
+/// tip is read at the tip itself, the curve terms are the flare, the shoulder
+/// and the logarithmic falloff of the normalised reach, and a negative result
+/// reads as zero height. Term order matters as written.
+fn dripstone_profile_height(
+    reach: f64,
+    full_radius: f64,
+    height_scale: f64,
+    blunt_tip: f64,
+) -> f64 {
+    let working_reach = if reach < blunt_tip { blunt_tip } else { reach };
+    let normalised = working_reach / full_radius * 0.384;
+    let (flare, shoulder, falloff) = profile_curve_terms(normalised);
+    let raised = height_scale * (flare - shoulder - falloff);
+    raised.max(0.0) / 0.384 * full_radius
 }
 
-/// `isCircleMostlyEmbeddedInStone`.
-#[allow(clippy::cast_possible_truncation, reason = "Java's (int) casts")]
-fn is_circle_mostly_embedded(level: &FeatureLevel<'_>, center: BlockPos, radius: i32) -> bool {
-    if is_empty_or_water_or_lava(level.block(center)) {
+/// The three terms of the taper curve at a normalised reach: the growing
+/// flare, the shoulder it grows against, and the logarithmic falloff.
+fn profile_curve_terms(normalised_reach: f64) -> (f64, f64, f64) {
+    let flare = 0.75 * normalised_reach.powf(1.333_333_333_333_333_3);
+    let shoulder = normalised_reach.powf(0.666_666_666_666_666_6);
+    let falloff = 0.333_333_333_333_333_3 * normalised_reach.ln();
+    (flare, shoulder, falloff)
+}
+
+/// `isCircleMostlyEmbeddedInStone`: whether the ring of the given radius around `centre` sits in stone: the
+/// centre and every sampled ring cell must be solid. Sampling order matters:
+/// the centre is read first, then the ring is walked by repeated angle steps
+/// (cosine offset before sine offset at each step), stopping at the first
+/// open cell.
+#[allow(clippy::cast_possible_truncation, reason = "the ring offsets truncate")]
+fn ring_sits_in_stone(level: &FeatureLevel<'_>, centre: BlockPos, ring_radius: i32) -> bool {
+    if is_empty_or_water_or_lava(level.block(centre)) {
         return false;
     }
     #[allow(clippy::cast_precision_loss, reason = "small radius")]
-    let radius_f = radius as f32;
-    let increment = 6.0f32 / radius_f;
+    let radius = ring_radius as f32;
+    let angle_step = 6.0f32 / radius;
     let full_turn = (std::f64::consts::PI * 2.0) as f32;
-    let mut angle = 0.0f32;
-    while angle < full_turn {
-        let dx = (mth_cos(f64::from(angle)) * radius_f) as i32;
-        let dz = (mth_sin(f64::from(angle)) * radius_f) as i32;
-        if is_empty_or_water_or_lava(level.block(offset(center, dx, 0, dz))) {
-            return false;
-        }
-        angle += increment;
-    }
-    true
+    std::iter::successors(Some(0.0f32), |angle| Some(angle + angle_step))
+        .take_while(|angle| *angle < full_turn)
+        .all(|angle| {
+            let east = (mth_cos(f64::from(angle)) * radius) as i32;
+            let north = (mth_sin(f64::from(angle)) * radius) as i32;
+            !is_empty_or_water_or_lava(level.block(offset(centre, east, 0, north)))
+        })
 }
 
 // ----- SpeleothemFeature -------------------------------------------------------------------
@@ -242,29 +253,46 @@ impl Speleothem {
         }
     }
 
-    fn patch_of_base_blocks(
+    /// One arm of the base patch past its first step: the second-step chance,
+    /// then a random direction and a placement, then the third-step chance,
+    /// then a random direction and a placement. Draw order matters exactly as
+    /// written; a failed chance ends the arm.
+    fn extend_patch_arm(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
-        pos: BlockPos,
+        first_step: BlockPos,
     ) {
-        self.blocks.place_base(level, pos);
-        for direction in HORIZONTAL {
+        if random.next_float() > self.chance_of_spread_radius2 {
+            return;
+        }
+        let second_step = step(first_step, random_direction(random));
+        self.blocks.place_base(level, second_step);
+        if random.next_float() > self.chance_of_spread_radius3 {
+            return;
+        }
+        let third_step = step(second_step, random_direction(random));
+        self.blocks.place_base(level, third_step);
+    }
+
+    /// The patch of base blocks around one spike root: the centre first, then
+    /// one arm per horizontal direction in order. Draw order matters: each
+    /// arm's directional chance is drawn before its first placement, and a
+    /// failed chance skips the rest of that arm.
+    fn spread_base_patch(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        patch_centre: BlockPos,
+    ) {
+        self.blocks.place_base(level, patch_centre);
+        for arm_direction in HORIZONTAL {
             if random.next_float() > self.chance_of_directional_spread {
                 continue;
             }
-            let pos1 = step(pos, direction);
-            self.blocks.place_base(level, pos1);
-            if random.next_float() > self.chance_of_spread_radius2 {
-                continue;
-            }
-            let pos2 = step(pos1, random_direction(random));
-            self.blocks.place_base(level, pos2);
-            if random.next_float() > self.chance_of_spread_radius3 {
-                continue;
-            }
-            let pos3 = step(pos2, random_direction(random));
-            self.blocks.place_base(level, pos3);
+            let first_step = step(patch_centre, arm_direction);
+            self.blocks.place_base(level, first_step);
+            self.extend_patch_arm(level, random, first_step);
         }
     }
 }
@@ -281,7 +309,7 @@ impl Placer for Speleothem {
             return false;
         };
         let root = step(origin, tip.opposite());
-        self.patch_of_base_blocks(level, random, root);
+        self.spread_base_patch(level, random, root);
         let taller = random.next_float() < self.chance_of_taller_generation
             && is_empty_or_water(level.block(step(origin, tip)));
         self.blocks.grow(
@@ -388,6 +416,39 @@ impl PlacementOptions {
     }
 }
 
+/// The surveyed ends of one cluster column: the ground and roof cells of the
+/// open run after placement filtering, the raw scan behind them (the later
+/// build caps run heights by the scanned run), and which build's rules apply.
+#[derive(Debug, Clone, Copy)]
+struct ClusterColumnEnds {
+    ground: Option<i32>,
+    roof: Option<i32>,
+    scanned: Column,
+    refined: bool,
+}
+
+/// Splits two run heights that cross inside the column at a drawn meeting
+/// level. The meeting draw runs only where the runs actually cross.
+fn split_overlapping_heights(
+    roof: Option<i32>,
+    ground: Option<i32>,
+    hanging: i32,
+    rising: i32,
+    random: &mut Random,
+) -> (i32, i32) {
+    let (Some(roof_y), Some(ground_y)) = (roof, ground) else {
+        return (hanging, rising);
+    };
+    if roof_y - hanging > ground_y + rising {
+        return (hanging, rising);
+    }
+    let lowest_meeting = (roof_y - hanging).max(ground_y + 1);
+    let highest_meeting = (ground_y + rising).min(roof_y - 1);
+    let meeting =
+        random.next_int_bounded(highest_meeting + 1 - lowest_meeting + 1) + lowest_meeting;
+    (roof_y - meeting, meeting - 1 - ground_y)
+}
+
 impl SpeleothemCluster {
     pub(super) fn decode(object: &Object) -> Result<Self, FeatureError> {
         Ok(Self {
@@ -445,40 +506,57 @@ impl SpeleothemCluster {
         f64::from(value)
     }
 
-    /// `getSpeleothemHeight` of the cluster: a biased height, or 0 when the density draw
-    /// fails.
+    /// The centre-biased mean height for an offset: half the tallest height at
+    /// the centre, falling to zero at the outermost reach, and holding the
+    /// nearer endpoint outside that reach. The mapped value keeps its
+    /// endpoint precedence as written.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        reason = "Java's casts"
+        reason = "the mean is read as a float"
     )]
-    fn speleothem_height(
+    fn centre_biased_mean(&self, east: i32, north: i32, tallest: i32) -> f32 {
+        let centre_distance = f64::from(east.abs() + north.abs());
+        let outer_reach = f64::from(self.max_distance_from_center_affecting_height_bias);
+        let centre_value = f64::from(tallest) / 2.0;
+        let along = centre_distance / outer_reach;
+        let mapped = if along < 0.0 {
+            centre_value
+        } else if along > 1.0 {
+            0.0
+        } else {
+            centre_value + along * (0.0 - centre_value)
+        };
+        mapped as f32
+    }
+
+    /// `getSpeleothemHeight`: a biased column height for this offset, or zero when the density draw
+    /// fails. Draw order matters: the density draw runs before the gaussian
+    /// deviation.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the height is read as a float and truncated at the end"
+    )]
+    fn sampled_column_height(
         &self,
         random: &mut Random,
-        dx: i32,
-        dz: i32,
+        east: i32,
+        north: i32,
         density: f32,
-        max_height: i32,
+        tallest: i32,
     ) -> i32 {
         if random.next_float() > density {
             return 0;
         }
-        let distance = f64::from(dx.abs() + dz.abs());
-        let from_max = f64::from(self.max_distance_from_center_affecting_height_bias);
-        let to_min = f64::from(max_height) / 2.0;
-        let t = distance / from_max;
-        let mean = if t < 0.0 {
-            to_min
-        } else if t > 1.0 {
-            0.0
+        let mean_height = self.centre_biased_mean(east, north, tallest);
+        let spread = self.height_deviation as f32;
+        let drawn = mean_height + random.next_gaussian() as f32 * spread;
+        if drawn < 0.0 {
+            0
         } else {
-            to_min + t * (0.0 - to_min)
-        } as f32;
-        let deviation = self.height_deviation as f32;
-        let sample = mean + random.next_gaussian() as f32 * deviation;
-        let max = max_height as f32;
-        // `Mth.clamp(float)`, which never panics on an empty range.
-        (if sample < 0.0 { 0.0 } else { sample.min(max) }) as i32
+            drawn.min(tallest as f32) as i32
+        }
     }
 
     /// `canPlacePool`.
@@ -520,269 +598,355 @@ impl SpeleothemCluster {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "vanilla's placeColumn"
-    )]
-    fn place_column(
+    /// Surveys one cluster column: the open run between the first solid cells
+    /// above and below, under this build's placement rules. The later build
+    /// reads cells by its water option and drops the side its placement mode
+    /// excludes; the raw scan is kept because its height caps later runs.
+    fn survey_cluster_column(
+        &self,
+        level: &FeatureLevel<'_>,
+        pos: BlockPos,
+    ) -> Option<ClusterColumnEnds> {
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            let open_cell = |block: u16| {
+                if self.placement.allow_water {
+                    is_empty_or_water(block)
+                } else {
+                    is_air(block)
+                }
+            };
+            let scanned = Column::scan(
+                level,
+                pos,
+                self.floor_to_ceiling_search_range,
+                open_cell,
+                is_neither_empty_nor_water,
+            )?;
+            let placed = self.filter_placement_column(scanned);
+            Some(ClusterColumnEnds {
+                ground: placed.floor,
+                roof: placed.ceiling,
+                scanned,
+                refined: true,
+            })
+        } else {
+            let scanned = Column::scan(
+                level,
+                pos,
+                self.floor_to_ceiling_search_range,
+                is_empty_or_water,
+                is_neither_empty_nor_water,
+            )?;
+            Some(ClusterColumnEnds {
+                ground: scanned.floor,
+                roof: scanned.ceiling,
+                scanned,
+                refined: false,
+            })
+        }
+    }
+
+    /// Fills the ground cell with water when the wetness draw and the pool
+    /// test both pass, returning the lowered ground. Draw order matters: the
+    /// wetness draw runs before the pool test, even with no ground.
+    fn fill_pool_if_wet(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         pos: BlockPos,
-        dx: i32,
-        dz: i32,
-        chance_of_water: f32,
-        chance: f64,
-        cluster_height: i32,
+        ground: Option<i32>,
+        wetness_chance: f32,
+    ) -> Option<i32> {
+        let wet_draw = random.next_float() < wetness_chance;
+        let ground_y = ground?;
+        if wet_draw && self.can_place_pool(level, BlockPos::new(pos.x, ground_y, pos.z)) {
+            level.set_block(
+                BlockPos::new(pos.x, ground_y, pos.z),
+                known().water_state,
+                2,
+            );
+            Some(ground_y - 1)
+        } else {
+            None
+        }
+    }
+
+    /// The hanging run's height from the roof: zero unless the growth draw,
+    /// a roof and a non-lava roof cell all pass. Draw order matters: the
+    /// growth draw first, then the thickness sample and the base bedding,
+    /// then the biased height draw.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one column's worth of placement inputs"
+    )]
+    fn hanging_height(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+        ends: &ClusterColumnEnds,
+        ground: Option<i32>,
+        east: i32,
+        north: i32,
+        growth_chance: f64,
         density: f32,
-    ) {
-        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
-            self.place_column_26_4(
-                level,
-                random,
-                pos,
-                dx,
-                dz,
-                chance_of_water,
-                chance,
-                cluster_height,
-                density,
-            );
-            return;
+        tallest: i32,
+    ) -> i32 {
+        let growth_draw = random.next_double() < growth_chance;
+        let Some(roof_y) = ends.roof else {
+            return 0;
+        };
+        if !growth_draw
+            || is_block(
+                level.block(BlockPos::new(pos.x, roof_y, pos.z)),
+                known().lava,
+            )
+        {
+            return 0;
         }
-        let Some(base_column) = Column::scan(
+        let bedding = self.layer_thickness.sample(random);
+        self.replace_with_base(
             level,
-            pos,
-            self.floor_to_ceiling_search_range,
-            is_empty_or_water,
-            is_neither_empty_nor_water,
-        ) else {
-            return;
-        };
-        let ceiling = base_column.ceiling;
-        let base_floor = base_column.floor;
-        if ceiling.is_none() && base_floor.is_none() {
-            return;
-        }
-        let at = |y: i32| BlockPos::new(pos.x, y, pos.z);
-        let want_pool = random.next_float() < chance_of_water;
-        let column = match base_floor {
-            Some(floor_y) if want_pool && self.can_place_pool(level, at(floor_y)) => {
-                level.set_block(at(floor_y), known().water_state, 2);
-                Column {
-                    floor: Some(floor_y - 1),
-                    ceiling,
-                }
-            }
-            _ => base_column,
-        };
-        let floor = column.floor;
-        let lava = known().lava;
-        let want_stalactite = random.next_double() < chance;
-        let stalactite_height = match ceiling {
-            Some(ceiling_y) if want_stalactite && !is_block(level.block(at(ceiling_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(ceiling_y), thickness, Direction::Up);
-                let max_height = match floor {
-                    Some(floor_y) => cluster_height.min(ceiling_y - floor_y),
-                    None => cluster_height,
-                };
-                self.speleothem_height(random, dx, dz, density, max_height)
-            }
-            _ => 0,
-        };
-        let want_stalagmite = random.next_double() < chance;
-        let stalagmite_height = match floor {
-            Some(floor_y) if want_stalagmite && !is_block(level.block(at(floor_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(floor_y), thickness, Direction::Down);
-                if ceiling.is_some() {
-                    let diff = self.max_stalagmite_stalactite_height_diff;
-                    0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
-                } else {
-                    self.speleothem_height(random, dx, dz, density, cluster_height)
-                }
-            }
-            _ => 0,
-        };
-        let (actual_stalactite, actual_stalagmite) = match (ceiling, floor) {
-            (Some(ceiling_y), Some(floor_y))
-                if ceiling_y - stalactite_height <= floor_y + stalagmite_height =>
+            BlockPos::new(pos.x, roof_y, pos.z),
+            bedding,
+            Direction::Up,
+        );
+        let cap = if ends.refined {
+            let mut cap = self.max_height_for_column(ends.scanned, tallest);
+            if self.placement.mode == PlacementMode::FloorAndCeiling
+                && let Some(ground_y) = ground
             {
-                let lowest_bottom = (ceiling_y - stalactite_height).max(floor_y + 1);
-                let highest_top = (floor_y + stalagmite_height).min(ceiling_y - 1);
-                let bottom =
-                    random.next_int_bounded(highest_top + 1 - lowest_bottom + 1) + lowest_bottom;
-                (ceiling_y - bottom, bottom - 1 - floor_y)
+                cap = tallest.min(roof_y - ground_y);
             }
-            _ => (stalactite_height, stalagmite_height),
+            cap
+        } else {
+            match ground {
+                Some(ground_y) => tallest.min(roof_y - ground_y),
+                None => tallest,
+            }
         };
-        let merge_tips = random.next_boolean()
-            && actual_stalactite > 0
-            && actual_stalagmite > 0
-            && column.height() == Some(actual_stalactite + actual_stalagmite);
-        if let Some(ceiling_y) = ceiling {
+        self.sampled_column_height(random, east, north, density, cap)
+    }
+
+    /// The rising run's height from the ground: zero unless the growth draw,
+    /// a ground and a non-lava ground cell all pass. Draw order matters: the
+    /// growth draw first, then the thickness sample and the base bedding,
+    /// then either the height-difference draw (only with a roof) or the
+    /// biased height draw.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one column's worth of placement inputs"
+    )]
+    fn rising_height(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+        ends: &ClusterColumnEnds,
+        ground: Option<i32>,
+        hanging: i32,
+        east: i32,
+        north: i32,
+        growth_chance: f64,
+        density: f32,
+        tallest: i32,
+    ) -> i32 {
+        let growth_draw = random.next_double() < growth_chance;
+        let Some(ground_y) = ground else {
+            return 0;
+        };
+        if !growth_draw
+            || is_block(
+                level.block(BlockPos::new(pos.x, ground_y, pos.z)),
+                known().lava,
+            )
+        {
+            return 0;
+        }
+        let bedding = self.layer_thickness.sample(random);
+        self.replace_with_base(
+            level,
+            BlockPos::new(pos.x, ground_y, pos.z),
+            bedding,
+            Direction::Down,
+        );
+        if ends.roof.is_some() {
+            let allowance = self.max_stalagmite_stalactite_height_diff;
+            0.max(hanging + random.next_int_bounded(2 * allowance + 1) - allowance)
+        } else {
+            let cap = if ends.refined {
+                self.max_height_for_column(ends.scanned, tallest)
+            } else {
+                tallest
+            };
+            self.sampled_column_height(random, east, north, density, cap)
+        }
+    }
+
+    /// Fits both run heights to the open cells actually available in the
+    /// later build; the earlier build keeps its heights as drawn.
+    fn fit_to_available_space(
+        &self,
+        level: &FeatureLevel<'_>,
+        pos: BlockPos,
+        ends: &ClusterColumnEnds,
+        ground: Option<i32>,
+        hanging: i32,
+        rising: i32,
+    ) -> (i32, i32) {
+        if !ends.refined {
+            return (hanging, rising);
+        }
+        let open_cell = |block: u16| {
+            if self.placement.allow_water {
+                is_empty_or_water(block)
+            } else {
+                is_air(block)
+            }
+        };
+        let hanging = match ends.roof {
+            Some(roof_y) => available_speleothem_height(
+                level,
+                BlockPos::new(pos.x, roof_y - 1, pos.z),
+                Direction::Down,
+                hanging,
+                open_cell,
+            ),
+            None => hanging,
+        };
+        let rising = match ground {
+            Some(ground_y) => available_speleothem_height(
+                level,
+                BlockPos::new(pos.x, ground_y + 1, pos.z),
+                Direction::Up,
+                rising,
+                open_cell,
+            ),
+            None => rising,
+        };
+        (hanging, rising)
+    }
+
+    /// Grows both pointed runs of the column, ceiling run before floor run.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one column's worth of placement inputs"
+    )]
+    fn grow_both_ends(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        pos: BlockPos,
+        roof: Option<i32>,
+        ground: Option<i32>,
+        hanging: i32,
+        rising: i32,
+        tips_merged: bool,
+        transformer: BaseBlockTransformer,
+    ) {
+        if let Some(roof_y) = roof {
             self.blocks.grow(
                 level,
-                at(ceiling_y - 1),
+                BlockPos::new(pos.x, roof_y - 1, pos.z),
                 Direction::Down,
-                actual_stalactite,
-                merge_tips,
-                BaseBlockTransformer::None,
+                hanging,
+                tips_merged,
+                transformer,
             );
         }
-        if let Some(floor_y) = floor {
+        if let Some(ground_y) = ground {
             self.blocks.grow(
                 level,
-                at(floor_y + 1),
+                BlockPos::new(pos.x, ground_y + 1, pos.z),
                 Direction::Up,
-                actual_stalagmite,
-                merge_tips,
-                BaseBlockTransformer::None,
+                rising,
+                tips_merged,
+                transformer,
             );
         }
     }
 
-    /// `placeColumn` with the 26.4 placement options, available-height clamp and height
-    /// limits. The 26.3 path above stays verbatim.
+    /// `placeColumn`: builds the pointed runs of one cluster column. Draw order matters
+    /// throughout: pool chance, then each run's growth chance before its
+    /// thickness and height draws, the overlap draw only where the runs
+    /// cross, and the merge draw before growth.
     #[allow(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "vanilla's placeColumn"
+        reason = "one column's worth of placement inputs"
     )]
-    fn place_column_26_4(
+    fn grow_cluster_column(
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
         pos: BlockPos,
-        dx: i32,
-        dz: i32,
-        chance_of_water: f32,
-        chance: f64,
-        cluster_height: i32,
+        east: i32,
+        north: i32,
+        wetness_chance: f32,
+        growth_chance: f64,
+        tallest: i32,
         density: f32,
     ) {
-        let can_place = |state: u16| {
-            if self.placement.allow_water {
-                is_empty_or_water(state)
-            } else {
-                is_air(state)
-            }
+        let Some(ends) = self.survey_cluster_column(level, pos) else {
+            return;
         };
-        let Some(scanned) = Column::scan(
+        if ends.roof.is_none() && ends.ground.is_none() {
+            return;
+        }
+        let ground = self
+            .fill_pool_if_wet(level, random, pos, ends.ground, wetness_chance)
+            .or(ends.ground);
+        let hanging = self.hanging_height(
+            level,
+            random,
+            pos,
+            &ends,
+            ground,
+            east,
+            north,
+            growth_chance,
+            density,
+            tallest,
+        );
+        let rising = self.rising_height(
+            level,
+            random,
+            pos,
+            &ends,
+            ground,
+            hanging,
+            east,
+            north,
+            growth_chance,
+            density,
+            tallest,
+        );
+        let (hanging, rising) =
+            split_overlapping_heights(ends.roof, ground, hanging, rising, random);
+        let (hanging, rising) =
+            self.fit_to_available_space(level, pos, &ends, ground, hanging, rising);
+        let tips_merged = random.next_boolean()
+            && hanging > 0
+            && rising > 0
+            && Column {
+                floor: ground,
+                ceiling: ends.roof,
+            }
+            .height()
+                == Some(hanging + rising);
+        let transformer = if ends.refined {
+            self.placement.transformer
+        } else {
+            BaseBlockTransformer::None
+        };
+        self.grow_both_ends(
             level,
             pos,
-            self.floor_to_ceiling_search_range,
-            can_place,
-            is_neither_empty_nor_water,
-        ) else {
-            return;
-        };
-        let placement = self.filter_placement_column(scanned);
-        if placement.ceiling.is_none() && placement.floor.is_none() {
-            return;
-        }
-        let at = |y: i32| BlockPos::new(pos.x, y, pos.z);
-        let want_pool = random.next_float() < chance_of_water;
-        let column = match placement.floor {
-            Some(floor_y) if want_pool && self.can_place_pool(level, at(floor_y)) => {
-                level.set_block(at(floor_y), known().water_state, 2);
-                Column {
-                    floor: Some(floor_y - 1),
-                    ceiling: placement.ceiling,
-                }
-            }
-            _ => placement,
-        };
-        let floor = column.floor;
-        let lava = known().lava;
-        let want_stalactite = random.next_double() < chance;
-        let stalactite_height = match column.ceiling {
-            Some(ceiling_y) if want_stalactite && !is_block(level.block(at(ceiling_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(ceiling_y), thickness, Direction::Up);
-                let mut max_height = self.max_height_for_column(scanned, cluster_height);
-                if self.placement.mode == PlacementMode::FloorAndCeiling
-                    && let Some(floor_y) = floor
-                {
-                    max_height = cluster_height.min(ceiling_y - floor_y);
-                }
-                self.speleothem_height(random, dx, dz, density, max_height)
-            }
-            _ => 0,
-        };
-        let want_stalagmite = random.next_double() < chance;
-        let stalagmite_height = match floor {
-            Some(floor_y) if want_stalagmite && !is_block(level.block(at(floor_y)), lava) => {
-                let thickness = self.layer_thickness.sample(random);
-                self.replace_with_base(level, at(floor_y), thickness, Direction::Down);
-                if column.ceiling.is_some() {
-                    let diff = self.max_stalagmite_stalactite_height_diff;
-                    0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
-                } else {
-                    let max_height = self.max_height_for_column(scanned, cluster_height);
-                    self.speleothem_height(random, dx, dz, density, max_height)
-                }
-            }
-            _ => 0,
-        };
-        let (actual_stalactite, actual_stalagmite) = match (column.ceiling, floor) {
-            (Some(ceiling_y), Some(floor_y))
-                if ceiling_y - stalactite_height <= floor_y + stalagmite_height =>
-            {
-                let lowest_bottom = (ceiling_y - stalactite_height).max(floor_y + 1);
-                let highest_top = (floor_y + stalagmite_height).min(ceiling_y - 1);
-                let bottom =
-                    random.next_int_bounded(highest_top + 1 - lowest_bottom + 1) + lowest_bottom;
-                (ceiling_y - bottom, bottom - 1 - floor_y)
-            }
-            _ => (stalactite_height, stalagmite_height),
-        };
-        let actual_stalactite = match column.ceiling {
-            Some(ceiling_y) => available_speleothem_height(
-                level,
-                at(ceiling_y - 1),
-                Direction::Down,
-                actual_stalactite,
-                can_place,
-            ),
-            None => actual_stalactite,
-        };
-        let actual_stalagmite = match floor {
-            Some(floor_y) => available_speleothem_height(
-                level,
-                at(floor_y + 1),
-                Direction::Up,
-                actual_stalagmite,
-                can_place,
-            ),
-            None => actual_stalagmite,
-        };
-        let merge_tips = random.next_boolean()
-            && actual_stalactite > 0
-            && actual_stalagmite > 0
-            && column.height() == Some(actual_stalactite + actual_stalagmite);
-        if let Some(ceiling_y) = column.ceiling {
-            self.blocks.grow(
-                level,
-                at(ceiling_y - 1),
-                Direction::Down,
-                actual_stalactite,
-                merge_tips,
-                self.placement.transformer,
-            );
-        }
-        if let Some(floor_y) = floor {
-            self.blocks.grow(
-                level,
-                at(floor_y + 1),
-                Direction::Up,
-                actual_stalagmite,
-                merge_tips,
-                self.placement.transformer,
-            );
-        }
+            ends.roof,
+            ground,
+            hanging,
+            rising,
+            tips_merged,
+            transformer,
+        );
     }
 
     /// `filterPlacementColumn`.
@@ -810,31 +974,72 @@ impl SpeleothemCluster {
         }
         cluster_height
     }
+
+    /// The cluster-wide draws for one placement. Draw order matters: tallest
+    /// height, wetness share, fill density, east reach, north reach.
+    fn draw_cluster_sweep(&self, random: &mut Random) -> ClusterSweep {
+        ClusterSweep {
+            tallest: self.height.sample(random),
+            wetness_share: self.wetness.sample(random),
+            fill_density: self.density.sample(random),
+            east_reach: self.radius.sample(random),
+            north_reach: self.radius.sample(random),
+        }
+    }
+
+    /// Sweeps the drawn reaches column by column around `anchor`. Column
+    /// order matters: east offsets sweep outer, north offsets inner.
+    fn sweep_cluster_columns(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        draws: &mut Random,
+        anchor: BlockPos,
+        sweep: ClusterSweep,
+    ) {
+        for east in -sweep.east_reach..=sweep.east_reach {
+            for north in -sweep.north_reach..=sweep.north_reach {
+                let growth_chance = self.chance(sweep.east_reach, sweep.north_reach, east, north);
+                let column_pos = offset(anchor, east, 0, north);
+                self.grow_cluster_column(
+                    level,
+                    draws,
+                    column_pos,
+                    east,
+                    north,
+                    sweep.wetness_share,
+                    growth_chance,
+                    sweep.tallest,
+                    sweep.fill_density,
+                );
+            }
+        }
+    }
+}
+
+/// The values drawn once for a whole cluster placement, before the column
+/// sweep starts.
+#[derive(Debug, Clone, Copy)]
+struct ClusterSweep {
+    tallest: i32,
+    wetness_share: f32,
+    fill_density: f32,
+    east_reach: i32,
+    north_reach: i32,
 }
 
 impl Placer for SpeleothemCluster {
     fn place(
         &self,
-        context: &mut FeatureContext<'_, '_>,
-        random: &mut Random,
-        origin: BlockPos,
+        placement_context: &mut FeatureContext<'_, '_>,
+        draws: &mut Random,
+        anchor: BlockPos,
     ) -> bool {
-        let level: &mut FeatureLevel<'_> = context.level;
-        if !is_empty_or_water(level.block(origin)) {
+        let feature_level: &mut FeatureLevel<'_> = placement_context.level;
+        if !is_empty_or_water(feature_level.block(anchor)) {
             return false;
         }
-        let height = self.height.sample(random);
-        let wetness = self.wetness.sample(random);
-        let density = self.density.sample(random);
-        let x_radius = self.radius.sample(random);
-        let z_radius = self.radius.sample(random);
-        for dx in -x_radius..=x_radius {
-            for dz in -z_radius..=z_radius {
-                let chance = self.chance(x_radius, z_radius, dx, dz);
-                let pos = offset(origin, dx, 0, dz);
-                self.place_column(level, random, pos, dx, dz, wetness, chance, height, density);
-            }
-        }
+        let sweep = self.draw_cluster_sweep(draws);
+        self.sweep_cluster_columns(feature_level, draws, anchor, sweep);
         true
     }
 }
@@ -893,6 +1098,101 @@ impl LargeDripstone {
             min_bluntness_for_wind: float_field(object, "min_bluntness_for_wind", None)?,
         })
     }
+
+    /// Measures the cave span at `origin`: the ground and roof cells and the
+    /// clear height between them, or none when the origin is not inside a
+    /// bounded open run.
+    fn measure_cave_span(&self, level: &FeatureLevel<'_>, origin: BlockPos) -> Option<CaveSpan> {
+        let known_blocks = known();
+        let edge = |block: u16| {
+            is_block(block, self.base_block)
+                || self.replaceable.contains(block)
+                || is_block(block, known_blocks.lava)
+        };
+        let column = Column::scan(
+            level,
+            origin,
+            self.floor_to_ceiling_search_range,
+            is_empty_or_water,
+            edge,
+        )?;
+        Some(CaveSpan {
+            ground_y: column.floor?,
+            roof_y: column.ceiling?,
+            clear_height: column.height()?,
+        })
+    }
+
+    /// Draws the column radius for a cave of the given clear height: the
+    /// height-scaled bound clamped into the provider's range, then one draw.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the height scales as a float and truncates"
+    )]
+    fn draw_column_radius(&self, clear_height: i32, random: &mut Random) -> i32 {
+        let by_height = (clear_height as f32 * self.max_column_radius_to_cave_height_ratio) as i32;
+        let narrowest = int_min(&self.column_radius);
+        let widest_allowed =
+            by_height.clamp(narrowest, int_max(&self.column_radius).max(narrowest));
+        random.next_int_bounded(widest_allowed - narrowest + 1) + narrowest
+    }
+
+    /// Builds the hanging and rising pair for a drawn radius. Draw order
+    /// matters: each side draws its bluntness then its scale, hanging side
+    /// first.
+    fn span_pair(
+        &self,
+        origin: BlockPos,
+        span: &CaveSpan,
+        radius: i32,
+        random: &mut Random,
+    ) -> (Dripstone, Dripstone) {
+        let hanging = Dripstone {
+            root: BlockPos::new(origin.x, span.roof_y - 1, origin.z),
+            pointing_up: false,
+            base_state: self.base_state,
+            radius,
+            bluntness: f64::from(self.stalactite_bluntness.sample(random)),
+            scale: f64::from(self.height_scale.sample(random)),
+        };
+        let rising = Dripstone {
+            root: BlockPos::new(origin.x, span.ground_y + 1, origin.z),
+            pointing_up: true,
+            base_state: self.base_state,
+            radius,
+            bluntness: f64::from(self.stalagmite_bluntness.sample(random)),
+            scale: f64::from(self.height_scale.sample(random)),
+        };
+        (hanging, rising)
+    }
+
+    /// The shared wind for the pair, drawn only when both sides suit it.
+    fn shared_wind(
+        &self,
+        hanging: &Dripstone,
+        rising: &Dripstone,
+        origin_y: i32,
+        radius: i32,
+        random: &mut Random,
+    ) -> Wind {
+        if hanging.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
+            && rising.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
+        {
+            Wind::new(origin_y, random, &self.wind_speed, 16 - radius)
+        } else {
+            Wind::none()
+        }
+    }
+}
+
+/// The measured cave span at one origin: ground cell, roof cell, and the
+/// clear height between them.
+#[derive(Debug, Clone, Copy)]
+struct CaveSpan {
+    ground_y: i32,
+    roof_y: i32,
+    clear_height: i32,
 }
 
 /// `LargeDripstoneFeature.WindOffsetter`.
@@ -954,7 +1254,7 @@ struct Dripstone {
 impl Dripstone {
     #[allow(clippy::cast_possible_truncation, reason = "Java's (int) cast")]
     fn height_at_radius(&self, radius: f32) -> i32 {
-        speleothem_height(
+        dripstone_profile_height(
             f64::from(radius),
             f64::from(self.radius),
             self.scale,
@@ -976,7 +1276,7 @@ impl Dripstone {
                 if is_block(level.block(root), lava) {
                     return false;
                 }
-                if is_circle_mostly_embedded(level, wind.offset(root), self.radius) {
+                if ring_sits_in_stone(level, wind.offset(root), self.radius) {
                     self.root = root;
                     return true;
                 }
@@ -987,49 +1287,83 @@ impl Dripstone {
         false
     }
 
-    /// `placeBlocks`.
-    #[allow(clippy::cast_possible_truncation, reason = "Java's (int) casts")]
-    fn place_blocks(&self, level: &mut FeatureLevel<'_>, random: &mut Random, wind: Wind) {
-        let known = known();
-        for dx in -self.radius..=self.radius {
-            for dz in -self.radius..=self.radius {
+    /// The thinned height for one cell, or zero when the cell builds nothing.
+    /// Draw order matters: the thinning chance first, and the thinning factor
+    /// only under it.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the thinned height truncates"
+    )]
+    fn thinned_height_at(&self, distance: f32, random: &mut Random) -> i32 {
+        let mut cell_height = self.height_at_radius(distance);
+        if cell_height <= 0 {
+            return 0;
+        }
+        if f64::from(random.next_float()) < 0.2 {
+            let factor = random.next_float() * (1.0 - 0.8) + 0.8;
+            #[allow(clippy::cast_precision_loss, reason = "the height scales as a float")]
+            {
+                cell_height = (cell_height as f32 * factor) as i32;
+            }
+        }
+        cell_height
+    }
+
+    /// Walks one cell column from `start`, laying base blocks wherever the
+    /// wind-settled cell is open. The wind offset is recomputed per step, and
+    /// the walk breaks only after leaving stone onto base stone.
+    fn walk_cell_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        start: BlockPos,
+        cell_height: i32,
+        wind: Wind,
+    ) {
+        let known_blocks = known();
+        let top_y = if self.pointing_up {
+            level.height_at(HeightmapKind::WorldSurfaceWg, start.x, start.z)
+        } else {
+            i32::MAX
+        };
+        let mut cursor = start;
+        let mut left_stone = false;
+        let mut climbed = 0;
+        while climbed < cell_height && cursor.y < top_y {
+            let settled = wind.offset(cursor);
+            let there = level.block(settled);
+            if is_empty_or_water_or_lava(there) {
+                left_stone = true;
+                level.set_block(settled, self.base_state, 2);
+            } else if left_stone && known_blocks.base_stone_overworld.contains(there) {
+                break;
+            }
+            cursor = offset(cursor, 0, if self.pointing_up { 1 } else { -1 }, 0);
+            climbed += 1;
+        }
+    }
+
+    /// `placeBlocks`: lays the whole column cell by cell, east offsets outer and north
+    /// offsets inner. Cells past the radius and cells with no height are
+    /// skipped before any draw.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the cell distance truncates"
+    )]
+    fn lay_column_blocks(&self, level: &mut FeatureLevel<'_>, random: &mut Random, wind: Wind) {
+        for east in -self.radius..=self.radius {
+            for north in -self.radius..=self.radius {
                 #[allow(clippy::cast_precision_loss, reason = "small radius")]
-                let current = ((dx * dx + dz * dz) as f32).sqrt();
+                let distance = ((east * east + north * north) as f32).sqrt();
                 #[allow(clippy::cast_precision_loss, reason = "small radius")]
-                if current > self.radius as f32 {
+                if distance > self.radius as f32 {
                     continue;
                 }
-                let mut height = self.height_at_radius(current);
-                if height <= 0 {
+                let cell_height = self.thinned_height_at(distance, random);
+                if cell_height <= 0 {
                     continue;
                 }
-                if f64::from(random.next_float()) < 0.2 {
-                    let factor = random.next_float() * (1.0 - 0.8) + 0.8;
-                    #[allow(clippy::cast_precision_loss, reason = "Java's int * float")]
-                    {
-                        height = (height as f32 * factor) as i32;
-                    }
-                }
-                let mut pos = offset(self.root, dx, 0, dz);
-                let mut out_of_stone = false;
-                let max_y = if self.pointing_up {
-                    level.height_at(HeightmapKind::WorldSurfaceWg, pos.x, pos.z)
-                } else {
-                    i32::MAX
-                };
-                let mut i = 0;
-                while i < height && pos.y < max_y {
-                    let adjusted = wind.offset(pos);
-                    let state = level.block(adjusted);
-                    if is_empty_or_water_or_lava(state) {
-                        out_of_stone = true;
-                        level.set_block(adjusted, self.base_state, 2);
-                    } else if out_of_stone && known.base_stone_overworld.contains(state) {
-                        break;
-                    }
-                    pos = offset(pos, 0, if self.pointing_up { 1 } else { -1 }, 0);
-                    i += 1;
-                }
+                let start = offset(self.root, east, 0, north);
+                self.walk_cell_column(level, start, cell_height, wind);
             }
         }
     }
@@ -1050,69 +1384,623 @@ impl Placer for LargeDripstone {
         if !is_empty_or_water(level.block(origin)) {
             return false;
         }
-        let known = known();
-        let edge = |state: u16| {
-            is_block(state, self.base_block)
-                || self.replaceable.contains(state)
-                || is_block(state, known.lava)
-        };
-        let Some(column) = Column::scan(
-            level,
-            origin,
-            self.floor_to_ceiling_search_range,
-            is_empty_or_water,
-            edge,
-        ) else {
+        let Some(span) = self.measure_cave_span(level, origin) else {
             return false;
         };
-        let (Some(floor), Some(ceiling), Some(height)) =
-            (column.floor, column.ceiling, column.height())
-        else {
-            return false;
-        };
-        if height < 4 {
+        if span.clear_height < 4 {
             return false;
         }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss,
-            reason = "Java's int * float and (int)"
-        )]
-        let by_height = (height as f32 * self.max_column_radius_to_cave_height_ratio) as i32;
-        let min_radius = int_min(&self.column_radius);
-        let max_radius = by_height.clamp(min_radius, int_max(&self.column_radius).max(min_radius));
-        let radius = random.next_int_bounded(max_radius - min_radius + 1) + min_radius;
-        let mut stalactite = Dripstone {
-            root: BlockPos::new(origin.x, ceiling - 1, origin.z),
-            pointing_up: false,
-            base_state: self.base_state,
-            radius,
-            bluntness: f64::from(self.stalactite_bluntness.sample(random)),
-            scale: f64::from(self.height_scale.sample(random)),
-        };
-        let mut stalagmite = Dripstone {
-            root: BlockPos::new(origin.x, floor + 1, origin.z),
-            pointing_up: true,
-            base_state: self.base_state,
-            radius,
-            bluntness: f64::from(self.stalagmite_bluntness.sample(random)),
-            scale: f64::from(self.height_scale.sample(random)),
-        };
-        let wind = if stalactite.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
-            && stalagmite.suits_wind(self.min_radius_for_wind, self.min_bluntness_for_wind)
-        {
-            Wind::new(origin.y, random, &self.wind_speed, 16 - radius)
-        } else {
-            Wind::none()
-        };
-        let stalactite_ok = stalactite.settle(level, wind);
-        let stalagmite_ok = stalagmite.settle(level, wind);
-        if stalactite_ok {
-            stalactite.place_blocks(level, random, wind);
+        let radius = self.draw_column_radius(span.clear_height, random);
+        let (mut hanging, mut rising) = self.span_pair(origin, &span, radius, random);
+        let wind = self.shared_wind(&hanging, &rising, origin.y, radius, random);
+        // Both sides settle before either is built.
+        let hanging_settled = hanging.settle(level, wind);
+        let rising_settled = rising.settle(level, wind);
+        if hanging_settled {
+            hanging.lay_column_blocks(level, random, wind);
         }
-        if stalagmite_ok {
-            stalagmite.place_blocks(level, random, wind);
+        if rising_settled {
+            rising.lay_column_blocks(level, random, wind);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::blockset::{BlockSet, block_named};
+    use crate::feature::level::ProtoChunk;
+    use crate::feature::provider::HeightContext;
+    use crate::random::Random;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    fn state(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    fn one_chunk() -> FxHashMap<ChunkPos, ProtoChunk> {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+        chunks
+    }
+
+    fn fill_box(
+        level: &mut FeatureLevel<'_>,
+        x: std::ops::RangeInclusive<i32>,
+        y: std::ops::RangeInclusive<i32>,
+        z: std::ops::RangeInclusive<i32>,
+        block: u16,
+    ) {
+        for yy in y {
+            for zz in z.clone() {
+                for xx in x.clone() {
+                    level.set_block(BlockPos::new(xx, yy, zz), block, 2);
+                }
+            }
+        }
+    }
+
+    fn region_counts(
+        level: &FeatureLevel<'_>,
+        x: std::ops::RangeInclusive<i32>,
+        y: std::ops::RangeInclusive<i32>,
+        z: std::ops::RangeInclusive<i32>,
+    ) -> (i64, Vec<(u16, usize)>) {
+        let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for yy in y {
+            for zz in z.clone() {
+                for xx in x.clone() {
+                    let block = level.block(BlockPos::new(xx, yy, zz));
+                    *counts.entry(block).or_insert(0) += 1;
+                    hash ^= u64::from(block);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        let mut list: Vec<(u16, usize)> = counts.into_iter().collect();
+        list.sort_unstable();
+        (hash.cast_signed(), list)
+    }
+
+    fn decoded(id: &str) -> serde_json::Map<String, Value> {
+        let source = plank_data::worldgen::feature(id).unwrap();
+        let value: Value = serde_json::from_str(source).unwrap();
+        value.as_object().unwrap().clone()
+    }
+
+    fn heights() -> HeightContext {
+        HeightContext {
+            min_y: -64,
+            height: 384,
+            sea_level: 63,
+        }
+    }
+
+    /// The tapered profile: a reach below the blunt tip is read at the tip, the
+    /// curve terms keep their powers and logarithm in order, and a negative
+    /// result is floored at zero before the final rescale.
+    #[test]
+    fn profile_height_pins_clamp_curve_and_zero_floor() {
+        let cases = [
+            ((0.0, 4.0, 1.0, 0.5), 4_621_427_345_084_774_567_u64),
+            ((2.0, 4.0, 1.5, 0.5), 4_616_969_775_196_985_285),
+            ((4.0, 4.0, 1.0, 0.3), 4_559_048_708_440_952_789),
+            ((10.0, 3.0, 2.0, 0.9), 0),
+            ((1.0, 8.0, 0.4, 2.0), 4_617_357_215_237_624_544),
+            ((3.0, 3.0, 1.2, 0.1), 4_558_457_759_924_014_656),
+        ];
+        for ((distance, radius, scale, bluntness), bits) in cases {
+            assert_eq!(
+                dripstone_profile_height(distance, radius, scale, bluntness).to_bits(),
+                bits,
+                "distance={distance} radius={radius} scale={scale} bluntness={bluntness}"
+            );
+        }
+    }
+
+    /// The ring test reads the centre first, then walks the samples in turn
+    /// order: an open centre, the first sample and a later sample each fail.
+    #[test]
+    fn circle_embedding_checks_centre_then_samples_in_turn_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut chunks = one_chunk();
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+        fill_box(&mut level, 0..=15, 0..=20, 0..=15, state("minecraft:stone"));
+        let centre = BlockPos::new(8, 8, 8);
+        assert!(ring_sits_in_stone(&level, centre, 3));
+        level.set_block(centre, state("minecraft:air"), 2);
+        assert!(!ring_sits_in_stone(&level, centre, 3));
+        level.set_block(centre, state("minecraft:stone"), 2);
+        level.set_block(BlockPos::new(11, 8, 8), state("minecraft:air"), 2);
+        assert!(!ring_sits_in_stone(&level, centre, 3));
+        level.set_block(BlockPos::new(11, 8, 8), state("minecraft:stone"), 2);
+        level.set_block(BlockPos::new(7, 8, 10), state("minecraft:air"), 2);
+        assert!(!ring_sits_in_stone(&level, centre, 3));
+    }
+
+    /// The cluster height draws the density test first (a failed density ends
+    /// the height at zero after that one draw), then one gaussian deviation
+    /// around the centre-biased mean; the random tail pins both.
+    #[test]
+    fn cluster_biased_height_draws_density_before_gaussian() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cluster = SpeleothemCluster::decode(&decoded("minecraft:dripstone_cluster")).unwrap();
+        let cases = [
+            (42_i64, 2, -1, 1.0_f32, 6, 2, 1_684_641_590_762_760_125_i64),
+            (7, -3, 3, 0.5, 9, 0, -6_667_803_446_692_178_854),
+            (123, 0, 0, 0.0, 5, 0, 4_376_377_975_854_828_753),
+            (999, 8, -8, 0.9, 4, 2, 7_009_828_536_806_865_997),
+        ];
+        for (seed, dx, dz, density, max_height, value, tail) in cases {
+            let mut random = Random::legacy(seed);
+            assert_eq!(
+                cluster.sampled_column_height(&mut random, dx, dz, density, max_height),
+                value,
+                "seed {seed}"
+            );
+            assert_eq!(random.next_long(), tail, "seed {seed}");
+        }
+    }
+
+    fn air_patch_speleothem(directional: f32, radius2: f32, radius3: f32) -> Speleothem {
+        Speleothem {
+            blocks: Blocks {
+                base: block_named("minecraft:dripstone_block").unwrap(),
+                base_state: state("minecraft:dripstone_block"),
+                pointed: block_named("minecraft:pointed_dripstone").unwrap(),
+                pointed_state: state("minecraft:pointed_dripstone"),
+                replaceable: BlockSet::of(&["minecraft:air", "minecraft:water"]),
+            },
+            chance_of_taller_generation: 0.2,
+            chance_of_directional_spread: directional,
+            chance_of_spread_radius2: radius2,
+            chance_of_spread_radius3: radius3,
+        }
+    }
+
+    /// The base patch: per direction, the directional chance is drawn before
+    /// the first placement, the second-step chance before its random direction
+    /// and placement, and the third-step chance likewise; a failed chance
+    /// skips the rest of that direction. Placements and the tail pin it.
+    #[test]
+    #[allow(clippy::type_complexity, reason = "the pinned case table")]
+    fn base_patch_spreads_outward_in_direction_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases: [(f32, f32, f32, i64, &[(i32, i32, i32)], i64); 3] = [
+            (
+                1.0,
+                1.0,
+                1.0,
+                99,
+                &[
+                    (8, 9, 8),
+                    (7, 9, 9),
+                    (8, 10, 7),
+                    (9, 10, 7),
+                    (10, 10, 7),
+                    (7, 10, 8),
+                    (8, 10, 8),
+                    (9, 10, 8),
+                    (7, 10, 9),
+                    (8, 10, 9),
+                    (9, 10, 9),
+                ],
+                -2_104_985_039_332_312_209,
+            ),
+            (0.0, 0.5, 0.5, 99, &[(8, 10, 8)], -3_400_242_696_512_574_491),
+            (
+                0.7,
+                0.5,
+                0.5,
+                42,
+                &[
+                    (7, 9, 7),
+                    (7, 10, 7),
+                    (7, 10, 8),
+                    (8, 10, 8),
+                    (9, 10, 8),
+                    (8, 10, 9),
+                    (8, 11, 8),
+                    (8, 11, 9),
+                ],
+                7_040_072_382_879_853_816,
+            ),
+        ];
+        for (directional, radius2, radius3, seed, placed_expected, tail) in cases {
+            let mut chunks = one_chunk();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            let feature = air_patch_speleothem(directional, radius2, radius3);
+            let mut random = Random::legacy(seed);
+            feature.spread_base_patch(&mut level, &mut random, BlockPos::new(8, 10, 8));
+            let base = state("minecraft:dripstone_block");
+            let mut placed = Vec::new();
+            for y in 6..=14 {
+                for z in 4..=12 {
+                    for x in 4..=12 {
+                        if level.block(BlockPos::new(x, y, z)) == base {
+                            placed.push((x, y, z));
+                        }
+                    }
+                }
+            }
+            assert_eq!(placed, placed_expected, "seed {seed}");
+            assert_eq!(random.next_long(), tail, "seed {seed}");
+        }
+    }
+
+    /// One cluster column, in both builds: the pool draw comes before its
+    /// placement test, each stalactite and stalagmite chance draw comes before
+    /// its thickness sample and height draws, the height-difference draw runs
+    /// only with a ceiling, and the tail plus region counts pin the sequence.
+    /// The refined placement options (floor only, ceiling only, no water) get
+    /// their own rows under the later build.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::type_complexity,
+        reason = "the pinned case table"
+    )]
+    fn cluster_column_draws_pool_chance_thickness_and_heights_in_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // version, placement options, wetness chance, seed, tail, region hash, state counts
+        let cases: [(
+            GameVersion,
+            Option<serde_json::Value>,
+            f32,
+            i64,
+            i64,
+            i64,
+            &[(u16, usize)],
+        ); 9] = [
+            (
+                GameVersion::V26_3,
+                None,
+                0.0,
+                42,
+                5_086_654_115_216_342_560,
+                -7_724_920_354_699_908_664,
+                &[
+                    (0, 965),
+                    (1, 1897),
+                    (35642, 8),
+                    (35688, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_4,
+                None,
+                0.0,
+                42,
+                5_086_654_115_216_342_560,
+                -7_724_920_354_699_908_664,
+                &[
+                    (0, 965),
+                    (1, 1897),
+                    (35642, 8),
+                    (35688, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_3,
+                None,
+                1.0,
+                42,
+                5_086_654_115_216_342_560,
+                3_672_433_820_198_169_533,
+                &[
+                    (0, 966),
+                    (1, 1897),
+                    (35642, 7),
+                    (35687, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_3,
+                None,
+                0.5,
+                7,
+                -2_768_614_539_681_141_252,
+                -5_136_084_053_357_964_513,
+                &[(0, 967), (1, 1900), (35642, 5), (35690, 1)],
+            ),
+            (
+                GameVersion::V26_4,
+                None,
+                0.5,
+                7,
+                -2_768_614_539_681_141_252,
+                -5_136_084_053_357_964_513,
+                &[(0, 967), (1, 1900), (35642, 5), (35690, 1)],
+            ),
+            (
+                GameVersion::V26_4,
+                Some(serde_json::json!({
+                    "placement_mode": "floor_only",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                6_802_844_026_563_419_272,
+                9_166_473_335_138_628_587,
+                &[(0, 968), (1, 1901), (89, 1), (35642, 3)],
+            ),
+            (
+                GameVersion::V26_4,
+                Some(serde_json::json!({
+                    "placement_mode": "ceiling_only",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                6_802_844_026_563_419_272,
+                -2_761_890_435_705_251_100,
+                &[(0, 966), (1, 1901), (35642, 4), (35690, 1), (35694, 1)],
+            ),
+            (
+                GameVersion::V26_4,
+                Some(serde_json::json!({
+                    "placement_mode": "floor_and_ceiling",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                5_086_654_115_216_342_560,
+                4_501_171_973_583_860_799,
+                &[
+                    (0, 966),
+                    (1, 1897),
+                    (89, 1),
+                    (35642, 7),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+            (
+                GameVersion::V26_3,
+                Some(serde_json::json!({
+                    "placement_mode": "floor_only",
+                    "base_block_transformer": "set_attached",
+                    "allow_water_placement": false,
+                })),
+                1.0,
+                42,
+                5_086_654_115_216_342_560,
+                3_672_433_820_198_169_533,
+                &[
+                    (0, 966),
+                    (1, 1897),
+                    (35642, 7),
+                    (35687, 1),
+                    (35690, 1),
+                    (35694, 1),
+                ],
+            ),
+        ];
+        for (version, options, wetness, seed, tail, hash, counts) in cases {
+            game_data::with_version(version, || {
+                let mut map = decoded("minecraft:dripstone_cluster");
+                if let Some(options) = options {
+                    map.insert("placement_options".to_string(), options);
+                }
+                let cluster = SpeleothemCluster::decode(&map).unwrap();
+                let mut chunks = one_chunk();
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level =
+                    FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+                fill_box(&mut level, 0..=15, 0..=24, 0..=15, state("minecraft:stone"));
+                fill_box(&mut level, 3..=13, 8..=15, 3..=13, state("minecraft:air"));
+                let mut random = Random::legacy(seed);
+                cluster.grow_cluster_column(
+                    &mut level,
+                    &mut random,
+                    BlockPos::new(8, 11, 8),
+                    1,
+                    -2,
+                    wetness,
+                    0.9,
+                    5,
+                    0.9,
+                );
+                let (region_hash, region_counts_list) =
+                    region_counts(&level, 2..=14, 4..=20, 2..=14);
+                assert_eq!(region_hash, hash, "{version:?} seed {seed}");
+                assert_eq!(region_counts_list, counts, "{version:?} seed {seed}");
+                assert_eq!(random.next_long(), tail, "{version:?} seed {seed}");
+            });
+        }
+    }
+
+    /// The whole cluster: height, wetness, density and both radius draws run
+    /// once up front, then every column in east-then-north order. The tail and
+    /// the region counts pin the sweep in both builds.
+    #[test]
+    fn cluster_place_draws_cluster_wide_values_once_then_sweeps_columns() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases = [
+            (
+                42_i64,
+                7_586_507_490_123_442_552_i64,
+                -7_229_709_990_715_014_129_i64,
+                &[
+                    (0, 1302),
+                    (1, 2606),
+                    (89, 6),
+                    (35642, 388),
+                    (35684, 1),
+                    (35686, 1),
+                    (35688, 20),
+                    (35690, 6),
+                    (35692, 6),
+                    (35694, 5),
+                    (35696, 2),
+                    (35698, 2),
+                    (35700, 4),
+                    (35702, 3),
+                ][..],
+            ),
+            (
+                7,
+                -5_379_180_711_083_860_966,
+                283_002_985_561_255_790,
+                &[
+                    (0, 1300),
+                    (1, 2889),
+                    (35642, 111),
+                    (35684, 1),
+                    (35686, 1),
+                    (35688, 11),
+                    (35690, 8),
+                    (35692, 4),
+                    (35694, 8),
+                    (35696, 2),
+                    (35698, 7),
+                    (35700, 4),
+                    (35702, 6),
+                ][..],
+            ),
+        ];
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            for (seed, tail, hash, counts) in &cases {
+                game_data::with_version(version, || {
+                    let cluster =
+                        SpeleothemCluster::decode(&decoded("minecraft:dripstone_cluster")).unwrap();
+                    let mut chunks = one_chunk();
+                    let fallback = |_: i32, _: i32, _: i32| 0;
+                    let mut level =
+                        FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+                    fill_box(&mut level, 0..=15, 0..=24, 0..=15, state("minecraft:stone"));
+                    fill_box(&mut level, 2..=14, 8..=15, 2..=14, state("minecraft:air"));
+                    let mut context = FeatureContext {
+                        level: &mut level,
+                        heights: heights(),
+                    };
+                    let mut random = Random::legacy(*seed);
+                    assert!(cluster.place(&mut context, &mut random, BlockPos::new(8, 11, 8)));
+                    let (region_hash, region_counts_list) =
+                        region_counts(context.level, 0..=15, 4..=20, 0..=15);
+                    assert_eq!(region_hash, *hash, "{version:?} seed {seed}");
+                    assert_eq!(region_counts_list, *counts, "{version:?} seed {seed}");
+                    assert_eq!(random.next_long(), *tail, "{version:?} seed {seed}");
+                });
+            }
+        }
+    }
+
+    /// The large column pair: the radius draw, then each side's bluntness and
+    /// scale draws, wind only when both sides suit it (seed 3 draws wind,
+    /// seed 42 does not), both sides settled before either is built. The tail
+    /// and region counts pin the order.
+    #[test]
+    fn large_pair_draws_radius_bluntness_scale_then_wind_only_when_both_suit() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases = [
+            (
+                3_i64,
+                4_796_285_118_727_730_068_i64,
+                -4_501_387_589_422_227_361_i64,
+                &[(0, 3129), (1, 2738), (35642, 21)][..],
+            ),
+            (
+                42,
+                689_403_605_264_498_974,
+                7_966_551_010_907_621_829,
+                &[(0, 3014), (1, 2738), (35642, 136)][..],
+            ),
+        ];
+        for (seed, tail, hash, counts) in cases {
+            let large = LargeDripstone::decode(&decoded("minecraft:large_dripstone")).unwrap();
+            let mut chunks = one_chunk();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            fill_box(&mut level, 0..=15, 0..=30, 0..=15, state("minecraft:stone"));
+            fill_box(&mut level, 1..=15, 8..=21, 1..=15, state("minecraft:air"));
+            let mut context = FeatureContext {
+                level: &mut level,
+                heights: heights(),
+            };
+            let mut random = Random::legacy(seed);
+            assert!(large.place(&mut context, &mut random, BlockPos::new(8, 14, 8)));
+            let (region_hash, region_counts_list) =
+                region_counts(context.level, 0..=15, 4..=26, 0..=15);
+            assert_eq!(region_hash, hash, "seed {seed}");
+            assert_eq!(region_counts_list, counts, "seed {seed}");
+            assert_eq!(random.next_long(), tail, "seed {seed}");
+        }
+    }
+
+    /// Laying one hanging column: columns run outer-east then inner-north, the
+    /// thinning draw runs only under its chance test, the wind offset is
+    /// recomputed per step, and building stops only after leaving stone onto
+    /// base stone. Placements and the tail pin it, with and without wind.
+    #[test]
+    #[allow(clippy::type_complexity, reason = "the pinned case table")]
+    fn laying_a_column_thins_walks_and_stops_after_base_stone() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases: [(Wind, &[(i32, i32, i32)], i64); 2] = [
+            (
+                Wind::none(),
+                &[(8, 16, 8), (8, 17, 8)],
+                2_082_642_105_935_547_412,
+            ),
+            (
+                Wind {
+                    origin_y: 20,
+                    speed: Some((0.5, -0.25)),
+                    max_offset: 3,
+                },
+                &[(10, 16, 7), (9, 17, 7)],
+                2_421_446_803_681_722_460,
+            ),
+        ];
+        for (wind, placed_expected, hash) in cases {
+            let mut chunks = one_chunk();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 0, 63, &fallback);
+            fill_box(&mut level, 0..=15, 0..=30, 0..=15, state("minecraft:stone"));
+            fill_box(&mut level, 2..=14, 10..=17, 2..=14, state("minecraft:air"));
+            let drip = Dripstone {
+                root: BlockPos::new(8, 18, 8),
+                pointing_up: false,
+                base_state: state("minecraft:dripstone_block"),
+                radius: 2,
+                bluntness: 0.5,
+                scale: 1.0,
+            };
+            let mut random = Random::legacy(5);
+            drip.lay_column_blocks(&mut level, &mut random, wind);
+            let base = state("minecraft:dripstone_block");
+            let mut placed = Vec::new();
+            for y in 8..=24 {
+                for z in 2..=14 {
+                    for x in 2..=14 {
+                        if level.block(BlockPos::new(x, y, z)) == base {
+                            placed.push((x, y, z));
+                        }
+                    }
+                }
+            }
+            let (region_hash, _) = region_counts(&level, 2..=14, 8..=24, 2..=14);
+            assert_eq!(placed, placed_expected, "{wind:?}");
+            assert_eq!(region_hash, hash, "{wind:?}");
+            assert_eq!(random.next_long(), 8_519_392_794_254_051_655, "{wind:?}");
+        }
     }
 }

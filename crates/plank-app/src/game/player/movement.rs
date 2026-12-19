@@ -171,6 +171,10 @@ pub(super) struct Movement {
     /// The move-vehicle correction state (M11d SK-R): the vanilla `lastVehicle`,
     /// `vehicleFirstGood*`, `vehicleLastGood*` and `vehiclePositionLastResetAt`.
     vehicle: VehicleMove,
+    /// `player_movement_check` (`shouldCheckPlayerMovement`): the speed check runs at all.
+    pub(super) player_movement_check: bool,
+    /// `elytra_movement_check`: a gliding player's speed check runs too.
+    pub(super) elytra_movement_check: bool,
 }
 
 /// The move-vehicle correction state of one connection (M11d SK-R).
@@ -251,6 +255,8 @@ impl Movement {
             step_sounds: Vec::new(),
             game_events: Vec::new(),
             vehicle: VehicleMove::default(),
+            player_movement_check: true,
+            elytra_movement_check: true,
         }
     }
 
@@ -486,20 +492,25 @@ impl Player {
             } else {
                 self.abilities.walk_speed * 10.0
             };
-            // `shouldCheckPlayerMovement`: the `player_movement_check` gamerule is hard-coded
-            // true (M4 design D3); Plank has no singleplayer owner and no dimension changes.
+            // `shouldCheckPlayerMovement`: `player_movement_check`, and for a gliding player
+            // `elytra_movement_check` too. Plank has no singleplayer owner and no dimension
+            // change here.
+            let check = self.movement.player_movement_check
+                && (!self.living.fall_flying || self.movement.elytra_movement_check);
             let meters_per_tick = if self.living.fall_flying {
                 GLIDING_METERS_PER_TICK
             } else {
                 METERS_PER_TICK
             };
-            if moved_too_quickly(
-                moved - expected,
-                delta_packets,
-                f64::from(speed),
-                settings.moved_too_quickly_multiplier,
-                meters_per_tick,
-            ) {
+            if check
+                && moved_too_quickly(
+                    moved - expected,
+                    delta_packets,
+                    f64::from(speed),
+                    settings.moved_too_quickly_multiplier,
+                    meters_per_tick,
+                )
+            {
                 warn!("{}", too_quickly_message(&self.profile.name, dx, dy, dz));
                 self.teleport_to(self.pos, self.yaw, self.pitch);
                 return;

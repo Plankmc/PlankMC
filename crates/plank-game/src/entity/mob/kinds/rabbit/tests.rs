@@ -1051,3 +1051,154 @@ fn m11d_rb_the_jump_power_pushes_a_slow_hop_forward() {
         "the jump entity event"
     );
 }
+
+/// The carrot countdown draws only while ticks remain and clamps at zero; the jump
+/// delay counts down by one per step.
+#[test]
+fn m11d_rb_carrot_ticks_draw_only_while_they_remain() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:rabbit", AT);
+    edit_rabbit(&mut h.world, h.id, |data| {
+        data.more_carrot_ticks = 2;
+        data.jump_delay_ticks = 1;
+    });
+    let mut expected = JavaRandom::new(42);
+    let draw = expected.next_int(3);
+    h.run(|cx| {
+        cx.mob.e().set_seed(42);
+        custom_server_ai_step(cx);
+    });
+    let data = rabbit_of(&h.world, h.id);
+    assert_eq!(data.more_carrot_ticks, (2 - draw).max(0));
+    assert_eq!(data.jump_delay_ticks, 0);
+
+    // No carrot ticks left: no draw at all.
+    let mut h = Harness::new("minecraft:rabbit", AT);
+    h.run(|cx| {
+        cx.mob.e().set_seed(42);
+        custom_server_ai_step(cx);
+        let mut expected = JavaRandom::new(42);
+        assert_eq!(cx.mob.e().next_int(1000), expected.next_int(1000));
+    });
+}
+
+/// The killer bunny lunges at a close target on the ground: it faces the target, wants
+/// its position at the current speed and starts the jump. A fresh landing first sets
+/// the landing delay, which blocks the lunge that step.
+#[test]
+fn m11d_rb_the_evil_bunny_lunges_at_a_close_target() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:rabbit", AT);
+    let wolf = h
+        .world
+        .add_mob("minecraft:wolf", Vec3::new(10.5, 64.0, 8.5));
+    edit_rabbit(&mut h.world, h.id, |data| {
+        data.variant = RabbitVariant::Evil;
+        data.was_on_ground = true;
+    });
+    h.run(|cx| {
+        cx.mob.base_mut().on_ground = true;
+        cx.mob.mob_mut().mob.target = Some(crate::entity::EntityRef::Stored(wolf));
+        cx.moves.speed_modifier = 1.3;
+        let mut yaw = 0.0_f32;
+        face_point(&mut yaw, 10.5, 8.5, AT);
+        custom_server_ai_step(cx);
+        assert_eq!(cx.mob.base().yaw, yaw, "facing the target");
+        assert_eq!(cx.moves.wanted, Vec3::new(10.5, 64.0, 8.5));
+        assert_eq!(cx.moves.speed_modifier, 1.3);
+        assert!(cx.mob.mob().mob.body.jumping, "the lunge starts a jump");
+        let data = match &cx.mob.mob().species {
+            Species::Rabbit(data) => data.clone(),
+            _ => panic!("not a rabbit"),
+        };
+        assert_eq!(data.jump_duration, JUMP_DURATION_TICKS);
+        assert!(data.was_on_ground);
+    });
+
+    // Touching down this step sets the delay first, so no lunge happens.
+    let mut h = Harness::new("minecraft:rabbit", AT);
+    let wolf = h
+        .world
+        .add_mob("minecraft:wolf", Vec3::new(10.5, 64.0, 8.5));
+    edit_rabbit(&mut h.world, h.id, |data| {
+        data.variant = RabbitVariant::Evil;
+    });
+    h.run(|cx| {
+        cx.mob.base_mut().on_ground = true;
+        cx.mob.mob_mut().mob.target = Some(crate::entity::EntityRef::Stored(wolf));
+        custom_server_ai_step(cx);
+        assert!(
+            !cx.mob.mob().mob.body.jumping,
+            "no lunge on the landing step"
+        );
+        let data = match &cx.mob.mob().species {
+            Species::Rabbit(data) => data.clone(),
+            _ => panic!("not a rabbit"),
+        };
+        assert_eq!(data.jump_delay_ticks, JUMP_DELAY_TICKS);
+        assert!(data.was_on_ground, "the ground state is recorded last");
+    });
+}
+
+/// The speed store: the navigation keeps the requested speed, the move control gets
+/// the water speed instead, and the next jump speed follows the effective speed only
+/// when it is positive.
+#[test]
+fn m11d_rb_speed_modifier_stores_requested_then_water_speed() {
+    use crate::entity::ai::test_support::Harness;
+
+    for (in_water, requested, effective, next_jump) in [
+        (false, 0.8, 0.8, 0.8),
+        (true, 0.8, 1.5, 1.5),
+        (false, 0.0, 0.0, 2.0),
+        (true, 0.0, 1.5, 1.5),
+    ] {
+        let mut h = Harness::new("minecraft:rabbit", AT);
+        edit_rabbit(&mut h.world, h.id, |data| data.next_jump_speed = 2.0);
+        h.mob(|cx| cx.base_mut().physics.in_water = in_water);
+        h.run(|cx| {
+            cx.moves.set_wanted_position(1.0, 2.0, 3.0, 9.0);
+            set_speed_modifier(cx, requested);
+            assert_eq!(cx.moves.wanted, Vec3::new(1.0, 2.0, 3.0));
+            assert_eq!(cx.moves.speed_modifier, effective);
+        });
+        assert_eq!(h.nav.speed, requested, "the navigation keeps the request");
+        assert_eq!(rabbit_of(&h.world, h.id).next_jump_speed, next_jump);
+    }
+}
+
+/// The extra forward push of a slow hop is half as tall for a baby as for an adult.
+#[test]
+fn m11d_rb_the_slow_hop_push_is_shorter_for_a_baby() {
+    use crate::entity::mob::breeding;
+
+    let hop_rise = |baby: bool, next_jump_speed: f64| {
+        let (mut world, id) = world_with();
+        if baby {
+            breeding::set_age_of(
+                world.context().entities.get_mut(id).unwrap(),
+                breeding::BABY_START_AGE,
+            );
+        }
+        edit_rabbit(&mut world, id, |data| {
+            data.next_jump_speed = next_jump_speed;
+        });
+        let before = world.context_ref().entities.get(id).unwrap().base.motion;
+        assert!(jump_from_ground(&mut world, id, None));
+        let after = world.context_ref().entities.get(id).unwrap().base.motion;
+        after.y - before.y
+    };
+    // Both hops share the base power (the same next jump speed); only the extra
+    // push's height differs, and the push vector is normalised before scaling, so
+    // the rise gap is about 0.038.
+    let adult_rise = hop_rise(false, 1.0);
+    let baby_rise = hop_rise(true, 1.0);
+    assert!(baby_rise < adult_rise, "the baby hop rises less");
+    let height_gap = adult_rise - baby_rise;
+    assert!(
+        (0.03..0.05).contains(&height_gap),
+        "the height gap {height_gap}"
+    );
+}

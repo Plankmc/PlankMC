@@ -712,6 +712,8 @@ fn stopped_error() -> StorageError {
 /// level stem uses the dimension type of the same name). An id that names no vanilla level has
 /// none, so its chunks are reported unreadable and never written.
 pub(crate) fn dimension_of(level: LevelId) -> Option<&'static DimensionType> {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     level.name().and_then(dimension_type)
 }
 
@@ -783,6 +785,7 @@ mod tests {
 
     #[test]
     fn only_vanilla_levels_have_a_dimension() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for level in LevelId::VANILLA {
             assert_eq!(dimension_of(level).map(|d| d.name), level.name());
         }

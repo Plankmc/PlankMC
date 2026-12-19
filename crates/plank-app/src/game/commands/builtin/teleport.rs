@@ -507,9 +507,16 @@ impl ServerState {
         let before = player.pos();
         player.command_teleport(change, angles.0, angles.1, relatives);
         if let Some(center) = player.take_moved_chunk() {
+            // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+            let ignored = player.is_spectator()
+                && !self
+                    .world
+                    .level_state
+                    .rules()
+                    .get_bool("spectators_generate_chunks");
             self.world
                 .chunks
-                .move_player(connection, center, self.tick_count);
+                .move_player_with(connection, center, self.tick_count, ignored);
             // Moonrise schedules the moved tickets' loads at once: a client confirming the
             // teleport finds its destination loaded (not floating over unloaded chunks).
             self.world.chunks.issue_loads_now(self.storage.as_ref());

@@ -141,6 +141,7 @@ mod tests {
     const OVERWORLD: &str = "minecraft:overworld";
 
     fn world_info(seed: i64, weather: WeatherSnapshot) -> WorldInfo {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut info = WorldInfo::transient(
             "world",
             seed,

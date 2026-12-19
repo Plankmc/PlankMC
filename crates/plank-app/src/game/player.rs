@@ -140,9 +140,9 @@ pub(crate) struct Player {
     /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
     /// player itself. Not saved.
     camera: Option<i32>,
-    /// Whether the player was placed at the spawn with full health (D12); the save then
-    /// writes `Health 20f` and `DeathTime 0s`.
-    health_reset: bool,
+    /// Whether the player joined dead (saved with no health): they stay dead until they
+    /// respawn, and a save meanwhile keeps the death state.
+    saved_dead: bool,
     /// Whether the player's data may be written back (`ReadOnly` for a refused file, R61).
     persistence: PlayerPersistence,
     /// The document loaded for this player, handed back on save so every key Plank does not
@@ -264,9 +264,10 @@ impl Player {
         // `Player.readAdditionalSaveData`: SleepingX/Y/Z put the player back in its bed (the
         // pose follows); the sleep counter itself is not saved and starts at 0.
         let sleeping = sleep_info(spawn.raw.as_deref());
-        // A player from disk went through `Entity.load`: `needsSync` is set (a fresh one is
-        // not loaded).
+        // A player from disk went through `Entity.load`: `needsSync` is set and the stored
+        // motion becomes the body's (a fresh one is not loaded).
         let loaded = spawn.raw.is_some();
+        let saved_motion = spawn.motion;
         let mut player = Self {
             connection: request.connection,
             entity_id,
@@ -311,7 +312,7 @@ impl Player {
                 .unwrap_or(false),
             won_game: false,
             camera: None,
-            health_reset: spawn.health_reset,
+            saved_dead: spawn.saved_dead,
             persistence: spawn.persistence,
             raw: spawn.raw,
             login_ms: spawn.login_ms,
@@ -363,6 +364,13 @@ impl Player {
         }
         if loaded {
             player.movement.vitals.body.needs_sync = true;
+            player.movement.vitals.body.motion =
+                Vec3::new(saved_motion[0], saved_motion[1], saved_motion[2]);
+        }
+        if player.saved_dead {
+            // `markClientUnloadedAfterDeath`: a player who joined dead waits on the death
+            // screen until it respawns.
+            player.movement.mark_unloaded_after_death();
         }
         player
     }
@@ -724,8 +732,9 @@ impl Player {
     /// The save request for this player (R64), or `None` when their stored file was refused
     /// and must not be written this session (R61).
     ///
-    /// Motion is not tracked (Plank has no physics), so storage writes it as zero, as R64
-    /// says. `world_uuid` is the UUID of the player's level (Paper's `WorldUUID`).
+    /// The motion and fall distance are the body's and the living state's current values, as
+    /// vanilla's `Entity.saveWithoutId` stores them. `world_uuid` is the UUID of the player's
+    /// level (Paper's `WorldUUID`).
     pub fn save_request(&self, world_uuid: Option<Uuid>) -> Option<PlayerSave> {
         if self.persistence == PlayerPersistence::ReadOnly {
             return None;
@@ -790,12 +799,18 @@ impl Player {
                 dimension: self.level,
                 pos: [self.pos.x, self.pos.y, self.pos.z],
                 rotation: [self.yaw, self.pitch],
+                motion: [
+                    self.movement.vitals.body.motion.x,
+                    self.movement.vitals.body.motion.y,
+                    self.movement.vitals.body.motion.z,
+                ],
+                fall_distance: self.living.fall_distance,
                 on_ground: self.on_ground,
                 game_type: i32::from(self.game_mode.id()),
                 previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),
                 abilities: self.abilities,
                 selected_slot: i32::from(self.inventory.items.selected()),
-                health_reset: self.health_reset,
+                health_reset: false,
                 items: self.inventory.save(&self.profile.name),
                 recipe_book: Some(self.recipes.save()),
                 stats_json: Some(self.stats.save()),
@@ -1288,6 +1303,10 @@ impl Player {
         }
         let chunks = &world.chunks;
         self.movement.runs_normally = world.ticking.runs_normally;
+        // `shouldCheckPlayerMovement` reads the level's rules (M4 D3).
+        let rules = world.level_state.rules();
+        self.movement.player_movement_check = rules.get_bool("player_movement_check");
+        self.movement.elytra_movement_check = rules.get_bool("elytra_movement_check");
         match packet {
             // Movement (see `movement`).
             S::AcceptTeleportation(p) => self.handle_accept_teleport(&p, chunks, settings),
@@ -1385,7 +1404,10 @@ impl Player {
             | S::SignUpdate(_)
             | S::EditBook(_)
             | S::UseItem(_)
-            | S::UseItemOn(_) => {
+            | S::UseItemOn(_)
+            | S::BlockEntityTagQuery(_)
+            | S::EntityTagQuery(_)
+            | S::SetGameRule(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
             // Menu buttons (the lectern's, M9b D35), the crafter's slot toggles (M9 R8) and

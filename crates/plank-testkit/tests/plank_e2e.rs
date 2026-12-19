@@ -86,6 +86,7 @@ fn client_26_4_joins_plank() {
 /// (measured against both reference servers).
 #[test]
 fn wrong_version_clients_get_the_paper_disconnect() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for (server_version, client_version) in [
         (
             plank_data::GameVersion::V26_4,

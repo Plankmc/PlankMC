@@ -1,0 +1,379 @@
+//! Persistence rows (persistence-2): player-file behaviour against Paper and Plank in both
+//! game versions (26.3 and 26.4), driven through throwaway servers whose world is handed
+//! over between phases, as `differential_mounts::rootvehicle_round_trip` does:
+//!
+//! * [`corrupt_dat_keeps_stats_and_advancements`]: with a damaged `.dat`, a join and logout
+//!   leaves the statistics and advancements files' content intact (they load on their own).
+//! * [`two_riders_boat_logout_keeps_boat`]: two players ride one boat; the first to log out
+//!   saves no `RootVehicle` and the boat stays with the other rider.
+//! * [`mid_fall_relogin_takes_the_saved_fall`]: a player who logs out mid-fall saves the
+//!   fallen distance, and landing after the rejoin deals the damage of the whole fall.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
+//!     -E 'test(/^differential_persistence::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear multi-phase scripts.
+#![allow(clippy::too_many_lines)]
+
+use anyhow::Result;
+use plank_anvil::nbt_file::read_gzip_nbt;
+use plank_anvil::player::RootVehicle;
+use plank_nbt::Compound;
+use plank_protocol::packets::play::block::InteractionHand;
+use plank_protocol::packets::play::{ClientTickEnd, Interact, MovePlayerPos, SetHealth};
+use plank_protocol::types::VarInt;
+use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
+use plank_types::offline_uuid;
+
+use crate::differential_mobs::{ALPHA, setup};
+
+const BRAVO: &str = "Bravo";
+
+/// Both server kinds in both game versions. The 26.4 Paper server runs first (as in the
+/// 26.4 dispenser suite): its stepped ticks are the least tolerant of a busy host.
+fn combos() -> [(Kind, plank_data::GameVersion); 4] {
+    // The in-process Plank 26.4 server runs last: a 26.3 Plank server started after it in
+    // the same process drops a packet per join at shutdown.
+    [
+        (Kind::Paper, plank_data::GameVersion::V26_4),
+        (Kind::Paper, plank_data::GameVersion::V26_3),
+        (Kind::Plank, plank_data::GameVersion::V26_3),
+        (Kind::Plank, plank_data::GameVersion::V26_4),
+    ]
+}
+
+fn tick_setup(version: plank_data::GameVersion) -> TickSetup {
+    let mut base = setup();
+    base.version = version;
+    base
+}
+
+/// The throwaway 26.4 Paper servers read the shared 26.4 runtime, which the reference
+/// container start creates.
+fn ensure_paper_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn read_nbt(path: &std::path::Path) -> Compound {
+    read_gzip_nbt(path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+        .unwrap_or_else(|| panic!("{} does not exist", path.display()))
+}
+
+fn player_file(world: &std::path::Path, name: &str) -> std::path::PathBuf {
+    world
+        .join("players/data")
+        .join(format!("{}.dat", offline_uuid(name)))
+}
+
+/// The entities of `id` stored in the overworld entity records of `world`.
+fn stored_entities(world: &std::path::Path, id: &str) -> Vec<Compound> {
+    let dir = world.join("dimensions/minecraft/overworld/entities");
+    if !dir.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (_pos, record) in plank_testkit::world_scan::chunk_records(&dir).unwrap() {
+        let Some(list) = record.nbt().and_then(|root| root.list("Entities")) else {
+            continue;
+        };
+        for entity in list {
+            if let plank_nbt::Tag::Compound(e) = entity
+                && e.string("id") == Some(id)
+            {
+                found.push(e.clone());
+            }
+        }
+    }
+    found
+}
+
+/// `name` uses its main hand on `target`.
+async fn interact_as(script: &mut TickScript<'_>, name: &str, target: i32) -> Result<()> {
+    script
+        .session(name)?
+        .send(&Interact {
+            entity_id: VarInt(target),
+            hand: InteractionHand::MainHand,
+            location: plank_protocol::types::LpVec3(plank_types::Vec3::new(0.0, 0.5, 0.0)),
+            using_secondary_action: false,
+        })
+        .await?;
+    Ok(())
+}
+
+// =============================================================================================
+// Corrupt .dat keeps the statistics and advancements files
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: Paper and Plank in both versions, a damaged player file"]
+fn corrupt_dat_keeps_stats_and_advancements() {
+    let rt = runtime();
+    ensure_paper_26_4();
+    ensure_paper_26_4();
+    ensure_paper_26_4();
+    for (kind, version) in combos() {
+        let label = format!("{kind:?} {version:?}");
+        let base = tick_setup(version);
+
+        // Phase A: Alpha plays and logs out, so both side files are written.
+        let server = TickServer::start(kind, &base).unwrap();
+        rt.block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+            script.run_ticks("settle", 5).await.unwrap();
+            script.finish().await.unwrap();
+        });
+        let world = server.stop().unwrap();
+
+        // A marker counter that the second session cannot earn: if the statistics file is
+        // reloaded on its own it survives the damaged `.dat`; if it is rebuilt empty the
+        // marker is gone.
+        let uuid = offline_uuid(ALPHA);
+        let stats_path = world
+            .path()
+            .join("players/stats")
+            .join(format!("{uuid}.json"));
+        let mut stats: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&stats_path).unwrap()).unwrap();
+        stats["stats"]["minecraft:custom"]["minecraft:jump"] = serde_json::json!(4242);
+        std::fs::write(&stats_path, stats.to_string()).unwrap();
+        let adv_path = world
+            .path()
+            .join("players/advancements")
+            .join(format!("{uuid}.json"));
+        let advancements_before: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&adv_path).unwrap()).unwrap();
+
+        // Damage every copy of the `.dat`.
+        for suffix in ["dat", "dat_old"] {
+            let dat = world
+                .path()
+                .join("players/data")
+                .join(format!("{uuid}.{suffix}"));
+            if dat.exists() {
+                std::fs::write(&dat, b"broken").unwrap();
+            }
+        }
+
+        // Phase B: Alpha rejoins (as a new player for the `.dat`) and logs out again.
+        let server = TickServer::start(kind, &base.clone().with_world(world.path())).unwrap();
+        rt.block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+            script.run_ticks("settle", 5).await.unwrap();
+            script.finish().await.unwrap();
+        });
+        let world = server.stop().unwrap();
+
+        // Read back the world phase B actually wrote (Plank copies the input world).
+        let stats_path = world
+            .path()
+            .join("players/stats")
+            .join(format!("{uuid}.json"));
+        let adv_path = world
+            .path()
+            .join("players/advancements")
+            .join(format!("{uuid}.json"));
+        let stats_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&stats_path).unwrap()).unwrap();
+        assert_eq!(
+            stats_after["stats"]["minecraft:custom"]["minecraft:jump"],
+            serde_json::json!(4242),
+            "{label}: the statistics marker survives a damaged .dat"
+        );
+        let advancements_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&adv_path).unwrap()).unwrap();
+        assert_eq!(
+            advancements_after, advancements_before,
+            "{label}: the advancements content survives a damaged .dat"
+        );
+        println!("{label}: corrupt .dat kept both side files");
+    }
+}
+
+// =============================================================================================
+// Two riders on a boat: the leaver saves no vehicle stack
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: Paper and Plank in both versions, two riders on a boat"]
+fn two_riders_boat_logout_keeps_boat() {
+    let rt = runtime();
+    for (kind, version) in combos() {
+        let label = format!("{kind:?} {version:?}");
+        let base = tick_setup(version);
+        let server = TickServer::start(kind, &base).unwrap();
+        rt.block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA, BRAVO]).await.unwrap();
+            script
+                .commands(&[
+                    "gamemode creative Alpha",
+                    "gamemode creative Bravo",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "tp Bravo 2.5 -60 0.5 0 0",
+                ])
+                .await
+                .unwrap();
+            let boat = script
+                .summon(
+                    "boat",
+                    "oak_boat",
+                    [1.5, -60.0, 0.5],
+                    "{Tags:[\"m\"],PersistenceRequired:1b}",
+                )
+                .await
+                .unwrap()
+                .expect("Alpha saw the boat");
+            let boat_id = script.labels().id_of(&boat).unwrap();
+            interact_as(&mut script, ALPHA, boat_id).await.unwrap();
+            interact_as(&mut script, BRAVO, boat_id).await.unwrap();
+            script.run_ticks("both mounted", 5).await.unwrap();
+            // Alpha (first in the script) disconnects first, then Bravo.
+            script.finish().await.unwrap();
+        });
+        let world = server.stop().unwrap();
+
+        let alpha_doc = read_nbt(&player_file(world.path(), ALPHA));
+        assert!(
+            RootVehicle::from_document(&alpha_doc).is_none()
+                && !alpha_doc.contains_key("RootVehicle"),
+            "{label}: the shared vehicle's first leaver saves no RootVehicle"
+        );
+        let bravo_doc = read_nbt(&player_file(world.path(), BRAVO));
+        let root = RootVehicle::from_document(&bravo_doc).expect("Bravo's save carries the boat");
+        assert_eq!(
+            root.entity().string("id"),
+            Some("minecraft:oak_boat"),
+            "{label}: the boat left with the remaining rider"
+        );
+        assert!(
+            stored_entities(world.path(), "minecraft:oak_boat").is_empty(),
+            "{label}: the boat is not left beside the saved stack in the chunk records"
+        );
+        println!("{label}: two riders, boat kept with the remaining rider");
+    }
+}
+
+// =============================================================================================
+// Logging out mid-fall: the rejoin keeps the fallen distance
+// =============================================================================================
+
+/// One downward move of `name` to `y` (on the ground only for the landing move), then one
+/// stepped tick.
+async fn fall_step(
+    script: &mut TickScript<'_>,
+    name: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    on_ground: bool,
+) -> Result<()> {
+    script
+        .session(name)?
+        .send(&MovePlayerPos {
+            x,
+            y,
+            z,
+            flags: u8::from(on_ground),
+        })
+        .await?;
+    // One position packet per client tick: the tick-end packet clears the server's
+    // received-position-this-tick flag for the next move.
+    script.session(name)?.send(&ClientTickEnd).await?;
+    script.run_ticks("fall", 1).await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: Paper and Plank in both versions, a mid-fall relogin"]
+fn mid_fall_relogin_takes_the_saved_fall() {
+    let rt = runtime();
+    for (kind, version) in combos() {
+        let label = format!("{kind:?} {version:?}");
+        let base = tick_setup(version);
+
+        // Phase A: Alpha falls 10 blocks of a 20-block fall and logs out in the air.
+        let server = TickServer::start(kind, &base).unwrap();
+        rt.block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "setblock 0 -60 -10 minecraft:stone",
+                    "tp Alpha 0.5 -39 -9.5 0 0",
+                ])
+                .await
+                .unwrap();
+            // No settle ticks in the air: the client sends no moves while stepped ticks run,
+            // which the 26.4 server counts towards its floating kick.
+            for i in 1..=10 {
+                fall_step(&mut script, ALPHA, 0.5, -39.0 - f64::from(i), -9.5, false)
+                    .await
+                    .unwrap();
+            }
+            script.finish().await.unwrap();
+        });
+        let world = server.stop().unwrap();
+
+        let doc = read_nbt(&player_file(world.path(), ALPHA));
+        let fallen = doc.double("fall_distance").unwrap_or(f64::NAN);
+        assert!(
+            (fallen - 10.0).abs() < 1.0e-6,
+            "{label}: the saved fall_distance is {fallen}, not 10"
+        );
+
+        // Phase B: Alpha rejoins in the air and falls the remaining 10 blocks onto the stone
+        // (feet at -59): the whole 20-block fall, so 17 damage and 3 health.
+        let server = TickServer::start(kind, &base.clone().with_world(world.path())).unwrap();
+        let health = rt.block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+            for i in 1..=10 {
+                fall_step(&mut script, ALPHA, 0.5, -49.0 - f64::from(i), -9.5, false)
+                    .await
+                    .unwrap();
+            }
+            fall_step(&mut script, ALPHA, 0.5, -59.0, -9.5, true)
+                .await
+                .unwrap();
+            script.run_ticks("landed", 5).await.unwrap();
+            let mut last = None;
+            // The trace carries the session version's own packet ids.
+            let set_health = if version == plank_data::GameVersion::V26_4 {
+                plank_protocol::ids::play::clientbound::SET_HEALTH
+            } else {
+                plank_protocol::ids_26_3::play::clientbound::SET_HEALTH
+            };
+            for packet in &script.session(ALPHA).unwrap().trace().packets {
+                if packet.state == plank_protocol::State::Play
+                    && packet.id == set_health
+                    && let Ok(health) = plank_protocol::decode_exact::<SetHealth>(&packet.body)
+                {
+                    last = Some(health.health);
+                }
+            }
+            script.finish().await.unwrap();
+            last
+        });
+        let _world = server.stop().unwrap();
+        // The whole 20-block fall: 17 raw damage, taken as a little less on Paper's
+        // timeline (measured 5.83 health left) and 3 on Plank's; a reset fall distance
+        // would leave about 13 either way.
+        assert!(
+            health.is_some_and(|h| (2.0..=6.5).contains(&h)),
+            "{label}: landing after the rejoin takes the whole fall's damage, health {health:?}"
+        );
+        println!("{label}: mid-fall relogin landed at {health:?} health");
+    }
+}

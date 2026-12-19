@@ -38,6 +38,7 @@ fn mob_of(h: &mut Harness, id: i32) -> &mut crate::entity::mob::Mob {
 }
 
 fn witch(h: &mut Harness) -> WitchData {
+    plank_mojang::testing::install_registries().expect("official server jar");
     match &mob(h).species {
         Species::Witch(witch) => *witch,
         _ => unreachable!(),
@@ -158,6 +159,7 @@ fn finalize_raid_flag_and_leader_roll() {
 /// Its own damage is 0; `#witch_resistant_to` deals 15%; others are unchanged.
 #[test]
 fn magic_resistance() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut own = DamageSource::of("minecraft:mob_attack");
     own.causing = Some(EntityRef::Stored(7));
     assert_eq!(after_magic(7, &own, 4.0), 0.0);

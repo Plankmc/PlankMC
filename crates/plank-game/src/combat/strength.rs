@@ -215,6 +215,7 @@ mod tests {
     const SWORD_SPEED: f64 = 4.0 + (-2.4_f32) as f64;
 
     fn stack(name: &str) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), 1)
     }
 
@@ -349,6 +350,7 @@ mod tests {
 
     #[test]
     fn piercing_weapon_and_spear_animation() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert!(!is_piercing_weapon(&stack("minecraft:diamond_sword")));
         let spear = stack("minecraft:diamond_spear");
         assert!(is_piercing_weapon(&spear));

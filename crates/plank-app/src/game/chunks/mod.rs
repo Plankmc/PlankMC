@@ -169,6 +169,9 @@ struct PlayerTickets {
     center: ChunkPos,
     queue: VecDeque<ChunkPos>,
     in_flight: usize,
+    /// `PlayerMap`'s ignored flag: a spectator while `spectators_generate_chunks` is off owns
+    /// no tickets (chunks others load are still sent to them).
+    ignored: bool,
 }
 
 /// The loaded chunks of one level and their lifecycle.

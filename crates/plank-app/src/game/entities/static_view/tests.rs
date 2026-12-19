@@ -526,6 +526,7 @@ fn a_stand_equipment_change_resyncs_attributes() {
     use plank_protocol::types::VarInt;
 
     use super::equipment_changes;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let mut world = MemoryWorld::new();
     let raw = armor_stand::new_raw(Vec3::new(0.5, -60.0, 0.5), 0.0, None);

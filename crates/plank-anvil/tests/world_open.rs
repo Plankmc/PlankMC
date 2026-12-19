@@ -30,6 +30,7 @@ impl IoCompletionSink for Sink {
 }
 
 fn options(dir: &Path) -> AnvilOptions {
+    plank_mojang::testing::install_registries().expect("official server jar");
     AnvilOptions::new(
         dir.to_path_buf(),
         "world".into(),

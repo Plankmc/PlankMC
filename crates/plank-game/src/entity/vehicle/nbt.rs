@@ -1277,6 +1277,7 @@ mod tests {
     /// detached rider in the baseline is not resurrected.
     #[test]
     fn root_save_writes_the_live_passenger_graph_once() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let item = Compound::new()
             .with("id", "minecraft:item")
             .with("Pos", doubles([0.0, 64.0, 0.0]))

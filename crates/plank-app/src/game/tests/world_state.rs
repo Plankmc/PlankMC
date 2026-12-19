@@ -9,6 +9,7 @@ use plank_protocol::packets::play::{
     ChangeDifficulty, EntityEvent, GameEvent, SetDefaultSpawnPosition, SetTime, TickingState,
     TickingStep, game_event,
 };
+use plank_types::{GameProfile, TextComponent};
 
 use super::*;
 use crate::game::level::MoveResult;
@@ -460,4 +461,125 @@ fn the_game_time_is_sent_every_20_server_ticks() {
     let sprinting = ticks(&mut state, 40);
     assert_eq!(sprinting.len(), 2);
     assert_eq!(sprinting[1] - sprinting[0], 20);
+}
+
+// --- the game rules screen's packet ---------------------------------------------------------
+
+/// The `commands.gamerule.set` system chats sent to `client`, in order (the join message and
+/// other chats are not part of what a game rule change sends).
+fn game_rule_chats(client: &Recorder) -> Vec<play::SystemChat> {
+    sent::<play::SystemChat>(client)
+        .into_iter()
+        .filter(|chat| {
+            matches!(
+                &chat.content.content,
+                plank_types::text::Content::Translatable { key, .. }
+                    if key == "commands.gamerule.set"
+            )
+        })
+        .collect()
+}
+
+fn game_rule_entry(rule: &str, value: &str) -> play::GameRuleEntry {
+    play::GameRuleEntry {
+        game_rule: plank_types::Identifier::parse(rule).unwrap(),
+        value: value.to_owned(),
+    }
+}
+
+#[test]
+fn a_gamemasters_game_rule_change_is_applied_and_announced() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state
+        .admin
+        .op(plank_ports::NameAndId::of(&GameProfile::offline("Alex")));
+    state.handle_packet(
+        1,
+        play::Serverbound::SetGameRule(play::SetGameRule {
+            entries: vec![
+                game_rule_entry("minecraft:keep_inventory", "true"),
+                game_rule_entry("minecraft:random_tick_speed", "5"),
+            ],
+        }),
+    );
+    assert!(state.game_rule_bool("keep_inventory"));
+    assert_eq!(state.game_rule_int("random_tick_speed"), Some(5));
+    assert_eq!(
+        game_rule_chats(&client),
+        [
+            play::SystemChat {
+                content: TextComponent::translatable(
+                    "commands.gamerule.set",
+                    vec![
+                        TextComponent::text("keep_inventory"),
+                        TextComponent::text("true")
+                    ]
+                ),
+                overlay: false,
+            },
+            play::SystemChat {
+                content: TextComponent::translatable(
+                    "commands.gamerule.set",
+                    vec![
+                        TextComponent::text("random_tick_speed"),
+                        TextComponent::text("5")
+                    ]
+                ),
+                overlay: false,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_game_rule_change_of_a_non_gamemaster_is_refused() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle_packet(
+        1,
+        play::Serverbound::SetGameRule(play::SetGameRule {
+            entries: vec![game_rule_entry("minecraft:keep_inventory", "true")],
+        }),
+    );
+    assert!(!state.game_rule_bool("keep_inventory"));
+    assert!(game_rule_chats(&client).is_empty());
+}
+
+#[test]
+fn an_unchanged_game_rule_value_from_the_screen_is_applied_and_announced_again() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state
+        .admin
+        .op(plank_ports::NameAndId::of(&GameProfile::offline("Alex")));
+    // `send_command_feedback` is on by default: the command would refuse it as unchanged.
+    state.handle_packet(
+        1,
+        play::Serverbound::SetGameRule(play::SetGameRule {
+            entries: vec![game_rule_entry("minecraft:send_command_feedback", "true")],
+        }),
+    );
+    assert!(state.game_rule_bool("send_command_feedback"));
+    assert_eq!(game_rule_chats(&client).len(), 1);
+}
+
+#[test]
+fn an_unparsable_or_unknown_game_rule_entry_changes_nothing() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state
+        .admin
+        .op(plank_ports::NameAndId::of(&GameProfile::offline("Alex")));
+    state.handle_packet(
+        1,
+        play::Serverbound::SetGameRule(play::SetGameRule {
+            entries: vec![
+                game_rule_entry("minecraft:keep_inventory", "not a bool"),
+                game_rule_entry("minecraft:no_such_rule", "true"),
+            ],
+        }),
+    );
+    assert!(!state.game_rule_bool("keep_inventory"));
+    assert!(game_rule_chats(&client).is_empty());
 }

@@ -17,6 +17,7 @@ fn press(h: &mut Harness, button: i32) -> bool {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         };
         logic.click_button(core, access, &player, button, &mut MenuOutput::default())
@@ -72,6 +73,25 @@ fn a_pattern_item_with_one_pattern_selects_it() {
     h.put(SLOT_PATTERN, stack("minecraft:creeper_banner_pattern", 1));
     assert_eq!(h.data(), vec![0]);
     assert_eq!(layer_count(&h.local(SLOT_RESULT)), 1);
+}
+
+/// Vanilla never overrides `canTakeItemForPickAll` for the loom: a double-click elsewhere
+/// collects matching stacks including the result (consuming one banner and one dye).
+#[test]
+fn double_click_collects_the_result() {
+    let mut h = harness();
+    h.put(SLOT_BANNER, stack("minecraft:white_banner", 1));
+    h.put(SLOT_DYE, stack("minecraft:red_dye", 1));
+    assert!(press(&mut h, 0));
+    let result = h.local(SLOT_RESULT);
+    assert_eq!(result.count(), 1);
+    h.menu().core.carried = result;
+    // Menu slot 4 is the first main-inventory slot (empty): double-click there.
+    h.click(4, 0, ClickInput::PickupAll);
+    assert_eq!(h.carried().count(), 2);
+    assert!(h.local(SLOT_BANNER).is_empty());
+    assert!(h.local(SLOT_DYE).is_empty());
+    assert!(h.local(SLOT_RESULT).is_empty());
 }
 
 #[test]

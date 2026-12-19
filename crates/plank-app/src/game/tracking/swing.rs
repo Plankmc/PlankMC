@@ -102,7 +102,7 @@ impl Tracking {
         let started = tracked.swing.start_if_able(duration_ticks(swing));
         tracked.swing.strength.on(StrengthEvent::Punch);
         if started {
-            send_swing(tracked, hand::MAIN_HAND, swing, players);
+            send_swing(tracked, connection, hand::MAIN_HAND, swing, false, players);
         }
     }
 
@@ -151,15 +151,27 @@ impl Tracking {
         }
     }
 
-    /// `swing(MAIN_HAND, sendToSelf = false)` of a player dropping an item: the viewers get
-    /// `swing_animation` when a swing may start. The strength is not touched here (a drop from
-    /// the hand resets it through [`Tracking::strength_event`]).
+    /// `swing(MAIN_HAND, sendToSelf)` of a player dropping an item (`LivingEntity.drop`:
+    /// to self unless the drop is `PREDICTED`): the viewers (and, when asked, the player)
+    /// get `swing_animation` when a swing may start. The strength is not touched here (a
+    /// drop from the hand resets it through [`Tracking::strength_event`]).
     pub(in crate::game) fn swing_main_hand(
         &mut self,
         connection: ConnectionId,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
-        self.swing_with(connection, hand::MAIN_HAND, false, players);
+        self.swing_with_to(connection, hand::MAIN_HAND, false, false, players);
+    }
+
+    /// `LivingEntity.drop`'s swing for a menu drop: to the player too when the drop is not
+    /// predicted (`Prediction.SERVER_ONLY`, as a close's overflow drops are).
+    pub(in crate::game) fn swing_drop(
+        &mut self,
+        connection: ConnectionId,
+        send_to_self: bool,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        self.swing_with_to(connection, hand::MAIN_HAND, false, send_to_self, players);
     }
 
     /// `swingAndResetAttackStrength(hand, interact_animation, sendToSelf = false)` of a
@@ -194,7 +206,7 @@ impl Tracking {
             return;
         }
         tracked.swing.strength.on(StrengthEvent::InteractionSwing);
-        send_swing(tracked, hand::MAIN_HAND, swing, players);
+        send_swing(tracked, connection, hand::MAIN_HAND, swing, false, players);
     }
 
     fn swing_with(
@@ -202,6 +214,17 @@ impl Tracking {
         connection: ConnectionId,
         hand: i32,
         reset: bool,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        self.swing_with_to(connection, hand, reset, false, players);
+    }
+
+    fn swing_with_to(
+        &mut self,
+        connection: ConnectionId,
+        hand: i32,
+        reset: bool,
+        send_to_self: bool,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
         let Some(player) = players.get(&connection) else {
@@ -217,7 +240,7 @@ impl Tracking {
         if reset {
             tracked.swing.strength.on(StrengthEvent::InteractionSwing);
         }
-        send_swing(tracked, hand, swing, players);
+        send_swing(tracked, connection, hand, swing, send_to_self, players);
     }
 
     /// The player's attack strength tickers (zero for an untracked player).
@@ -256,8 +279,10 @@ fn duration_ticks(swing: Swing) -> u32 {
 /// `swing_animation` of `tracked`'s `hand` to its viewers.
 fn send_swing(
     tracked: &Tracked,
+    connection: ConnectionId,
     hand: i32,
     swing: Swing,
+    send_to_self: bool,
     players: &mut FxHashMap<ConnectionId, Player>,
 ) {
     let packet = SwingAnimation {
@@ -269,6 +294,9 @@ fn send_swing(
     if let Some(bytes) = encode(&packet) {
         for viewer in &tracked.seen_by {
             send_to(players, *viewer, &bytes);
+        }
+        if send_to_self {
+            send_to(players, connection, &bytes);
         }
     }
 }

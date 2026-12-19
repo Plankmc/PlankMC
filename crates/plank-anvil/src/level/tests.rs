@@ -228,6 +228,7 @@ fn temp_files(dir: &Path) -> Vec<String> {
 
 #[test]
 fn the_flat_world_reads_like_paper_sees_it() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::copy_of("flat");
     let before = world.snapshot();
     let (_, info) = world.read();
@@ -320,6 +321,7 @@ fn invalid_override_fields_fall_back_to_level_dat_one_by_one() {
 
 #[test]
 fn the_terrain_world_is_a_noise_world() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::copy_of("terrain");
     let before = world.snapshot();
     let (_, info) = world.read();
@@ -518,6 +520,7 @@ fn every_save_rotates_level_dat_old() {
 
 #[test]
 fn clock_defaults_are_omitted_and_unknown_clocks_are_kept() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::copy_of("flat");
     let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
     edit_doc(&clocks_path, |root| {
@@ -570,6 +573,7 @@ fn clock_defaults_are_omitted_and_unknown_clocks_are_kept() {
 
 #[test]
 fn a_missing_clock_file_is_created_by_the_first_save() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::copy_of("flat");
     let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
     fs::remove_file(&clocks_path).unwrap();
@@ -857,6 +861,7 @@ fn unusable_world_gen_settings_refuse_to_start() {
 
 #[test]
 fn refused_saved_data_falls_back_to_defaults_and_is_never_rewritten() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::copy_of("flat");
     let refuse = |path: &Path| {
         edit_doc(path, |root| {
@@ -980,6 +985,7 @@ fn root_files(world: &World) -> BTreeMap<PathBuf, Vec<u8>> {
 
 #[test]
 fn a_vanilla_layout_is_imported_and_root_files_stay_untouched() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = vanilla_layout();
     let root_before = root_files(&world);
     assert_eq!(root_before.len(), 4);
@@ -1085,6 +1091,7 @@ fn the_import_never_replaces_an_existing_file() {
 
 #[test]
 fn an_existing_metadata_is_kept_when_only_level_overrides_is_missing() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::copy_of("flat");
     let metadata = world.overworld(saved_data::METADATA);
     let metadata_bytes = fs::read(&metadata).unwrap();
@@ -1121,6 +1128,7 @@ fn uid_dat_seeds_the_world_uuid_and_stays() {
 
 #[test]
 fn a_refused_root_copy_is_imported_but_never_rewritten() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = vanilla_layout();
     edit_doc(&world.root_copy(saved_data::WORLD_CLOCKS), |root| {
         root.insert("DataVersion", 4903i32);
@@ -1144,6 +1152,7 @@ fn a_refused_root_copy_is_imported_but_never_rewritten() {
 
 #[test]
 fn a_new_world_has_papers_layout_and_reads_back() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::empty();
     create_world(&world.paths, "world", &new_world_options()).unwrap();
 
@@ -1253,6 +1262,7 @@ fn new_world_options_are_stored() {
 /// difficulty, spectator mode, noon, and no weather cycle, whatever is configured.
 #[test]
 fn a_new_debug_world_is_peaceful_locked_spectator_noon_and_without_weather() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::empty();
     let options = NewWorldOptions {
         game_mode: GameMode::Creative,

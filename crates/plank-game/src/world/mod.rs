@@ -518,6 +518,9 @@ pub struct Rules {
     pub spawn_wardens: bool,
     /// `show_advancement_messages` (default on): completing an advancement is announced in chat.
     pub show_advancement_messages: bool,
+    /// `global_sound_events` (default on): a global level event reaches every player
+    /// (`ServerLevel.globalLevelEvent`).
+    pub global_sound_events: bool,
 }
 
 impl Default for Rules {
@@ -561,6 +564,7 @@ impl Default for Rules {
             raids: true,
             spawn_wardens: true,
             show_advancement_messages: true,
+            global_sound_events: true,
         }
     }
 }

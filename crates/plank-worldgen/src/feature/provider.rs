@@ -1121,6 +1121,7 @@ mod tests {
     #[test]
     fn named_block_state_providers_follow_both_version_data_sets() {
         use plank_data::{GameVersion, game_data};
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         let decoded = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
             game_data::with_version(version, || {

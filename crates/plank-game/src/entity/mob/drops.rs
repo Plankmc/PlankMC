@@ -356,6 +356,7 @@ mod tests {
     const AT: Vec3 = Vec3::new(64.5, 64.0, 64.5);
 
     fn item(name: &str) -> ItemId {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemId::from_name(name).unwrap_or_else(|| panic!("no item {name}"))
     }
 
@@ -737,6 +738,7 @@ mod tests {
     /// Every entity and gift table decodes (unsupported species predicates never match).
     #[test]
     fn every_entity_table_decodes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let tables = crate::loot::entity::entity_tables();
         assert!(tables.errors().is_empty(), "{:?}", tables.errors());
         assert!(tables.len() >= 112, "{}", tables.len());

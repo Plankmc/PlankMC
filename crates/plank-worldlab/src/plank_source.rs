@@ -285,8 +285,10 @@ pub fn generate_in_process(spec: &WorldSpec, dimension_id: &str) -> Result<Norma
     // One release per worldlab process: the generator, the features and the carvers read it
     // through plank_data's installed version.
     plank_data::game_data::install(spec.game_version());
-    // Structure templates and the feature templates are not in the repository: read them
-    // from the official server jar of the selected release, like the server does.
+    // The synchronized registry data, the dimension types and the structure templates
+    // are not in the repository: read them from the official server jars of both
+    // releases, like the server does at start-up, before any of them is read below.
+    plank_mojang::testing::install_registries()?;
     plank_mojang::testing::install_templates()?;
     let level = level_of(dimension_id)?;
     let dimension = dimension_type(dimension_id)
@@ -397,6 +399,9 @@ fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Re
 /// (`{"layers":[{"block":"minecraft:bedrock","height":1},...],"biome":"minecraft:plains"}`);
 /// `None` → [`FlatGenerator::classic`].
 pub fn flat_generator(settings: Option<&str>) -> Result<FlatGenerator> {
+    // The classic preset reads the overworld dimension type and a settings biome is
+    // resolved in the synchronized biome registry: install the jar data first.
+    plank_mojang::testing::install_registries()?;
     let Some(json) = settings else {
         return Ok(FlatGenerator::classic());
     };
@@ -793,6 +798,7 @@ mod tests {
 
     #[test]
     fn generator_settings_errors() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert!(flat_generator(Some("not json")).is_err());
         assert!(flat_generator(Some("[]")).is_err());
         assert!(flat_generator(Some(r#"{"biome":"minecraft:plains"}"#)).is_err());
