@@ -34,24 +34,50 @@ pub(crate) fn set_aggressive(mob: &mut MobCtx<'_>, aggressive: bool) {
 
 /// `Mob.lookAt(entity, yMax, xMax)`: the body yaw and pitch turned toward the entity's eyes
 /// by at most the given steps (the head is left alone).
-pub(crate) fn mob_look_at(mob: &mut MobCtx<'_>, target: EntityRef, y_max: f32, x_max: f32) {
-    let Some(facts) = mob.living(target) else {
+pub(crate) fn mob_look_at(mob: &mut MobCtx<'_>, quarry: EntityRef, yaw_step: f32, pitch_step: f32) {
+    let Some(gaze) = gaze_angles_to(mob, quarry) else {
         return;
     };
-    let pos = mob.base().pos;
-    let eye = mob.eye_pos().y;
-    let (dx, dz) = (facts.pos.x - pos.x, facts.pos.z - pos.z);
-    let dy = facts.eye_pos.y - eye;
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
-    let (yaw, pitch) = (
-        (crate::util::mth::atan2(dz, dx) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0,
-        (-(crate::util::mth::atan2(dy, horizontal) * 180.0 / f64::from(std::f32::consts::PI)))
-            as f32,
-    );
-    let base = mob.base_mut();
-    base.pitch = rotate_towards(base.pitch, pitch, x_max);
-    base.yaw = rotate_towards(base.yaw, yaw, y_max);
+    let frame = mob.base_mut();
+    frame.pitch = rotate_towards(frame.pitch, gaze.pitch_goal, pitch_step);
+    frame.yaw = rotate_towards(frame.yaw, gaze.yaw_goal, yaw_step);
+}
+
+/// The body facing angles that would aim the frame at the quarry's eyes.
+struct GazeAngles {
+    /// The yaw goal, from the forward-to-sideways angle scaled and shifted.
+    yaw_goal: f32,
+    /// The pitch goal, the negated rise angle over the ground span.
+    pitch_goal: f32,
+}
+
+/// The facing angles toward a quarry's eyes, or `None` when it has no living facts.
+/// The ground span is measured before the pitch angle, which is taken over it.
+fn gaze_angles_to(mob: &MobCtx<'_>, quarry: EntityRef) -> Option<GazeAngles> {
+    let quarry_facts = mob.living(quarry)?;
+    let actor_ground = mob.base().pos;
+    let actor_eye_level = mob.eye_pos().y;
+    let sideways_gap = quarry_facts.pos.x - actor_ground.x;
+    let forward_gap = quarry_facts.pos.z - actor_ground.z;
+    let rise_gap = quarry_facts.eye_pos.y - actor_eye_level;
+    let ground_span = (sideways_gap * sideways_gap + forward_gap * forward_gap).sqrt();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the (float) casts of the angles"
+    )]
+    let yaw_goal = (crate::util::mth::atan2(forward_gap, sideways_gap) * 180.0
+        / f64::from(std::f32::consts::PI)) as f32
+        - 90.0;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the (float) casts of the angles"
+    )]
+    let pitch_goal = (-(crate::util::mth::atan2(rise_gap, ground_span) * 180.0
+        / f64::from(std::f32::consts::PI))) as f32;
+    Some(GazeAngles {
+        yaw_goal,
+        pitch_goal,
+    })
 }
 
 /// `Mob.isWithinMeleeAttackRange(target)`: the mob's box grown sideways by the active item's
