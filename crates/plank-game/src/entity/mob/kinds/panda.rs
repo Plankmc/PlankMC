@@ -765,38 +765,56 @@ fn update_roll_amount(data: &mut PandaData) {
     }
 }
 
-/// `handleRoll`: the counter and the roll motion (a 0.27 push at the start and at the
-/// quarter steps).
+/// The roll counter and its motion: a 0.27 push at the start and at the
+/// quarter steps.
 fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
-    data.roll_counter += 1;
-    if data.roll_counter > TOTAL_ROLL_STEPS {
-        data.roll(false);
+    advance_tumble_cycle(cx, data);
+}
+
+/// The opening push: from the facing yaw, babies get half the adult shove. Each
+/// float product is widened to double before it joins the current motion, and
+/// the stored delta carries the sideways part for the gliding steps.
+fn opening_tumble_push(cx: &mut MobCtx<'_>, posture: &mut PandaData, current_motion: Vec3) {
+    let facing_angle = cx.base().yaw * (std::f32::consts::PI / 180.0);
+    let shove = if cx.mob().is_baby() { 0.1_f32 } else { 0.2 };
+    let sine_side = crate::util::mth::sin(facing_angle);
+    let cosine_side = crate::util::mth::cos(facing_angle);
+    #[allow(clippy::cast_lossless, reason = "the float products widen to double")]
+    let glide_delta = Vec3::new(
+        current_motion.x + f64::from(-sine_side * shove),
+        0.0,
+        current_motion.z + f64::from(cosine_side * shove),
+    );
+    posture.roll_delta = glide_delta;
+    cx.base_mut().motion = Vec3::new(glide_delta.x, glide_delta.y + 0.27, glide_delta.z);
+}
+
+/// One roll step: the counter advances first and ends the roll past the last
+/// step, then the step sets the motion — counter 1 opens with the yaw push,
+/// counters 7, 15 and 23 hop (sideways stops; the rise is 0.27 on the ground or
+/// the existing vertical motion in the air), and every other step glides on the
+/// stored delta.
+fn advance_tumble_cycle(cx: &mut MobCtx<'_>, posture: &mut PandaData) {
+    posture.roll_counter += 1;
+    if posture.roll_counter > TOTAL_ROLL_STEPS {
+        posture.roll(false);
         return;
     }
-    let movement = cx.base().motion;
-    if data.roll_counter == 1 {
-        let angle = cx.base().yaw * (std::f32::consts::PI / 180.0);
-        let multiplier = if cx.mob().is_baby() { 0.1_f32 } else { 0.2 };
-        let sin = crate::util::mth::sin(angle);
-        let cos = crate::util::mth::cos(angle);
-        #[allow(clippy::cast_lossless, reason = "the float products widen to double")]
-        let delta = Vec3::new(
-            movement.x + f64::from(-sin * multiplier),
-            0.0,
-            movement.z + f64::from(cos * multiplier),
-        );
-        data.roll_delta = delta;
-        let motion = Vec3::new(delta.x, delta.y + 0.27, delta.z);
-        cx.base_mut().motion = motion;
-    } else if data.roll_counter == 7 || data.roll_counter == 15 || data.roll_counter == 23 {
-        let y = if cx.base().on_ground {
-            0.27
-        } else {
-            movement.y
-        };
-        cx.base_mut().motion = Vec3::new(0.0, y, 0.0);
-    } else {
-        cx.base_mut().motion = Vec3::new(data.roll_delta.x, movement.y, data.roll_delta.z);
+    let current_motion = cx.base().motion;
+    match posture.roll_counter {
+        1 => opening_tumble_push(cx, posture, current_motion),
+        7 | 15 | 23 => {
+            let rise = if cx.base().on_ground {
+                0.27
+            } else {
+                current_motion.y
+            };
+            cx.base_mut().motion = Vec3::new(0.0, rise, 0.0);
+        }
+        _ => {
+            cx.base_mut().motion =
+                Vec3::new(posture.roll_delta.x, current_motion.y, posture.roll_delta.z);
+        }
     }
 }
 
