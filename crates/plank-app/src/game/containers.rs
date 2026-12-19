@@ -1210,21 +1210,21 @@ pub(crate) fn close_previous_menu(
 )]
 /// The statistic opening a container of `kind` awards (`ChestBlock.getOpenChestStat` and the
 /// other blocks' `awardStat` in their use), if any.
-fn container_open_stat(kind: ContainerKind) -> Option<&'static str> {
+fn container_open_stat(kind: ContainerKind) -> &'static str {
     use plank_game::award::stat;
     match kind {
-        ContainerKind::Chest | ContainerKind::CopperChest(_) => Some(stat::OPEN_CHEST),
-        ContainerKind::TrappedChest => Some(stat::TRIGGER_TRAPPED_CHEST),
-        ContainerKind::Barrel => Some(stat::OPEN_BARREL),
-        ContainerKind::EnderChest => Some(stat::OPEN_ENDERCHEST),
-        ContainerKind::ShulkerBox => Some(stat::OPEN_SHULKER_BOX),
-        ContainerKind::Dispenser => Some(stat::INSPECT_DISPENSER),
-        ContainerKind::Dropper => Some(stat::INSPECT_DROPPER),
-        ContainerKind::Hopper => Some(stat::INSPECT_HOPPER),
-        ContainerKind::Furnace => Some(stat::INTERACT_WITH_FURNACE),
-        ContainerKind::Smoker => Some(stat::INTERACT_WITH_SMOKER),
-        ContainerKind::BlastFurnace => Some(stat::INTERACT_WITH_BLAST_FURNACE),
-        ContainerKind::BrewingStand => Some(stat::INTERACT_WITH_BREWINGSTAND),
+        ContainerKind::Chest | ContainerKind::CopperChest(_) => stat::OPEN_CHEST,
+        ContainerKind::TrappedChest => stat::TRIGGER_TRAPPED_CHEST,
+        ContainerKind::Barrel => stat::OPEN_BARREL,
+        ContainerKind::EnderChest => stat::OPEN_ENDERCHEST,
+        ContainerKind::ShulkerBox => stat::OPEN_SHULKER_BOX,
+        ContainerKind::Dispenser => stat::INSPECT_DISPENSER,
+        ContainerKind::Dropper => stat::INSPECT_DROPPER,
+        ContainerKind::Hopper => stat::INSPECT_HOPPER,
+        ContainerKind::Furnace => stat::INTERACT_WITH_FURNACE,
+        ContainerKind::Smoker => stat::INTERACT_WITH_SMOKER,
+        ContainerKind::BlastFurnace => stat::INTERACT_WITH_BLAST_FURNACE,
+        ContainerKind::BrewingStand => stat::INTERACT_WITH_BREWINGSTAND,
     }
 }
 
@@ -1241,8 +1241,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
         .get(&connection)
         .is_some_and(Player::is_spectator);
     let open_stat = (!spectator && request.target.entity().is_none())
-        .then(|| container_open_stat(request.kind))
-        .flatten();
+        .then(|| container_open_stat(request.kind));
     // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a
     // shulker box) angers the piglins that see the player.
     if let Some(player) = state.players.get(&connection).map(Player::entity_id) {

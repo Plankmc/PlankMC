@@ -7,7 +7,7 @@
 //! entries live in `plank-data`'s registry data, read here as JSON.
 
 use plank_items::components::records::{InstrumentDirect, SoundHolder};
-use plank_items::registry::{Holder, Instruments};
+use plank_items::registry::Holder;
 use plank_items::{ComponentType, ComponentValue, ItemStack};
 
 /// The facts of one instrument (vanilla `Instrument`).

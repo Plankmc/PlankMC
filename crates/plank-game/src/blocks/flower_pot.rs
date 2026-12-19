@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::award::RecordingAwards;
     use crate::blocks::sign::SignEditors;
-    use crate::interaction::place_context::{Hand, Placer};
+    use crate::interaction::place_context::Placer;
     use crate::interaction::use_on::ContainerUse;
     use crate::loot::random::LegacyRandom;
     use crate::world::Direction;

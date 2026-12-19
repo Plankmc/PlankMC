@@ -127,14 +127,12 @@ impl ServerState {
             // A consumable starts its use (D30): nothing goes out now, the living flags follow
             // with the tracker pass. Books are handled above, so a consumable component on a
             // book does nothing.
-            if self.start_consuming(connection, hand, &before) {
-                return;
-            }
-            // `Item.use`'s equippable branch comes before blocks_attacks and kinetic weapons.
-            if self.try_equip_from_use(connection, hand, &mut stack, &before, &placer) {
-                return;
-            }
-            if self.start_using(connection, hand, &before) {
+            // A consumable starts its use (D30), then `Item.use`'s equippable branch comes
+            // before blocks_attacks and kinetic weapons.
+            if self.start_consuming(connection, hand, &before)
+                || self.try_equip_from_use(connection, hand, &mut stack, &before, &placer)
+                || self.start_using(connection, hand, &before)
+            {
                 return;
             }
             // M11d RD: `FoodOnAStickItem.use`, the carrot or warped fungus on a stick boosting

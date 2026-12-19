@@ -847,9 +847,10 @@ fn binding_curse_keeps_the_worn_armor() {
 fn an_unswappable_head_item_is_not_equipped() {
     // The carved pumpkin is equippable on the head but not swappable: right-clicking it in
     // the air does nothing (its block use needs a block).
+    use plank_items::components::equippable::EquipmentSlot;
+
     let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:carved_pumpkin", 1);
     use_item(&mut state, 1);
-    use plank_items::components::equippable::EquipmentSlot;
     assert!(
         state.players[&1]
             .inventory()
