@@ -102,7 +102,12 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   call site, guarded by firing tests in both game versions; light/can-see-sky/NBT
   predicates (unused by today's data) still refuse; the structures location
   predicate reads the saved starts and references of the loaded chunks and the
-  effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
+  effect source is tracked, so those advancements complete. Statistics now include the
+  movement and riding distances, `sneak_time`, the container open and inspect counters, note
+  block play and tune, flower pot, jukebox, bell, villager and item use counters, and every
+  award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
+  statistics file and the `award_stats` packet with Paper passes in both game versions. The
+  `interact_with_*` statistics are still not awarded. Scoreboards, teams and boss bars exist with team rules
   in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` is not there yet, and predicate registry
