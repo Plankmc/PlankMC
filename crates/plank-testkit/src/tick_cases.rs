@@ -183,6 +183,13 @@ pub const RUN_TICKS_MARGIN: Duration = Duration::from_secs(30);
 /// How long the RCON connection waits for a server to accept it.
 const RCON_READY: Duration = Duration::from_secs(60);
 
+/// How long a tick script's RCON waits for one reply. A `tick step` batch and a
+/// `save-all flush` over a full scene take seconds in a debug server, and over
+/// twenty on a loaded runner (the caps scene: some 140 monsters ticking beside
+/// two players); the 20 s default made the reply itself the failure. A genuine
+/// stall still stops at [`TickScript::run_ticks`]' game-time deadline.
+const TICK_RCON_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// The overworld's region folder inside a 26.3 world folder.
 pub const OVERWORLD_REGIONS: &str = "dimensions/minecraft/overworld/region";
 
@@ -2286,6 +2293,7 @@ impl<'a> TickScript<'a> {
     /// operators) and waits until every player is quiet.
     pub async fn start(server: &'a TickServer, players: &[&str]) -> Result<Self> {
         let mut rcon = server.connect()?;
+        rcon.set_timeout(TICK_RCON_TIMEOUT)?;
         let answer = rcon.command("tick freeze")?;
         if !answer.to_ascii_lowercase().contains("frozen") {
             bail!("tick freeze answered {answer:?}");
