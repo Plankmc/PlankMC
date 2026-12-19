@@ -2119,6 +2119,42 @@ fn admin_files_differential() {
     compare("admin_files_differential", &all, KNOWN_ADMIN);
 }
 
+/// `/op` of an offline player known to `usercache.json`, typed in a different case: the
+/// cache answers first with the recorded name and UUID (Paper's
+/// `CachedUserNameToIdResolver`), not the offline UUID of the typed text.
+#[test]
+#[ignore = "differential: needs Docker (two throwaway Papers)"]
+fn op_an_offline_name_known_to_the_user_cache() {
+    log_to_stdout();
+    let uuid = offline_uuid("CachedSteve");
+    let cache = format!(
+        r#"[{{"name":"CachedSteve","uuid":"{uuid}","expiresOn":"2099-01-01 00:00:00 +0000"}}]"#
+    );
+    let setup = Setup {
+        files: vec![("usercache.json".to_owned(), cache)],
+        max_players: None,
+    };
+    let (paper_report, plank_report) = on_both(|kind| {
+        let mut report = Report::default();
+        let server = Server::start(kind, &setup);
+        let mut rcon = server.connect();
+        let answer = rcon.command("op cachedsteve").unwrap();
+        report.put("op cachedsteve", answer);
+        server.wait_for_lists(|name, text| name != "ops.json" || text.contains(&uuid.to_string()));
+        let ops = server.read_file("ops.json");
+        report.put("ops.json", set_text(&entry_set(&ops, true)));
+        report
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("op_an_offline_name_known_to_the_user_cache", &all, &[]);
+}
+
 #[test]
 fn canonical_forms() {
     let tag = Tag::Compound(
