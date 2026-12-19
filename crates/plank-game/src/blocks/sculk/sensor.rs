@@ -346,3 +346,69 @@ pub fn entity_type_name(
         crate::entity::EntityRef::Player(_) => Some("minecraft:player"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loot::random::LegacyRandom;
+    use crate::world::memory::MemoryWorld;
+
+    fn sensor_state(waterlogged: bool) -> u16 {
+        let state = plank_data::blocks::default_state("minecraft:sculk_sensor").unwrap();
+        state::with_bool(state, "waterlogged", waterlogged)
+    }
+
+    fn click_pitches(world: &MemoryWorld) -> Vec<f32> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                crate::world::events::WorldEvent::Sound { pitch, .. } => Some(*pitch),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn activation_writes_the_powered_state_schedules_and_clicks_once() {
+        let pos = BlockPos::new(0, 0, 0);
+        let mut world = MemoryWorld::new();
+        let state = sensor_state(false);
+        world.put(pos, state);
+        let mut reference = LegacyRandom::new(42);
+        let expected_pitch = reference.next_float() * 0.2 + 0.8;
+        world.context().random = LegacyRandom::new(42);
+        activate(&mut world, None, pos, state, 7, 5);
+        let written = world.state(pos);
+        assert_eq!(state::get(written, "sculk_sensor_phase"), Some("active"));
+        assert_eq!(state::get_int(written, "power"), Some(7));
+        assert!(crate::world::ticks::has_scheduled_tick(
+            &world,
+            crate::world::ticks::TickKind::Block,
+            pos,
+            crate::world::block_id(written),
+        ));
+        // One click, pitched by the first float draw, in float order.
+        assert_eq!(click_pitches(&world), [expected_pitch]);
+        assert_eq!(world.context_ref().random, reference);
+    }
+
+    #[test]
+    fn a_waterlogged_sensor_clicks_nothing_and_draws_nothing() {
+        let pos = BlockPos::new(0, 0, 0);
+        let mut world = MemoryWorld::new();
+        let state = sensor_state(true);
+        world.put(pos, state);
+        world.context().random = LegacyRandom::new(42);
+        activate(&mut world, None, pos, state, 7, 5);
+        assert!(click_pitches(&world).is_empty());
+        assert_eq!(
+            world.context_ref().random,
+            LegacyRandom::new(42),
+            "no click draw when waterlogged"
+        );
+        assert_eq!(state::get_int(world.state(pos), "power"), Some(7));
+    }
+}
