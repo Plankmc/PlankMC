@@ -137,9 +137,9 @@ pub(crate) struct Player {
     /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
     /// player itself. Not saved.
     camera: Option<i32>,
-    /// Whether the player was placed at the spawn with full health (D12); the save then
-    /// writes `Health 20f` and `DeathTime 0s`.
-    health_reset: bool,
+    /// Whether the player joined dead (saved with no health): they stay dead until they
+    /// respawn, and a save meanwhile keeps the death state.
+    saved_dead: bool,
     /// Whether the player's data may be written back (`ReadOnly` for a refused file, R61).
     persistence: PlayerPersistence,
     /// The document loaded for this player, handed back on save so every key Plank does not
@@ -308,7 +308,7 @@ impl Player {
                 .unwrap_or(false),
             won_game: false,
             camera: None,
-            health_reset: spawn.health_reset,
+            saved_dead: spawn.saved_dead,
             persistence: spawn.persistence,
             raw: spawn.raw,
             login_ms: spawn.login_ms,
@@ -362,6 +362,11 @@ impl Player {
             player.movement.vitals.body.needs_sync = true;
             player.movement.vitals.body.motion =
                 Vec3::new(saved_motion[0], saved_motion[1], saved_motion[2]);
+        }
+        if player.saved_dead {
+            // `markClientUnloadedAfterDeath`: a player who joined dead waits on the death
+            // screen until it respawns.
+            player.movement.mark_unloaded_after_death();
         }
         player
     }
@@ -784,7 +789,7 @@ impl Player {
                 previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),
                 abilities: self.abilities,
                 selected_slot: i32::from(self.inventory.items.selected()),
-                health_reset: self.health_reset,
+                health_reset: false,
                 items: self.inventory.save(&self.profile.name),
                 recipe_book: Some(self.recipes.save()),
                 stats_json: Some(self.stats.save()),

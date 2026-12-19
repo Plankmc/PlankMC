@@ -1021,14 +1021,114 @@ fn the_save_hands_back_the_stored_document_and_owned_values() {
         saved.raw.as_ref().and_then(|raw| raw.int("Marker")),
         Some(42)
     );
-    assert!(saved.fields.health_reset);
-    // Reset to the spawn block's bottom centre.
-    assert_eq!(saved.fields.pos, [0.5, -60.0, 0.5]);
+    assert!(
+        !saved.fields.health_reset,
+        "a dead join is saved dead, not reset"
+    );
+    // Kept at the saved position, with the death state in the document.
+    assert_eq!(saved.fields.pos, [100.5, 70.0, -30.5]);
+    assert_eq!(
+        saved.raw.as_ref().and_then(|raw| raw.float("Health")),
+        Some(0.0)
+    );
     assert_eq!(saved.fields.game_type, 1);
     assert_eq!(saved.fields.previous_game_type, Some(2));
     assert_eq!(saved.fields.selected_slot, 4);
     assert!(saved.fields.abilities.flying);
     assert_eq!(saved.world_uuid, Some(Uuid::from_u128(77)));
+}
+
+/// A player who quit on the death screen joins dead at their saved position (vanilla's
+/// `PrepareSpawnTask` places the saved position whatever the health, and the client shows
+/// the death screen at health 0): the file keeps the death state and the experience while
+/// dead, and the respawn click lands at the respawn point with the experience cleared, as
+/// `restoreFrom` does.
+#[test]
+fn a_player_saved_dead_joins_dead_and_respawns_at_the_respawn_point() {
+    let (mut state, storage, rx) = state(2);
+    let mut dead = stored_player();
+    dead.health = Some(0.0);
+    let mut raw_doc = plank_nbt::Compound::new();
+    raw_doc.insert("Health", plank_nbt::Tag::Float(0.0));
+    raw_doc.insert("XpLevel", plank_nbt::Tag::Int(10));
+    raw_doc.insert("XpP", plank_nbt::Tag::Float(0.5));
+    raw_doc.insert("XpTotal", plank_nbt::Tag::Int(255));
+    raw_doc.insert(
+        "respawn",
+        plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new()
+                .with("dimension", "minecraft:overworld")
+                .with("pos", plank_nbt::Tag::IntArray(vec![6, -60, 6]))
+                .with("yaw", plank_nbt::Tag::Float(90.0))
+                .with("pitch", plank_nbt::Tag::Float(0.0))
+                .with("forced", true),
+        ),
+    );
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: dead,
+            raw: Arc::new(raw_doc),
+        })),
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    {
+        let player = &state.players[&1];
+        assert!(player.is_dead(), "the saved-dead player joins dead");
+        assert_eq!(player.living().health, 0.0);
+        assert_eq!(
+            player.pos(),
+            plank_types::Vec3::new(100.5, 70.0, -30.5),
+            "at the saved position, not the world spawn"
+        );
+        assert_eq!(
+            player.living().experience.level,
+            10,
+            "experience kept while dead"
+        );
+    }
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    let health = first::<plank_protocol::packets::play::SetHealth>(&client)
+        .expect("the join sends the stored health");
+    assert_eq!(health.health, 0.0, "the death screen's health");
+    // Saving while dead keeps the death state and the experience (the respawn clears them).
+    let save = state.players[&1].save_request(None).unwrap();
+    let doc = save.raw.as_ref().unwrap();
+    assert_eq!(doc.float("Health"), Some(0.0));
+    assert_eq!(doc.int("XpLevel"), Some(10));
+
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::ClientCommand(
+                plank_protocol::packets::play::ClientCommand {
+                    action: plank_protocol::packets::play::ClientCommandAction::PerformRespawn,
+                },
+            ),
+        },
+        Instant::now(),
+    );
+    for _ in 0..30 {
+        if !state.players[&1].is_dead() {
+            break;
+        }
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    let player = &state.players[&1];
+    assert!(!player.is_dead(), "the respawn click revives the player");
+    assert_eq!(player.living().health, 20.0);
+    assert_eq!(
+        player.living().experience.level,
+        0,
+        "the respawn clears experience"
+    );
+    assert_eq!(
+        player.pos(),
+        plank_types::Vec3::new(6.5, -59.9, 6.5),
+        "at the respawn point"
+    );
 }
 
 /// A stored player document whose raw NBT carries `Tags`, as the official server writes it

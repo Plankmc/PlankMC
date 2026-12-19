@@ -554,7 +554,7 @@ impl Player {
         }
         living.health = living.max_health();
         self.living = living;
-        self.health_reset = false;
+        self.saved_dead = false;
         let vitals = &mut self.movement.vitals;
         // Paper reuses the entity: a pending motion sync (the killing hurt's) survives and
         // sends the reset motion, zero (`reset`: SPIGOT-6948).
