@@ -108,6 +108,7 @@ async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
     preamble(lab).await?;
     lab.cmds(&[
+        "gamemode survival Alpha",
         "fill -5 -61 -5 48 -61 34 minecraft:stone",
         "fill -4 -60 -4 46 -60 8 minecraft:water",
         "fill 0 -61 12 46 -61 18 minecraft:blue_ice",
