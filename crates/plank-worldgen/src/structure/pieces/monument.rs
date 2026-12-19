@@ -231,6 +231,65 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         }
     }
 
+    /// One slab described by its near corner and its extent on each axis.
+    fn span(&mut self, near: [i32; 3], extent: [i32; 3], state: u16) {
+        self.fill(
+            [
+                near[0],
+                near[1],
+                near[2],
+                near[0] + extent[0] - 1,
+                near[1] + extent[1] - 1,
+                near[2] + extent[2] - 1,
+            ],
+            state,
+        );
+    }
+
+    /// [`Self::water`] over one slab described like [`Self::span`].
+    fn water_span(&mut self, near: [i32; 3], extent: [i32; 3]) {
+        self.water([
+            near[0],
+            near[1],
+            near[2],
+            near[0] + extent[0] - 1,
+            near[1] + extent[1] - 1,
+            near[2] + extent[2] - 1,
+        ]);
+    }
+
+    /// Single blocks along a straight dotted line: `count` points starting at
+    /// `start`, each `stride` past the one before.
+    fn dot_run(&mut self, state: u16, start: [i32; 3], stride: [i32; 3], count: i32) {
+        (0..count).for_each(|step| {
+            self.set(
+                state,
+                start[0] + stride[0] * step,
+                start[1] + stride[1] * step,
+                start[2] + stride[2] * step,
+            );
+        });
+    }
+
+    /// Four light lines climbing away from the wall's outer edge: line `t` sits
+    /// `t` blocks in from the edge and `t` blocks above the tier's lowest line,
+    /// running along z from the band's start to its far end, shortened by the
+    /// tier's per-step shortening.
+    fn stepped_ridge(&mut self, tier: &BandTier, side: &BandSide, state: u16) {
+        (0..4).for_each(|step| {
+            let run = tier.ridge_far_z - tier.ridge_shrink * step - tier.start_z + 1;
+            self.span(
+                [
+                    side.edge_x + side.inward * step,
+                    tier.ridge_top + step,
+                    tier.start_z,
+                ],
+                [1, 1, run],
+                state,
+            );
+        });
+    }
+
     /// `placeBlock` at a local position.
     fn set(&mut self, state: u16, x: i32, y: i32, z: i32) {
         self.piece
@@ -318,6 +377,105 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         self.level.add_entity(elder.clone());
         entities.push(elder);
     }
+
+    /// One wall band along z, shared by the three wall tiers: a grey floor slab,
+    /// the water above it, the grey trim strip on the inner side, the climbing
+    /// light lines, and the dotted deco row. `tier` carries what changes between
+    /// tiers and `side` what changes between the two sides of the building.
+    /// Placement order matters: trim before the climbing lines, dots after them,
+    /// and the crossed grey pair (where a tier has one) last of all.
+    fn paint_side_band(&mut self, tier: &BandTier, side: &BandSide) {
+        if !self.intersects(side.guard[0], side.guard[1], side.guard[2], side.guard[3]) {
+            return;
+        }
+        let pal = palette();
+        let band_width = 7;
+        let trim_width = 3;
+        self.span(
+            [side.floor_x, 0, tier.start_z],
+            [band_width, 1, side.floor_depth],
+            pal.gray,
+        );
+        self.water_span(
+            [side.floor_x, 1, tier.water_start_z],
+            [
+                band_width,
+                tier.water_top,
+                side.floor_depth + tier.start_z - tier.water_start_z,
+            ],
+        );
+        self.span(
+            [side.trim_x, tier.trim_y, tier.trim_start_z],
+            [trim_width, 1, tier.trim_depth],
+            pal.gray,
+        );
+        if tier.bright_strip {
+            self.span(
+                [side.trim_x, tier.trim_y, tier.start_z],
+                [trim_width, 1, 1],
+                pal.light,
+            );
+        }
+        self.stepped_ridge(tier, side, pal.light);
+        let dot_x = side.edge_x + side.inward * 5;
+        self.dot_run(
+            pal.light,
+            [dot_x, tier.dot_y, tier.dot_start_z],
+            [0, 0, 3],
+            tier.dot_count,
+        );
+        if let Some(extra_z) = tier.extra_dot_z {
+            self.set(pal.light, dot_x, tier.dot_y, extra_z);
+        }
+        if side.repeat_ridge {
+            self.stepped_ridge(tier, side, pal.light);
+        }
+        if let Some(cross_z) = tier.pair_z {
+            self.span([side.trim_x, 1, cross_z], [trim_width, 3, 1], pal.gray);
+            self.span([dot_x, 1, cross_z - 1], [1, 3, 3], pal.gray);
+        }
+    }
+}
+
+/// What a wall tier adds to its two side bands.
+struct BandTier {
+    /// The z the bands start at.
+    start_z: i32,
+    /// The water extent upward from y 1.
+    water_top: i32,
+    /// The z the water starts at (one past the floor on the top tier).
+    water_start_z: i32,
+    /// The trim strip's height and z run.
+    trim_y: i32,
+    trim_start_z: i32,
+    trim_depth: i32,
+    /// A single bright trim row at the band's start, before the climbing lines.
+    bright_strip: bool,
+    /// The climbing lines: height of the lowest, far z, and per-step shortening.
+    ridge_top: i32,
+    ridge_far_z: i32,
+    ridge_shrink: i32,
+    /// The dotted deco row: height, first z, and how many dots.
+    dot_y: i32,
+    dot_start_z: i32,
+    dot_count: i32,
+    /// One extra dot past the row, where a tier has one.
+    extra_dot_z: Option<i32>,
+    /// The z of the crossed pair painted last, where a tier has one.
+    pair_z: Option<i32>,
+}
+
+/// One side of a wall band: its guard box, floor column, trim column, outer
+/// edge and inward step, and whether the climbing lines are painted twice.
+struct BandSide {
+    /// The chunk-intersection guard box (x0, z0, x1, z1).
+    guard: [i32; 4],
+    floor_x: i32,
+    floor_depth: i32,
+    trim_x: i32,
+    edge_x: i32,
+    inward: i32,
+    repeat_ridge: bool,
 }
 
 /// The NBT of an elder guardian spawned by a monument at `pos`: centred on the block, facing
@@ -2037,46 +2195,61 @@ impl MonumentBuilding {
         );
     }
 
-    /// `generateLowerWall`.
+    /// The lowest wall band: two side bands at the building's outer edge and
+    /// the front band joining them.
     fn lower_wall(p: &mut Painter<'_, '_, '_, Self>) {
-        let k = palette();
-        if p.intersects(0, 21, 6, 58) {
-            p.fill([0, 0, 21, 6, 0, 57], k.gray);
-            p.water([0, 1, 21, 6, 7, 57]);
-            p.fill([4, 4, 21, 6, 4, 53], k.gray);
-            for i in 0..4 {
-                p.fill([i, i + 1, 21, i, i + 1, 57 - i], k.light);
-            }
-            for z in (23..53).step_by(3) {
-                p.set(k.light, 5, 5, z);
-            }
-            p.set(k.light, 5, 5, 52);
-            for i in 0..4 {
-                p.fill([i, i + 1, 21, i, i + 1, 57 - i], k.light);
-            }
-            p.fill([4, 1, 52, 6, 3, 52], k.gray);
-            p.fill([5, 1, 51, 5, 3, 53], k.gray);
-        }
-        if p.intersects(51, 21, 58, 58) {
-            p.fill([51, 0, 21, 57, 0, 57], k.gray);
-            p.water([51, 1, 21, 57, 7, 57]);
-            p.fill([51, 4, 21, 53, 4, 53], k.gray);
-            for i in 0..4 {
-                p.fill([57 - i, i + 1, 21, 57 - i, i + 1, 57 - i], k.light);
-            }
-            for z in (23..53).step_by(3) {
-                p.set(k.light, 52, 5, z);
-            }
-            p.set(k.light, 52, 5, 52);
-            p.fill([51, 1, 52, 53, 3, 52], k.gray);
-            p.fill([52, 1, 51, 52, 3, 53], k.gray);
-        }
+        Self::paint_low_band(p);
+    }
+
+    /// The lowest tier's bands. Placement order matters: the two side bands
+    /// first (west, then east), then the front band's floor, water and
+    /// climbing rows.
+    fn paint_low_band(p: &mut Painter<'_, '_, '_, Self>) {
+        let tier = BandTier {
+            start_z: 21,
+            water_top: 7,
+            water_start_z: 21,
+            trim_y: 4,
+            trim_start_z: 21,
+            trim_depth: 33,
+            bright_strip: false,
+            ridge_top: 1,
+            ridge_far_z: 57,
+            ridge_shrink: 1,
+            dot_y: 5,
+            dot_start_z: 23,
+            dot_count: 10,
+            extra_dot_z: Some(52),
+            pair_z: Some(52),
+        };
+        let west = BandSide {
+            guard: [0, 21, 6, 58],
+            floor_x: 0,
+            floor_depth: 37,
+            trim_x: 4,
+            edge_x: 0,
+            inward: 1,
+            repeat_ridge: true,
+        };
+        let east = BandSide {
+            guard: [51, 21, 58, 58],
+            floor_x: 51,
+            floor_depth: 37,
+            trim_x: 51,
+            edge_x: 57,
+            inward: -1,
+            repeat_ridge: false,
+        };
+        p.paint_side_band(&tier, &west);
+        p.paint_side_band(&tier, &east);
         if p.intersects(0, 51, 57, 57) {
-            p.fill([7, 0, 51, 50, 0, 57], k.gray);
-            p.water([7, 1, 51, 50, 10, 57]);
-            for i in 0..4 {
-                p.fill([i + 1, i + 1, 57 - i, 56 - i, i + 1, 57 - i], k.light);
-            }
+            let pal = palette();
+            p.span([7, 0, 51], [44, 1, 7], pal.gray);
+            p.water_span([7, 1, 51], [44, 10, 7]);
+            (0..4).for_each(|step| {
+                let run = 56 - step * 2;
+                p.span([step + 1, step + 1, 57 - step], [run, 1, 1], pal.light);
+            });
         }
     }
 
