@@ -1534,7 +1534,7 @@ async fn play_phase(
                 break;
             }
             match tokio::time::timeout(remaining, reader.read(&mut read_buf)).await {
-                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(0) | Err(_)) | Err(_) => break,
                 Ok(Ok(_)) => {}
             }
         }
