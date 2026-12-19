@@ -20,13 +20,10 @@ use plank_types::BlockPos;
 use super::{Flags, JUMP, LOOK, MOVE, reduced_tick_delay};
 use crate::entity::ai::AiCx;
 use crate::hooks::{Decision, EntityChangeBlock};
-use crate::world::events::WorldEvent;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 
 /// Entity event 10: the eating animation (`EntityEvent.EAT_GRASS`).
 pub const EAT_GRASS_EVENT: i8 = 10;
-/// Level event 2001: block break particles and sound.
-const DESTROY_BLOCK_EVENT: i32 = 2001;
 /// `#minecraft:edible_for_sheep`.
 const EDIBLE: &str = "minecraft:edible_for_sheep";
 
@@ -105,13 +102,8 @@ impl EatBlockGoal {
         let dirt = plank_data::blocks::default_state("minecraft:dirt").unwrap_or(0);
         if change_allowed(cx, below, dirt) {
             let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap_or(0);
-            cx.mob.world.context().events.push(WorldEvent::LevelEvent {
-                event: DESTROY_BLOCK_EVENT,
-                pos: below,
-                data: i32::from(grass),
-                global: false,
-                except: None,
-            });
+            let silent = cx.mob.base().silent;
+            crate::world::destroy_particles_event(cx.mob.world, silent, below, grass);
             cx.mob.set_block(below, dirt, UpdateFlags::CLIENTS);
         }
         crate::entity::mob::kinds::ate(cx.mob);

@@ -194,7 +194,8 @@ pub fn set_warning(world: &mut dyn BlockWorld, pos: BlockPos, level: i32) {
 }
 
 /// `SculkShriekerBlockEntity.tryGetPlayer`: the player of a source entity, through its
-/// projectile owner.
+/// projectile owner. 26.4 then resolves a block-attached entity or armor stand through its
+/// last damage source (`getLastDamagingEntity`), which survives the record's removal.
 pub fn try_get_player(world: &dyn BlockWorld, source: Option<EntityRef>) -> Option<EntityRef> {
     let source = source?;
     if matches!(source, EntityRef::Player(_)) {
@@ -203,14 +204,27 @@ pub fn try_get_player(world: &dyn BlockWorld, source: Option<EntityRef>) -> Opti
     let EntityRef::Stored(id) = source else {
         return None;
     };
-    let entity = world.context_ref().entities.get(id)?;
-    let owner = match &entity.kind {
-        crate::entity::EntityKind::Projectile(projectile) => projectile.common.owner,
-        crate::entity::EntityKind::Item(item) => item.owner,
-        _ => None,
-    }?;
-    let owner = crate::world::game_event::vibration::entity_by_uuid(world, owner)?;
-    matches!(owner, EntityRef::Player(_)).then_some(owner)
+    if let Some(entity) = world.context_ref().entities.get(id) {
+        let owner = match &entity.kind {
+            crate::entity::EntityKind::Projectile(projectile) => projectile.common.owner,
+            crate::entity::EntityKind::Item(item) => item.owner,
+            _ => None,
+        };
+        if let Some(owner) = owner
+            && let Some(owner) = crate::world::game_event::vibration::entity_by_uuid(world, owner)
+            && matches!(owner, EntityRef::Player(_))
+        {
+            return Some(owner);
+        }
+    }
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && let Some((last, _)) = world.context_ref().removed_last_damage.get(&id)
+        && let Some(causing) = last.causing
+        && matches!(causing, EntityRef::Player(_))
+    {
+        return Some(causing);
+    }
+    None
 }
 
 /// The shrieker state's top face height (`SculkShriekerBlock.TOP_Y`) is 0.5: the collision

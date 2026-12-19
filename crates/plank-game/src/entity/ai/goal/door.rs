@@ -246,7 +246,8 @@ impl BreakDoorGoal {
             cx.mob
                 .set_block(self.door_pos, replacement, UpdateFlags::ALL);
             level_event(cx.mob, 1021, self.door_pos, 0);
-            level_event(cx.mob, 2001, self.door_pos, i32::from(old));
+            let silent = cx.mob.base().silent;
+            crate::world::destroy_particles_event(cx.mob.world, silent, self.door_pos, old);
         }
     }
 

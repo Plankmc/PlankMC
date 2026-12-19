@@ -228,6 +228,9 @@ pub struct EntityBase {
     pub no_gravity: bool,
     /// `Silent`.
     pub silent: bool,
+    /// `extinguishSoundCooldown` (26.4; not saved): ticks until the fire-extinguished sound
+    /// may play again.
+    pub extinguish_sound_cooldown: i32,
     /// `Glowing`.
     pub glowing: bool,
     /// `CustomName`, as stored.
@@ -321,6 +324,7 @@ impl EntityBase {
             invulnerable_time: 0,
             no_gravity: false,
             silent: false,
+            extinguish_sound_cooldown: 0,
             glowing: false,
             custom_name: None,
             custom_name_visible: false,

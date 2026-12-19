@@ -42,6 +42,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::riding::jump_pending_scale;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::world::BlockWorld;
 
 /// `Horse.Variant` ids: seven coat colours.
 pub const VARIANTS: usize = 7;
@@ -723,9 +724,14 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     mob.mob.body.old_head_yaw = rotation.0;
     mob.mob.body.old_body_yaw = rotation.0;
     let on_ground = cx.base().on_ground;
+    // 26.4's server-player branch: the rider's client input resets the gallop counter too.
+    let client_reset = plank_data::game_data::current() == plank_data::GameVersion::V26_4 && {
+        let ride = cx.players.ride_input(rider);
+        !ride.forward || ride.backward
+    };
     let mut jump = None;
     if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        if input.z <= 0.0 {
+        if input.z <= 0.0 || client_reset {
             horse.gallop_sound_counter = 0;
         }
         if on_ground {
@@ -737,6 +743,114 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     }
     if let Some(scale) = jump {
         execute_riders_jump(cx, scale, input);
+    }
+}
+
+/// `AbstractHorse.playStepSound` (and `Llama`'s override): the step sound of the stored
+/// horse-family entity `id` stepping on `block_state` at `block_pos`, at the entity's
+/// position. A ridden horse that can gallop counts its gallop steps (wood steps while the
+/// counter warms up, the gallop sound every third step past five, silent between); a llama
+/// always steps with `entity.llama.step` at 0.15/1.0. Silent entities play nothing (the
+/// counter still runs).
+pub fn play_step_sound(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    block_pos: plank_types::BlockPos,
+    block_state: u16,
+) {
+    use crate::entity::EntityKind;
+    use crate::entity::events::EntityEvent;
+
+    let (pos, silent, source, baby, vehicle, can_gallop, is_llama) = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let is_llama = matches!(mob.species, Species::Llama(_) | Species::TraderLlama(_));
+        if abstract_horse::with_horse(mob, |_| ()).is_none() {
+            return;
+        }
+        let can_gallop = abstract_horse::with_horse(mob, |h| h.can_gallop).unwrap_or(false);
+        (
+            entity.base.pos,
+            entity.base.silent,
+            mob.sound_source(),
+            mob.is_baby(),
+            !entity.base.passenger_ids.is_empty(),
+            can_gallop,
+            is_llama,
+        )
+    };
+    let push = |world: &mut dyn BlockWorld, name: &str, volume: f32, pitch: f32| {
+        if silent {
+            return;
+        }
+        if let Some(sound) = crate::blocks::sign::sound_id(name) {
+            world.context().events.entities.push(EntityEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except: None,
+            });
+        }
+    };
+    if is_llama {
+        push(world, "minecraft:entity.llama.step", 0.15, 1.0);
+        return;
+    }
+    let step_physics = plank_data::physics::state;
+    if step_physics(block_state).is_some_and(|p| p.fluid != plank_data::physics::Fluid::Empty) {
+        return;
+    }
+    let above = world.state(plank_types::BlockPos::new(
+        block_pos.x,
+        block_pos.y + 1,
+        block_pos.z,
+    ));
+    let step_state =
+        if plank_data::blocks::block_of_state(above).is_some_and(|b| b.name == "minecraft:snow") {
+            above
+        } else {
+            block_state
+        };
+    let Some(step) = step_physics(step_state).map(plank_data::physics::StatePhysics::sound_type)
+    else {
+        return;
+    };
+    let (volume, pitch) = (step.volume * 0.15, step.pitch);
+    // 26.3's wooden sound types; 26.4's `#sounds_wooden` block sound sets name the same five.
+    let wooden = matches!(
+        step.name,
+        "wood" | "nether_wood" | "stem" | "cherry_wood" | "bamboo_wood"
+    );
+    if vehicle && can_gallop {
+        let mut gallop = false;
+        let mut warm_up = false;
+        if let Some(entity) = world.context().entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Some(horse) = abstract_horse::with_horse_mut(mob, |h| {
+                h.gallop_sound_counter += 1;
+                h.gallop_sound_counter
+            })
+        {
+            gallop = horse > 5 && horse % 3 == 0;
+            warm_up = horse <= 5;
+        }
+        if gallop {
+            push(world, "minecraft:entity.horse.gallop", volume, pitch);
+        } else if warm_up {
+            push(world, "minecraft:entity.horse.step_wood", volume, pitch);
+        }
+    } else if wooden {
+        push(world, "minecraft:entity.horse.step_wood", volume, pitch);
+    } else if baby {
+        push(world, "minecraft:entity.horse.step_baby", volume, pitch);
+    } else {
+        push(world, "minecraft:entity.horse.step", volume, pitch);
     }
 }
 
@@ -872,7 +986,10 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
                 horse.tail_counter = 0;
             }
         }
-        if horse.sprint_counter > 0 {
+        // `sprintCounter` was removed in 26.4; 26.3 counts it up to 300 and resets.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+            && horse.sprint_counter > 0
+        {
             horse.sprint_counter += 1;
             if horse.sprint_counter > 300 {
                 horse.sprint_counter = 0;
