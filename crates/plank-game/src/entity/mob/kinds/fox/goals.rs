@@ -244,18 +244,27 @@ impl PounceGoal {
         }
     }
 
+    /// Whether the leap is off the ground: airborne, pitched, or rising fast.
+    fn leap_airborne(body: &crate::entity::EntityBase) -> bool {
+        let pitched = body.pitch.abs() >= 15.0;
+        let vertical_square = body.motion.y * body.motion.y;
+        let rising_fast = vertical_square >= 0.05;
+        !body.on_ground || pitched || rising_fast
+    }
+
     /// `canContinueToUse`: a target while rising, pitched or airborne.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let Some(target) = cx.mob.target() else {
+        // The faceplant veto reads only the fox's own flags, so it can go first.
+        if fox(cx.mob).is_some_and(|data| data.faceplanted()) {
+            return false;
+        }
+        let Some(prey) = cx.mob.target() else {
             return false;
         };
-        let Some(_facts) = cx.mob.living(target) else {
+        if cx.mob.living(prey).is_none() {
             return false;
-        };
-        let base = cx.mob.base();
-        let yd = base.motion.y;
-        let airborne = yd * yd >= 0.05 || base.pitch.abs() >= 15.0 || !base.on_ground;
-        airborne && !fox(cx.mob).is_some_and(|data| data.faceplanted())
+        }
+        Self::leap_airborne(cx.mob.base())
     }
 
     /// `isInterruptable`: no.
