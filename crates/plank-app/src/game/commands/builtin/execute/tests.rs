@@ -862,3 +862,22 @@ fn align_accepts_an_empty_swizzle() {
     );
 }
 
+#[test]
+fn store_narrows_like_java() {
+    let mut levels = levels();
+    // Java's (byte)(1 * 200) is -56 and (short)(1 * 40000) is -25536; a saturating
+    // float-to-integer cast would give 127 and 32767.
+    levels.rcon(
+        "execute store result storage test:cast b byte 200 run setblock 21 64 21 minecraft:stone",
+    );
+    levels.rcon(
+        "execute store result storage test:cast s short 40000 run setblock 22 64 22 minecraft:stone",
+    );
+    let storage = levels
+        .state
+        .command_storage()
+        .get(&plank_types::Identifier::parse("test:cast").unwrap());
+    assert_eq!(storage.get("b"), Some(&plank_nbt::Tag::Byte(-56)));
+    assert_eq!(storage.get("s"), Some(&plank_nbt::Tag::Short(-25536)));
+}
+

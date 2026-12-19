@@ -249,7 +249,9 @@ impl StoreKind {
         }
     }
 
-    /// The tag of `value` scaled, with Java's saturating float-to-integer casts.
+    /// The tag of `value` scaled, with Java's narrowing casts: a double narrows to the
+    /// integer type by saturating (NaN to 0) and then wrapping to the type's width, so a
+    /// byte is `(byte)(int)(value * scale)`, not a saturating float-to-byte cast.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
@@ -258,8 +260,8 @@ impl StoreKind {
     fn tag(self, value: i32, scale: f64) -> Tag {
         let scaled = f64::from(value) * scale;
         match self {
-            Self::Byte => Tag::Byte(scaled as i8),
-            Self::Short => Tag::Short(scaled as i16),
+            Self::Byte => Tag::Byte((scaled as i32) as i8),
+            Self::Short => Tag::Short((scaled as i32) as i16),
             Self::Int => Tag::Int(scaled as i32),
             Self::Long => Tag::Long(scaled as i64),
             Self::Float => Tag::Float(scaled as f32),
