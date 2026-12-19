@@ -677,24 +677,29 @@ impl RoomGraph {
         }
     }
 
-    /// `findSource(scanIndex)`: whether the entry room is reachable through open faces,
+    /// Whether the entry room is reachable from `room` through open faces,
     /// marking visited rooms with `scan`.
     fn find_source(&mut self, room: usize, scan: i32) -> bool {
-        if self.rooms[room].is_source {
-            return true;
+        self.reach_entry(room, scan)
+    }
+
+    /// The reachability walk behind [`Self::find_source`]. Order matters: the
+    /// entry test comes before marking (the entry room itself is never
+    /// marked), marking comes before any neighbour is explored, faces are
+    /// tried in order, and the walk stops at the first successful face.
+    fn reach_entry(&mut self, from: usize, stamp: i32) -> bool {
+        let is_entry = self.rooms[from].is_source;
+        let linked = self.rooms[from].connections;
+        let opened = self.rooms[from].has_opening;
+        is_entry || {
+            self.rooms[from].scan_index = stamp;
+            (0..FACE_STEPS.len()).any(|via| {
+                linked[via].is_some_and(|next_room| {
+                    let unvisited = self.rooms[next_room].scan_index != stamp;
+                    opened[via] && unvisited && self.reach_entry(next_room, stamp)
+                })
+            })
         }
-        self.rooms[room].scan_index = scan;
-        for face in 0..6 {
-            let def = &self.rooms[room];
-            if let Some(next) = def.connections[face]
-                && def.has_opening[face]
-                && self.rooms[next].scan_index != scan
-                && self.find_source(next, scan)
-            {
-                return true;
-            }
-        }
-        false
     }
 }
 
