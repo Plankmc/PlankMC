@@ -809,19 +809,22 @@ fn wolf_data_of(mob: &Mob) -> Option<&WolfData> {
 /// `Wolf.canMate(partner)`'s kind part: only a tamed wolf mates, and never with a sitting
 /// partner (`wolf.isInSittingPose() ? false : ...`).
 pub fn mate_allowed(cx: &MobCtx<'_>, partner: i32) -> bool {
-    let Some(wolf) = wolf_data(cx) else {
-        return false;
-    };
-    if !wolf.tame.tame {
+    // Only a tame wolf mates at all; anything else is refused before the
+    // partner is even looked up.
+    if wolf_data(cx).is_none_or(|wolf| !wolf.tame.tame) {
         return false;
     }
-    let Some(partner) = cx.world.context_ref().entities.get(partner) else {
-        return false;
-    };
-    let crate::entity::EntityKind::Mob(partner) = &partner.kind else {
-        return false;
-    };
-    wolf_data_of(partner).is_some_and(|partner| !partner.tame.sitting)
+    // The partner must be found in the world as a wolf that is not sitting.
+    let partner_wolf =
+        cx.world
+            .context_ref()
+            .entities
+            .get(partner)
+            .and_then(|entity| match &entity.kind {
+                crate::entity::EntityKind::Mob(partner) => wolf_data_of(partner),
+                _ => None,
+            });
+    partner_wolf.is_some_and(|partner| !partner.tame.sitting)
 }
 
 /// Stores the wolf fields of the mob in `cx` and writes its synched values.
