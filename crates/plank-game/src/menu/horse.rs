@@ -219,6 +219,7 @@ mod tests {
             creative: false,
             spectator: false,
             present: true,
+            immobile: false,
             levels: 0,
         }
     }
@@ -358,6 +359,7 @@ mod tests {
                 external: None,
                 local_changed: false,
                 local_notifications: 0,
+                take_craft: crate::menu::TakeCraft::Removed,
             };
             logic.quick_move_stack(core, &mut access, &player(), hotbar, &mut out)
         };

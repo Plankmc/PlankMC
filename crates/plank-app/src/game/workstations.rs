@@ -161,6 +161,8 @@ pub(crate) fn open(
         player.living().experience.seed,
         random_seed,
     );
+    // The menu's result takes award the `crafted` statistic into the player's book.
+    ctx.set_book(player.recipes().ctx.clone());
     let id = player.inventory_mut().menus.next_container_id();
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);
@@ -463,10 +465,10 @@ pub(crate) fn button_click(
     let Some(player) = state.players.get(&connection) else {
         return true;
     };
-    if player.is_spectator() || !still_valid(state, connection) {
+    let ps = player_state(player);
+    if player.is_spectator() || ps.immobile || !still_valid(state, connection) {
         return true;
     }
-    let ps = player_state(player);
     let mut out = MenuOutput::default();
     with_menus(state, connection, |menus, items, _, _| {
         if menus.click_menu_button(items, &ps, button, &mut out) {

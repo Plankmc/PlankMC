@@ -1940,10 +1940,12 @@ impl ServerState {
                 // `removeAll` goes through the normal remove), so the chunk save below does not
                 // keep a copy.
                 state.remove_pearls(*connection);
+                // Paper disconnects every player after saving them, before the chunk save:
+                // an open menu's contents drop as entities now and are saved with the chunks.
+                inventory::before_shutdown_save(state, *connection);
             });
             let world_uuid = self.world_uuid_of(level);
             if let Some(player) = self.players.get_mut(connection) {
-                inventory::before_shutdown_save(player);
                 save_player(self.storage.as_ref(), world_uuid, player);
             }
         }

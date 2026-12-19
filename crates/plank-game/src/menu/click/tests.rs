@@ -55,6 +55,7 @@ impl Harness {
                 creative: false,
                 spectator: false,
                 present: true,
+                immobile: false,
                 levels: 0,
             },
             chest: vec![ItemSlot::Empty; 27],
@@ -313,6 +314,23 @@ fn spectator_click_is_skipped_and_resynced() {
         ]
     );
     assert_eq!(h.inv.stack(9).unwrap(), item("stone", 10));
+}
+
+/// Paper's `isImmobile` guard: a dead, dying or sleeping player's clicks are ignored
+/// outright (no click, no resync), unlike a spectator's skipped clicks above.
+#[test]
+fn immobile_click_is_ignored_entirely() {
+    let mut h = Harness::new().with(9, item("stone", 10));
+    h.player.immobile = true;
+    for input in [ClickInput::Pickup, ClickInput::QuickMove, ClickInput::Throw] {
+        let out = h.blind(9, 0, input);
+        assert!(
+            out.packets.is_empty() && out.drops.is_empty(),
+            "{input:?}: {out:?}"
+        );
+        assert_eq!(h.inv.stack(9).unwrap(), item("stone", 10));
+        assert!(h.carried().is_empty());
+    }
 }
 
 #[test]
@@ -972,6 +990,7 @@ fn changes_of(
         creative: false,
         spectator: false,
         present: true,
+        immobile: false,
         levels: 0,
     };
     let mut local = Vec::new();
@@ -983,6 +1002,7 @@ fn changes_of(
             external: Some(&mut *contents),
             local_changed: false,
             local_notifications: 0,
+            take_craft: crate::menu::TakeCraft::Removed,
         };
         super::do_click(
             core,

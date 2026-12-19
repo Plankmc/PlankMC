@@ -68,6 +68,25 @@ fn one_item_loses_its_enchantments_but_keeps_curses() {
     assert_eq!(repair_cost(&result), 1);
 }
 
+/// Vanilla never overrides `canTakeItemForPickAll` for the grindstone: a double-click
+/// elsewhere collects matching stacks including the result.
+#[test]
+fn double_click_collects_the_result() {
+    let mut h = harness();
+    h.put(
+        SLOT_INPUT,
+        enchanted("minecraft:enchanted_book", &[("minecraft:sharpness", 1)]),
+    );
+    let result = h.local(SLOT_RESULT);
+    assert_eq!(result.item().name(), "minecraft:book");
+    h.menu().core.carried = result.copy_with_count(3);
+    // Menu slot 3 is the first main-inventory slot (empty): double-click there.
+    h.click(3, 0, ClickInput::PickupAll);
+    assert_eq!(h.carried(), result.copy_with_count(4));
+    assert!(h.local(SLOT_INPUT).is_empty());
+    assert!(h.local(SLOT_RESULT).is_empty());
+}
+
 #[test]
 fn an_item_without_enchantments_gives_nothing_alone() {
     let mut h = harness();

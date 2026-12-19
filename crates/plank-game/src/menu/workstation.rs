@@ -93,6 +93,9 @@ pub struct WorkShared {
     pub random: LegacyRandom,
     /// What the menus asked for since the application last drained them.
     pub effects: Vec<WorkEffect>,
+    /// The player's recipe book, for the `crafted` statistic of a taken result (set by the
+    /// application when the menu opens; `None` in tests without a book).
+    pub book: Option<super::crafting::CraftingContext>,
 }
 
 /// A workstation menu's link to the application (one game thread: the lock is never
@@ -120,6 +123,7 @@ impl WorkContext {
             maps: std::collections::HashMap::new(),
             random: LegacyRandom::new(random_seed),
             effects: Vec::new(),
+            book: None,
         })))
     }
 
@@ -148,6 +152,19 @@ impl WorkContext {
     /// The effects asked since the last call, in order.
     pub fn take_effects(&self) -> Vec<WorkEffect> {
         std::mem::take(&mut self.lock().effects)
+    }
+
+    /// Sets the player's recipe book (the application, when the menu opens).
+    pub fn set_book(&self, book: super::crafting::CraftingContext) {
+        self.lock().book = Some(book);
+    }
+
+    /// Remembers a taken result for the `crafted` statistic, when a book is set.
+    pub fn note_result(&self, stack: ItemStack) {
+        let book = self.lock().book.clone();
+        if let Some(book) = book {
+            book.lock().book.note_result(stack);
+        }
     }
 }
 
@@ -459,6 +476,7 @@ pub(crate) mod harness {
                 creative: false,
                 spectator: false,
                 present: true,
+                immobile: false,
                 levels,
             };
             ctx.refresh(levels, false);

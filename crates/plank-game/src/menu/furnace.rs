@@ -54,7 +54,9 @@ use super::chest::{menu_type_id, storage_slots};
 use super::crafting::CraftingContext;
 use super::quick_move::move_item_stack_to;
 use super::slot::{SlotKind, is_cooking_fuel};
-use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState, SharedData, Storage};
+use super::{
+    Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState, SharedData, Storage, TakeCraft,
+};
 use crate::block_entity::furnace::award_used_recipes;
 use crate::inventory::player::{ItemDrop, PlayerInventory};
 use crate::recipe::cooking;
@@ -127,6 +129,11 @@ impl FurnaceAwards {
         self.payouts.fetch_add(1, Ordering::Relaxed);
         let used = self.used();
         award_used_recipes(&used, &mut self.book.lock().book)
+    }
+
+    /// Remembers a taken result for the `crafted` statistic.
+    fn note_result(&self, stack: ItemStack) {
+        self.book.lock().book.note_result(stack);
     }
 
     /// Whether a result was taken since the last call (the experience of the furnace's
@@ -217,22 +224,42 @@ impl MenuLogic for FurnaceMenu {
         if stack.count() == clicked.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(core, access, index, &stack, out);
+        if index == RESULT_SLOT {
+            // `onQuickCraft` counts what moved; `onTake` then gets the clicked stack so the
+            // count has an item to name even when everything moved.
+            access.take_craft = TakeCraft::Quick(clicked.count() - stack.count());
+            self.on_take(core, access, index, &clicked, out);
+        } else {
+            self.on_take(core, access, index, &stack, out);
+        }
         clicked
     }
 
-    /// `Slot.onTake`: the result slot awards the furnace's recipes; every slot then calls its
+    /// `Slot.onTake`: the result slot awards the furnace's recipes and the `crafted`
+    /// statistic by `removeCount` (a removal's taken count, a quick move's moved count, and
+    /// nothing for a swap, which sets the slot without removing); every slot then calls its
     /// `setChanged`.
     fn on_take(
         &mut self,
         core: &mut MenuCore,
         access: &mut Access<'_>,
         index: usize,
-        _taken: &ItemStack,
+        taken: &ItemStack,
         _out: &mut MenuOutput,
     ) {
         if index == RESULT_SLOT {
             self.award();
+            let count = match std::mem::take(&mut access.take_craft) {
+                TakeCraft::Removed => taken.count(),
+                TakeCraft::Quick(count) => count,
+                TakeCraft::Swap(_) => 0,
+            };
+            if count > 0
+                && !taken.is_empty()
+                && let Some(awards) = &self.awards
+            {
+                awards.note_result(taken.copy_with_count(count));
+            }
         }
         if let Some(slot) = core.slots.get(index) {
             access.set_changed(slot);
@@ -397,6 +424,7 @@ mod tests {
         creative: false,
         spectator: false,
         present: true,
+        immobile: false,
         levels: 0,
     };
 
@@ -804,6 +832,36 @@ mod tests {
         u.click(0, 0, ClickInput::Pickup);
         assert_eq!(u.carried(), item("iron_ore", 1));
         assert!(u.pending().is_empty());
+    }
+
+    /// `FurnaceResultSlot.checkTakeAchievements` awards `crafted` by `removeCount`: the
+    /// amount a pickup/throw removed, the amount a quick move moved (`onQuickCraft`), and
+    /// nothing for a swap (no `onSwapCraft` override, the slot is set, not removed).
+    #[test]
+    fn taking_the_result_notes_the_crafted_count() {
+        let mut h = Harness::new("minecraft:furnace");
+        let results = |h: &Harness| h.ctx.lock().book.take_pending_results();
+        h.set(2, item("iron_ingot", 3));
+        // A right click takes half.
+        h.click(2, 1, ClickInput::Pickup);
+        assert_eq!(results(&h), [item("iron_ingot", 2)]);
+        h.click(2, 0, ClickInput::Pickup);
+        assert_eq!(results(&h), [item("iron_ingot", 1)]);
+        // A quick move counts what moved.
+        h.set(2, item("iron_ingot", 3));
+        h.click(2, 0, ClickInput::QuickMove);
+        assert_eq!(h.inv(8), item("iron_ingot", 3));
+        assert_eq!(results(&h), [item("iron_ingot", 3)]);
+        // A swap into an empty hotbar slot awards no crafted count.
+        h.set(2, item("iron_ingot", 2));
+        h.click(2, 0, ClickInput::Swap);
+        assert_eq!(h.inv(0), item("iron_ingot", 2));
+        assert!(results(&h).is_empty());
+        // A throw counts what was thrown (with an empty cursor, as `THROW` requires).
+        h.carry(ItemStack::EMPTY);
+        h.set(2, item("iron_ingot", 4));
+        h.click(2, 0, ClickInput::Throw);
+        assert_eq!(results(&h), [item("iron_ingot", 1)]);
     }
 
     /// D16 (S6): every result take counts one payout, read once; the payout itself

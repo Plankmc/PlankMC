@@ -18,6 +18,7 @@ fn player() -> PlayerState {
         creative: false,
         spectator: false,
         present: true,
+        immobile: false,
         levels: 0,
     }
 }
@@ -225,6 +226,7 @@ fn m11e_me_selection_hint_prefers_its_offer() {
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: crate::menu::TakeCraft::Removed,
         };
         menu.logic
             .as_merchant()
@@ -277,6 +279,7 @@ fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: crate::menu::TakeCraft::Removed,
         };
         menu.logic
             .as_merchant()
@@ -326,6 +329,7 @@ fn m11e_me_quick_move_result_checks_capacity_then_defers() {
             external: None,
             local_changed: false,
             local_notifications: 0,
+            take_craft: crate::menu::TakeCraft::Removed,
         };
         menu.logic
             .as_merchant()
@@ -380,6 +384,7 @@ fn m11e_me_removed_drops_when_the_player_is_gone() {
     let mut out = MenuOutput::default();
     let gone = PlayerState {
         present: false,
+        immobile: false,
         ..player()
     };
     h.menus.close(&mut h.inventory, None, &gone, &mut out);
@@ -402,6 +407,7 @@ fn m11e_me_dry_run_move_sees_the_capacity() {
         external: None,
         local_changed: false,
         local_notifications: 0,
+        take_craft: crate::menu::TakeCraft::Removed,
     };
     assert!(can_move_item_stack_to(
         &menu.core,
