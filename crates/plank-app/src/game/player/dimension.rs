@@ -376,9 +376,19 @@ impl ServerState {
             player.living.experience.force_sync();
             player.reset_health_sync();
         }
+        // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+        let ignored = self
+            .players
+            .get(&connection)
+            .is_some_and(|player| player.is_spectator())
+            && !self
+                .world
+                .level_state
+                .rules()
+                .get_bool("spectators_generate_chunks");
         self.world
             .chunks
-            .add_player(connection, center, self.tick_count);
+            .add_player_with(connection, center, self.tick_count, ignored);
         // Moonrise schedules the new tickets' loads at once.
         self.world.chunks.issue_loads_now(self.storage.as_ref());
         if let AfterTransition::PearlLanding { cooldown } = transition.after {
@@ -405,9 +415,16 @@ impl ServerState {
         }
         let ticket = transition.after.ticket(player.pos());
         if let Some(center) = player.take_moved_chunk() {
+            // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+            let ignored = player.is_spectator()
+                && !self
+                    .world
+                    .level_state
+                    .rules()
+                    .get_bool("spectators_generate_chunks");
             self.world
                 .chunks
-                .move_player(connection, center, self.tick_count);
+                .move_player_with(connection, center, self.tick_count, ignored);
             self.world.chunks.issue_loads_now(self.storage.as_ref());
         }
         self.tracking.on_packet(

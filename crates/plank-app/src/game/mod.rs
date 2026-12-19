@@ -913,9 +913,20 @@ impl ServerState {
                 let before = player.pos();
                 player.handle_packet(packet, &self.world, &self.settings);
                 if let Some(center) = player.take_moved_chunk() {
-                    self.world
-                        .chunks
-                        .move_player(connection, center, self.tick_count);
+                    // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule
+                    // is off.
+                    let ignored = player.is_spectator()
+                        && !self
+                            .world
+                            .level_state
+                            .rules()
+                            .get_bool("spectators_generate_chunks");
+                    self.world.chunks.move_player_with(
+                        connection,
+                        center,
+                        self.tick_count,
+                        ignored,
+                    );
                 }
                 let hat_changed = player.show_hat() != hat;
                 // M4 W1-A: sneaking, sprinting, arm swings and locator bar updates.
@@ -1396,9 +1407,19 @@ impl ServerState {
             "{}",
             chat::spawn_log_line(&name, address, entity_id, self.world.name(), pos)
         );
+        // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+        let ignored = self
+            .players
+            .get(&connection)
+            .is_some_and(Player::is_spectator)
+            && !self
+                .world
+                .level_state
+                .rules()
+                .get_bool("spectators_generate_chunks");
         self.world
             .chunks
-            .add_player(connection, ticket_chunk, self.tick_count);
+            .add_player_with(connection, ticket_chunk, self.tick_count, ignored);
         self.player_saves.joined(connection, self.tick_count);
         if let Ok(mut players) = self.shared.players.lock() {
             players.push((name, id));
