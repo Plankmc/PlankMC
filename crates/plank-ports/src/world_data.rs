@@ -321,6 +321,11 @@ pub struct LevelData {
     /// The level's saved maps (`maps/<id>` saved data): the map id and the document's `data`
     /// compound, in id order.
     pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The level's own difficulty (Paper's per-level difficulty, from the level's
+    /// `difficulty_settings` overrides; the overworld's when the level has none).
+    pub difficulty: Difficulty,
+    /// Whether the level's difficulty is locked.
+    pub difficulty_locked: bool,
 }
 
 /// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
@@ -774,6 +779,8 @@ mod tests {
                 ..BorderSettings::DEFAULT
             },
             maps: Vec::new(),
+            difficulty: Difficulty::Hard,
+            difficulty_locked: true,
         });
         assert_eq!(
             info.generator_of(LevelId::END),

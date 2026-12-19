@@ -386,6 +386,42 @@ fn hardcore_respawn_broadcasts_the_spectator_game_mode() {
     );
 }
 
+/// Paper's `/difficulty` is per level: the overworld's change leaves the nether at its
+/// own difficulty, and the nether's command compares against and sets only the nether's.
+#[test]
+fn difficulty_is_per_level_like_paper() {
+    use plank_types::Difficulty;
+
+    let mut world = three_levels();
+    for data in &mut world.levels {
+        if data.level == LevelId::NETHER {
+            data.difficulty = Difficulty::Peaceful;
+        }
+    }
+    let (mut state, _storage, _rx) = state_with_levels(world, &[LevelId::NETHER]);
+    let nether = |state: &mut ServerState| {
+        state
+            .in_level(LevelId::NETHER, false, |state| state.difficulty())
+            .unwrap()
+    };
+    assert_eq!(state.difficulty(), Difficulty::Easy);
+    assert_eq!(nether(&mut state), Difficulty::Peaceful);
+    state.console_command("difficulty hard");
+    assert_eq!(state.difficulty(), Difficulty::Hard);
+    assert_eq!(
+        nether(&mut state),
+        Difficulty::Peaceful,
+        "a difficulty set in the overworld does not reach the nether"
+    );
+    state.console_command("execute in minecraft:the_nether run difficulty easy");
+    assert_eq!(nether(&mut state), Difficulty::Easy);
+    assert_eq!(
+        state.difficulty(),
+        Difficulty::Hard,
+        "a difficulty set in the nether does not reach the overworld"
+    );
+}
+
 /// A charged anchor in the nether is the respawn point there: one charge used, the
 /// deplete sound, and the player stays in the nether; a point in the nether whose block is
 /// gone sends the player to the overworld with `game_event` 0 and forgets the point.

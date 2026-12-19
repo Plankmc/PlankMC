@@ -220,6 +220,20 @@ impl LevelState {
         }
     }
 
+    /// The state of `level` as opened: the overworld's values, except the difficulty,
+    /// which Paper keeps per level (`level_overrides`): a level other than the overworld
+    /// starts at its own stored difficulty settings.
+    pub fn for_level(info: &WorldInfo, level: LevelId) -> Self {
+        let mut state = Self::new(info);
+        if level != LevelId::OVERWORLD
+            && let Some(data) = info.levels.iter().find(|data| data.level == level)
+        {
+            state.difficulty = data.difficulty;
+            state.difficulty_locked = data.difficulty_locked;
+        }
+        state
+    }
+
     /// One game tick while the game runs normally (the caller skips it while `/tick` freezes
     /// the game): the clocks while `advance_time` is on (`ServerClockManager.tick`), the
     /// weather (`ServerLevel.advanceWeatherCycle`), then the game time
@@ -406,6 +420,13 @@ impl LevelState {
     }
 
     /// `MinecraftServer.setDifficultyLocked`; returns the packet to send to every player.
+    /// Sets the difficulty values without a packet (the level hand-over in `levels` keeps
+    /// each level's own difficulty in the shared level state).
+    pub fn set_difficulty_values(&mut self, difficulty: Difficulty, locked: bool) {
+        self.difficulty = difficulty;
+        self.difficulty_locked = locked;
+    }
+
     pub fn set_difficulty_locked(&mut self, locked: bool) -> ChangeDifficulty {
         self.difficulty_locked = locked;
         self.difficulty_packet()
