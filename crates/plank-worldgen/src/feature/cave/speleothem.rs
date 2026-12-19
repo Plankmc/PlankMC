@@ -986,6 +986,34 @@ impl SpeleothemCluster {
             north_reach: self.radius.sample(random),
         }
     }
+
+    /// Sweeps the drawn reaches column by column around `anchor`. Column
+    /// order matters: east offsets sweep outer, north offsets inner.
+    fn sweep_cluster_columns(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        draws: &mut Random,
+        anchor: BlockPos,
+        sweep: ClusterSweep,
+    ) {
+        for east in -sweep.east_reach..=sweep.east_reach {
+            for north in -sweep.north_reach..=sweep.north_reach {
+                let growth_chance = self.chance(sweep.east_reach, sweep.north_reach, east, north);
+                let column_pos = offset(anchor, east, 0, north);
+                self.grow_cluster_column(
+                    level,
+                    draws,
+                    column_pos,
+                    east,
+                    north,
+                    sweep.wetness_share,
+                    growth_chance,
+                    sweep.tallest,
+                    sweep.fill_density,
+                );
+            }
+        }
+    }
 }
 
 /// The values drawn once for a whole cluster placement, before the column
@@ -1002,33 +1030,16 @@ struct ClusterSweep {
 impl Placer for SpeleothemCluster {
     fn place(
         &self,
-        context: &mut FeatureContext<'_, '_>,
-        random: &mut Random,
-        origin: BlockPos,
+        placement_context: &mut FeatureContext<'_, '_>,
+        draws: &mut Random,
+        anchor: BlockPos,
     ) -> bool {
-        let level: &mut FeatureLevel<'_> = context.level;
-        if !is_empty_or_water(level.block(origin)) {
+        let feature_level: &mut FeatureLevel<'_> = placement_context.level;
+        if !is_empty_or_water(feature_level.block(anchor)) {
             return false;
         }
-        let sweep = self.draw_cluster_sweep(random);
-        // Column order matters: east offsets sweep outer, north offsets inner.
-        for east in -sweep.east_reach..=sweep.east_reach {
-            for north in -sweep.north_reach..=sweep.north_reach {
-                let growth_chance = self.chance(sweep.east_reach, sweep.north_reach, east, north);
-                let column_pos = offset(origin, east, 0, north);
-                self.grow_cluster_column(
-                    level,
-                    random,
-                    column_pos,
-                    east,
-                    north,
-                    sweep.wetness_share,
-                    growth_chance,
-                    sweep.tallest,
-                    sweep.fill_density,
-                );
-            }
-        }
+        let sweep = self.draw_cluster_sweep(draws);
+        self.sweep_cluster_columns(feature_level, draws, anchor, sweep);
         true
     }
 }
