@@ -844,3 +844,21 @@ fn a_dead_villager_frees_its_bed_in_the_level_of_the_memory() {
     });
     assert_eq!(free, [Some(0), Some(1)], "overworld, nether");
 }
+
+#[test]
+fn align_accepts_an_empty_swizzle() {
+    let mut levels = levels();
+    // Vanilla's SwizzleArgument reads an empty set: aligning no axis changes nothing.
+    levels.rcon("execute align  run setblock 20 64 20 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(20, 64, 20)),
+        stone()
+    );
+    // The invalid message is vanilla's, with no argument of its own.
+    let answer = levels.rcon("execute align q run say no");
+    assert!(
+        answer.contains("Invalid swizzle: expected combination of 'x', 'y' and 'z'"),
+        "{answer}"
+    );
+}
+

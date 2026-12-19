@@ -1613,23 +1613,9 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         registry,
         execute,
         |context, _| {
+            // The argument already read a valid swizzle (possibly empty, which changes
+            // nothing, like vanilla's empty EnumSet).
             let axes = context.argument::<String>("axes")?.clone();
-            let mut seen = [false; 3];
-            let valid = !axes.is_empty()
-                && axes.chars().all(|c| match c {
-                    'x' => !std::mem::replace(&mut seen[0], true),
-                    'y' => !std::mem::replace(&mut seen[1], true),
-                    'z' => !std::mem::replace(&mut seen[2], true),
-                    _ => false,
-                });
-            if !valid {
-                return Err(command_error_key_with(
-                    "argument.swizzle.invalid",
-                    vec![plank_types::text::TranslationArg::Component(
-                        plank_types::TextComponent::text(axes),
-                    )],
-                ));
-            }
             let mut source = context.source().clone();
             let pos = source.pos;
             source.pos = Vec3::new(
