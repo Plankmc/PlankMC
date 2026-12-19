@@ -334,59 +334,99 @@ fn find_suitable_y(
     surface_y: i32,
     bbox: &BoundingBox,
 ) -> i32 {
-    let min_y = env.level.min_y + 15;
-    let y_span = bbox.y_span();
-    let new_y = match placement {
-        VerticalPlacement::InNether => {
-            if air_pocket {
-                between_inclusive(random, 32, 100)
-            } else if random.next_float() < 0.5 {
-                between_inclusive(random, 27, 29)
-            } else {
-                between_inclusive(random, 29, 100)
-            }
-        }
-        VerticalPlacement::InMountain => within_interval(random, 70, surface_y - y_span),
-        VerticalPlacement::Underground => within_interval(random, min_y, surface_y - y_span),
-        VerticalPlacement::PartlyBuried => surface_y - y_span + between_inclusive(random, 2, 8),
-        VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor => surface_y,
-    };
-    let columns = [
+    let floor_limit = env.level.min_y + 15;
+    let starting = starting_height(
+        random,
+        placement,
+        air_pocket,
+        surface_y,
+        bbox.y_span(),
+        floor_limit,
+    );
+    // Corner fetch order matters: the four bottom corners, in box order.
+    let corner_columns = [
         env.base_column(bbox.min_x, bbox.min_z),
         env.base_column(bbox.max_x, bbox.min_z),
         env.base_column(bbox.min_x, bbox.max_z),
         env.base_column(bbox.max_x, bbox.max_z),
     ];
-    let heightmap = match placement {
+    let ground_kind = match placement {
         VerticalPlacement::OnOceanFloor => HeightmapKind::OceanFloorWg,
         _ => HeightmapKind::WorldSurfaceWg,
     };
-    // 26.4 reads the column kinds (a solid entry on the ocean floor, a non-air entry
-    // elsewhere); 26.3 tests the placement heightmap's predicate on the concrete state. On
-    // noise columns the two count the same corners; a custom flat layer is where they part.
-    let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-    let mut projected = new_y;
-    while projected > min_y {
-        let solid = columns
-            .iter()
-            .filter(|column| {
-                if version_26_4 {
-                    if placement == VerticalPlacement::OnOceanFloor {
-                        column.is_solid(projected)
-                    } else {
-                        !column.is_empty(projected)
-                    }
-                } else {
-                    heightmap.matches(column.block(projected))
-                }
-            })
-            .count();
-        if solid >= 3 {
-            return projected;
+    // The current rule reads the column kinds (a solid entry on the ocean floor, a
+    // non-empty entry elsewhere); the older rule tests the placement heightmap's
+    // predicate on the concrete state. On noise columns the two count the same
+    // corners; a custom flat layer is where they part.
+    let use_column_kinds = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let mut candidate = starting;
+    while candidate > floor_limit {
+        if supported_corners(
+            &corner_columns,
+            candidate,
+            placement,
+            ground_kind,
+            use_column_kinds,
+        ) >= 3
+        {
+            return candidate;
         }
-        projected -= 1;
+        candidate -= 1;
     }
-    projected
+    candidate
+}
+
+/// The height the placement prefers before the corner test lowers it. Draw order matters:
+/// a nether portal without an air pocket rolls its coin first, and the intervals draw
+/// only when their low end sits below the high end.
+fn starting_height(
+    random: &mut Random,
+    placement: VerticalPlacement,
+    air_pocket: bool,
+    surface_y: i32,
+    box_height: i32,
+    floor_limit: i32,
+) -> i32 {
+    match placement {
+        VerticalPlacement::InNether if air_pocket => between_inclusive(random, 32, 100),
+        VerticalPlacement::InNether => {
+            if random.next_float() < 0.5 {
+                between_inclusive(random, 27, 29)
+            } else {
+                between_inclusive(random, 29, 100)
+            }
+        }
+        VerticalPlacement::InMountain => within_interval(random, 70, surface_y - box_height),
+        VerticalPlacement::Underground => {
+            within_interval(random, floor_limit, surface_y - box_height)
+        }
+        VerticalPlacement::PartlyBuried => surface_y - box_height + between_inclusive(random, 2, 8),
+        VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor => surface_y,
+    }
+}
+
+/// How many of the box's bottom corners stand on supporting ground at `level`.
+fn supported_corners(
+    columns: &[crate::structure::NoiseColumn],
+    level: i32,
+    placement: VerticalPlacement,
+    ground_kind: HeightmapKind,
+    use_column_kinds: bool,
+) -> usize {
+    columns
+        .iter()
+        .filter(|column| {
+            if use_column_kinds {
+                if placement == VerticalPlacement::OnOceanFloor {
+                    column.is_solid(level)
+                } else {
+                    !column.is_empty(level)
+                }
+            } else {
+                ground_kind.matches(column.block(level))
+            }
+        })
+        .count()
 }
 
 /// Blocks the portal code compares against, resolved once.
