@@ -599,23 +599,26 @@ impl SteppedColumnCluster {
             .find(|cell| self.can_place_at(level, *cell))
     }
 
-    /// `findAir`: walks up at most `limit` blocks to air, stopping at an excluded block.
-    fn find_air(
+    /// The first open air cell at or above `start`, testing at most `limit`
+    /// cells in ascending order and stopping at an excluded block.
+    fn ascend_to_open_air(
         &self,
         level: &FeatureLevel<'_>,
-        mut pos: BlockPos,
-        mut limit: i32,
+        start: BlockPos,
+        limit: i32,
     ) -> Option<BlockPos> {
-        while pos.y < level.max_y() && limit > 0 {
-            limit -= 1;
-            let state = level.block(pos);
+        for steps_up in 0..limit {
+            let cell = offset(start, 0, steps_up, 0);
+            if cell.y >= level.max_y() {
+                return None;
+            }
+            let state = level.block(cell);
             if self.cannot_place_on.contains(state) {
                 return None;
             }
             if blocks::is_air(state) {
-                return Some(pos);
+                return Some(cell);
             }
-            pos = offset(pos, 0, 1, 0);
         }
         None
     }
@@ -636,7 +639,7 @@ impl SteppedColumnCluster {
             let start = if self.can_replace.test(level, pos) {
                 self.descend_to_a_placeable_cell(level, pos, step_limit)
             } else {
-                self.find_air(level, pos, step_limit)
+                self.ascend_to_open_air(level, pos, step_limit)
             };
             let Some(mut cursor) = start else {
                 continue;
@@ -798,12 +801,12 @@ mod tests {
                 Some(above_floor)
             );
             assert_eq!(
-                cluster.find_air(&level, BlockPos::new(8, 20, 8), 1),
+                cluster.ascend_to_open_air(&level, BlockPos::new(8, 20, 8), 1),
                 None,
                 "one tested cell is not yet the air above the floor"
             );
             assert_eq!(
-                cluster.find_air(&level, BlockPos::new(8, 20, 8), 2),
+                cluster.ascend_to_open_air(&level, BlockPos::new(8, 20, 8), 2),
                 Some(above_floor)
             );
         });
