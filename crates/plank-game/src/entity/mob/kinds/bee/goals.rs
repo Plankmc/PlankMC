@@ -739,7 +739,7 @@ fn seek_distant_hive(cx: &mut AiCx<'_, '_>, hive: BlockPos) {
     if bee::is_too_far_away(cx.mob.base().pos, hive) {
         bee::drop_hive(cx.mob);
     } else {
-        seek_air_position_toward(cx, hive);
+        pathfind_randomly_towards(cx, hive);
     }
 }
 
@@ -837,7 +837,7 @@ fn air_step_reach(from: BlockPos, target: BlockPos) -> AirStepReach {
 /// step to it at speed 1, halving the visited-node multiplier first. All reach
 /// figures are settled before the search runs, and the step is only taken (with
 /// the halving) when the search found a position.
-fn seek_air_position_toward(cx: &mut AiCx<'_, '_>, target: BlockPos) {
+fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
     let anchor = crate::entity::ai::navigation::bottom_center(target);
     let reach = air_step_reach(cx.mob.base().block_pos(), target);
     // Narrowed to a float first, then widened: the angle limit keeps that form.
@@ -957,7 +957,7 @@ fn direct_flower_journey(cx: &mut AiCx<'_, '_>, flower: BlockPos) {
     if bee::is_too_far_away(cx.mob.base().pos, flower) {
         bee::drop_flower(cx.mob);
     } else {
-        seek_air_position_toward(cx, flower);
+        pathfind_randomly_towards(cx, flower);
     }
 }
 
