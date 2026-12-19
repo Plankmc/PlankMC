@@ -154,9 +154,11 @@ pub enum AppliedLoad {
 }
 
 /// Applies `stored` to the live entity `id` as `EntityDataAccessor.setData` does: `load`
-/// runs on the same entity, so every field the document makes it read changes and the
-/// fields it does not read (runtime-only state: the dragon's nearest crystal, a mob's
-/// target or aggressive flag, a projectile's in-ground timer) stay.
+/// runs on the same entity. The common fields are read onto the live base of every kind,
+/// keeping the runtime state no key writes (the id, the counters, the physics memory, the
+/// passenger links, the synched values); a mob's own record is read in place too (the
+/// dragon's nearest crystal, a mob's target or aggressive flag stay), while another kind's
+/// record is rebuilt from the document.
 pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> AppliedLoad {
     let Some(type_id) = world
         .context()
@@ -271,15 +273,15 @@ impl EntityBase {
         self.invulnerable = loaded.invulnerable;
         self.invulnerable_time = loaded.invulnerable_time;
         self.portal_cooldown = loaded.portal_cooldown;
-        self.custom_name = loaded.custom_name.clone();
+        self.custom_name.clone_from(&loaded.custom_name);
         self.custom_name_visible = loaded.custom_name_visible;
         self.silent = loaded.silent;
         self.no_gravity = loaded.no_gravity;
         self.glowing = loaded.glowing;
         self.ticks_frozen = loaded.ticks_frozen;
         self.has_visual_fire = loaded.has_visual_fire;
-        self.tags = loaded.tags.clone();
-        self.custom_data = loaded.custom_data.clone();
+        self.tags.clone_from(&loaded.tags);
+        self.custom_data.clone_from(&loaded.custom_data);
         self.needs_sync = true;
         apply_synched_flags(self);
     }

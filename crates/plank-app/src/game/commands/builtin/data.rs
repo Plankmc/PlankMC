@@ -755,11 +755,10 @@ fn set_entity_data(
     let id = view.id;
     let mut world = state.level_blocks();
     match entity_nbt::load_into(&mut world, id, data) {
-        entity_nbt::AppliedLoad::Kept => Ok(()),
-        entity_nbt::AppliedLoad::Discarded => Ok(()),
         entity_nbt::AppliedLoad::Invalid => {
             Err(command_error_key("commands.data.entity.invalid", vec![]))
         }
+        entity_nbt::AppliedLoad::Kept | entity_nbt::AppliedLoad::Discarded => Ok(()),
     }
 }
 
@@ -1117,12 +1116,12 @@ mod tests {
             let mut dragon = None;
             let mut pig = None;
             for entity in world.context_ref().entities.iter() {
-                match &entity.kind {
-                    EntityKind::Mob(mob) => match &mob.species {
-                        Species::EnderDragon(_) => dragon = Some(entity.base.id),
-                        Species::Pig(_) => pig = Some(entity.base.id),
-                        _ => {}
-                    },
+                let EntityKind::Mob(mob) = &entity.kind else {
+                    continue;
+                };
+                match &mob.species {
+                    Species::EnderDragon(_) => dragon = Some(entity.base.id),
+                    Species::Pig(_) => pig = Some(entity.base.id),
                     _ => {}
                 }
             }

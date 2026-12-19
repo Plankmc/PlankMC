@@ -725,24 +725,19 @@ fn bundle_sound(
     volume: f32,
     random_pitch: bool,
 ) {
-    let pitch = if random_pitch {
-        match access.random.as_deref_mut() {
-            Some(random) => {
-                MenuPitch::Fixed(BUNDLE_PITCH_BASE + random.next_float() * BUNDLE_PITCH_SPREAD)
-            }
-            None => {
-                debug_assert!(
-                    false,
-                    "a bundle sound is played from a click, which has the level random"
-                );
-                MenuPitch::Random {
-                    base: BUNDLE_PITCH_BASE,
-                    spread: BUNDLE_PITCH_SPREAD,
-                }
-            }
-        }
-    } else {
+    let pitch = if !random_pitch {
         MenuPitch::Fixed(1.0)
+    } else if let Some(random) = access.random.as_deref_mut() {
+        MenuPitch::Fixed(BUNDLE_PITCH_BASE + random.next_float() * BUNDLE_PITCH_SPREAD)
+    } else {
+        debug_assert!(
+            false,
+            "a bundle sound is played from a click, which has the level random"
+        );
+        MenuPitch::Random {
+            base: BUNDLE_PITCH_BASE,
+            spread: BUNDLE_PITCH_SPREAD,
+        }
     };
     let Some(sound) = Ref::<SoundEvents>::from_name(name) else {
         return;
