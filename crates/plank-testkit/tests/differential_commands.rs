@@ -3355,8 +3355,8 @@ async fn fillbiome_phase(plank: &PlankUnderTest, version: plank_data::GameVersio
             .trace()
             .packets
             .iter()
-            .filter(|p| p.name_for(version) == "minecraft:chunks_biomes")
-            .last()
+            .rev()
+            .find(|p| p.name_for(version) == "minecraft:chunks_biomes")
             .expect("a chunks_biomes resend");
         let packet: ChunksBiomes = decode_exact(&resend.body).expect("decode the resend");
         assert_eq!(packet.chunks.len(), 1, "{version}");
