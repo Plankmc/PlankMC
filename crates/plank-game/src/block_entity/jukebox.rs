@@ -12,8 +12,15 @@
 //! * **Ticker** (only while `has_record`): a song that has played its length in ticks
 //!   (`ceil(seconds × 20)`) plus 20 stops: level event 1011, then the song change. Otherwise
 //!   its counter advances and is written through quietly (vanilla calls no `setChanged`: the
-//!   dirty rule of D23). Vanilla's note particles and `jukebox_play` game events every 20
-//!   ticks are not sent.
+//!   dirty rule of D23), and every 20 ticks the `jukebox_play` game event and one note
+//!   particle go out (its height is one block higher in playlist mode, 26.4).
+//! * **Playlist** (26.4 only): a single container chest above (`isInPlaylistMode`, the
+//!   `playlist_mode` property) makes the jukebox loop through the discs above it. A song
+//!   ending (or stopping for any reason) swaps in the next disc in the container after the
+//!   saved `playlist_position`, the old disc taking that slot; with no disc above, the
+//!   current song replays. Without a record the playlist ticker starts the next disc.
+//!   Inserting in playlist mode posts no `block_change` game event, and an ejected disc
+//!   drops at the centre two blocks up instead of with a random offset.
 //! * **Eject** (`useWithoutItem` with `has_record`): the disc leaves (`has_record` false with
 //!   flags 2; a playing song stops as above), drops at the top centre offset by up to 0.35 on
 //!   x and z (level random, 10 ticks of pickup delay), and the song change runs once more.
@@ -37,7 +44,7 @@ use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
-use super::{Live, LiveState, commit, ensure, with_live_ticking};
+use super::{Live, LiveState, commit, ensure, quiet_write_through, with_live_ticking};
 use crate::blocks::families::state::{get_bool, in_tag, with_bool};
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::shape_update::ShapeUpdate;
@@ -46,8 +53,9 @@ use crate::entity::item::DEFAULT_PICKUP_DELAY;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::loot::random::RandomSource;
+use crate::menu::Storage;
 use crate::redstone::signal::MAX_SIGNAL;
-use crate::world::events::WorldEvent;
+use crate::world::events::{Particle, WorldEvent};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, set_block, updater};
@@ -339,6 +347,168 @@ fn live_jukebox(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut Jukebo
     }
 }
 
+/// `isMusicDisc`: the stack carries a `jukebox_playable` component.
+fn is_music_disc(stack: &ItemStack) -> bool {
+    stack.has(ComponentType::JUKEBOX_PLAYABLE)
+}
+
+/// `shouldLoop` of a live entry: its disc is a music disc and the jukebox is in playlist
+/// mode (26.4 only).
+fn should_loop_live(live: &JukeboxLive, world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    is_26_4() && live.disc().is_some_and(is_music_disc) && is_in_playlist_mode(world, pos)
+}
+
+/// `shouldLoop` at `pos`: the live entry when decoded, else the saved disc.
+fn should_loop(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    if let Some(Live {
+        state: LiveState::Jukebox(live),
+        ..
+    }) = world.context_ref().block_entities.get(pos)
+    {
+        return should_loop_live(live, world, pos);
+    }
+    let Some(entity) = world.block_entity(pos) else {
+        return false;
+    };
+    let saved = JukeboxLive::decode(&entity.nbt);
+    should_loop_live(&saved, world, pos)
+}
+
+/// `findNextPlaylistPosition`: the first disc slot after `start` (clamped to
+/// `-1..=size`), wrapping; `None` when the container holds no disc.
+fn find_next_playlist_position(
+    size: i32,
+    start: i32,
+    is_disc: impl Fn(usize) -> bool,
+) -> Option<i32> {
+    if size <= 0 {
+        return None;
+    }
+    let start = start.clamp(-1, size);
+    (1..=size).find_map(|offset| {
+        let slot = (start + offset) % size;
+        is_disc(usize::try_from(slot).unwrap_or(0)).then_some(slot)
+    })
+}
+
+/// `tryToAdvancePlaylist`: the container above is searched from the saved playlist
+/// position; a found disc swaps with the jukebox's disc (the container's `setItem`, then
+/// `setTheItem` of the found disc), else the current song replays when `replay_current`.
+/// The song changes of the swap count their `setChanged` when `counted`.
+fn try_to_advance_playlist(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    counted: bool,
+    replay_current: bool,
+) {
+    if !is_26_4() {
+        return;
+    }
+    let above = above_pos(pos);
+    if ensure(world, above).is_none() || ensure(world, pos).is_none() {
+        return;
+    }
+    let Some(live) = world.context_ref().block_entities.get(above) else {
+        return;
+    };
+    let Some(contents) = live.contents() else {
+        return;
+    };
+    let size = i32::try_from(contents.size()).unwrap_or(i32::MAX);
+    let discs: Vec<bool> = (0..contents.size())
+        .map(|index| contents.get(index).stack().is_some_and(is_music_disc))
+        .collect();
+    let start = live_jukebox_position(world, pos).unwrap_or(-1);
+    let found = find_next_playlist_position(size, start, |index| discs[index]);
+    let found_stack = found.map(|slot| {
+        contents
+            .get(usize::try_from(slot).unwrap_or(0))
+            .stack()
+            .cloned()
+            .unwrap_or_default()
+    });
+    let previous_position = set_playlist_position(world, pos, found);
+    match found {
+        Some(slot) => {
+            let old_item = live_jukebox(world, pos)
+                .and_then(|jukebox| jukebox.disc().cloned())
+                .unwrap_or_default();
+            if let Some(contents) = world
+                .context()
+                .block_entities
+                .get_mut(above)
+                .and_then(Live::contents_mut)
+            {
+                contents.set(
+                    usize::try_from(slot).unwrap_or(0),
+                    ItemSlot::from_stack(old_item),
+                );
+            }
+            commit(world, above);
+            set_item(world, pos, found_stack.unwrap_or_default(), counted);
+        }
+        None if replay_current => {
+            let current = live_jukebox(world, pos)
+                .and_then(|jukebox| jukebox.disc().cloned())
+                .unwrap_or_default();
+            set_item(world, pos, current, counted);
+        }
+        None => {
+            if previous_position != found {
+                quiet_write_through(world, pos);
+            }
+        }
+    }
+}
+
+/// The saved playlist position of the jukebox at `pos` (its live entry).
+fn live_jukebox_position(world: &dyn BlockWorld, pos: BlockPos) -> Option<i32> {
+    match world.context_ref().block_entities.get(pos) {
+        Some(Live {
+            state: LiveState::Jukebox(live),
+            ..
+        }) => live.playlist_position,
+        _ => None,
+    }
+}
+
+/// Sets the playlist position of the jukebox at `pos`; returns the previous one.
+fn set_playlist_position(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    value: Option<i32>,
+) -> Option<i32> {
+    match live_jukebox(world, pos) {
+        Some(jukebox) => std::mem::replace(&mut jukebox.playlist_position, value),
+        None => None,
+    }
+}
+
+/// `spawnMusicParticles`: one note particle 1.2 above the block (2.2 when the jukebox
+/// should loop), its x distance the drawn colour (`nextInt(4) / 24`).
+fn spawn_music_particles(world: &mut dyn BlockWorld, pos: BlockPos, higher: bool) {
+    let note =
+        plank_items::registry::id_of("minecraft:particle_type", "minecraft:note").unwrap_or(0);
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a 0..4 draw as the particle colour fraction"
+    )]
+    let color = world.context().random.next_int_bounded(4) as f32 / 24.0;
+    world.context().events.push(WorldEvent::Particles {
+        particle: Particle::Simple(note),
+        override_limiter: false,
+        always_show: false,
+        pos: [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + if higher { 2.2 } else { 1.2 },
+            f64::from(pos.z) + 0.5,
+        ],
+        dist: [color, 0.0, 0.0],
+        max_speed: [1.0; 3],
+        count: 0,
+    });
+}
+
 /// `onSongChanged`: six-neighbour updates around the jukebox, then one `setChanged`
 /// (committed: written through, the comparators hear it). With `counted` false the
 /// `setChanged` is suppressed (Paper's hopper insertion and pull, see
@@ -392,6 +562,10 @@ fn stop(world: &mut dyn BlockWorld, pos: BlockPos, counted: bool) -> bool {
     level_event(world, STOP_EVENT, pos, 0);
     // `level.gameEvent(GameEvent.JUKEBOX_STOP_PLAY, pos, ...)`: the allay's jukebox listener.
     crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, false);
+    // `onSongChanged` (26.4): a stopped song in playlist mode advances or replays.
+    if should_loop(world.as_dyn(), pos) {
+        try_to_advance_playlist(world, pos, counted, true);
+    }
     song_changed(world, pos, counted);
     true
 }
@@ -403,11 +577,14 @@ fn notify_item_changed(world: &mut dyn BlockWorld, pos: BlockPos, inserted: bool
     if reactor(state) == Reactor::Jukebox {
         let new_state = with_bool(state, "has_record", inserted);
         set_block(world, pos, new_state, UpdateFlags::CLIENTS, UPDATE_LIMIT);
-        world.post_game_event(
-            GameEvent::BLOCK_CHANGE,
-            block_center(pos),
-            &GameEventContext::of_state(new_state),
-        );
+        // 26.4: inserting in playlist mode posts no `block_change`.
+        if !inserted || !is_in_playlist_mode(world.as_dyn(), pos) {
+            world.post_game_event(
+                GameEvent::BLOCK_CHANGE,
+                block_center(pos),
+                &GameEventContext::of_state(new_state),
+            );
+        }
     }
 }
 
@@ -473,14 +650,40 @@ pub fn can_place_item(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemSta
         && live_jukebox(world, pos).is_some_and(|jukebox| jukebox.item.is_empty())
 }
 
-/// The ticker of jukeboxes (only while `has_record`; see the module documentation).
+/// What one `tickWithRecord` pass decided, for the song change outside the live entry.
+enum TickOutcome {
+    /// Nothing stopped and nothing to advance.
+    Idle,
+    /// The song finished and stopped; whether the playlist should loop on.
+    Stopped(bool),
+    /// No song plays but the playlist should advance (or replay).
+    Advance,
+}
+
+/// The ticker of jukeboxes (`getTicker`: with a record `tickWithRecord`, in 26.4 playlist
+/// mode without one `tickWithoutRecord`; see the module documentation).
 pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let stopped = with_live_ticking(world, pos, |world, live| {
+    let state = world.state(pos);
+    if get_bool(state, "has_record") {
+        tick_with_record(world, pos);
+    } else if is_26_4() && get_bool(state, "playlist_mode") {
+        try_to_advance_playlist(world, pos, true, false);
+    }
+}
+
+/// `tickWithRecord`: a playing song ticks; a finished one stops and the playlist loop runs
+/// in its song change; without a song the playlist advances when it should loop.
+fn tick_with_record(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let outcome = with_live_ticking(world, pos, |world, live| {
         let LiveState::Jukebox(jukebox) = &mut live.state else {
-            return false;
+            return TickOutcome::Idle;
         };
         let Some(id) = jukebox.song else {
-            return false;
+            return if should_loop_live(jukebox, world.as_dyn(), pos) {
+                TickOutcome::Advance
+            } else {
+                TickOutcome::Idle
+            };
         };
         if song(id).is_none_or(|song| song.has_finished(jukebox.ticks_since_song_started)) {
             jukebox.song = None;
@@ -492,7 +695,7 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
                 &GameEventContext::of_state(state),
             );
             level_event(world, STOP_EVENT, pos, 0);
-            return true;
+            return TickOutcome::Stopped(should_loop_live(jukebox, world.as_dyn(), pos));
         }
         // `shouldEmitJukeboxPlayingEvent`: every 20 ticks, before the counter advances.
         if jukebox.ticks_since_song_started % 20 == 0 {
@@ -502,13 +705,22 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
                 block_center(pos),
                 &GameEventContext::of_state(state),
             );
+            let higher = should_loop_live(jukebox, world.as_dyn(), pos);
+            spawn_music_particles(world, pos, higher);
         }
         jukebox.ticks_since_song_started += 1;
-        false
+        TickOutcome::Idle
     });
     // The song change runs with the entry back in the store: the neighbours read it.
-    if stopped == Some(true) {
-        song_changed(world, pos, true);
+    match outcome {
+        Some(TickOutcome::Stopped(loop_after)) => {
+            if loop_after {
+                try_to_advance_playlist(world, pos, true, true);
+            }
+            song_changed(world, pos, true);
+        }
+        Some(TickOutcome::Advance) => try_to_advance_playlist(world, pos, true, true),
+        _ => {}
     }
 }
 
@@ -544,14 +756,21 @@ fn pop_out_the_item(world: &mut dyn BlockWorld, pos: BlockPos) {
         return;
     };
     set_the_item(world, pos, ItemStack::EMPTY);
+    // 26.4 playlist: `atBottomCenterOf(pos) + 2.2` at the centre, no random offset. Else
     // `atLowerCornerWithOffset(0.5, 1.01, 0.5).offsetRandomXZ(random, 0.7)`.
-    let random = &mut world.context().random;
-    let dx = f64::from((random.next_float() - 0.5) * 0.7);
-    let dz = f64::from((random.next_float() - 0.5) * 0.7);
+    let playlist = is_in_playlist_mode(world.as_dyn(), pos);
+    let (dx, dz, rise) = if playlist {
+        (0.0, 0.0, 2.2)
+    } else {
+        let random = &mut world.context().random;
+        let dx = f64::from((random.next_float() - 0.5) * 0.7);
+        let dz = f64::from((random.next_float() - 0.5) * 0.7);
+        (dx, dz, 1.01)
+    };
     world.context().events.push(WorldEvent::SpawnItem {
         pos: [
             f64::from(pos.x) + 0.5 + dx,
-            f64::from(pos.y) + 1.01,
+            f64::from(pos.y) + rise,
             f64::from(pos.z) + 0.5 + dz,
         ],
         stack: disc,
@@ -599,13 +818,20 @@ pub fn pop_on_removal(
         level_event(world, STOP_EVENT, pos, 0);
         removed_song_changed(world);
     }
+    // As in `popOutTheItem`: the playlist drop at the centre 2.2 up (26.4), else
     // `atLowerCornerWithOffset(0.5, 1.01, 0.5).offsetRandomXZ(random, 0.7)`.
-    let dx = f64::from((random.next_float() - 0.5) * 0.7);
-    let dz = f64::from((random.next_float() - 0.5) * 0.7);
+    let playlist = is_in_playlist_mode(world.as_dyn(), pos);
+    let (dx, dz, rise) = if playlist {
+        (0.0, 0.0, 2.2)
+    } else {
+        let dx = f64::from((random.next_float() - 0.5) * 0.7);
+        let dz = f64::from((random.next_float() - 0.5) * 0.7);
+        (dx, dz, 1.01)
+    };
     world.context().events.push(WorldEvent::SpawnItem {
         pos: [
             f64::from(pos.x) + 0.5 + dx,
-            f64::from(pos.y) + 1.01,
+            f64::from(pos.y) + rise,
             f64::from(pos.z) + 0.5 + dz,
         ],
         stack: disc,
@@ -1380,5 +1606,286 @@ mod tests {
         });
         assert!(!in_26_3.contains_key("playlist_position"));
         assert!(in_26_3.compound(RECORD_ITEM).is_some());
+    }
+
+    /// Writes `stack` into slot `slot` of the container at `pos` (test setup).
+    fn put_slot(world: &mut MemoryWorld, pos: BlockPos, slot: usize, stack: ItemStack) {
+        assert!(
+            crate::block_entity::ensure(world, pos).is_some(),
+            "live at {pos:?}"
+        );
+        let contents = world
+            .context()
+            .block_entities
+            .get_mut(pos)
+            .and_then(crate::block_entity::Live::contents_mut)
+            .unwrap();
+        contents.set(slot, ItemSlot::from_stack(stack));
+        commit(world, pos);
+    }
+
+    /// The stack in slot `slot` of the container at `pos` (empty when none).
+    fn slot_stack(world: &mut MemoryWorld, pos: BlockPos, slot: usize) -> ItemStack {
+        assert!(
+            crate::block_entity::ensure(world, pos).is_some(),
+            "live at {pos:?}"
+        );
+        world
+            .context_ref()
+            .block_entities
+            .get(pos)
+            .and_then(crate::block_entity::Live::contents)
+            .and_then(|contents| contents.get(slot).stack().cloned())
+            .unwrap_or_default()
+    }
+
+    /// A playlist world in 26.4: a jukebox at [`POS`] with a single chest above holding
+    /// disc 13 in slot 0, a stone in slot 1 and disc 11 in slot 2.
+    fn playlist_world() -> (MemoryWorld, BlockPos) {
+        let mut world = MemoryWorld::new();
+        let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        let chest_pos = BlockPos::new(POS.x, POS.y + 1, POS.z);
+        let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+        world.set_block_default(chest_pos, chest, UpdateFlags::ALL);
+        put_slot(
+            &mut world,
+            chest_pos,
+            0,
+            stack("minecraft:music_disc_13", 1),
+        );
+        put_slot(&mut world, chest_pos, 1, stack("minecraft:stone", 1));
+        put_slot(
+            &mut world,
+            chest_pos,
+            2,
+            stack("minecraft:music_disc_11", 1),
+        );
+        (world, chest_pos)
+    }
+
+    /// 26.4 looping: with no disc in the jukebox the playlist starts on its own; a finished
+    /// song swaps with the next disc in the chest above (skipping the stone, wrapping
+    /// around), the comparator follows the disc in the jukebox, and with no disc left above
+    /// the current song replays.
+    #[test]
+    fn playlist_advances_through_the_chest_discs_in_26_4() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, chest_pos) = playlist_world();
+            assert!(get_bool(world.state(POS), "playlist_mode"));
+            take_events(&mut world);
+            world.step(1);
+            // The first disc plays; its slot in the chest takes the (empty) jukebox slot.
+            let keys = live(&world);
+            assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_13", 1)));
+            assert_eq!(keys.song, Some(1));
+            assert_eq!(keys.playlist_position, Some(0));
+            assert!(slot_stack(&mut world, chest_pos, 0).is_empty());
+            assert_eq!(take_events(&mut world).0, [(PLAY_EVENT, 1)]);
+            assert_eq!(analog_output(&mut world, POS), 1, "disc 13 comparator");
+            // Disc 13 ends (178 s + 20 ticks): disc 11 is next, disc 13 takes its slot.
+            world.step(3600);
+            let keys = live(&world);
+            assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_11", 1)));
+            assert_eq!(keys.song, Some(0));
+            assert_eq!(keys.playlist_position, Some(2));
+            // The old disc took the found slot (2); slot 0 stays empty.
+            assert!(slot_stack(&mut world, chest_pos, 0).is_empty());
+            assert_eq!(
+                slot_stack(&mut world, chest_pos, 2),
+                stack("minecraft:music_disc_13", 1)
+            );
+            assert_eq!(
+                take_events(&mut world).0,
+                [(STOP_EVENT, 0), (PLAY_EVENT, 0)],
+                "stop then play"
+            );
+            assert_eq!(analog_output(&mut world, POS), 11, "disc 11 comparator");
+            // Disc 11 ends (71 s + 20 ticks): the search from slot 2 wraps around and
+            // finds disc 13, which now sits in slot 2; disc 11 takes that slot.
+            world.step(1500);
+            let keys = live(&world);
+            assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_13", 1)));
+            assert_eq!(keys.playlist_position, Some(2));
+            assert_eq!(
+                slot_stack(&mut world, chest_pos, 2),
+                stack("minecraft:music_disc_11", 1)
+            );
+            assert_eq!(analog_output(&mut world, POS), 1);
+            // No disc left above: the current song replays from the start.
+            put_slot(&mut world, chest_pos, 0, ItemStack::EMPTY);
+            put_slot(&mut world, chest_pos, 2, ItemStack::EMPTY);
+            take_events(&mut world);
+            world.step(3600);
+            let keys = live(&world);
+            assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_13", 1)));
+            assert_eq!(keys.song, Some(1), "the song replayed");
+            assert_eq!(keys.playlist_position, None);
+            assert_eq!(
+                take_events(&mut world).0,
+                [(STOP_EVENT, 0), (PLAY_EVENT, 1)],
+                "stop then replay"
+            );
+        });
+    }
+
+    /// 26.4 playlist particles and eject: inserting posts no `block_change` game event
+    /// while in playlist mode, the note particle floats one block higher, and the ejected
+    /// disc drops above the chest at the centre.
+    #[test]
+    fn playlist_particles_and_eject_height_in_26_4() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, _chest_pos) = playlist_world();
+            world.listen(POS, 16);
+            let mut disc = stack("minecraft:music_disc_11", 1);
+            assert_eq!(
+                insert(&mut world, GameMode::Survival, &mut disc),
+                InteractionResult::Success(SwingSource::Client)
+            );
+            let posted: Vec<GameEvent> = world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect();
+            assert!(
+                posted.is_empty(),
+                "no block_change while inserting in playlist: {posted:?}"
+            );
+            world.step(1);
+            let particles: Vec<WorldEvent> = world
+                .context()
+                .events
+                .drain()
+                .filter(|event| matches!(event, WorldEvent::Particles { .. }))
+                .collect();
+            assert_eq!(particles.len(), 1, "one note particle on the first tick");
+            let WorldEvent::Particles {
+                particle,
+                pos,
+                dist,
+                count,
+                ..
+            } = particles[0]
+            else {
+                unreachable!()
+            };
+            assert!(
+                matches!(particle, crate::world::events::Particle::Simple(_)),
+                "{particle:?}"
+            );
+            assert_eq!(count, 0);
+            assert!(
+                (pos[1] - (f64::from(POS.y) + 2.2)).abs() < 1e-9,
+                "higher: {pos:?}"
+            );
+            assert!((0.0..=3.0).contains(&(dist[0] * 24.0).round()), "{dist:?}");
+            // Eject: the disc leaves at the centre above the chest, no random offset.
+            take_events(&mut world);
+            assert_eq!(
+                eject(&mut world),
+                InteractionResult::Success(SwingSource::Client)
+            );
+            let (_levels, spawns) = take_events(&mut world);
+            assert_eq!(spawns.len(), 1);
+            let (at, item) = &spawns[0];
+            assert_eq!(item, &stack("minecraft:music_disc_11", 1));
+            assert!(
+                (at[0] - 2.5).abs() < 1e-9 && (at[2] - 2.5).abs() < 1e-9,
+                "{at:?}"
+            );
+            assert!((at[1] - (f64::from(POS.y) + 2.2)).abs() < 1e-9, "{at:?}");
+        });
+    }
+
+    /// Hoppers in playlist mode (26.4): a disc hoppered into the empty jukebox plays at
+    /// once (no advance while it plays); a hopper below pulling it out stops the song, and
+    /// the next tick starts the chest's next disc.
+    #[test]
+    fn playlist_hopper_insert_and_pull_in_26_4() {
+        use crate::container::insert;
+
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, chest_pos) = playlist_world();
+            world.step(1);
+            assert_eq!(live(&world).song, Some(1), "disc 13 from the playlist");
+            // Pull disc 13 out with a hopper below: the song stops, nothing advances yet.
+            let below = BlockPos::new(POS.x, POS.y - 1, POS.z);
+            let hopper_state = plank_data::blocks::default_state("minecraft:hopper").unwrap();
+            world.set_block_default(below, hopper_state, UpdateFlags::ALL);
+            let jukebox = insert::receiver_at(&mut world, POS).unwrap();
+            take_events(&mut world);
+            insert::take(&mut world, jukebox, 0, 1);
+            assert!(live(&world).item.is_empty());
+            assert_eq!(live(&world).song, None);
+            assert_eq!(take_events(&mut world).0, [(STOP_EVENT, 0)]);
+            // The next tick starts the next chest disc (disc 11 in slot 2).
+            world.step(1);
+            let keys = live(&world);
+            assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_11", 1)));
+            assert_eq!(keys.playlist_position, Some(2));
+            assert_eq!(slot_stack(&mut world, chest_pos, 0), ItemStack::EMPTY);
+            // A hopper inserting into the chest above while disc 11 plays only fills a slot.
+            let left = insert::insert(
+                &mut world,
+                chest_pos,
+                Direction::Up,
+                stack("minecraft:music_disc_cat", 1),
+            );
+            assert!(left.is_empty());
+            assert_eq!(
+                live(&world).disc(),
+                Some(&stack("minecraft:music_disc_11", 1))
+            );
+        });
+    }
+
+    /// 26.3: no playlist at all. A chest above does not start the jukebox, `block_change`
+    /// posts on insert, the note particle stays at the lower height, and a finished song
+    /// does not advance or replay.
+    #[test]
+    fn playlist_does_not_exist_in_26_3() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let (mut world, chest_pos) = playlist_world();
+            assert!(!get_bool(world.state(POS), "playlist_mode"));
+            world.listen(POS, 16);
+            world.step(3);
+            assert!(crate::block_entity::ensure(&mut world, POS).is_some());
+            assert!(live(&world).item.is_empty(), "no playlist start in 26.3");
+            assert_eq!(live(&world).song, None);
+            let mut disc = stack("minecraft:music_disc_11", 1);
+            insert(&mut world, GameMode::Survival, &mut disc);
+            let posted: Vec<GameEvent> = world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect();
+            assert_eq!(posted, [GameEvent::BLOCK_CHANGE]);
+            world.step(1);
+            let particles: Vec<WorldEvent> = world
+                .context()
+                .events
+                .drain()
+                .filter(|event| matches!(event, WorldEvent::Particles { .. }))
+                .collect();
+            assert_eq!(particles.len(), 1, "one note particle on the first tick");
+            let WorldEvent::Particles { pos, .. } = particles[0] else {
+                unreachable!()
+            };
+            assert!(
+                (pos[1] - (f64::from(POS.y) + 1.2)).abs() < 1e-9,
+                "lower: {pos:?}"
+            );
+            take_events(&mut world);
+            world.step(1445);
+            let keys = live(&world);
+            assert_eq!(keys.song, None, "the song ended without advancing");
+            assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_11", 1)));
+            assert_eq!(
+                slot_stack(&mut world, chest_pos, 0),
+                stack("minecraft:music_disc_13", 1),
+                "the chest is untouched"
+            );
+            assert_eq!(analog_output(&mut world, POS), 11);
+        });
     }
 }
