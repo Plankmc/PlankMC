@@ -434,24 +434,31 @@ impl TemptGoal {
     /// (more than 5°) scares the mob; then `canUse` again.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if self.can_scare
-            && let Some(player) = self.player
-            && let Some((pos, rot)) = player_pose(cx.mob, player)
+            && let Some(holder) = self.player
+            && let Some((holder_feet, holder_look)) = player_pose(cx.mob, holder)
         {
-            if dist_sqr(cx.mob.base().pos, pos) < 36.0 {
-                if dist_sqr(pos, self.player_pos) > 0.010_000_000_000_000_002 {
-                    return false;
-                }
-                if f64::from((rot.0 - self.player_rot.0).abs()) > 5.0
-                    || f64::from((rot.1 - self.player_rot.1).abs()) > 5.0
-                {
+            let gap_to_holder = dist_sqr(cx.mob.base().pos, holder_feet);
+            if gap_to_holder < 36.0 {
+                // Close in: a holder who shifted spot or turned since the last check
+                // ends the follow here, before the remembered look is refreshed.
+                if self.holder_startled(holder_feet, holder_look) {
                     return false;
                 }
             } else {
-                self.player_pos = pos;
+                self.player_pos = holder_feet;
             }
-            self.player_rot = rot;
+            self.player_rot = holder_look;
         }
         self.can_use(cx)
+    }
+
+    /// Whether the holder at this pose has shifted spot or turned since the pose was
+    /// remembered: the scare test for a close holder.
+    fn holder_startled(&self, holder_feet: Vec3, holder_look: (f32, f32)) -> bool {
+        let spot_shifted = dist_sqr(holder_feet, self.player_pos) > 0.010_000_000_000_000_002;
+        let pitch_swing = f64::from((holder_look.0 - self.player_rot.0).abs());
+        let yaw_swing = f64::from((holder_look.1 - self.player_rot.1).abs());
+        spot_shifted || pitch_swing > 5.0 || yaw_swing > 5.0
     }
 
     /// `isInterruptable`.
