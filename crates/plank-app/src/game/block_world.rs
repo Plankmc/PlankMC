@@ -41,10 +41,11 @@ use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
 use plank_game::world::{
     BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldBorder, WorldContext,
 };
-use plank_ports::{ChunkGenerator, ConnectionId, WorldStorage};
+use plank_ports::{ChunkGenerator, ConnectionId, LevelId, SpawnPoint, WorldStorage};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 use rustc_hash::FxHashMap;
+use uuid::Uuid;
 
 use super::ServerState;
 use super::chunks::ChunkManager;
@@ -81,6 +82,11 @@ pub(crate) struct BlockChanges {
     acks: FxHashMap<ConnectionId, i32>,
     /// Source of sound seeds.
     seed: u64,
+    /// The [`GameRules::version`] the snapshot in `context.rules` was built from:
+    /// `None` until the first refresh, so a fresh or swapped-in context always
+    /// rebuilds once. Swapped with the snapshot by
+    /// [`BlockChanges::hand_over_shared`], so the pair stays together.
+    cached_rules_version: Option<u64>,
     /// Who receives the `minecraft:neighbor_updates` debug events (M9 D30, `game::debug`).
     pub debug_audience: super::debug::NeighborUpdateAudience,
     /// What the tick phases did and the side effects tests push into them
@@ -105,6 +111,7 @@ impl BlockChanges {
             entity_only: IndexMap::new(),
             acks: FxHashMap::default(),
             seed: 0x5DEE_CE66_D1CE_4E5B,
+            cached_rules_version: None,
             debug_audience: super::debug::NeighborUpdateAudience::default(),
             #[cfg(test)]
             probe: super::level_tick::TickProbe::default(),
@@ -129,6 +136,10 @@ impl BlockChanges {
     pub fn hand_over_shared(&mut self, incoming: &mut Self) {
         let (from, to) = (&mut self.context, &mut incoming.context);
         std::mem::swap(&mut from.rules, &mut to.rules);
+        std::mem::swap(
+            &mut self.cached_rules_version,
+            &mut incoming.cached_rules_version,
+        );
         std::mem::swap(&mut from.crossbow_sounds, &mut to.crossbow_sounds);
         std::mem::swap(&mut from.award, &mut to.award);
         std::mem::swap(&mut self.acks, &mut incoming.acks);
@@ -644,9 +655,29 @@ impl BlockWorld for LevelBlocks<'_> {
 }
 
 impl ServerState {
-    /// Refreshes the rules' game-rule snapshot (D13) from the level's game rules.
+    /// Refreshes the rules' game-rule snapshot (D13) from the level's game rules. The
+    /// snapshot is rebuilt only when the rule store's version moved: every write to the
+    /// store bumps it ([`GameRules::set`], whichever path writes), loading starts a
+    /// store at version 0 with no snapshot cached yet, and a level switch swaps the
+    /// snapshot and its version together ([`BlockChanges::hand_over_shared`]).
     pub(crate) fn refresh_rules(&mut self) {
+        let version = self.game_rules().version();
+        if self.block_changes.cached_rules_version == Some(version) {
+            return;
+        }
         self.block_changes.context.rules = rules(self.game_rules());
+        self.block_changes.cached_rules_version = Some(version);
+    }
+
+    /// The block state at `pos` straight from the chunk manager: the answer
+    /// [`LevelBlocks::state`] gives (air for an unloaded chunk or a position outside
+    /// its height), without building a level snapshot for a single read.
+    pub(crate) fn block_state_at(&self, pos: BlockPos) -> u16 {
+        let (x, z) = local(pos);
+        self.world
+            .chunks
+            .get(pos.chunk())
+            .map_or(0, |chunk| chunk.block(x, pos.y, z))
     }
 
     /// The overworld's blocks as a [`BlockWorld`]: players that are not spectators block
@@ -686,7 +717,8 @@ impl ServerState {
         LevelBlocks<'_>,
         &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
     ) {
-        let inputs = self.level_inputs();
+        // The caller's facts are the view's players: this snapshot's own are not built.
+        let inputs = self.level_inputs_inner(false);
         let generator = Arc::clone(&self.world.generator);
         let dimension = super::map::dimension_name(self.world.level);
         let maps = super::map::MapSeam::new(
@@ -716,13 +748,13 @@ impl ServerState {
         self.refresh_rules();
         self.refresh_difficulty();
         let level = self.world.level;
-        let protections = self.spawn_protections();
+        self.refresh_spawn_protections_cache();
         player_snapshot(
             &self.players,
             &self.tracking,
             level,
             &self.block_changes.context.teams,
-            &protections,
+            &self.spawn_protections_cache.map,
         )
     }
 
@@ -756,23 +788,78 @@ impl ServerState {
             .collect()
     }
 
+    /// Refreshes the cached spawn protections when anything they were computed from
+    /// moved: the admin lists (the generation an op, deop or any other publish bumps),
+    /// the world spawn, the data version, or the players themselves (connection,
+    /// UUID and level, in map order). A snapshot whose key still matches reuses the
+    /// cached map, so its per-player op lookups happen once per change, not once per
+    /// snapshot.
+    fn refresh_spawn_protections_cache(&mut self) {
+        let version = plank_data::game_data::current();
+        let generation = self.admin.generation();
+        let spawn = self.world.level_state.spawn();
+        let cache = &self.spawn_protections_cache;
+        if cache.valid
+            && cache.version == version
+            && cache.generation == generation
+            && cache.spawn == spawn
+            && cache.players.len() == self.players.len()
+            && cache.players.iter().zip(self.players.iter()).all(
+                |(cached, (connection, player))| {
+                    cached.0 == *connection
+                        && cached.1 == player.uuid()
+                        && cached.2 == player.level()
+                },
+            )
+        {
+            return;
+        }
+        let map = self.spawn_protections();
+        let players = self
+            .players
+            .iter()
+            .map(|(connection, player)| (*connection, player.uuid(), player.level()))
+            .collect();
+        self.spawn_protections_cache = SpawnProtectionsCache {
+            valid: true,
+            version,
+            generation,
+            spawn,
+            players,
+            map,
+        };
+    }
+
     /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
     /// difficulty refreshed (M10b: the entity phase builds the world beside the player port,
     /// `entities::player_port`).
     pub(crate) fn level_inputs(&mut self) -> LevelInputs {
+        self.level_inputs_inner(true)
+    }
+
+    /// [`ServerState::level_inputs`], building the players' facts only when
+    /// `rebuild_players`: the living tick hands its own facts to the view
+    /// ([`ServerState::level_blocks_with_players`]) and discards this snapshot's, so
+    /// building it (and the spawn protections it carries) would be work nobody reads.
+    /// Everything else the inputs carry is built either way.
+    fn level_inputs_inner(&mut self, rebuild_players: bool) -> LevelInputs {
         self.refresh_rules();
         self.refresh_difficulty();
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
-        let protections = self.spawn_protections();
-        let players = player_snapshot(
-            &self.players,
-            &self.tracking,
-            level,
-            &self.block_changes.context.teams,
-            &protections,
-        );
+        let players = if rebuild_players {
+            self.refresh_spawn_protections_cache();
+            player_snapshot(
+                &self.players,
+                &self.tracking,
+                level,
+                &self.block_changes.context.teams,
+                &self.spawn_protections_cache.map,
+            )
+        } else {
+            Vec::new()
+        };
         let obstacles: Vec<Aabb> = self
             .players
             .values()
@@ -826,6 +913,27 @@ pub(crate) fn building_entity_boxes(store: &plank_game::entity::store::EntitySto
         }
     }
     boxes
+}
+
+/// The spawn protections of the last snapshot and the facts they were computed from
+/// (`ServerState::refresh_spawn_protections_cache`): the data version, the admin lists'
+/// generation, the world spawn and the players' (connection, UUID, level) in map order.
+/// Anything not listed here (a player's position, equipment, effects) does not feed a
+/// protection, so it cannot stale the cache.
+#[derive(Default)]
+pub(crate) struct SpawnProtectionsCache {
+    /// Whether `map` was computed at all.
+    valid: bool,
+    /// The data version the map was computed under (another version has no protections).
+    version: plank_data::GameVersion,
+    /// The admin lists' generation at the computation.
+    generation: u64,
+    /// The world spawn at the computation.
+    spawn: SpawnPoint,
+    /// The players at the computation, in map iteration order.
+    players: Vec<(ConnectionId, Uuid, LevelId)>,
+    /// The protections, per connection.
+    map: FxHashMap<ConnectionId, plank_game::interaction::rules::SpawnProtection>,
 }
 
 /// The snapshots a [`LevelBlocks`] of the level is built from ([`ServerState::level_inputs`]).
@@ -1587,5 +1695,140 @@ mod tests {
         let manager = world.poi_manager().expect("poi");
         assert_eq!(manager.get_type(bed), Some(PoiKind::Home));
         assert_eq!(manager.free_tickets(bed), Some(0));
+    }
+
+    /// The cached game-rule snapshot equals a freshly built one after every kind of rule
+    /// write: loading stored values, `/gamerule` through `set_game_rule`, the game rules
+    /// screen through `apply_game_rule` (including an unchanged value), a direct write
+    /// to the rule store, and a level switch, for every rule and both data versions.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table-driven pass over every rule write path"
+    )]
+    fn cached_rules_match_fresh_after_every_rule_write() {
+        use plank_data::game_rules::GameRuleValue;
+        use plank_data::{GameVersion, game_data};
+        use plank_ports::{GameRuleSetting, LevelId, SpawnPoint, WorldInfo};
+        use plank_types::{BlockPos, Difficulty};
+
+        use super::super::tests::levels::{state_with_levels, three_levels};
+        use super::super::tests::state_with;
+        use super::super::world_state::game_rules::RuleValue;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                plank_mojang::testing::install_registries().expect("official server jar");
+                let info = WorldInfo::transient(
+                    "world",
+                    5,
+                    SpawnPoint {
+                        pos: BlockPos::new(0, -60, 0),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        ..Default::default()
+                    },
+                    Difficulty::Easy,
+                    false,
+                );
+                let mut stored_info = info.clone();
+                stored_info.game_rules = vec![
+                    ("random_tick_speed".to_owned(), GameRuleSetting::Int(9)),
+                    ("minecraft:pvp".to_owned(), GameRuleSetting::Bool(false)),
+                ];
+                // Loading: a state built from stored values snapshots them at once.
+                let (mut state, _storage, _channel) = state_with(2, |_| {}, stored_info);
+                state.refresh_rules();
+                assert_eq!(state.block_changes.context.rules, rules(state.game_rules()));
+                let expected = rules(state.game_rules());
+                assert_eq!(
+                    state.level_blocks().context_ref().rules,
+                    expected,
+                    "loading, {version:?}"
+                );
+                // Every rule, both ways: through the command path and through a direct
+                // write to the rule store.
+                let table: Vec<(&'static str, RuleValue, RuleValue)> = state
+                    .game_rules()
+                    .iter()
+                    .map(|(rule, value)| {
+                        let other = match (rule.value, value) {
+                            (GameRuleValue::Bool(_), RuleValue::Bool(on)) => RuleValue::Bool(!on),
+                            (GameRuleValue::Int { min, max, .. }, RuleValue::Int(current)) => {
+                                RuleValue::Int(if current < max { current + 1 } else { min })
+                            }
+                            _ => value,
+                        };
+                        (rule.name, value, other)
+                    })
+                    .collect();
+                assert!(!table.is_empty(), "the rule table of {version:?}");
+                for (name, original, other) in table {
+                    state.set_game_rule(name, other).unwrap();
+                    assert_eq!(
+                        state.block_changes.context.rules,
+                        rules(state.game_rules()),
+                        "set_game_rule {name}, {version:?}"
+                    );
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "view after set_game_rule {name}, {version:?}"
+                    );
+                    state
+                        .world
+                        .level_state
+                        .rules_mut()
+                        .set(name, original)
+                        .unwrap();
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "direct store write {name}, {version:?}"
+                    );
+                    // The game rules screen path, including writing the value the
+                    // rule already has (the screen re-applies side effects).
+                    assert!(state.apply_game_rule(name, other), "apply {name}");
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "apply_game_rule {name}, {version:?}"
+                    );
+                    assert!(state.apply_game_rule(name, other), "re-apply {name}");
+                    let expected = rules(state.game_rules());
+                    assert_eq!(
+                        state.level_blocks().context_ref().rules,
+                        expected,
+                        "apply_game_rule unchanged {name}, {version:?}"
+                    );
+                    state.set_game_rule(name, original).unwrap();
+                }
+                // A level switch (the level state and the snapshot move together) keeps
+                // the snapshot equal to a fresh build.
+                let (mut state, _storage, _channel) =
+                    state_with_levels(three_levels(), &[LevelId::NETHER]);
+                state
+                    .set_game_rule("random_tick_speed", RuleValue::Int(11))
+                    .unwrap();
+                assert!(state.enter_level(LevelId::NETHER));
+                let expected = rules(state.game_rules());
+                assert_eq!(
+                    state.level_blocks().context_ref().rules,
+                    expected,
+                    "after entering the nether, {version:?}"
+                );
+                state.set_game_rule("pvp", RuleValue::Bool(false)).unwrap();
+                assert!(state.enter_level(LevelId::OVERWORLD));
+                let expected = rules(state.game_rules());
+                assert_eq!(
+                    state.level_blocks().context_ref().rules,
+                    expected,
+                    "after returning to the overworld, {version:?}"
+                );
+            });
+        }
     }
 }

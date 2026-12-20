@@ -480,6 +480,9 @@ pub(crate) struct ServerState {
     tick_history: tick_history::TickHistory,
     /// Block changes waiting for the broadcast, the rules' outbox and the acks (M7 D6, D7).
     block_changes: block_world::BlockChanges,
+    /// The last snapshot's spawn protections and the facts they were computed from
+    /// (`block_world::SpawnProtectionsCache`), reused while they still match.
+    spawn_protections_cache: block_world::SpawnProtectionsCache,
     /// Item entity state outside the chunks: the drop limits (M7 D26).
     entities: entities::Entities,
     /// Natural-spawn cadence, nearby-player buckets and cancellation backoff (M11b).
@@ -611,6 +614,7 @@ impl ServerState {
                 changes.context.award = Box::new(awards.clone());
                 changes
             },
+            spawn_protections_cache: block_world::SpawnProtectionsCache::default(),
             entities: entities::Entities::default(),
             spawning: spawning::SpawnScheduler::default(),
             interaction: interaction::InteractionState::new(world_seed),
