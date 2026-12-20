@@ -98,7 +98,7 @@ fn use_hanging(
         spec.width = size.0;
         spec.height = size.1;
     }
-    if !hanging::survives(world, &spec, type_id, None) {
+    if !hanging::can_be_placed(world, &spec, type_id, None) {
         return UseOutcome::of(InteractionResult::Consume);
     }
     let mut raw = hanging::new_raw(entity_name, &spec, variant.as_deref());
@@ -184,7 +184,7 @@ fn choose_variant(
             height,
             ..*spec
         };
-        if hanging::survives(world, &candidate, type_id, None) {
+        if hanging::can_be_placed(world, &candidate, type_id, None) {
             fitting.push((variant, width * height));
         }
     }

@@ -4,11 +4,12 @@
 //! * Geometry ([`Spec`]): the box of a frame (0.0625 deep, 0.75 square, 1 square with a framed
 //!   map, 0.46875 from the block's centre against its facing) or a painting (its variant's size,
 //!   the box shifted to the left and up for even sizes), the pop box and the support box.
-//! * Survival ([`survives`]): no block collision in the pop box (the world border included),
-//!   a solid block behind a frame (a diode too on a wall), solid blocks behind the whole box of a
-//!   painting, and no other frame or painting in the pop box that faces the same way or, for a
-//!   painting, is of its own type (`canCoexist`). Vanilla checks it when the item is used and
-//!   every 101 ticks of an entity's life ([`tick`]); it has no neighbour update.
+//! * Survival ([`survives`]): no block collision in the pop box (and, in 26.3 only, no world
+//!   border collision: 26.4 checks the border at placement, [`can_be_placed`]), a solid block
+//!   behind a frame (a diode too on a wall), solid blocks behind the whole box of a painting,
+//!   and no other frame or painting in the pop box that faces the same way or, for a painting,
+//!   is of its own type (`canCoexist`). Vanilla checks it when the item is used and every 101
+//!   ticks of an entity's life ([`tick`]); it has no neighbour update.
 //! * Breaking ([`hurt`], [`kill`], [`drop_item`]): a hit knocks a frame's item out first, a
 //!   second one (or any hit on an empty frame, a painting, or a fixed frame hit by a creative
 //!   player) removes it with its drops and sounds; creative players take nothing; the
@@ -28,7 +29,7 @@ use super::{
     post_event,
 };
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, RANDOM_MOTION, SpawnSpec};
-use crate::entity::physics::collide::no_collision;
+use crate::entity::physics::collide::{no_block_collision, no_border_collision, no_collision};
 use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::living::damage::DamageSource;
@@ -269,9 +270,35 @@ fn floor(v: f64) -> i32 {
     v.floor() as i32
 }
 
-/// `Level.noBlockCollision` and `noBorderCollision` of `popBox`, negated.
+/// `Level.noBlockCollision` and `noBorderCollision` of `popBox`, negated (26.3's
+/// `HangingEntity.hasLevelCollision`).
 fn has_level_collision(world: &dyn BlockWorld, pop_box: &Aabb) -> bool {
     !no_collision(world, pop_box, &CollisionContext::empty())
+}
+
+/// `HangingEntity.collidesWithBlocks` (26.4): the world border is no block collision.
+fn collides_with_blocks(world: &dyn BlockWorld, pop_box: &Aabb) -> bool {
+    !no_block_collision(world, pop_box, &CollisionContext::empty())
+}
+
+/// Whether the pop box collides with the world border (the placement check of 26.4's
+/// `canBePlaced`; `Level.noBorderCollision`).
+fn collides_with_border(world: &dyn BlockWorld, pop_box: &Aabb) -> bool {
+    let position = Vec3::new(
+        f64::midpoint(pop_box[0], pop_box[3]),
+        pop_box[1],
+        f64::midpoint(pop_box[2], pop_box[5]),
+    );
+    !no_border_collision(world, pop_box, position)
+}
+
+/// Whether the pop box collides with blocks: both kinds in 26.3, blocks only in 26.4.
+fn pop_box_collides(world: &dyn BlockWorld, pop_box: &Aabb) -> bool {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        collides_with_blocks(world, pop_box)
+    } else {
+        has_level_collision(world, pop_box)
+    }
 }
 
 /// A frame's support: `isSolid` or, on a wall, a repeater or comparator.
@@ -318,7 +345,7 @@ pub fn survives(world: &dyn BlockWorld, spec: &Spec, type_id: i32, exclude: Opti
         if spec.fixed {
             return true;
         }
-        if has_level_collision(world, &spec.pop_box()) {
+        if pop_box_collides(world, &spec.pop_box()) {
             return false;
         }
         let (sx, sy, sz) = step(spec.direction);
@@ -326,7 +353,7 @@ pub fn survives(world: &dyn BlockWorld, spec: &Spec, type_id: i32, exclude: Opti
         return is_supporting(world.state(behind), is_horizontal(spec.direction))
             && can_coexist(world, spec, type_id, exclude, true);
     }
-    if has_level_collision(world, &spec.pop_box()) {
+    if pop_box_collides(world, &spec.pop_box()) {
         return false;
     }
     let support = spec.support_box();
@@ -344,6 +371,22 @@ pub fn survives(world: &dyn BlockWorld, spec: &Spec, type_id: i32, exclude: Opti
         }
     }
     can_coexist(world, spec, type_id, exclude, false)
+}
+
+/// `HangingEntity.canBePlaced` (26.4): the world border check of a placement, then survival.
+/// In 26.3 [`survives`] itself checks the border (the caller there uses it directly).
+pub fn can_be_placed(
+    world: &dyn BlockWorld,
+    spec: &Spec,
+    type_id: i32,
+    exclude: Option<i32>,
+) -> bool {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && collides_with_border(world, &spec.pop_box())
+    {
+        return false;
+    }
+    survives(world, spec, type_id, exclude)
 }
 
 /// Whether the record `id` still survives.
