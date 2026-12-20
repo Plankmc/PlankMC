@@ -5154,3 +5154,40 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-20 - Fresh start: structure templates read once and converted in parallel
+
+Base `714231981`, candidate `ca2633ecb`: at startup the jigsaw pool discovery previously read
+and decoded every template once to find its pools, and the main loop then read each template
+again to convert it, all on the main thread (~1.23 s). The discovery scan now converts each
+template it reads (collecting its pools from the same decoded form), the remaining feature and
+legacy templates are converted afterwards, and the decoding/conversion runs on scoped threads
+sized to the available processors with output ordered by id, so the converted table, the cache
+file names and every cache byte are unchanged (the pinned table and cache hashes of both
+versions are covered by a test). Measured on a 6-vCPU cloud VM with the fresh-world kit (seed
+1234567890, jar pre-seeded, template table cold; arms BASE, BASE2 duplicate, S; three blocks
+with rotated order; server pinned to 2 or 4 CPUs). Paired S/BASE ratios (median [min-max]):
+
+| cell | wall exec->Done | band wall | CPU to Done | band CPU | template phase (BASE -> S) |
+|---|---:|---:|---:|---:|---:|
+| 26.4, 2 CPU | 0.866 [0.859-0.872] | 0.6 % | 0.931 [0.925-0.942] | 0.8 % | 1.227 s -> 0.745 s |
+| 26.4, 4 CPU | 0.758 [0.654-0.769] | 14.4 % | 0.899 [0.899-0.904] | 1.0 % | 1.230 s -> 0.566 s |
+| 26.3, 2 CPU | 0.848 [0.766-0.866] | 11.2 % | 0.922 [0.907-0.943] | 3.0 % | 1.246 s -> 0.742 s |
+| 26.3, 4 CPU | 0.760 [0.754-0.766] | 2.1 % | 0.892 [0.882-0.907] | 1.7 % | 1.247 s -> 0.565 s |
+
+(The wide wall bands at 4 CPUs in 26.4 and 2 CPUs in 26.3 each carry one slow duplicate-arm
+run; the template phase itself agrees within ~1 % between the duplicate bases.) With the
+template cache warm, wall and CPU to Done are unchanged (paired SW/BASEW wall 0.997-1.061 over
+the cells, the 26.3 2-CPU median carrying two runs whose spawn segment stalled outside the
+unchanged template path; the warm template phase itself is identical). Spawn point
+(0.5, 71.0, 0.5) and the no-join disk state (0 chunk entries at Done and after a stop without a
+join) are identical in every arm, version and block, and every cache file's SHA-256 is
+identical between arms (templates files `fb182416...` for 26.3, `52496db7...` for 26.4).
+
+Peak RSS to Done (medians): lower at 2 CPUs (26.4: 87,288 vs 91,280 KiB; 26.3: 86,100 vs
+89,932), higher at 4 CPUs (26.4: 98,496 vs 91,284 KiB, +7.9 %; 26.3: 97,956 vs 90,656, +8.1 %;
+about +7.2 MiB of parallel conversion working set). In a longer session at 26.4/4 CPUs (fresh
+start, idle windows, restart, then 10 bots holding 120 s; three blocks) the session peak VmHWM
+is below the base (paired S/BASE 0.992 [0.966-0.996], band 0.7 %; medians 254,272 vs 260,408
+KiB) and the bots-window end RSS matches (0.992); the conversion transient still shows 30 s
+after Done with no player (99,240 vs 93,260 KiB, +7.0 %) without raising the session peak.
