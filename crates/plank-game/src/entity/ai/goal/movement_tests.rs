@@ -557,6 +557,25 @@ fn flee_sun_searches_ten_shelters_while_burning() {
 }
 
 #[test]
+fn flee_sun_guards_spend_no_draws_at_night_or_with_a_helmet() {
+    let mut h = harness("skeleton", Vec3::new(0.5, 64.0, 0.5));
+    let mut goal = FleeSunGoal::new(1.0);
+    let id = h.id;
+    h.mob(|mob| mob.base_mut().remaining_fire_ticks = 100);
+    seed_e(&mut h, 3);
+    assert!(!h.run(|cx| goal.can_use(cx)), "night");
+    assert_eq!(next_e(&mut h), expected(3, |_| {}));
+    day(&mut h);
+    mob_mut(&mut h, id).mob.equipment.set(
+        plank_items::components::equippable::EquipmentSlot::Head,
+        plank_items::ItemStack::of(item("iron_helmet"), 1),
+    );
+    seed_e(&mut h, 3);
+    assert!(!h.run(|cx| goal.can_use(cx)), "helmet on");
+    assert_eq!(next_e(&mut h), expected(3, |_| {}));
+}
+
+#[test]
 fn avoid_entity_finds_the_nearest_wolf() {
     let mut h = harness("skeleton", Vec3::new(0.5, 64.0, 0.5));
     let mut goal = AvoidEntityGoal::new(EntityClass::Wolf, 6.0, 1.0, 1.2);

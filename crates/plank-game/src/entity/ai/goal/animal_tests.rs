@@ -319,6 +319,20 @@ fn follow_parent_rejects_an_adult_closer_than_three_blocks() {
 }
 
 #[test]
+fn follow_parent_continue_needs_a_living_parent() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let mut goal = FollowParentGoal::new(1.25);
+    crate::entity::mob::breeding::set_age_of(
+        h.world.context().entities.get_mut(me).expect("me"),
+        -24000,
+    );
+    assert!(!h.run(|cx| goal.can_continue(cx)), "no parent chosen");
+    goal.parent = Some(9999);
+    assert!(!h.run(|cx| goal.can_continue(cx)), "parent unknown");
+}
+
+#[test]
 fn follow_parent_follows_the_nearest_adult_from_three_blocks() {
     let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
     let mut goal = FollowParentGoal::new(1.25);
