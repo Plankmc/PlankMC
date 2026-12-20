@@ -4,8 +4,7 @@
 //! **Record** ([`TurtleData`]): `home_pos` (a block position, the egg's block after a hatch),
 //! `travel_pos` (set by the travel goal, not saved), `has_egg` (saved), the synched
 //! `laying_egg` flag with its `lay_egg_counter`, and `going_home` (not saved). The `Age` and
-//! love fields live in the shared ageable state. `was_baby` is the growth detector of the
-//! scute drop, not saved.
+//! love fields live in the shared ageable state.
 //!
 //! **Saved keys**: `home_pos` (an int array) and `has_egg` (a boolean), in vanilla's order.
 //!
@@ -22,8 +21,9 @@
 //! **Move control** (`Hooks::move_control_tick`): [`move_control`], the slowed land walk and
 //! the buoyant swim.
 //!
-//! **Growth** (`Hooks::post_tick`): an adult's `ageBoundaryReached` drops the `turtle_grow`
-//! gift loot (a scute) at the moment the age crosses zero, when the world allows mob drops.
+//! **Growth**: an adult's `ageBoundaryReached` ([`age_boundary_reached`], called by the age
+//! setter when the baby boundary is crossed) drops the `turtle_grow` gift loot (a scute) when
+//! the world allows mob drops.
 //!
 //! Known differences: `travelInWater`'s sinking tweak, the Paper `TurtleGoHomeEvent`,
 //! `TurtleStartDiggingEvent` and `TurtleLayEggEvent` (not in this repo's hook table), the
@@ -62,8 +62,6 @@ pub struct TurtleData {
     pub lay_egg_counter: i32,
     /// `goingHome` (not saved).
     pub going_home: bool,
-    /// The baby flag of the previous tick (the scute drop detector; not saved).
-    pub was_baby: bool,
 }
 
 impl Default for TurtleData {
@@ -75,7 +73,6 @@ impl Default for TurtleData {
             laying_egg: false,
             lay_egg_counter: 0,
             going_home: false,
-            was_baby: false,
         }
     }
 }
@@ -201,10 +198,6 @@ impl d1::Hooks for Hooks {
         move_control(cx, moves, nav_done);
         true
     }
-
-    fn post_tick(&self, cx: &mut MobCtx<'_>) {
-        post_tick(cx);
-    }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
@@ -273,26 +266,44 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
     }
 }
 
-/// `Turtle.ageBoundaryReached`'s gift loot through the growth detector: a scute at the
-/// turtle's position when it stops being a baby and the world allows mob drops. The loot
-/// table's single scute entry is dropped directly.
-pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let Some(turtle) = data(cx) else {
+/// `Turtle.ageBoundaryReached`'s gift loot (`gameplay/turtle_grow`) at the age boundary: an
+/// adult turtle drops the table's stacks at its position when the world allows mob drops.
+pub fn age_boundary_reached(world: &mut dyn BlockWorld, id: i32) {
+    if !world.context_ref().rules.mob_drops {
+        return;
+    }
+    let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
-    let baby = cx.mob().is_baby();
-    if turtle.was_baby && !baby && cx.rules().mob_drops {
-        let pos = cx.base().pos;
-        if let Some(scute) = plank_items::ItemId::from_name("minecraft:turtle_scute") {
-            crate::entity::mob::death::spawn_at_location(
-                cx.world,
-                [pos.x, pos.y, pos.z],
-                plank_items::ItemStack::of(scute, 1),
-            );
-        }
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    if !matches!(mob.species, super::super::species::Species::Turtle(_)) || mob.is_baby() {
+        return;
     }
-    set(cx, |turtle| turtle.was_baby = baby);
+    let pos = entity.base.pos;
+    let Some(this) = crate::enchant::location::facts_from_world(
+        world.as_dyn(),
+        crate::entity::EntityRef::Stored(id),
+    ) else {
+        return;
+    };
+    let params = crate::loot::eval::EntityRoll {
+        this: &this,
+        attacker: None,
+        direct_attacker: None,
+        source: None,
+        killed_by_player: false,
+    };
+    let origin = crate::enchant::condition::block_containing(pos);
+    let stacks = crate::loot::entity::roll(world, TURTLE_GROW, 0, &params, origin, 0.0);
+    for stack in stacks {
+        crate::entity::mob::death::spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
+    }
 }
+
+/// `BuiltInLootTables.TURTLE_GROW`.
+pub const TURTLE_GROW: &str = "minecraft:gameplay/turtle_grow";
 
 /// The turtle fields of `cx`, cloned.
 pub fn data(cx: &MobCtx<'_>) -> Option<TurtleData> {
