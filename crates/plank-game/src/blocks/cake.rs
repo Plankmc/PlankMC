@@ -18,12 +18,15 @@
 
 use plank_items::{ItemId, ItemStack};
 
-use crate::blocks::families::state::{default_of, get_bool, get_int, name, with_bool, with_int};
+use crate::blocks::families::state::{default_of, get_bool, get_int, name, with_int};
 use crate::blocks::sign::play_block_sound;
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::loot::drops::pop_resource;
+use crate::stat::StatKind;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, remove_block};
 
 /// A slice's food.
@@ -34,8 +37,6 @@ pub const SLICE_SATURATION_MODIFIER: f32 = 0.1;
 pub const MAX_BITES: i32 = 6;
 /// The sound of a candle put on a cake.
 const ADD_CANDLE_SOUND: &str = "minecraft:block.cake.add_candle";
-/// The sound of a candle put out.
-const EXTINGUISH_SOUND: &str = "minecraft:block.candle.extinguish";
 /// The `eat_cake_slice` statistic.
 pub const EAT_CAKE_SLICE: &str = "minecraft:eat_cake_slice";
 
@@ -74,6 +75,16 @@ pub fn use_item_on(
             }
             play_block_sound(world, hit.pos, ADD_CANDLE_SOUND);
             world.set_block_default(hit.pos, cake, UpdateFlags::ALL);
+            let player = context.placer.entity_id;
+            world.post_game_event(
+                GameEvent::BLOCK_CHANGE,
+                block_center(hit.pos),
+                &GameEventContext::of(EntityRef::Player(player)),
+            );
+            world
+                .context()
+                .award
+                .award(player, StatKind::Used, &item, 1);
             return Some(UseOutcome::of(SUCCESS));
         }
         return Some(UseOutcome::of(InteractionResult::TryWithEmptyHand));
@@ -82,12 +93,8 @@ pub fn use_item_on(
         return Some(UseOutcome::of(InteractionResult::Pass));
     }
     if candle_hit(hit) && stack.is_empty() && get_bool(state, "lit") {
-        play_block_sound(world, hit.pos, EXTINGUISH_SOUND);
-        world.set_block_default(
-            hit.pos,
-            with_bool(state, "lit", false),
-            UpdateFlags::ALL_IMMEDIATE,
-        );
+        // `AbstractCandleBlock.extinguish`: flags 11, the sound and `block_change`.
+        crate::blocks::candle::extinguish(world, Some(context.placer.entity_id), state, hit.pos);
         return Some(UseOutcome::of(SUCCESS));
     }
     Some(UseOutcome::of(InteractionResult::TryWithEmptyHand))
@@ -121,10 +128,13 @@ pub fn use_without_item(
         state
     };
     let bites = get_int(cake, "bites").unwrap_or(0);
+    let context_of = GameEventContext::of(EntityRef::Player(id));
+    world.post_game_event(GameEvent::EAT, block_center(pos), &context_of);
     if bites < MAX_BITES {
         world.set_block_default(pos, with_int(cake, "bites", bites + 1), UpdateFlags::ALL);
     } else {
         remove_block(world, pos, false);
+        world.post_game_event(GameEvent::BLOCK_DESTROY, block_center(pos), &context_of);
     }
     if candle_cake {
         // `dropResources`: the candle cake's loot is its candle.
