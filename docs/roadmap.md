@@ -112,7 +112,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   arguments are relayed unsigned.
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
   that uses them and can start on a cleaned numbered copy instead, leaving the original
-  untouched.
+  untouched. Two worldgen readers are only exact for the built-in data: the scattered-ore
+  feature's replacement tries later targets where the official stops at the first matching
+  one, and a density `upscale` node accepts only `interpolate_linear` with equal x and z
+  axes (every mode the built-in data uses; other nodes fail at load).
 - Multi-version (ADR 0030): 26.4 clients log in and play, and the 26.3 mode stays the
   regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
   A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
