@@ -9,7 +9,13 @@ Two things the server needs are Mojang's:
   configured features place;
 - the synchronized registry data (`data/minecraft/<registry>/**/*.json` for the registries
   vanilla synchronizes, plus the dimension types), which the server sends to clients that do
-  not confirm the core data pack.
+  not confirm the core data pack;
+- the context number providers and enchantment providers
+  (`data/minecraft/context_int_provider/**/*.json`,
+  `data/minecraft/context_float_provider/**/*.json`,
+  `data/minecraft/enchantment_provider/**/*.json`, plus the `data/minecraft/predicate/`
+  entries the context providers name by id), which compute fuel times, compost chances and
+  brewing fuel and enchant mob spawn equipment and raid weapons.
 
 Everything else Plank reads from the game is a fact (block states, packets, tags, loot tables,
 recipes, world generation JSON) and stays committed under `data/<version>/`.
@@ -76,6 +82,14 @@ crates/plank-data/src/generated/dimension_types.rs
 crates/plank-data/src/generated/synced.rs
 crates/plank-data/src/generated/synced_26_3.rs
 crates/plank-data/src/generated/synced_26_4.rs
+data/26.3/context_providers.json
+data/26.3/enchantment_providers.json
+data/26.4/context_providers.json
+data/26.4/enchantment_providers.json
+crates/plank-data/src/generated/context_providers_26_3.rs
+crates/plank-data/src/generated/context_providers_26_4.rs
+crates/plank-data/src/generated/enchantment_providers_26_3.rs
+crates/plank-data/src/generated/enchantment_providers_26_4.rs
 ```
 
 `crates/plank-data/src/generated/worldgen.rs` and its per-version successors

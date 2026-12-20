@@ -9,8 +9,6 @@
 //!    every assumption the code generator relies on (contiguous ids, state ordering, ...).
 //! 4. Game data read by the domain crates (item component defaults, recipes, recipe unlocks and
 //!    block loot tables), verified and written as minified JSON (see `extract_game`).
-//! 5. After the data probe (`probe`), the context number providers the item components name,
-//!    read from the server jar's data pack ([`context_providers`], M9b D36).
 //!
 //! The English translations and the structure templates are Mojang's creative content and are
 //! not written into `data/`: `plank-mojang` reads them from the server jar at runtime, and the
@@ -26,7 +24,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::{IndexMap, IndexSet};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::util::{self, workspace_root};
 
@@ -104,13 +102,12 @@ pub fn transform(version: &str) -> Result<()> {
     let pack = generated.join("data").join("minecraft");
     // The data-driven registries of the generated pack, in memory only: their entry lists
     // and synchronized entry data are read from the server jar at startup now, but the
-    // world generation files, the tags and the providers below are still derived from this
-    // listing while they stay committed.
+    // world generation files and the tags below are still derived from this listing while
+    // they stay committed.
     let dynamic = dynamic_registries(&pack)?;
 
     // The data-driven worldgen registries the noise world generation layers consume (M12).
     worldgen(&dynamic, &out)?;
-    enchantment_providers(&dynamic, &out)?;
 
     let mut registry_entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (name, registry) in &static_registries {
@@ -394,28 +391,6 @@ fn dynamic_registries(pack: &Path) -> Result<BTreeMap<String, DynamicRegistry>> 
     Ok(registries)
 }
 
-/// The committed enchantment-provider file.
-pub const ENCHANTMENT_PROVIDERS_FILE: &str = "enchantment_providers.json";
-
-/// Writes `enchantment_providers.json` from the generated vanilla data pack: every
-/// `enchantment_provider` entry, values unchanged, in vanilla registry order. The raid and
-/// mob-spawn call sites consume them; the item is
-/// enchanted by Plank's own `plank_game::enchant::provider`.
-fn enchantment_providers(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<()> {
-    let registry = dynamic
-        .get("minecraft:enchantment_provider")
-        .context("no enchantment_provider registry in generated data")?;
-    let mut document = Map::new();
-    for (id, path) in &registry.files {
-        document.insert(id.clone(), read_json(path)?);
-    }
-    write_json(
-        &out.join(ENCHANTMENT_PROVIDERS_FILE),
-        &Value::Object(document),
-    )?;
-    Ok(())
-}
-
 fn read_registry_dir(dir: &Path) -> Result<DynamicRegistry> {
     let mut files = Vec::new();
     collect_json_files(dir, dir, &mut files)?;
@@ -525,245 +500,6 @@ fn resolve_tag(
     }
     stack.pop();
     Ok(out)
-}
-
-// ---------------------------------------------------------------------------------------------
-// Context number providers (M9b, D36)
-// ---------------------------------------------------------------------------------------------
-
-/// The committed provider file.
-pub const PROVIDERS_FILE: &str = "context_providers.json";
-
-/// Data-pack folders of the two provider registries, with the item component fields that refer
-/// to them (`(component, field)`).
-const PROVIDER_REGISTRIES: [(&str, &[(&str, &str)]); 2] = [
-    (
-        "context_int_provider",
-        &[
-            ("minecraft:compostable", "layers"),
-            ("minecraft:cooking_fuel", "burn_time"),
-            ("minecraft:brewing_fuel", "uses"),
-        ],
-    ),
-    (
-        "context_float_provider",
-        &[
-            ("minecraft:cooking_fuel", "speed_multiplier"),
-            ("minecraft:brewing_fuel", "speed_multiplier"),
-        ],
-    ),
-];
-
-/// The provider types Plank's evaluator implements (`plank_game::providers`); any other type
-/// fails the extraction, so a new version cannot slip in an unsupported one.
-const PROVIDER_TYPES: [&str; 5] = [
-    "minecraft:constant",
-    "minecraft:div",
-    "minecraft:conditional",
-    "minecraft:number_dispatcher",
-    "minecraft:weighted_list",
-];
-
-/// The predicate types the evaluator implements.
-const PREDICATE_TYPES: [&str; 1] = ["minecraft:match_block"];
-
-/// Writes `context_providers.json` from the server jar's built-in data pack (the generator
-/// writes the same files): every `context_int_provider` and `context_float_provider` entry,
-/// values unchanged, and the `predicate` entries they refer to by id (the tool predicates that
-/// only loot tables use stay in `loot_blocks.json`). Verified: every provider and predicate
-/// has a type the evaluator knows; every reference resolves, and so does every provider id
-/// the item components name.
-pub fn context_providers(inner_jar: &Path, out: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(fs::File::open(inner_jar)?)?;
-    let mut files: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index)?;
-        let name = entry.name()?.into_owned();
-        let Some(rest) = name.strip_prefix("data/minecraft/") else {
-            continue;
-        };
-        let Some((folder, path)) = rest.split_once('/') else {
-            continue;
-        };
-        let wanted = folder == "predicate" || PROVIDER_REGISTRIES.iter().any(|r| r.0 == folder);
-        let Some(id) = path.strip_suffix(".json").filter(|_| wanted) else {
-            continue;
-        };
-        let (folder, id) = (folder.to_owned(), format!("minecraft:{id}"));
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
-        let value: Value =
-            serde_json::from_slice(&bytes).with_context(|| format!("parsing {folder} {id}"))?;
-        files.entry(folder).or_default().push((id, value));
-    }
-    for list in files.values_mut() {
-        list.sort_by(|(a, _), (b, _)| {
-            vanilla_identifier_order(&format!("{a}.json"), &format!("{b}.json"))
-        });
-    }
-
-    let components = read_json(&out.join("item_components.json"))?;
-    let predicates: IndexMap<String, Value> = files
-        .remove("predicate")
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let mut document = Map::new();
-    let mut referenced = BTreeSet::new();
-    let mut registries: BTreeMap<&str, IndexMap<String, Value>> = BTreeMap::new();
-    for (folder, _) in PROVIDER_REGISTRIES {
-        let entries: IndexMap<String, Value> = files
-            .remove(folder)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        ensure!(!entries.is_empty(), "{folder}: no entries in the jar");
-        registries.insert(folder, entries);
-    }
-    for (folder, fields) in PROVIDER_REGISTRIES {
-        let entries = &registries[folder];
-        for (id, value) in entries {
-            check_provider(value, entries, &mut referenced)
-                .with_context(|| format!("{folder} {id}"))?;
-        }
-        check_component_references(&components, folder, fields, entries)?;
-        document.insert(
-            folder.to_owned(),
-            Value::Object(entries.clone().into_iter().collect()),
-        );
-    }
-    let mut used = Map::new();
-    for id in &referenced {
-        let predicate = predicates
-            .get(id)
-            .with_context(|| format!("unknown predicate {id}"))?;
-        check_predicate(predicate).with_context(|| format!("predicate {id}"))?;
-        used.insert(id.clone(), predicate.clone());
-    }
-    document.insert("predicate".to_owned(), Value::Object(used));
-    write_json(&out.join(PROVIDERS_FILE), &Value::Object(document))?;
-    eprintln!(
-        "context providers: {} int, {} float, {} referenced predicates",
-        registries["context_int_provider"].len(),
-        registries["context_float_provider"].len(),
-        referenced.len()
-    );
-    Ok(())
-}
-
-/// Checks that every item component field naming a provider of `folder` names an entry of it.
-fn check_component_references(
-    components: &Value,
-    folder: &str,
-    fields: &[(&str, &str)],
-    entries: &IndexMap<String, Value>,
-) -> Result<()> {
-    for (item, item_components) in components["items"]
-        .as_object()
-        .context("item_components.json items")?
-    {
-        for (component, field) in fields {
-            let Some(reference) = item_components.get(*component).map(|c| &c[*field]) else {
-                continue;
-            };
-            // A plain number is a constant; a string names an entry.
-            if let Some(id) = reference.as_str() {
-                ensure!(
-                    entries.contains_key(id),
-                    "{item}: {component}.{field} names unknown {folder} {id}"
-                );
-            } else {
-                ensure!(reference.is_number(), "{item}: {component}.{field}");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Checks one provider (and the providers inside it): a number, a reference to an entry of the
-/// same registry, or an object of a known type. Predicate references go to `predicates`.
-fn check_provider(
-    value: &Value,
-    entries: &IndexMap<String, Value>,
-    predicates: &mut BTreeSet<String>,
-) -> Result<()> {
-    let object = match value {
-        Value::Number(_) => return Ok(()),
-        Value::String(id) => {
-            ensure!(entries.contains_key(id), "unknown provider {id}");
-            return Ok(());
-        }
-        Value::Object(object) => object,
-        other => bail!("unexpected provider {other}"),
-    };
-    let kind = object["type"].as_str().context("provider without a type")?;
-    ensure!(
-        PROVIDER_TYPES.contains(&kind),
-        "provider type {kind} is not implemented by plank_game::providers"
-    );
-    match kind {
-        "minecraft:constant" => ensure!(object["value"].is_number(), "constant without a value"),
-        "minecraft:div" => {
-            check_provider(&object["left"], entries, predicates)?;
-            check_provider(&object["right"], entries, predicates)?;
-        }
-        "minecraft:conditional" => {
-            check_condition(&object["condition"], predicates)?;
-            check_provider(&object["on_true"], entries, predicates)?;
-            if let Some(on_false) = object.get("on_false") {
-                check_provider(on_false, entries, predicates)?;
-            }
-        }
-        "minecraft:number_dispatcher" => {
-            for case in object["cases"].as_array().context("cases")? {
-                check_condition(&case["condition"], predicates)?;
-                check_provider(&case["value"], entries, predicates)?;
-            }
-            if let Some(default) = object.get("default") {
-                check_provider(default, entries, predicates)?;
-            }
-        }
-        _ => {
-            let distribution = object["distribution"].as_array().context("distribution")?;
-            ensure!(!distribution.is_empty(), "empty weighted list");
-            for entry in distribution {
-                ensure!(
-                    entry["weight"].as_u64().is_some_and(|w| w > 0),
-                    "weight must be a positive integer"
-                );
-                check_provider(&entry["data"], entries, predicates)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Checks a provider's condition: a predicate id (collected) or an inline predicate.
-fn check_condition(value: &Value, predicates: &mut BTreeSet<String>) -> Result<()> {
-    match value {
-        Value::String(id) => {
-            predicates.insert(id.clone());
-            Ok(())
-        }
-        inline => check_predicate(inline),
-    }
-}
-
-/// Checks one inline predicate: a known type with its fields.
-fn check_predicate(value: &Value) -> Result<()> {
-    let kind = value["type"].as_str().context("predicate without a type")?;
-    ensure!(
-        PREDICATE_TYPES.contains(&kind),
-        "predicate type {kind} is not implemented by plank_game::providers"
-    );
-    let object = value.as_object().context("predicate")?;
-    for key in object.keys() {
-        ensure!(
-            ["type", "blocks", "state"].contains(&key.as_str()),
-            "match_block field {key} is not implemented"
-        );
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------

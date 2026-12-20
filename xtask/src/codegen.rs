@@ -9,8 +9,6 @@
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
 //! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_data,mob_effects,potions}.rs`:
 //!   the data probe's entity tables (M10 D12, D44).
-//! * `crates/plank-data/src/generated/context_providers.rs`: the context number providers and the
-//!   predicates they name, one minified JSON string per entry (M9b D36).
 //! * `crates/plank-data/src/generated/worldgen.rs`: the data-driven worldgen registries (noise
 //!   settings, density functions, noises, biome source parameters, surface rules and conditions,
 //!   carvers, features, placed features, structures, structure sets, template pools), one
@@ -149,17 +147,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
             data_out.join(format!("worldgen_{tag}.rs")),
             gen_worldgen(&data, version)?,
         ),
-        (
-            data_out.join(format!("context_providers_{tag}.rs")),
-            gen_context_providers(&read(&data, crate::extract::PROVIDERS_FILE)?, version)?,
-        ),
-        (
-            data_out.join(format!("enchantment_providers_{tag}.rs")),
-            gen_enchantment_providers(
-                &read(&data, crate::extract::ENCHANTMENT_PROVIDERS_FILE)?,
-                version,
-            )?,
-        ),
     ];
     for (out, name) in [
         (&items_out, "item_components.json"),
@@ -182,73 +169,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
 /// A data file as minified JSON with a trailing newline (decoded at startup by the crate).
 fn minified(value: &Value) -> Result<String> {
     Ok(serde_json::to_string(value)? + "\n")
-}
-
-/// The context number providers and their predicates: `(id, JSON)` per entry, sorted by id.
-fn gen_context_providers(providers: &Value, version: &str) -> Result<String> {
-    let mut out = header_for(version, crate::extract::PROVIDERS_FILE);
-    for (key, name, what) in [
-        (
-            "context_int_provider",
-            "INT_PROVIDERS",
-            "`minecraft:context_int_provider` entries",
-        ),
-        (
-            "context_float_provider",
-            "FLOAT_PROVIDERS",
-            "`minecraft:context_float_provider` entries",
-        ),
-        (
-            "predicate",
-            "PREDICATES",
-            "The `minecraft:predicate` entries the providers name",
-        ),
-    ] {
-        let entries = providers[key]
-            .as_object()
-            .with_context(|| format!("{key} missing from {}", crate::extract::PROVIDERS_FILE))?;
-        let _ = writeln!(
-            out,
-            "/// {what}: `(id, value as minified JSON)`, sorted by id (byte order)."
-        );
-        let _ = writeln!(out, "pub static {name}: &[(&str, &str)] = &[");
-        let mut entries: Vec<_> = entries.iter().collect();
-        entries.sort_by_key(|(id, _)| id.as_str());
-        for (id, value) in entries {
-            let json = serde_json::to_string(value)?;
-            let _ = writeln!(out, "    ({}, {}),", lit(id), lit(&json));
-        }
-        out.push_str("];\n");
-        if key != "predicate" {
-            out.push('\n');
-        }
-    }
-    Ok(out)
-}
-
-/// The enchantment providers: `(id, JSON)` per entry, sorted by id.
-fn gen_enchantment_providers(providers: &Value, version: &str) -> Result<String> {
-    let mut out = header_for(version, crate::extract::ENCHANTMENT_PROVIDERS_FILE);
-    out.push_str(
-        "/// `minecraft:enchantment_provider` entries: `(id, value as minified JSON)`, sorted by\n\
-         /// id (byte order).\n",
-    );
-    out.push_str("pub static PROVIDERS: &[(&str, &str)] = &[\n");
-    let entries = providers
-        .as_object()
-        .context("enchantment_providers.json is not an object")?;
-    let mut entries: Vec<_> = entries.iter().collect();
-    entries.sort_by_key(|(id, _)| id.as_str());
-    for (id, value) in entries {
-        let _ = writeln!(
-            out,
-            "    ({}, {}),",
-            lit(id),
-            lit(&serde_json::to_string(value)?)
-        );
-    }
-    out.push_str("];\n");
-    Ok(out)
 }
 
 /// The worldgen registries (M12, layer 1): each entry's id with its data-pack JSON, minified,

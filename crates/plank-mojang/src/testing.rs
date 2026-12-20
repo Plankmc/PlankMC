@@ -132,11 +132,28 @@ fn install_registries_once() -> Result<()> {
             .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
         let loaded = ensure_locked(release)?.registry_data()?;
         plank_data::registry::install_synced_registries(version, loaded.synced);
+        plank_data::providers::install_context_providers(
+            version,
+            loaded.providers.int_providers,
+            loaded.providers.float_providers,
+            loaded.providers.predicates,
+        );
+        plank_data::enchantment_providers::install_enchantment_providers(
+            version,
+            loaded.providers.enchantment_providers,
+        );
         if version == plank_data::translation::canonical_version() {
             plank_data::dimension::install_dimension_types(loaded.dimension_types);
         }
     }
     Ok(())
+}
+
+/// Installs the context number providers and the enchantment providers of every supported
+/// release, once. They are read in the same pass over the jar as the registry data, so
+/// this installs that data with them.
+pub fn install_providers() -> Result<()> {
+    install_registries()
 }
 
 /// Installs the translations, the templates and the registry data, once.
