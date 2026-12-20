@@ -4,8 +4,9 @@
 //! * A painting item needs a horizontal face (a frame any); the entity hangs in the block in front of
 //!   it ([`hanging::Spec`]). A painting takes the placeable variant of the largest area that
 //!   fits (the candidates in the tag's order, one of the equals drawn at random); none fitting
-//!   consumes the click, as does an entity that cannot stay. The item's name goes onto the
-//!   entity.
+//!   consumes the click, as does an entity that cannot stay. The item's name and `entity_data`
+//!   go onto the entity before the survival check, so a frame carrying `Fixed` hangs without
+//!   support.
 //! * An armor stand item needs any face but the bottom; the stand stands at the bottom centre
 //!   of the target block, snapped onto the collision shape under it, facing the player
 //!   rounded to 45 degrees, and needs a free box (no collision, no entity). It plays its
@@ -98,9 +99,6 @@ fn use_hanging(
         spec.width = size.0;
         spec.height = size.1;
     }
-    if !hanging::survives(world, &spec, type_id, None) {
-        return UseOutcome::of(InteractionResult::Consume);
-    }
     let mut raw = hanging::new_raw(entity_name, &spec, variant.as_deref());
     if let Some(custom) = armor_stand::custom_name_of(stack) {
         raw.insert("CustomName", custom);
@@ -114,8 +112,17 @@ fn use_hanging(
             }
         }
     }
+    // The entity is created with its data applied, and only then checked:
+    // `HangingEntityItem.useOn` asks `survives` (26.3) or `canBePlaced` (26.4), so a frame
+    // carrying `Fixed` skips the support test (`ItemFrame.survives`).
+    let Some(final_spec) = super::decode(&raw).and_then(|stored| hanging::Spec::of(&stored)) else {
+        return UseOutcome::of(InteractionResult::Fail);
+    };
+    if !border_allows(world, &final_spec) || !hanging::survives(world, &final_spec, type_id, None) {
+        return UseOutcome::of(InteractionResult::Consume);
+    }
     // `playPlacementSound` and `ENTITY_PLACE` come before the entity is added.
-    let pos = spec.centre();
+    let pos = final_spec.centre();
     let sound = match kind {
         StaticKind::Painting => "minecraft:entity.painting.place",
         StaticKind::GlowItemFrame => "minecraft:entity.glow_item_frame.place",
@@ -133,6 +140,14 @@ fn use_hanging(
     }
     stack.shrink(1);
     success()
+}
+
+/// Whether the world border allows the placement: 26.4's `HangingEntity.canBePlaced` checks
+/// it for every hanging entity, 26.3's `hasLevelCollision` only when the frame is not fixed.
+fn border_allows(world: &dyn BlockWorld, spec: &hanging::Spec) -> bool {
+    let required =
+        !spec.fixed || plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    !required || world.world_border().is_within_bounds_box(&spec.pop_box())
 }
 
 /// The variant name stored in the item's `painting/variant` component.
