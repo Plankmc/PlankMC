@@ -475,7 +475,7 @@ impl ServerState {
                         .context
                         .entities
                         .get(id)
-                        .is_some_and(|e| e.base.is_alive())
+                        .is_some_and(plank_game::entity::portal_alive)
                 })
                 .unwrap_or(false),
         }

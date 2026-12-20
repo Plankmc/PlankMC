@@ -24,6 +24,31 @@ fn type_of(name: &str) -> i32 {
     types::type_id(name).unwrap()
 }
 
+/// A pig record at the origin with `health`.
+fn pig_with_health(health: f32) -> Entity {
+    let stored = Compound::new().with("id", "minecraft:pig").with(
+        "Pos",
+        Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+    );
+    let Decoded::Record(mut record) = decode(&stored) else {
+        panic!("a pig decodes");
+    };
+    let EntityKind::Mob(mob) = &mut record.kind else {
+        panic!("a pig is a mob");
+    };
+    mob.living.health = health;
+    *record
+}
+
+/// A living record at zero health may not use a portal (`LivingEntity.isAlive` includes the
+/// health part), while a living one above zero and a non-living one may.
+#[test]
+fn a_dying_mob_cannot_use_a_portal() {
+    assert!(super::can_use_portal(&pig_with_health(10.0)));
+    assert!(!super::can_use_portal(&pig_with_health(0.0)));
+    assert!(super::can_use_portal(&tnt(1, at(0.0, 64.0, 0.0))));
+}
+
 fn tnt(id: i32, pos: Vec3) -> Entity {
     let state = default_state("minecraft:tnt").unwrap();
     Entity {
