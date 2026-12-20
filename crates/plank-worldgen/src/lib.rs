@@ -427,7 +427,13 @@ impl FlatGenerator {
             features,
             registry,
             heights,
-            level: heights,
+            // The level the placement writes into: the dimension's bounds, like a
+            // decorated flat level's environment (a piece below y=0 must still stand).
+            level: crate::feature::provider::HeightContext {
+                min_y: level.min_y(),
+                height: level.height(),
+                sea_level: FLAT_SEA_LEVEL,
+            },
         };
         run(registry, env, level)
     }

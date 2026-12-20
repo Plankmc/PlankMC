@@ -22,6 +22,7 @@ struct TestPlace {
     entities: Vec<Compound>,
     random: LegacyRandom,
     writes: usize,
+    flat_chunks: bool,
 }
 
 impl TestPlace {
@@ -31,6 +32,7 @@ impl TestPlace {
             entities: Vec::new(),
             random: LegacyRandom::new(0),
             writes: 0,
+            flat_chunks: false,
         }
     }
 
@@ -55,6 +57,11 @@ impl TestPlace {
 impl PlaceLevel for TestPlace {
     fn chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
         let dimension = dimension_type("minecraft:overworld")?;
+        if self.flat_chunks {
+            use plank_ports::ChunkGenerator as _;
+            let flat = plank_worldgen::FlatGenerator::classic();
+            return Some(flat.generate(pos, dimension));
+        }
         Some(Chunk::empty(pos, dimension, 0))
     }
 
@@ -206,8 +213,9 @@ fn jigsaw_block_generation_anchors_and_keeps() {
     assert_eq!(outcome, PlaceOutcome::Failed);
     assert_eq!(level.writes, 0);
 
-    // Levels 0 and below place the centre piece only: two runs from the same stream
-    // state write the same blocks and end in the same state.
+    // Levels 0 and below place nothing (vanilla's stub adds its pieces only inside the
+    // depth guard) but still succeed: the layout draws come from the positional random,
+    // so the handed-over live stream is untouched.
     let mut level_a = TestPlace::new();
     let mut random_a = random_state(7);
     assert_eq!(
@@ -236,9 +244,10 @@ fn jigsaw_block_generation_anchors_and_keeps() {
         ),
         PlaceOutcome::Placed
     );
-    assert_eq!(level_a.writes, level_b.writes);
-    assert_eq!(random_a, random_b);
-    assert_ne!(random_a, random_state(7));
+    assert_eq!(level_a.writes, 0);
+    assert_eq!(level_b.writes, 0);
+    assert_eq!(random_a, random_state(7));
+    assert_eq!(random_b, random_state(7));
 
     // Keep-jigsaws off: every template jigsaw became its final state.
     let mut level = TestPlace::new();
@@ -294,6 +303,54 @@ fn jigsaw_block_generation_anchors_and_keeps() {
         PlaceOutcome::Placed
     );
     assert_eq!(kept_random, dropped_random);
+}
+
+#[test]
+fn generate_reaches_the_bottom_layer() {
+    // A generated piece reaching the world bottom stands whole there (vanilla places
+    // generateJigsaw pieces with an infinite box, not the generation writable area,
+    // which starts a block above the bottom).
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let pos = BlockPos::new(0, -60, -1);
+    let count_bottom = |level: &TestPlace| {
+        let mut found = 0;
+        for x in -70..=70 {
+            for z in -70..=70 {
+                let state = level.world.state(BlockPos::new(x, -64, z));
+                if plank_data::blocks::block_of_state(state)
+                    .is_some_and(|b| b.name == "minecraft:cobblestone")
+                {
+                    found += 1;
+                }
+            }
+        }
+        found
+    };
+    let noise = plank_worldgen::FlatGenerator::from_settings(
+        &plank_ports::FlatSettings::classic(),
+        dimension_type("minecraft:overworld").expect("the overworld dimension"),
+        1_234_567_890,
+    )
+    .expect("the flat generator")
+    .0;
+    let mut level = TestPlace::new();
+    level.flat_chunks = true;
+    assert_eq!(
+        noise.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut random_state(424_242),
+            &mut level,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert!(
+        count_bottom(&level) > 0,
+        "the generation dropped the bottom layer"
+    );
 }
 
 #[test]

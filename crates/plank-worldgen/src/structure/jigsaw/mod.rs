@@ -331,8 +331,10 @@ pub(crate) fn store_level_random(random: Random, state: &mut LevelRandomState) {
 /// and anchored on its jigsaw named `target` at `pos` (nothing is generated when the pool
 /// is unknown, the centre is empty, or no such jigsaw is in it), expanded to `max_depth`
 /// levels, and its pieces are placed into `level`, keeping their jigsaw blocks when
-/// `keep_jigsaws` — all drawing from `random` (the live level random for a block's
-/// generate button), in vanilla's order.
+/// `keep_jigsaws`. The layout draws from the generation context's positional random
+/// (`makeRandom(seed, chunkPos)` of the generate position, like a structure start); only
+/// the placement draws from `random` (the live level random for a block's generate
+/// button), in vanilla's order.
 #[allow(
     clippy::too_many_arguments,
     reason = "mirrors JigsawPlacement.generateJigsaw"
@@ -348,19 +350,22 @@ pub(crate) fn generate_jigsaw(
     random: &mut Random,
 ) -> PlaceOutcome {
     let lookup = AliasLookup::create(&[], pos, env.seed);
-    let center_rotation = Rotation::random(random);
+    // The layout's draws come from the generation context's positional random, seeded
+    // from the world seed and the chunk of `pos` (vanilla's `makeRandom`).
+    let mut layout = crate::structure::large_feature_random(env.seed, pos.chunk());
+    let center_rotation = Rotation::random(&mut layout);
     let Some(center_pool) = pool::pool(lookup.lookup(pool_id)).or_else(|| pool::pool(pool_id))
     else {
         return PlaceOutcome::Failed;
     };
-    let Some(center_element) = center_pool.random_template(random) else {
+    let Some(center_element) = center_pool.random_template(&mut layout) else {
         return PlaceOutcome::Failed;
     };
     if center_element.is_empty() {
         return PlaceOutcome::Failed;
     }
     let Some(anchored) = center_element
-        .shuffled_jigsaws(pos, center_rotation, random)
+        .shuffled_jigsaws(pos, center_rotation, &mut layout)
         .into_iter()
         .find(|jigsaw| jigsaw.name == target)
         .map(|jigsaw| jigsaw.pos)
@@ -372,22 +377,30 @@ pub(crate) fn generate_jigsaw(
         pos.y - (anchored.y - pos.y),
         pos.z - (anchored.z - pos.z),
     );
-    let bbox = center_element.bounding_box(adjusted, center_rotation);
-    let center = JigsawPiece::new(
+    let mut center = JigsawPiece::new(
         Arc::clone(&center_element),
         adjusted,
         center_element.ground_level_delta(),
         center_rotation,
-        bbox,
+        center_element.bounding_box(adjusted, center_rotation),
         LiquidSettings::ApplyWaterlogging,
     );
+    // The centre piece moves so its ground level sits at the anchor's height
+    // (`addPieces`' move), and the free space is the 128 box around its centre.
+    let bbox = center.header().bbox;
+    let old_ground_y = bbox.min_y + center.ground_level_delta;
+    center.move_by(0, adjusted.y - old_ground_y, 0);
+    let bbox = center.header().bbox;
+    let center_x = i32::midpoint(bbox.max_x, bbox.min_x);
+    let center_z = i32::midpoint(bbox.max_z, bbox.min_z);
     let min_y = env.level.min_y;
     let max_y = env.level.min_y + env.level.height - 1;
-    // At zero levels only the centre piece stands (vanilla's stub adds no children).
+    // At zero levels the stub's builder adds nothing at all (the centre piece is only
+    // handed over inside the depth guard): the generation succeeds with no pieces.
     let mut pieces = if max_depth > 0 {
         let mut outer = FreeSpace::new(
-            (adjusted.x - 128, min_y, adjusted.z - 128),
-            (adjusted.x + 129, max_y + 1, adjusted.z + 129),
+            (center_x - 128, min_y, center_z - 128),
+            (center_x + 129, max_y + 1, center_z + 129),
         );
         outer.remove(bbox);
         let mut placer = Placer::new(
@@ -398,52 +411,40 @@ pub(crate) fn generate_jigsaw(
             LiquidSettings::ApplyWaterlogging,
             center,
         );
-        placer.run(&outer.shared(), random);
+        placer.run(&outer.shared(), &mut layout);
         placer.pieces
     } else {
-        vec![center]
+        Vec::new()
     };
-    if pieces.is_empty() {
-        return PlaceOutcome::Failed;
-    }
     for piece in &mut pieces {
         piece.keep_jigsaws = keep_jigsaws;
     }
-    let mut total = crate::structure::BoundingBox::infinite();
-    for piece in &pieces {
-        total.encapsulate(&piece.header().bbox);
+    if pieces.is_empty() {
+        return PlaceOutcome::Placed;
     }
-    // A command's jigsaw is bounded by its 128-block free space: clamp the box so a stray
-    // piece can neither overflow the chunk math nor make the loop walk the whole world.
-    let total = crate::structure::BoundingBox::new(
-        total.min_x.max(pos.x - 256),
-        total.min_y,
-        total.min_z.max(pos.z - 256),
-        total.max_x.min(pos.x + 256),
-        total.max_y,
-        total.max_z.min(pos.z + 256),
-    );
     let seed = env.seed;
-    for chunk in total.intersecting_chunks() {
+    // Vanilla places its pieces one by one, in order, each with an infinite box (not
+    // the generation writable area, which starts a block above the bottom). The live
+    // snapshot around each piece's middle chunk is this pass's reach.
+    for piece in &mut pieces {
+        let bbox = piece.header().bbox;
+        let middle = BlockPos::new(
+            i32::midpoint(bbox.min_x, bbox.max_x),
+            i32::midpoint(bbox.min_y, bbox.max_y),
+            i32::midpoint(bbox.min_z, bbox.max_z),
+        );
+        let chunk = middle.chunk();
         let env = *env;
         crate::live::run_place(level, chunk, seed, random, |feature_level, random| {
             let mut context = crate::structure::PostProcessContext {
                 level: feature_level,
                 env,
                 random,
-                chunk_box: crate::structure::BoundingBox::writable_area(
-                    chunk,
-                    min_y,
-                    env.level.height,
-                ),
+                chunk_box: crate::structure::BoundingBox::infinite(),
                 chunk,
                 reference_pos: pos,
             };
-            for piece in &mut pieces {
-                if piece.header().bbox.intersects(&context.chunk_box) {
-                    piece.post_process(&mut context);
-                }
-            }
+            piece.post_process(&mut context);
         });
     }
     PlaceOutcome::Placed

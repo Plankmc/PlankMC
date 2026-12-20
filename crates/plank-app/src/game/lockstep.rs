@@ -100,6 +100,15 @@ impl ServerState {
         Ok(())
     }
 
+    /// `/lockstep levelstate`: the level random's 48-bit state, as a decimal.
+    pub(crate) fn lockstep_level_state(&self) -> Result<String, &'static str> {
+        self.lockstep.as_ref().ok_or("lockstep mode is off")?;
+        Ok(format!(
+            "levelstate {}",
+            self.block_changes.context.random.state()
+        ))
+    }
+
     /// `/lockstep begin`.
     pub(crate) fn lockstep_begin(
         &mut self,
