@@ -269,6 +269,10 @@ fn finish_step(
     // The data goes back for the contact: a hurt it deals can come back on the dragon
     // (Thorns), and that hurt reads the dragon's record and phase as stored.
     record::put(world, id, std::mem::take(data));
+    let health_before = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => mob.living.health,
+        _ => body.health,
+    };
     contact(world, players, id, sitting, &boxes);
     // `checkWalls`: break what the head, neck and body touch, or remember the wall.
     let mut in_wall = false;
@@ -278,9 +282,11 @@ fn finish_step(
     // The contact may have hurt (or removed) the dragon: take the record back as it stands.
     let mut data = record::take(world, id)?;
     // A hurt taken during the contact is already in the record (and its health synced); the
-    // snapshot body health must not overwrite it.
+    // snapshot body health must not overwrite that loss, but the crystal heal taken into the
+    // snapshot earlier this tick stands.
     if let Some(EntityKind::Mob(mob)) = world.context_ref().entities.get(id).map(|e| &e.kind) {
-        body.health = mob.living.health;
+        let taken = (health_before - mob.living.health).max(0.0);
+        body.health -= taken;
     }
     data.in_wall = in_wall;
     write_body(world, id, body, body_yaw);
