@@ -265,7 +265,14 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
         return None;
     }
     let e = 0.001;
-    let area = [b[0] + e, b[1] + e, b[2] + e, b[3] - e, b[4] - e, b[5] - e];
+    let mut area = [b[0] + e, b[1] + e, b[2] + e, b[3] - e, b[4] - e, b[5] - e];
+    // `Entity.getFluidInteractionBox`: a boat the entity rides may cut the box at its hull
+    // (or drop it entirely while it floats above the passenger's top).
+    if let Some(vehicle) = vehicle_of(world, body.entity)
+        && crate::entity::vehicle::boat::is_boat(world, vehicle)
+    {
+        area = crate::entity::vehicle::boat::modify_passenger_fluid_box(world, vehicle, area)?;
+    }
     let (x0, x1) = (floor(area[0]), ceil(area[3]));
     let (y0, y1) = (floor(area[1]), ceil(area[4]));
     let (z0, z1) = (floor(area[2]), ceil(area[5]));
@@ -332,6 +339,18 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
         }
     }
     touching.then_some((height, flow, count))
+}
+
+/// The entity id of the vehicle `entity` rides (`Entity.getVehicle`).
+fn vehicle_of(world: &dyn BlockWorld, entity: EntityRef) -> Option<i32> {
+    match entity {
+        EntityRef::Stored(id) => world.context_ref().entities.get(id)?.base.vehicle,
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|p| p.entity_id == id)
+            .and_then(|p| p.vehicle),
+    }
 }
 
 /// `touchingUnloadedChunk`: some chunk under the box grown by one is not loaded.
@@ -800,6 +819,107 @@ mod tests {
             crate::blocks::sign::sound_id("minecraft:entity.player.splash.high_speed").unwrap()
         );
         assert!((volume - 0.4).abs() < 1e-6);
+    }
+
+    /// A stored boat of type `name` at `pos` with the `status` the tick would compute.
+    fn spawn_boat(
+        world: &mut MemoryWorld,
+        pos: Vec3,
+        status: crate::entity::vehicle::BoatStatus,
+    ) -> i32 {
+        use crate::entity::vehicle::{BoatData, BoatWood, Vehicle, VehicleData, VehicleKind};
+        let id = world.context().entity_ids.next();
+        let type_id =
+            i32::from(plank_data::entities::entity_type_id("minecraft:oak_boat").unwrap());
+        let data = BoatData {
+            status: Some(status),
+            ..BoatData::default()
+        };
+        world.context().entities.add(Entity {
+            base: EntityBase::new(id, 0, type_id, pos, 1.375, 0.5625),
+            kind: EntityKind::Vehicle(Vehicle {
+                kind: VehicleKind::Boat {
+                    wood: BoatWood::Oak,
+                    chest: false,
+                },
+                damage: 0.0,
+                hurt_time: 0,
+                hurt_dir: 1,
+                data: VehicleData::Boat(data),
+                leash: None,
+                raw: plank_nbt::Compound::new(),
+            }),
+        });
+        id
+    }
+
+    /// Makes `rider` ride `vehicle`.
+    fn ride(world: &mut MemoryWorld, rider: i32, vehicle: i32) {
+        world
+            .context()
+            .entities
+            .get_mut(rider)
+            .unwrap()
+            .base
+            .vehicle = Some(vehicle);
+        world
+            .context()
+            .entities
+            .get_mut(vehicle)
+            .unwrap()
+            .base
+            .passenger_ids
+            .push(rider);
+    }
+
+    #[test]
+    fn a_floating_boat_shields_its_passenger_from_the_fluid() {
+        use crate::entity::vehicle::BoatStatus;
+
+        let mut world = MemoryWorld::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                world.put(BlockPos::new(x, 0, z), water(0));
+            }
+        }
+        let boat = spawn_boat(&mut world, Vec3::new(0.5, 0.1, 0.5), BoatStatus::InWater);
+        let rider = spawn(&mut world, Vec3::new(0.5, 0.2, 0.5), Vec3::ZERO);
+        ride(&mut world, rider, boat);
+        // The hull top (0.6625) is above the rider's box top: no fluid interaction.
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(rider));
+        assert!(!heights.in_water, "{heights:?}");
+        // The boat itself still feels the water.
+        let boat_heights = update_fluid_state(&mut world, EntityRef::Stored(boat));
+        assert!(boat_heights.in_water, "{boat_heights:?}");
+        // A rider taller than the hull keeps a box that starts at the hull top.
+        let box_at = |min_y: f64, max_y: f64| [0.0, min_y, 0.0, 1.0, max_y, 1.0];
+        assert!(
+            crate::entity::vehicle::boat::modify_passenger_fluid_box(
+                &world,
+                boat,
+                box_at(0.2, 0.45)
+            )
+            .is_none()
+        );
+        let raised = crate::entity::vehicle::boat::modify_passenger_fluid_box(
+            &world,
+            boat,
+            box_at(0.2, 2.15),
+        )
+        .unwrap();
+        assert!((raised[1] - 0.6625).abs() < 1e-12, "{raised:?}");
+        // Under water the boat shields nothing.
+        let EntityKind::Vehicle(vehicle) =
+            &mut world.context().entities.get_mut(boat).unwrap().kind
+        else {
+            panic!("a boat");
+        };
+        let crate::entity::vehicle::VehicleData::Boat(data) = &mut vehicle.data else {
+            panic!("boat data");
+        };
+        data.status = Some(BoatStatus::UnderWater);
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(rider));
+        assert!(heights.in_water, "{heights:?}");
     }
 
     #[test]

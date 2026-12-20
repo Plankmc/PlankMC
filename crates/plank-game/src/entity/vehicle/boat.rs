@@ -121,6 +121,35 @@ pub fn is_boat(world: &dyn BlockWorld, id: i32) -> bool {
     matches!(kind(world, id), Some(VehicleKind::Boat { .. }))
 }
 
+/// `AbstractBoat.modifyPassengerFluidInteractionBox(passengerBox)`: while the boat is not
+/// under water, the passenger's fluid box starts at the hull top (or is dropped entirely when
+/// the hull reaches its top); under water the box is unchanged. `None` for another entity.
+pub fn modify_passenger_fluid_box(
+    world: &dyn BlockWorld,
+    id: i32,
+    passenger_box: Aabb,
+) -> Option<Aabb> {
+    let data = boat(world, id)?;
+    if matches!(
+        data.status,
+        Some(BoatStatus::UnderWater | BoatStatus::UnderFlowingWater)
+    ) {
+        return Some(passenger_box);
+    }
+    let boat_box = world.context_ref().entities.get(id)?.bounding_box();
+    if boat_box[4] >= passenger_box[4] {
+        return None;
+    }
+    Some([
+        passenger_box[0],
+        passenger_box[1].max(boat_box[4]),
+        passenger_box[2],
+        passenger_box[3],
+        passenger_box[4],
+        passenger_box[5],
+    ])
+}
+
 /// The boat's maximum passengers.
 pub fn capacity(entity: &crate::entity::Entity) -> Option<usize> {
     match &entity.kind {
