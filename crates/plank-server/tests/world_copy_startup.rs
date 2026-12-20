@@ -145,6 +145,32 @@ fn a_world_with_data_packs_is_refused_untouched() {
     assert!(props.contains("level-name=world"), "{props}");
 }
 
+/// The EULA gate is the first thing at startup (the official server checks the agreement
+/// before it touches world storage): with no accepted EULA a `--world-copy=yes` start
+/// writes the default `eula.txt` and stops normally, without copying the world or
+/// rewriting `level-name`.
+#[test]
+fn an_unaccepted_eula_stops_before_the_world_copy() {
+    let dir = server_dir();
+    fs::remove_file(dir.path().join("eula.txt")).unwrap();
+    create_world(dir.path());
+    add_pack(dir.path());
+
+    let output = run(dir.path(), &["--world-copy=yes"], false);
+    assert!(
+        output.status.success(),
+        "an unaccepted EULA is a normal stop: {output:?}"
+    );
+    let eula = fs::read_to_string(dir.path().join("eula.txt")).unwrap();
+    assert!(eula.contains("eula=false"), "{eula}");
+    assert!(
+        !dir.path().join("world_v2").exists(),
+        "the world was copied"
+    );
+    let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
+    assert!(props.contains("level-name=world\n"), "{props}");
+}
+
 #[test]
 fn a_world_with_data_packs_starts_on_a_copy_when_accepted() {
     let dir = server_dir();
