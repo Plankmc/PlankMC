@@ -788,13 +788,13 @@ impl ServerState {
         // configuration), the only paths packets reach this loop by, so a packet
         // handled here has already been counted there.
         // `ServerPlayer.resetLastActionTime`: the packet kinds vanilla counts as an
-        // action for the idle kick (movement, unsigned chat and keep-alives do not).
+        // action for the idle kick (movement, unsigned chat and keep-alives do not,
+        // and `handleClientTickEnd` is only movement bookkeeping).
         if matches!(
             packet,
             S::Attack(_)
                 | S::ChatCommandSigned(_)
                 | S::ClientCommand(_)
-                | S::ClientTickEnd(_)
                 | S::ContainerButtonClick(_)
                 | S::ContainerClick(_)
                 | S::Interact(_)
