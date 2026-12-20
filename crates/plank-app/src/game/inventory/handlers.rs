@@ -234,16 +234,22 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
     }
-    if let Some(player) = state.players.get_mut(&connection) {
+    let awards = if let Some(player) = state.players.get_mut(&connection) {
         // The craft's award, then the inventory trigger of the broadcast (both before the
         // click's slot updates, like vanilla).
-        recipes::flush_crafted(player);
+        let awards = recipes::flush_crafted(player);
         let announce = state
             .world
             .level_state
             .rules()
             .get_bool("show_advancement_messages");
         recipes::inventory_changed(player, announce);
+        awards
+    } else {
+        Vec::new()
+    };
+    for (key, amount) in awards {
+        state.award_stat(connection, key, amount);
     }
     // A mount menu's saddle and armour are its own copies: write them back before the
     // equipment update.

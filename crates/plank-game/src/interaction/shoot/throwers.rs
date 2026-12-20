@@ -162,6 +162,15 @@ pub(super) fn throw(
         0.5,
         pitch,
     );
+    // The throwers' `use` awards the item's use.
+    if !archer.mob {
+        world.context().award.award(
+            archer.entity_id,
+            crate::stat::StatKind::Used,
+            stack.item().name(),
+            1,
+        );
+    }
     if !archer.infinite {
         stack.shrink(1);
     }
@@ -189,6 +198,15 @@ pub(super) fn firework_while_gliding(
         rocket.spawning_entity = Some(archer.uuid);
     }
     spawn_projectile(world, entity, None, Some(&*stack));
+    // `FireworkRocketItem.use` awards the item's use.
+    if !archer.mob {
+        world.context().award.award(
+            archer.entity_id,
+            crate::stat::StatKind::Used,
+            stack.item().name(),
+            1,
+        );
+    }
     if !archer.infinite {
         stack.shrink(1);
     }

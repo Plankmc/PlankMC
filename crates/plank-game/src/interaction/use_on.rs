@@ -316,6 +316,15 @@ pub fn use_item_on(
             .award
             .item_used_on_block(placer.entity_id, pos, state, &original);
     }
+    // `ItemStack.useOn`: the item used, when the use succeeded.
+    if matches!(used.result, InteractionResult::Success(_)) {
+        world.context().award.award(
+            placer.entity_id,
+            crate::stat::StatKind::Used,
+            before.item().name(),
+            1,
+        );
+    }
     used
 }
 
@@ -599,6 +608,12 @@ fn m9b_block_use_item_on(
     state: u16,
     hit: Hit,
 ) -> Option<UseOutcome> {
+    // The empty flower pot first: its useItemOn is not a reactor, and a pottable block
+    // item fills it instead of being placed.
+    if let Some(outcome) = crate::blocks::flower_pot::use_item_on(world, context, stack, state, hit)
+    {
+        return Some(outcome);
+    }
     match reactor(state) {
         Reactor::Campfire => campfire::use_item_on(world, context, hand, stack, state, hit),
         Reactor::Composter => composter::use_item_on(world, context, hand, stack, state, hit),
@@ -737,6 +752,11 @@ fn block_use_without_item(
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
+            if let Some(outcome) =
+                crate::blocks::flower_pot::use_without_item(world, context, state, hit)
+            {
+                return outcome;
+            }
             if let Some(outcome) = redstone::interact::use_without_item(world, context, state, hit)
             {
                 return outcome;

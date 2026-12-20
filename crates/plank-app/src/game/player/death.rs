@@ -125,28 +125,30 @@ impl ServerState {
         let killer_id = killer.map(plank_game::entity::EntityRef::id);
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);
-        let Some(player) = self.players.get_mut(&connection) else {
-            return;
-        };
-        if player.living.dead {
-            return;
+        {
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            if player.living.dead {
+                return;
+            }
+            player.living.dead = true;
+            // `ServerPlayer.die` resets TIME_SINCE_REST.
+            player.rest.reset();
         }
-        player.living.dead = true;
-        // `ServerPlayer.die` resets TIME_SINCE_REST.
-        player.rest.reset();
-        player
-            .stats_mut()
-            .reset(StatKey::custom(custom::TIME_SINCE_REST));
-        player
-            .stats_mut()
-            .reset(StatKey::custom(custom::TIME_SINCE_DEATH));
-        player.stats_mut().award(StatKey::custom(custom::DEATHS), 1);
+        self.reset_stat(connection, StatKey::custom(custom::TIME_SINCE_REST));
+        self.reset_stat(connection, StatKey::custom(custom::TIME_SINCE_DEATH));
+        self.award_stat(connection, StatKey::custom(custom::DEATHS), 1);
         if let Some(killer) = &killer_type {
-            player.stats_mut().award(
+            self.award_stat(
+                connection,
                 StatKey::new(plank_game::stat::StatKind::KilledBy, killer.clone()),
                 1,
             );
         }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
         let spectator = player.game_mode() == GameMode::Spectator;
         // Paper's death event reads the maximum health through `getAttribute`, which creates
         // the instance when the player has none yet: new, it goes out with the next tracker
@@ -283,11 +285,7 @@ impl ServerState {
                         weapon: None,
                     },
                 );
-                if let Some(player) = self.players.get_mut(&killer_connection) {
-                    player
-                        .stats_mut()
-                        .award(StatKey::custom(custom::PLAYER_KILLS), 1);
-                }
+                self.award_stat(killer_connection, StatKey::custom(custom::PLAYER_KILLS), 1);
             }
         }
     }

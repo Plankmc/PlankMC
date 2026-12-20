@@ -44,6 +44,9 @@ mod world_state;
 /// Signed chat through the game loop and the relay (M5 W1-C).
 mod signed_chat;
 
+/// Statistics through the game loop: every award reaches the scoreboard (M11).
+mod statistics;
+
 /// The auth ports for tests: no keys and no cached names.
 pub(super) fn test_ports() -> AppPorts {
     AppPorts {
@@ -1901,6 +1904,7 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
 /// sleeping accepts every bed the version has — but it awards the straw-bed statistic, never
 /// fires `slept_in_bed` (its rule cannot set the spawn), and is destroyed on leave.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one sleep scenario per bed kind")]
 fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
     use plank_game::world::BlockWorld;
     use plank_game::world::flags::UpdateFlags;
@@ -1947,6 +1951,27 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
                 .set_block_default(head_pos, head, UpdateFlags::ALL)
         );
 
+        // Objectives watching both sleep statistics: each bed kind must feed its own
+        // objective exactly once, through the one award path.
+        for (name, criteria) in [
+            ("sleptbeds", "minecraft.custom:minecraft.sleep_in_bed"),
+            (
+                "sleptstraw",
+                "minecraft.custom:minecraft.sleep_in_straw_bed",
+            ),
+        ] {
+            state
+                .scoreboard
+                .board
+                .add_objective(plank_game::scoreboard::Objective {
+                    name: name.to_owned(),
+                    criteria: criteria.to_owned(),
+                    display_name: TextComponent::text(name),
+                    render_type: plank_game::scoreboard::RenderType::Integer,
+                    display_auto_update: false,
+                    number_format: None,
+                });
+        }
         let hit = plank_protocol::types::BlockHitResult {
             pos: foot_pos,
             face: 1,
@@ -1977,6 +2002,23 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
         let bed_stat = plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED);
         assert_eq!(state.players.get(&1).unwrap().stats().get(&straw_stat), 1);
         assert_eq!(state.players.get(&1).unwrap().stats().get(&bed_stat), 0);
+        let score = |state: &ServerState, objective: &str| {
+            state
+                .scoreboard
+                .board
+                .score(objective, "Alex")
+                .map(|score| score.value)
+        };
+        assert_eq!(
+            score(&state, "sleptstraw"),
+            Some(1),
+            "the straw objective moves once"
+        );
+        assert_eq!(
+            score(&state, "sleptbeds"),
+            None,
+            "the bed objective does not move"
+        );
         let manager = plank_game::advancement::AdvancementManager::vanilla();
         let advancement = manager.by_id("minecraft:adventure/sleep_in_bed").unwrap();
         assert!(
@@ -2005,6 +2047,64 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
             state.level_blocks().state(head_pos),
             0,
             "the straw bed is destroyed on leave"
+        );
+        // A normal bed at the same spot: its sleep feeds the bed objective (and only
+        // that one), again exactly once.
+        let _ = state
+            .world
+            .level_state
+            .set_clock_total_ticks("minecraft:overworld", 18_000);
+        state.tick(Instant::now());
+        let bed_block = plank_data::blocks::block("minecraft:red_bed").unwrap();
+        let red_foot = bed_block
+            .state_with(&[("facing", "south"), ("part", "foot")])
+            .unwrap();
+        let red_head = bed_block
+            .state_with(&[("facing", "south"), ("part", "head")])
+            .unwrap();
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(foot_pos, red_foot, UpdateFlags::ALL)
+        );
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(head_pos, red_head, UpdateFlags::ALL)
+        );
+        let hit = plank_protocol::types::BlockHitResult {
+            pos: foot_pos,
+            face: 1,
+            cursor: [0.5, 0.5, 0.5],
+            inside: false,
+            world_border_hit: false,
+        };
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::UseItemOn(play::UseItemOn {
+                    hand: play::InteractionHand::MainHand,
+                    hit,
+                    sequence: VarInt(0),
+                }),
+            },
+            Instant::now(),
+        );
+        assert!(
+            state.players.get(&1).unwrap().sleeping().is_some(),
+            "the normal bed takes the player"
+        );
+        assert_eq!(state.players.get(&1).unwrap().stats().get(&bed_stat), 1);
+        assert_eq!(state.players.get(&1).unwrap().stats().get(&straw_stat), 1);
+        assert_eq!(
+            score(&state, "sleptbeds"),
+            Some(1),
+            "the bed objective moves once"
+        );
+        assert_eq!(
+            score(&state, "sleptstraw"),
+            Some(1),
+            "the straw objective stays at one"
         );
     });
 }

@@ -60,6 +60,7 @@ mod differential_signed_chat;
 mod differential_sleep;
 mod differential_spawning;
 mod differential_statics;
+mod differential_statistics;
 mod differential_swim;
 mod differential_ticks;
 mod differential_trades;

@@ -912,6 +912,19 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
         menus.send_all_data(items, external, &mut out);
     });
     deliver_now(state, connection, out);
+    // `LecternBlock.openScreen`: the menu opened, now the statistic (a spectator's menu
+    // provider opens it without one).
+    if !state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator)
+    {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::award::stat::INTERACT_WITH_LECTERN),
+            1,
+        );
+    }
 }
 
 /// `handleContainerButtonClick` for the open lectern menu `container_id` (M9b D35): a player
@@ -1222,7 +1235,40 @@ pub(crate) fn close_previous_menu(
     clippy::too_many_lines,
     reason = "openMenu's order, the block and the entity paths together"
 )]
+/// The statistic opening a container of `kind` awards (`ChestBlock.getOpenChestStat` and the
+/// other blocks' `awardStat` in their use), if any.
+fn container_open_stat(kind: ContainerKind) -> &'static str {
+    use plank_game::award::stat;
+    match kind {
+        ContainerKind::Chest | ContainerKind::CopperChest(_) => stat::OPEN_CHEST,
+        ContainerKind::TrappedChest => stat::TRIGGER_TRAPPED_CHEST,
+        ContainerKind::Barrel => stat::OPEN_BARREL,
+        ContainerKind::EnderChest => stat::OPEN_ENDERCHEST,
+        ContainerKind::ShulkerBox => stat::OPEN_SHULKER_BOX,
+        ContainerKind::Dispenser => stat::INSPECT_DISPENSER,
+        ContainerKind::Dropper => stat::INSPECT_DROPPER,
+        ContainerKind::Hopper => stat::INSPECT_HOPPER,
+        ContainerKind::Furnace => stat::INTERACT_WITH_FURNACE,
+        ContainerKind::Smoker => stat::INTERACT_WITH_SMOKER,
+        ContainerKind::BlastFurnace => stat::INTERACT_WITH_BLAST_FURNACE,
+        ContainerKind::BrewingStand => stat::INTERACT_WITH_BREWINGSTAND,
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one block per menu kind and target, in vanilla's open order"
+)]
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
+    // The statistic of a container block's use (an entity's menu, a chest boat or a
+    // minecart, awards none; a spectator opens menus without statistics, `useWithoutItem`
+    // never running for them).
+    let spectator = state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator);
+    let open_stat = (!spectator && request.target.entity().is_none())
+        .then(|| container_open_stat(request.kind));
     // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a
     // shulker box) angers the piglins that see the player.
     if let Some(player) = state.players.get(&connection).map(Player::entity_id) {
@@ -1400,6 +1446,9 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             menu_type: VarInt(menu_type),
             title: request.title,
         });
+    }
+    if let Some(stat) = open_stat {
+        state.award_stat(connection, plank_game::stat::StatKey::custom(stat), 1);
     }
     let mut out = MenuOutput::default();
     with_menus(state, connection, |menus, items, external, _| {

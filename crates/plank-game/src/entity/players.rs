@@ -283,6 +283,12 @@ pub trait PlayerPort {
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         let _ = (player, pos);
     }
+    /// The position of the player `player`, before [`Self::move_rider`] moves it (the riding
+    /// statistics' start). `None` by default.
+    fn position(&self, player: i32) -> Option<Vec3> {
+        let _ = player;
+        None
+    }
     /// `ServerPlayer.startRiding`'s `connection.teleport(position, ZERO, 0, 0)` with the
     /// rotation relative: the rider's current position goes to its client (M11d). Does
     /// nothing by default.

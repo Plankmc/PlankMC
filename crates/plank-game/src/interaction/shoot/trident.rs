@@ -128,6 +128,13 @@ pub(super) fn release(
     }
     let sound = release_sound(stack);
     let archer = Archer::of_ctx(ctx);
+    // `TridentItem.releaseUsing`: the item's use, before the Riptide branch.
+    ctx.world().context().award.award(
+        archer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
     let slot = state.use_state.slot();
     let mut weapon = stack.clone();
     hurt_without_breaking(&mut weapon, archer.infinite, ctx.world());

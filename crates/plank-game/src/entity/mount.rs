@@ -945,12 +945,22 @@ pub fn position_player_rider(
             .unwrap_or_else(|| passenger_attachment(ridden, index, None));
     let rider_scale = f64::from(players.living(rider).map_or(1.0, |living| living.scale));
     let attach = rotate_y(point, ridden.base.yaw);
+    let vehicle_type = ridden.base.type_id;
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x,
         ridden.base.pos.y + attach.y - player_vehicle_height(rider_scale),
         ridden.base.pos.z + attach.z,
     );
+    // `ServerPlayer.rideTick`: the riding statistics of the passenger's own move.
+    let before = players.position(rider);
     players.move_rider(rider, pos);
+    if let Some(before) = before {
+        let delta = Vec3::new(pos.x - before.x, pos.y - before.y, pos.z - before.z);
+        let name = super::types::type_name(vehicle_type).unwrap_or("");
+        if let Some((stat, amount)) = crate::living::tick::riding_stat(name, delta) {
+            world.context().award.award_stat(rider, stat, amount);
+        }
+    }
     // M11d BT: the boat's turn and clamp of its player passenger.
     crate::entity::vehicle::boat::after_position_player_rider(world, players, vehicle, rider);
 }

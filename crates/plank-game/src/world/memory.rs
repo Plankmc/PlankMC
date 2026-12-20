@@ -1042,6 +1042,10 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    fn position(&self, player: i32) -> Option<Vec3> {
+        self.players.get(&player).map(|player| player.facts.feet)
+    }
+
     fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
         let Some(target) = self.players.get_mut(&player) else {
             return 0.0;
