@@ -2,6 +2,7 @@
 //! random source), so that selectors, coordinates and selector parts of messages and
 //! components can be resolved without borrowing the whole game state.
 
+use plank_game::scoreboard::{NumberFormat, Scoreboard};
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::text::TextComponent;
 use plank_types::{GameMode, Identifier, Vec3};
@@ -142,6 +143,13 @@ pub trait CommandWorld {
             .find(|player| player.uuid == uuid)
     }
 
+    /// The score of `holder` in `objective` and the number format to show it with (the
+    /// score's own, else the objective's), if both the objective and the score exist
+    /// (vanilla `Scoreboard.getPlayerScoreInfo` and `Objective.numberFormatOrDefault`).
+    fn score(&self, _holder: &str, _objective: &str) -> Option<(i32, Option<NumberFormat>)> {
+        None
+    }
+
     /// The loaded level with dimension identifier `id`.
     fn level_by_id(&self, id: &Identifier) -> Option<LevelId> {
         self.levels()
@@ -162,6 +170,8 @@ pub struct TestWorld {
     pub extra_levels: Vec<(Identifier, LevelId)>,
     /// State of the random source (a linear congruential generator).
     pub seed: std::cell::Cell<u64>,
+    /// Scores for `score` components.
+    pub scoreboard: Scoreboard,
 }
 
 #[cfg(test)]
@@ -179,6 +189,18 @@ impl TestWorld {
 impl CommandWorld for TestWorld {
     fn players(&self) -> Vec<PlayerView> {
         self.players.clone()
+    }
+
+    fn score(&self, holder: &str, objective: &str) -> Option<(i32, Option<NumberFormat>)> {
+        let score = self.scoreboard.score(objective, holder)?;
+        let objective = self.scoreboard.objective(objective)?;
+        Some((
+            score.value,
+            score
+                .number_format
+                .clone()
+                .or_else(|| objective.number_format.clone()),
+        ))
     }
 
     fn random_below(&self, bound: usize) -> usize {

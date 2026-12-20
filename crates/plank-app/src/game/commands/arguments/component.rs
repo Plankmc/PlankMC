@@ -5,8 +5,9 @@
 //! Differences from vanilla, until Plank's text model grows:
 //!
 //! * `keybind` and `object` contents are rejected (`argument.component.invalid`).
-//! * `score` and `nbt` contents parse and resolve to empty text (no scoreboard or data
-//!   sources yet).
+//! * `score` contents resolve against the scoreboard (a `*` name is the entity the command
+//!   resolves for: each title recipient); `nbt` contents parse and resolve to empty text
+//!   (no data sources yet).
 //! * `selector` contents inside a `show_text` hover are rejected.
 //! * Codec failure messages (the argument of `argument.component.invalid`) are Plank's own
 //!   wording.
@@ -15,6 +16,7 @@ use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, StringReader,
     Suggestions, SuggestionsBuilder,
 };
+use plank_game::scoreboard::NumberFormat;
 use plank_nbt::{Compound, Tag};
 use plank_types::text::{Content, NamedColor, Style, TextColor, TextComponent};
 
@@ -50,7 +52,14 @@ pub enum ParsedContent {
         /// The separator between names (grey `, ` by default).
         separator: Option<Box<ParsedComponent>>,
     },
-    /// A content Plank cannot resolve yet (`score`, `nbt`): resolves to empty text.
+    /// An entity's score (`ScoreContents`).
+    Score {
+        /// The score holder as written: a name, `*` for the resolving entity, or a selector.
+        name: String,
+        /// The objective.
+        objective: String,
+    },
+    /// A content Plank cannot resolve yet (`nbt`): resolves to empty text.
     Unresolved(&'static str),
 }
 
@@ -98,6 +107,10 @@ impl ParsedComponent {
                 fallback: fallback.clone(),
             },
             ParsedContent::Selector { pattern, .. } => Content::Text(pattern.clone()),
+            ParsedContent::Score { name, objective } => Content::Score {
+                name: name.clone(),
+                objective: objective.clone(),
+            },
             ParsedContent::Unresolved(_) => Content::Text(String::new()),
         };
         TextComponent {
@@ -116,13 +129,25 @@ impl ParsedComponent {
         source: &CommandSource,
         world: &dyn CommandWorld,
     ) -> Result<TextComponent, CommandSyntaxError> {
-        self.resolve_at(source, world, 0)
+        self.resolve_for(source, world, None)
+    }
+
+    /// [`Self::resolve`] with the entity a `*` score name stands for (vanilla's
+    /// `ResolutionContext.defaultScoreboardEntity`): `/title` passes each recipient.
+    pub fn resolve_for(
+        &self,
+        source: &CommandSource,
+        world: &dyn CommandWorld,
+        score_entity: Option<&str>,
+    ) -> Result<TextComponent, CommandSyntaxError> {
+        self.resolve_at(source, world, score_entity, 0)
     }
 
     fn resolve_at(
         &self,
         source: &CommandSource,
         world: &dyn CommandWorld,
+        score_entity: Option<&str>,
         depth: usize,
     ) -> Result<TextComponent, CommandSyntaxError> {
         if depth > RESOLVE_DEPTH_LIMIT {
@@ -139,7 +164,10 @@ impl ParsedComponent {
                     key: key.clone(),
                     args: args
                         .iter()
-                        .map(|arg| arg.resolve_at(source, world, depth + 1).map(Into::into))
+                        .map(|arg| {
+                            arg.resolve_at(source, world, score_entity, depth + 1)
+                                .map(Into::into)
+                        })
                         .collect::<Result<_, _>>()?,
                     fallback: fallback.clone(),
                 },
@@ -151,7 +179,9 @@ impl ParsedComponent {
                 ..
             } => {
                 let separator = match separator {
-                    Some(separator) => separator.resolve_at(source, world, depth + 1)?,
+                    Some(separator) => {
+                        separator.resolve_at(source, world, score_entity, depth + 1)?
+                    }
                     None => TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)),
                 };
                 let names = selector
@@ -161,12 +191,24 @@ impl ParsedComponent {
                     .collect();
                 join_components(names, &separator)
             }
+            ParsedContent::Score { name, objective } => {
+                // `ScoreContents.resolve`: the wildcard holder is the entity the command
+                // resolves for (the title recipient), every other name is used as written.
+                let holder = match (name.as_str(), score_entity) {
+                    ("*", Some(entity)) => entity,
+                    _ => name,
+                };
+                world.score(holder, objective).map_or_else(
+                    || TextComponent::text(""),
+                    |(value, format)| format_score(value, format.as_ref()),
+                )
+            }
             ParsedContent::Unresolved(_) => TextComponent::text(""),
         };
         for child in &self.extra {
             result
                 .extra
-                .push(child.resolve_at(source, world, depth + 1)?);
+                .push(child.resolve_at(source, world, score_entity, depth + 1)?);
         }
         result.style = apply_style(&self.style, std::mem::take(&mut result.style));
         Ok(result)
@@ -204,6 +246,21 @@ fn plain(text: String) -> ParsedComponent {
         content: ParsedContent::Text(text),
         style: Style::default(),
         extra: Vec::new(),
+    }
+}
+
+/// A score as the references show it (`ReadOnlyScoreInfo.formatValue`): the effective
+/// number format, the plain value when none is set.
+fn format_score(value: i32, format: Option<&NumberFormat>) -> TextComponent {
+    match format {
+        Some(NumberFormat::Blank) => TextComponent::text(""),
+        Some(NumberFormat::Fixed(text)) => text.clone(),
+        Some(NumberFormat::Styled(style)) => {
+            let mut text = TextComponent::text(value.to_string());
+            text.style = style.clone();
+            text
+        }
+        None => TextComponent::text(value.to_string()),
     }
 }
 
@@ -272,10 +329,13 @@ fn decode_compound(compound: &Compound, depth: usize) -> Result<ParsedComponent,
             }
         }
         "score" => {
-            if !matches!(compound.get("score"), Some(Tag::Compound(_))) {
+            let Some(Tag::Compound(score)) = compound.get("score") else {
                 return Err("Field 'score' is not an object".to_owned());
+            };
+            ParsedContent::Score {
+                name: string_field(score, "name")?,
+                objective: string_field(score, "objective")?,
             }
-            ParsedContent::Unresolved("score")
         }
         "nbt" => {
             string_field(compound, "nbt")?;

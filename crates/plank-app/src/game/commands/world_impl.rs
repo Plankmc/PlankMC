@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use plank_game::scoreboard::NumberFormat;
 use plank_types::Identifier;
 
 use super::arguments::world::{CommandWorld, PlayerView};
@@ -68,6 +69,19 @@ impl CommandWorld for StateWorld<'_> {
                 view
             })
             .collect()
+    }
+
+    fn score(&self, holder: &str, objective: &str) -> Option<(i32, Option<NumberFormat>)> {
+        let board = &self.state.scoreboard.board;
+        let score = board.score(objective, holder)?;
+        let objective = board.objective(objective)?;
+        Some((
+            score.value,
+            score
+                .number_format
+                .clone()
+                .or_else(|| objective.number_format.clone()),
+        ))
     }
 
     fn random_below(&self, bound: usize) -> usize {
