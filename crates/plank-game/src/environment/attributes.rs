@@ -53,6 +53,9 @@ pub const CREAKING_ACTIVE: &str = "minecraft:gameplay/creaking_active";
 /// `minecraft:gameplay/nether_portal_spawns_piglin` (boolean, default false; true in the
 /// nether and the end).
 pub const NETHER_PORTAL_SPAWNS_PIGLIN: &str = "minecraft:gameplay/nether_portal_spawns_piglin";
+/// `minecraft:gameplay/bees_stay_in_hive` (boolean, default false; the Overworld's day
+/// timeline and the weather layer set it, M12).
+pub const BEES_STAY_IN_HIVE: &str = "minecraft:gameplay/bees_stay_in_hive";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,7 +86,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 11] = [
+pub const DEFINITIONS: [Definition; 12] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -135,6 +138,10 @@ pub const DEFINITIONS: [Definition; 11] = [
     },
     Definition {
         id: NETHER_PORTAL_SPAWNS_PIGLIN,
+        kind: Kind::Bool { default: false },
+    },
+    Definition {
+        id: BEES_STAY_IN_HIVE,
         kind: Kind::Bool { default: false },
     },
 ];
@@ -615,8 +622,17 @@ pub fn dimension_value(
             value = track.apply(value, clock_ticks(&timeline.clock));
         }
     }
-    if definition.id == SKY_LIGHT_LEVEL && dimension.can_have_weather() {
-        value = Value::Float(weather_layer(value.as_f32(15.0), weather));
+    if dimension.can_have_weather() {
+        if definition.id == SKY_LIGHT_LEVEL {
+            value = Value::Float(weather_layer(value.as_f32(15.0), weather));
+        }
+        // WeatherAttributes sets bees_stay_in_hive in rain and thunder; the boolean
+        // lerp reads any positive level as true.
+        if definition.id == BEES_STAY_IN_HIVE
+            && (weather.rain_level > 0.0 || weather.thunder_level > 0.0)
+        {
+            value = Value::Bool(true);
+        }
     }
     definition.sanitize(value)
 }
@@ -697,6 +713,35 @@ pub fn light_level_dependent_magic_value(brightness: i32, ambient_light: f32) ->
 /// The ambient light of the dimension type `name` (0 for an unknown one).
 pub fn ambient_light(name: &str) -> f32 {
     dimension(name).map_or(0.0, |dimension| dimension.ambient_light)
+}
+
+/// `gameplay/bees_stay_in_hive` at `pos`: the dimension's timelines at their clocks' ticks
+/// (the Overworld's day timeline keeps bees in from 12542 to 23460) and the weather layer
+/// where the dimension can have weather (M12; `BeehiveBlockEntity.releaseOccupant`,
+/// `Bee.wantsToEnterHive`).
+pub fn bees_stay_in_hive(world: &dyn BlockWorld) -> bool {
+    let Some(definition) = definition(BEES_STAY_IN_HIVE) else {
+        return false;
+    };
+    let environment = world.context_ref().environment;
+    let clock = |name: &str| {
+        if name == "minecraft:overworld" {
+            environment.day_time
+        } else {
+            0
+        }
+    };
+    let weather = WeatherLevels {
+        rain_level: environment.rain_level,
+        thunder_level: environment.thunder_level,
+    };
+    dimension_value(
+        dimension(environment.dimension),
+        definition,
+        &clock,
+        weather,
+    )
+    .as_bool(false)
 }
 
 /// `gameplay/increased_fire_burnout` at `pos` (a biome attribute): fire burns out its

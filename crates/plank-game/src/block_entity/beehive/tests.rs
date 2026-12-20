@@ -294,6 +294,35 @@ fn m11d_be_smoke_is_blocked_by_a_collision_shape() {
     assert!(!is_sedated(world.as_dyn(), hive));
 }
 
+/// `BEES_STAY_IN_HIVE` is an environment attribute: the Overworld's `day` timeline keeps bees
+/// in at night and the weather layer in rain, but the Nether and the End tag none of those
+/// timelines (`#in_nether` and `#in_end` hold only `#universal`), so their hives release bees
+/// at Overworld midnight (EnvironmentAttributes.BEES_STAY_IN_HIVE; the day timeline).
+#[test]
+fn m11d_be_bees_stay_in_hive_only_in_the_overworld() {
+    use crate::redstone::interact::testing::p;
+
+    let mut world = MemoryWorld::new();
+    world.context().environment.day_time = 18_000;
+    assert!(
+        bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)),
+        "the overworld keeps bees in at night"
+    );
+    world.context().environment.dimension = "minecraft:the_nether";
+    assert!(
+        !bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)),
+        "the nether has no day timeline"
+    );
+    world.context().environment.dimension = "minecraft:the_end";
+    assert!(!bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)));
+    // Rain sets it only where the dimension can have weather.
+    world.context().environment.day_time = 1000;
+    world.context().environment.rain_level = 0.5;
+    assert!(!bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)));
+    world.context().environment.dimension = "minecraft:overworld";
+    assert!(bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)));
+}
+
 /// The `V` line of tick `t`.
 fn v_line(
     world: &mut MemoryWorld,

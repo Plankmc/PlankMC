@@ -209,15 +209,12 @@ pub enum BeeReleaseStatus {
     Emergency,
 }
 
-/// The `BEES_STAY_IN_HIVE` environment attribute at `pos`: night (day time 12542 up to
-/// 23460) or rain. Vanilla's boolean attribute lerps: any positive rain level reads true.
+/// The `BEES_STAY_IN_HIVE` environment attribute at `pos`: the Overworld's day timeline
+/// (night, day time 12542 up to 23460) and the weather layer (rain or thunder, where the
+/// dimension can have weather). The Nether and the End have neither timeline nor weather,
+/// so their hives release bees (M12).
 pub fn bees_stay_in_hive(world: &dyn BlockWorld, _pos: BlockPos) -> bool {
-    let environment = world.context_ref().environment;
-    if environment.rain_level > 0.0 {
-        return true;
-    }
-    let day = environment.day_time.rem_euclid(24000);
-    (12542..23460).contains(&day)
+    crate::environment::attributes::bees_stay_in_hive(world)
 }
 
 /// `CampfireBlock.isSmokeyPos`: scans the five blocks below `pos`; a lit campfire is smoke,
