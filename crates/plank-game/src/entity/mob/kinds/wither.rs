@@ -425,6 +425,7 @@ fn charge_explosion(cx: &mut AiCx<'_, '_>) {
             damage: crate::world::explosion::ExplosionDamage::DEFAULT,
             particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         },
     );
 }

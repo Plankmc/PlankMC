@@ -266,6 +266,7 @@ fn large_explode(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) 
             damage: ExplosionDamage::DEFAULT,
             particles: ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: owner,
         },
     );
 }

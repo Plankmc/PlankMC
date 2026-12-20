@@ -358,6 +358,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             damage: crate::world::explosion::ExplosionDamage::DEFAULT,
             particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         };
         params.damage_source = Some(damage_source(world.as_dyn(), &params, feet));
         explosion::explode(world, params);

@@ -562,6 +562,7 @@ pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, bod
                     damage: crate::world::explosion::ExplosionDamage::WIND,
                     particles: crate::world::explosion::ExplosionVisuals::BREEZE,
                     sets_impulse: false,
+                    indirect_source: None,
                 },
             );
         }

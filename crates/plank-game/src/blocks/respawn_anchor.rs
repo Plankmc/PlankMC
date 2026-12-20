@@ -134,6 +134,7 @@ pub fn bad_respawn_point_explosion(world: &mut dyn BlockWorld, pos: plank_types:
             damage: crate::world::explosion::ExplosionDamage::DEFAULT,
             particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         },
     );
 }

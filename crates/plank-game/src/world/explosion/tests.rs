@@ -31,6 +31,7 @@ fn params(center: Vec3, radius: f32, interaction: BlockInteraction) -> Explosion
         damage: crate::world::explosion::ExplosionDamage::DEFAULT,
         particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
         sets_impulse: false,
+        indirect_source: None,
     }
 }
 

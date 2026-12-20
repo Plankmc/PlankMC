@@ -132,6 +132,10 @@ pub struct ExplosionParams {
     pub interaction: BlockInteraction,
     /// The exploding entity (excluded from the victims), if any.
     pub source: Option<EntityRef>,
+    /// The indirect source when the caller resolved it (a projectile's living owner):
+    /// [`indirect_source`] answers it before the source entity's own rules. `None` when the
+    /// caller knows none.
+    pub indirect_source: Option<EntityRef>,
     /// The damage source (`None`: `explosion` from the source entity, or a block explosion).
     pub damage_source: Option<DamageSource>,
     /// The damage calculator's settings (M10b B28).
@@ -159,6 +163,7 @@ impl ExplosionParams {
             damage: ExplosionDamage::WIND_CHARGE,
             particles: ExplosionVisuals::WIND,
             sets_impulse: true,
+            indirect_source: None,
         }
     }
 
@@ -176,6 +181,7 @@ impl ExplosionParams {
             damage: ExplosionDamage::WIND,
             particles: ExplosionVisuals::BREEZE,
             sets_impulse: false,
+            indirect_source: None,
         }
     }
 }
@@ -413,13 +419,19 @@ pub const fn mob_interaction(rules: &Rules) -> BlockInteraction {
     }
 }
 
-/// `Explosion.getIndirectSourceEntity`: a TNT's owner, a player itself, otherwise nobody (no
-/// living records or projectiles in M10).
+/// `Explosion.getIndirectSourceEntity`: the caller's resolved owner (a projectile's living
+/// owner), else a TNT's owner, a living source itself (a mob's or a player's), otherwise
+/// nobody.
 pub fn indirect_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> Option<EntityRef> {
+    if let Some(source) = explosion.indirect_source {
+        return Some(source);
+    }
     match explosion.source? {
         player @ EntityRef::Player(_) => Some(player),
         EntityRef::Stored(id) => match &world.context_ref().entities.get(id)?.kind {
             EntityKind::PrimedTnt(tnt) => tnt.owner_ref,
+            // `case LivingEntity livingEntity -> livingEntity`.
+            EntityKind::Mob(_) => Some(EntityRef::Stored(id)),
             _ => None,
         },
     }
