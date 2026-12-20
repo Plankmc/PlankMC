@@ -1141,8 +1141,10 @@ impl ServerState {
         }
         // The chunks that became Ready since the last entity phase have their villagers
         // in the store now: their saved POI tickets are reconciled against the living
-        // villagers' memories, freeing the tickets no villager remembers.
-        let pending = self.world.chunks.take_poi_reconcile_pending();
+        // villagers' memories, freeing the tickets no villager remembers. A chunk whose
+        // POI search range is not fully loaded yet waits, so a holder in an unloaded
+        // neighbouring chunk is counted first.
+        let pending = self.world.chunks.take_ready_poi_reconcile();
         if !pending.is_empty() {
             let claims = {
                 let world = self.level_blocks();

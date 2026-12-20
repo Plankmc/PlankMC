@@ -76,6 +76,14 @@ pub struct WorldInfo {
     /// The root `minecraft:stopwatches` saved-data `data` compound, when the file exists and
     /// was readable. A refused or unreadable file reads as `None` and is never written.
     pub stopwatches: Option<plank_nbt::Compound>,
+    /// Whether a Plank build saved this world before (`"Plank"` in `level.dat`'s
+    /// `ServerBrands`; the official-compatible brand list Plank appends to on every save).
+    /// A world written only by the official server or Paper never carries it.
+    pub written_by_plank: bool,
+    /// Whether the one-time repair of saved POI tickets no living villager remembers
+    /// (a record Plank writes in `level.dat`, under a key the official server does not
+    /// read) already ran for this world.
+    pub poi_ticket_repair_done: bool,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -129,6 +137,8 @@ impl WorldInfo {
             last_map_id: -1,
             custom_boss_events: None,
             stopwatches: None,
+            written_by_plank: false,
+            poi_ticket_repair_done: false,
         }
     }
 }
@@ -637,6 +647,10 @@ pub struct LevelSave {
     /// The root `minecraft:stopwatches` saved-data `data` compound, written when it changed
     /// (only a save of the overworld writes it); `None` leaves the stored data untouched.
     pub stopwatches: Option<Box<plank_nbt::Compound>>,
+    /// Whether the one-time repair of saved POI tickets ran in this session: `Some(true)`
+    /// records it in `level.dat` (under a key the official server does not read) so the
+    /// repair never runs twice on one world; `None` leaves the record untouched.
+    pub poi_ticket_repair_done: Option<bool>,
 }
 
 /// Maps to save: the map documents that changed in a level, and (for the overworld) the map
@@ -674,6 +688,7 @@ impl LevelSave {
             command_storage: None,
             custom_boss_events: None,
             stopwatches: None,
+            poi_ticket_repair_done: None,
         }
     }
 }

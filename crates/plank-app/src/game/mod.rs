@@ -2072,6 +2072,10 @@ impl ServerState {
             save.border = self
                 .level_world(level)
                 .map(|world| crate::game::world::border_settings(&world.border()));
+            // The one-time POI repair record, when it ran in this level this session.
+            save.poi_ticket_repair_done = self
+                .level_world(level)
+                .and_then(|world| world.chunks.poi_repair_done_pending().then_some(true));
             self.storage.save_level(save);
         }
     }

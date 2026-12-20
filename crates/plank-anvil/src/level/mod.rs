@@ -671,6 +671,11 @@ impl LevelDocuments {
     /// As Paper keeps it, that level's own `level_overrides` hold the spawn, the overworld's
     /// stay as stored, and `level.dat`'s `paperSpawnDimension` names the level.
     pub(crate) fn apply_save(&mut self, save: &LevelSave, now_ms: i64) {
+        // The one-time POI repair record lives in the root `level.dat`, whatever level
+        // noticed the repair ran; the write below flushes it with the next save.
+        if save.poi_ticket_repair_done == Some(true) {
+            level_dat::set_poi_repair_done(&mut self.level_dat);
+        }
         let elsewhere = save
             .spawn
             .filter(|spawn| spawn.level != LevelId::OVERWORLD)
@@ -1171,6 +1176,7 @@ pub(crate) fn read_level(
     let (maps, stored_maps, last_map_id) = MapsDocument::read(paths, LevelId::OVERWORLD, true)?;
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
+    let (written_by_plank, poi_ticket_repair_done) = level_dat::poi_repair_flags(level_data);
     let info = WorldInfo {
         level_name: level_name.to_owned(),
         created: false,
@@ -1199,6 +1205,8 @@ pub(crate) fn read_level(
         last_map_id,
         custom_boss_events: stored_boss_events,
         stopwatches: stored_stopwatches,
+        written_by_plank,
+        poi_ticket_repair_done,
     };
     let documents = LevelDocuments {
         paths: paths.clone(),

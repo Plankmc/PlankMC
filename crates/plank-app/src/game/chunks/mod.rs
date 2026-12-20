@@ -380,10 +380,51 @@ impl ChunkManager {
         }
     }
 
-    /// The chunks whose POI tickets wait for the living villagers' memories, taken out
-    /// by the game loop after it adopted the loaded records.
-    pub fn take_poi_reconcile_pending(&mut self) -> Vec<ChunkPos> {
-        std::mem::take(&mut self.poi_reconcile_pending)
+    /// Whether the one-time POI ticket repair may run on this world (set at level
+    /// open from the world's brand and repair record; see `PoiLevel`).
+    pub fn set_poi_repair_eligible(&mut self, eligible: bool) {
+        self.poi.set_poi_repair_eligible(eligible);
+    }
+
+    /// Whether the repair ran in this session (recorded by the next level save).
+    pub fn poi_repair_done_pending(&self) -> bool {
+        self.poi.poi_repair_done_pending()
+    }
+
+    /// The pending chunks whose POI search range is fully loaded, taken out by the
+    /// game loop after it adopted the loaded records; the rest stay queued. A
+    /// pending chunk is only due once every chunk within the villagers' POI search
+    /// range (48 blocks: three chunks either way) is `Ready`, so a holder sitting
+    /// in a not-yet-loaded chunk is counted before its ticket can be freed. On a
+    /// world that is not eligible the queue is simply dropped.
+    pub fn take_ready_poi_reconcile(&mut self) -> Vec<ChunkPos> {
+        if !self.poi.poi_repair_eligible() {
+            self.poi_reconcile_pending.clear();
+            return Vec::new();
+        }
+        let mut ready = Vec::new();
+        let mut waiting = Vec::new();
+        for pos in std::mem::take(&mut self.poi_reconcile_pending) {
+            if self.poi_search_range_loaded(pos) {
+                ready.push(pos);
+            } else {
+                waiting.push(pos);
+            }
+        }
+        self.poi_reconcile_pending = waiting;
+        ready
+    }
+
+    /// Whether every chunk within the villagers' POI search range of `pos` (48
+    /// blocks, three chunks either way) is `Ready` (its villagers are in the store).
+    fn poi_search_range_loaded(&self, pos: ChunkPos) -> bool {
+        (-3..=3).all(|dx| {
+            (-3..=3).all(|dz| {
+                self.holders
+                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
+                    .is_some_and(ChunkHolder::is_ready)
+            })
+        })
     }
 
     /// Frees the tickets of `pos`'s records that none of `claims` (the living
