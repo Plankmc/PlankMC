@@ -72,6 +72,13 @@ const MAX_FAILURES: i32 = 10;
 /// ...stop the searches for this many ticks after the last one.
 const FAILURE_COOLDOWN: i64 = 40;
 
+/// Whether this build serves 26.4: its navigation restarts the movement check only on a
+/// different path or a passed waypoint (`resetStuckCheck`), where 26.3 restarts it on every
+/// accepted `moveTo` and never on a waypoint.
+fn is_26_4() -> bool {
+    plank_data::game_data::current() == plank_data::GameVersion::V26_4
+}
+
 /// The kind of a navigation and its own state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NavKind {
@@ -823,7 +830,8 @@ impl PathNavigation {
             self.path = None;
             return false;
         };
-        if !self.path.as_ref().is_some_and(|old| new_path.same_as(old)) {
+        let path_changed = !self.path.as_ref().is_some_and(|old| new_path.same_as(old));
+        if path_changed {
             self.path = Some(new_path);
         }
         if Navigator::is_done(self) {
@@ -834,8 +842,11 @@ impl PathNavigation {
             return false;
         }
         self.speed_modifier = speed;
-        self.last_stuck_check = self.tick;
-        self.last_stuck_check_pos = self.temp_mob_pos(mob);
+        // 26.4 restarts the movement check only for a different path; 26.3 on every moveTo.
+        if path_changed || !is_26_4() {
+            let mob_pos = self.temp_mob_pos(mob);
+            self.reset_stuck_check(mob_pos);
+        }
         true
     }
 
@@ -915,8 +926,15 @@ impl PathNavigation {
                     && floor(temp.x) == floor(next.x)
                     && floor(temp.z) == floor(next.z)
             };
-            if advance && let Some(path) = &mut self.path {
-                path.advance();
+            if advance {
+                if let Some(path) = &mut self.path {
+                    path.advance();
+                }
+                // 26.4's advancePath restarts the movement check; 26.3 advances directly.
+                if is_26_4() {
+                    let mob_pos = self.temp_mob_pos(mob);
+                    self.reset_stuck_check(mob_pos);
+                }
             }
         }
         if let Some(path) = &self.path
@@ -950,10 +968,14 @@ impl PathNavigation {
             && (pos.z - (f64::from(next.z) + 0.5)).abs() < max
             && (pos.y - f64::from(next.y)).abs()
                 < f64::from(self.max_vertical_distance_to_waypoint());
-        if (close || (Self::can_cut_corner(next.ty) && self.should_target_next_node(mob, mob_pos)))
-            && let Some(path) = &mut self.path
-        {
-            path.advance();
+        if close || (Self::can_cut_corner(next.ty) && self.should_target_next_node(mob, mob_pos)) {
+            if let Some(path) = &mut self.path {
+                path.advance();
+            }
+            // 26.4's advancePath restarts the movement check; 26.3 advances directly.
+            if is_26_4() {
+                self.reset_stuck_check(mob_pos);
+            }
         }
         self.do_stuck_detection(mob, mob_pos);
     }
@@ -1029,7 +1051,14 @@ impl PathNavigation {
         }
     }
 
-    /// `resetStuckTimeout`.
+    /// `resetStuckCheck`: restarts the 100-tick movement check at `mob_pos`.
+    fn reset_stuck_check(&mut self, mob_pos: Vec3) {
+        self.last_stuck_check = self.tick;
+        self.last_stuck_check_pos = mob_pos;
+    }
+
+    /// `resetTimeout` (named `resetStuckTimeout` in 26.3): the per-node timeout and the
+    /// stuck flag, not the movement check.
     fn reset_stuck_timeout(&mut self) {
         self.timeout_cached_node = BlockPos::new(0, 0, 0);
         self.timeout_timer = 0;

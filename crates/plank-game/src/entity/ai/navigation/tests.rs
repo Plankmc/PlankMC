@@ -200,6 +200,46 @@ fn the_stuck_check_runs_every_100_ticks() {
     assert!(nav.is_stuck());
 }
 
+/// The 26.4 `PathNavigation` restarts its 100-tick movement check only when it accepts a
+/// different path (`moveTo`) or passes a waypoint (`advancePath`); 26.3 restarts it on every
+/// accepted `moveTo` and never on a waypoint.
+#[test]
+fn the_stuck_check_reset_follows_the_version() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let modern = version == GameVersion::V26_4;
+            let mut world = floor_world();
+            let id = add(&mut world, "zombie", Vec3::new(0.5, 1.0, 0.5));
+            let mut nav = PathNavigation::for_type(type_id("zombie"), 35.0);
+            let mut moves = MoveControl::default();
+            with_mob(&mut world, id, |mob| {
+                assert!(nav.move_to_path(mob, Some(straight_path(20)), 1.0));
+                nav.tick = 50;
+                let same = nav.path().unwrap().clone();
+                assert!(nav.move_to_path(mob, Some(same), 1.0));
+                assert_eq!(
+                    nav.last_stuck_check,
+                    if modern { 0 } else { 50 },
+                    "same path, {version:?}"
+                );
+                nav.tick = 60;
+                assert!(nav.move_to_path(mob, Some(straight_path(21)), 1.0));
+                assert_eq!(nav.last_stuck_check, 60, "new path, {version:?}");
+                nav.tick = 80;
+                nav.tick(mob, &mut moves);
+                assert_eq!(nav.path().unwrap().next, 1, "the mob passed a waypoint");
+                assert_eq!(
+                    nav.last_stuck_check,
+                    if modern { nav.tick } else { 60 },
+                    "waypoint, {version:?}"
+                );
+            });
+        });
+    }
+}
+
 #[test]
 fn the_timeout_is_not_reset_on_a_node_change() {
     let mut world = floor_world();
