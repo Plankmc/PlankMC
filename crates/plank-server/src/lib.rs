@@ -259,20 +259,12 @@ impl LaunchConfig {
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
             hide_online_players: props.hide_online_players,
-            portal_search_radius: i32::try_from(plank.portals.portal_search_radius)
-                .unwrap_or(i32::MAX),
-            portal_create_radius: i32::try_from(plank.portals.portal_create_radius)
-                .unwrap_or(i32::MAX),
+            portal_search_radius: radius(plank.portals.portal_search_radius),
+            portal_create_radius: radius(plank.portals.portal_create_radius),
             portal_search_vanilla_dimension_scaling: plank
                 .portals
                 .portal_search_vanilla_dimension_scaling,
-            nether_ceiling_void_damage_height: match plank.portals.nether_ceiling_void_damage_height
-            {
-                plank_config::NetherCeilingHeight::Disabled => None,
-                plank_config::NetherCeilingHeight::Height(height) => {
-                    Some(i32::try_from(height).unwrap_or(i32::MAX))
-                }
-            },
+            nether_ceiling_void_damage_height: ceiling_height(&plank),
             enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
             nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
             disable_end_credits: plank.portals.disable_end_credits,
@@ -588,6 +580,21 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
 /// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).
 fn tick_cap(cap: std::num::NonZeroU32) -> usize {
     usize::try_from(cap.get()).unwrap_or(usize::MAX)
+}
+
+/// A `[portals]` radius of `plank.toml` as the game's `i32` radius, saturating.
+fn radius(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The `[portals]` ceiling of `plank.toml` as the game's optional height.
+fn ceiling_height(plank: &PlankConfig) -> Option<i32> {
+    match plank.portals.nether_ceiling_void_damage_height {
+        plank_config::NetherCeilingHeight::Disabled => None,
+        plank_config::NetherCeilingHeight::Height(height) => {
+            Some(i32::try_from(height).unwrap_or(i32::MAX))
+        }
+    }
 }
 
 /// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).
