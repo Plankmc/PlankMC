@@ -85,6 +85,49 @@ fn cloud(world: &MemoryWorld, id: i32) -> Option<(&EntityBase, &AreaEffectCloud)
     }
 }
 
+/// `AreaEffectCloud.serverTick`: the entity list is queried once, but each candidate is
+/// tested against the radius left by earlier applications, so a `radius_on_use` shrink can
+/// skip a target that was inside at the start of the scan.
+#[test]
+fn a_shrinking_cloud_skips_targets_outside_its_current_radius() {
+    let mut world = new_world();
+    // Two players inside the initial radius 3, neither within 0.5 of the centre.
+    world.add_player(PlayerFacts::standing(5, Vec3::new(0.5, 64.0, 2.5)));
+    world.add_player(PlayerFacts::standing(6, Vec3::new(0.5, 64.0, 3.0)));
+    let id = spawn_from_potion(
+        &mut world,
+        Vec3::new(0.5, 64.0, 0.5),
+        None,
+        &lingering("minecraft:strength"),
+    )
+    .unwrap();
+    let EntityKind::AreaEffectCloud(record) = &mut world
+        .context()
+        .entities
+        .get_mut(id)
+        .expect("the cloud")
+        .kind
+    else {
+        unreachable!()
+    };
+    record.wait_time = 0;
+    record.radius_per_tick = 0.0;
+    record.radius_on_use = -2.5;
+    let mut port = Recording {
+        inner: world.memory_players().clone(),
+        cloud: id,
+        log: Vec::new(),
+    };
+    // The application runs every 5 ticks of age; the first pass is at age 5.
+    for _ in 0..5 {
+        phase(&mut world, &mut port);
+    }
+    // The first application takes the radius to 0.5; the second target is outside it and
+    // skipped (the old scan had already collected it, applied to it and discarded the cloud).
+    assert_eq!(port.log.len(), 1, "{:?}", port.log);
+    assert_eq!(cloud(&world, id).map(|(_, c)| c.radius), Some(0.5));
+}
+
 /// B25 (X1 S11): a strength cloud on a player waits until age 10, shrinks by 0.005 a tick from
 /// then, applies at age 10 (strength 900 = 3600 × 0.25) and again at 30 (the reapplication
 /// delay 20, checked every 5 ticks), each application taking 0.5 off the radius: 2.495 at age
