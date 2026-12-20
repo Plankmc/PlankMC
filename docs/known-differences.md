@@ -387,6 +387,24 @@ differently.
 | Minecart lap times with a mob passenger | In the `rails` world lab the carts lap at Paper's pace; a pig's per-entity random makes Paper's runs vary | Cart physics matches Paper tick for tick in `cart_loop` (1800 ticks from the lab's start positions) and without the pig the lab's travel matches; with the pig riding, Plank's carts stall once around 20 to 25 s and travel about 8 to 10 percent less (lab `rails` DIFFERENT on `carts.travel` and lap times). Not yet proven a Plank bug rather than the passenger's randomness | To be found with the deterministic lockstep differential |
 | Camel mount details | The camel's yaw follows the rider at mounting and its dash-ready sound plays | A 3 to 6 degree yaw difference at mounting; the dash-ready sound plays | Later |
 
+### Newer mobs audit (allay, axolotl, copper golem, frog, turtle, tadpole, happy ghast, snow golem, sniffer, dolphin)
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Allay jukebox dancing | An allay dances on every `jukebox_play` pulse and stops on `jukebox_stop_play` | The jukebox hands both events to the allay listener at its play pulses, natural end, ejection and removal | Equivalent |
+| Allay pickup | A partial merge into a stack of the same item and components is accepted; different components never merge; the excess stays on the ground | `SimpleContainer.canAddItem` and the component-aware merge; the item entity's remainder goes through the take event | Equivalent |
+| Copper golem chest deposit | The destination's contents are checked again at the transfer | The deposit rechecks the leaving-items requirement and gives up on a mismatch | Equivalent |
+| Copper golem position memories | The visited and unreachable chest positions are saved brain memories with a 6000-tick expiry | Both are saved with their expiry (a global-position list codec) | Equivalent |
+| Axolotl support | The damaging player inside the axolotl's box grown by 20 gets regeneration extended below 2400 ticks and loses Mining Fatigue | Same, including the box intersection and the effect cap | Equivalent |
+| Axolotl play dead | The first one-in-three roll gates the damage and low-health tests; a no-AI axolotl never plays dead | Same | Equivalent |
+| Axolotl bucket | The bucket keeps the age, the age lock and the hunting cooldown | Same keys in the bucket entity data | Equivalent |
+| Frog and magma cube | The variant froglight is a magma cube death-loot entry conditioned on the frog's variant, so `doMobLoot` off drops none | The entity predicate reads `minecraft:frog/variant`, so the table drops it; the frog spawns nothing itself | Equivalent |
+| Turtle growth | Crossing the age boundary runs `ageBoundaryReached`, whose gift table `gameplay/turtle_grow` drops a scute with mob drops on | The age setter runs the gift drop; a turtle loaded at `Age: -1` sheds on its first aging tick | Equivalent |
+| Tadpole growth | The new frog is persistent and the tadpole plays its grow-up sound | Same | Equivalent |
+| Happy ghast healing | The fast rate in precipitation or while in the dimension's cloud layer (visible cloud color, box top above the cloud bottom, feet no higher than its top plus four) | Cloud height and color come from the dimension type's constant map; biome, timeline or weather layers that would change them are not read | Equivalent for the shipped dimensions |
+| Snow golem and sniffer vibrations | Snow placement posts `block_place`; a digging sniffer posts `entity_action` every ten ticks | Same | Equivalent |
+| Dolphin's Grace | The nearest non-combat player must be swimming before the goal starts | Same; "swimming" is the port's sprinting-with-water-at-the-feet proxy (no swimming pose flag) | Equivalent (proxy) |
+
 ## Villagers, trades and raids (M11e)
 
 The following are open differences in the village systems ([ADR 0028](adr/0028-villagers-trades-and-raids.md)).
