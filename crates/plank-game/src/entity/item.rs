@@ -660,18 +660,23 @@ fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
 
 /// `setSharedFlag(bit, value)`: the shared flags byte, set only when it changes.
 fn set_shared_flag(base: &mut EntityBase, bit: u8, value: bool) {
-    let current = match base.data.get(DATA_SHARED_FLAGS) {
-        Some(DataValue::Byte(flags)) => *flags,
-        _ => 0,
-    };
-    let flags = if value {
-        current | (1 << bit)
-    } else {
-        current & !(1 << bit)
-    };
-    if flags != current {
-        base.data.set(DATA_SHARED_FLAGS, DataValue::Byte(flags));
+    // An absent slot or a non-byte value reads as no flags set.
+    let present = base
+        .data
+        .values()
+        .iter()
+        .find(|(slot, _)| *slot == DATA_SHARED_FLAGS)
+        .map_or(0, |(_, stored)| match stored {
+            DataValue::Byte(flags) => *flags,
+            _ => 0,
+        });
+    let mask = 1_u8 << bit;
+    let cleared = present & !mask;
+    let updated = if value { cleared | mask } else { cleared };
+    if updated == present {
+        return;
     }
+    base.data.set(DATA_SHARED_FLAGS, DataValue::Byte(updated));
 }
 
 /// The move of the tick with the entity's [`movement::MoveState`], then the block contact pass
