@@ -349,14 +349,15 @@ fn url_decode(text: &str) -> Option<String> {
 }
 
 /// Whether a handshake host may connect; `None` when its query cannot be decoded (the
-/// connection ends). `allowed` is the raw key: only an EMPTY text means everybody, otherwise
-/// its comma list, trimmed with empty names dropped, must contain the query's `_id`
-/// (`DedicatedServer.acceptsConnection`).
+/// connection ends). `allowed` is the raw key: only an EMPTY text means everybody, and then
+/// the query is not parsed at all (vanilla reads it lazily, `QueryProperties.asMap`, only
+/// when the list has an entry); otherwise its comma list, trimmed with empty names dropped,
+/// must contain the query's `_id` (`DedicatedServer.acceptsConnection`).
 fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
-    let properties = query_properties(host)?;
     if allowed.is_empty() {
         return Some(true);
     }
+    let properties = query_properties(host)?;
     let id = properties
         .iter()
         .rev()
@@ -1758,10 +1759,13 @@ mod tests {
             // An entry without = has an empty value.
             ("localhost?_id", "abc", Some(false)),
             ("localhost?_id=", "abc", Some(false)),
-            // A broken %XX throws in the official code: the connection ends, list or not.
-            ("localhost?_id=abc%", "", None),
+            // A broken %XX throws in the official code when the query is parsed, which an
+            // empty list never does: accepted with no list, the connection ends with one.
+            ("localhost?_id=abc%", "", Some(true)),
+            ("localhost?_%ZZ=1", "", Some(true)),
+            ("localhost?_id=abc%", "abc", None),
             ("localhost?_id=abc%2", "abc", None),
-            ("localhost?_%ZZ=1", "", None),
+            ("localhost?_%ZZ=1", "abc", None),
         ];
         for (host, allowed, expected) in cases {
             assert_eq!(
