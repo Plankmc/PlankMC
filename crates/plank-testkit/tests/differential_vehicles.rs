@@ -746,6 +746,10 @@ async fn boat_player_driven(server: &TickServer) -> Result<Report> {
         })
         .await?;
     s.steps("forward held", 15).await?;
+    // Capture the syncs before the position query below: the count has to span
+    // exactly the stepped ticks, not however many free-run ticks the query's
+    // round trip takes on each server.
+    let (syncs, _, _) = bravo_boat_packets(&s, bravo_mark, boat_id);
     let held = boat_pos(&mut s).await?;
     anyhow::ensure!(
         (held[0] - mounted[0]).abs() < 1.0e-6
@@ -753,7 +757,6 @@ async fn boat_player_driven(server: &TickServer) -> Result<Report> {
             && (held[2] - mounted[2]).abs() < 1.0e-6,
         "the server moved the boat while forward was held: {mounted:?} -> {held:?}"
     );
-    let (syncs, _, _) = bravo_boat_packets(&s, bravo_mark, boat_id);
     anyhow::ensure!(
         syncs.iter().all(|pos| (pos[0] - mounted[0]).abs() < 1.0e-6
             && (pos[1] - mounted[1]).abs() < 1.0e-6
