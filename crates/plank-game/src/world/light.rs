@@ -133,9 +133,9 @@ pub fn raw_brightness(world: &dyn BlockWorld, pos: BlockPos, darken: i32) -> i32
     sky.max(block_light(world, pos))
 }
 
-/// The fixed horizontal world limit of `LevelReader.getMaxLocalRawBrightness`: blocks at
-/// x or z in [-30_000_000, 30_000_000) read their raw brightness; outside is full light. The
-/// level's configurable world border plays no part, in either official version.
+/// The fixed horizontal world limit of `LevelReader.getMaxLocalRawBrightness`: blocks with
+/// x and z in `[-30_000_000, 30_000_000)` read their raw brightness; outside is full light.
+/// The level's configurable world border plays no part, in either official version.
 const WORLD_LIMIT: i32 = 30_000_000;
 
 /// `LevelReader.getMaxLocalRawBrightness(pos)`: [`raw_brightness`] with the level's sky

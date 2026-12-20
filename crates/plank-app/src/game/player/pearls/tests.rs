@@ -363,8 +363,7 @@ fn an_ownerless_pearl_keeps_its_chunk_ticking_like_paper() {
         .context
         .entities
         .get(id)
-        .map(|e| e.base.pos.y)
-        .unwrap_or(f64::MIN);
+        .map_or(f64::MIN, |e| e.base.pos.y);
     assert!(fallen < -58.0, "the pearl ticks and falls: y = {fallen}");
 
     // The pearl is gone: its ticket goes at once, and the chunk stops entity-ticking.
