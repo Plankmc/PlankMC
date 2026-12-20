@@ -102,6 +102,7 @@ fn second_player(state: &mut ServerState, storage: &MemoryStorage, channel: &Cha
             connection: 2,
             profile: GameProfile::offline("Bravo"),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

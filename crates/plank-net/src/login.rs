@@ -217,6 +217,7 @@ mod tests {
         packets: Mutex<Vec<plank_protocol::packets::play::Serverbound>>,
         kicks: Mutex<Vec<(u64, String)>>,
         sink: Mutex<Option<Box<dyn ClientSink>>>,
+        join_latencies: Mutex<Vec<i32>>,
     }
 
     impl TestGame {
@@ -226,7 +227,15 @@ mod tests {
                 packets: Mutex::new(Vec::new()),
                 kicks: Mutex::new(Vec::new()),
                 sink: Mutex::new(None),
+                join_latencies: Mutex::new(Vec::new()),
             })
+        }
+
+        fn join_latencies(&self) -> Vec<i32> {
+            match self.join_latencies.lock() {
+                Ok(latencies) => latencies.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
         }
 
         fn packets(&self) -> Vec<plank_protocol::packets::play::Serverbound> {
@@ -250,6 +259,10 @@ mod tests {
             // writer's `Close` tail, which must leave through the connection cipher. The
             // sink is kept (not dropped with the request) so a later kick can still reach
             // the client, as the real game's sink does.
+            match self.join_latencies.lock() {
+                Ok(mut latencies) => latencies.push(request.latency_ms),
+                Err(poisoned) => poisoned.into_inner().push(request.latency_ms),
+            }
             let packet = Bytes::from(
                 encode_packet(&plank_protocol::packets::play::KeepAlive { id: 77 })
                     .expect("encode play keep-alive"),
@@ -669,12 +682,16 @@ mod tests {
         }
 
         async fn read_packet(&mut self) -> Vec<u8> {
+            self.read_packet_within(TIMEOUT).await
+        }
+
+        async fn read_packet_within(&mut self, timeout: Duration) -> Vec<u8> {
             loop {
                 if let Some(packet) = self.decoder.next_packet().expect("decode frame") {
                     return packet;
                 }
                 let mut buffer = [0u8; 8192];
-                let read = tokio::time::timeout(TIMEOUT, self.stream.read(&mut buffer))
+                let read = tokio::time::timeout(timeout, self.stream.read(&mut buffer))
                     .await
                     .expect("read timed out")
                     .expect("read");
@@ -1950,6 +1967,53 @@ mod tests {
         };
         client.send(&login::LoginAcknowledged).await;
         client
+    }
+
+    /// The latency measured by the configuration keep-alives is carried into play (the
+    /// `CommonListenerCookie.latency` of the references).
+    #[tokio::test]
+    async fn configuration_latency_reaches_the_play_session() {
+        let game = TestGame::new(false);
+        let finish =
+            Bytes::from(encode_packet(&cfg::FinishConfiguration).expect("encode finish marker"));
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            Arc::new(TestConfiguration {
+                finish,
+                ..TestConfiguration::default()
+            }),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+        client
+            .send(&cfg::SelectKnownPacksResponse { packs: Vec::new() })
+            .await;
+        // The configuration keep-alive comes 15 seconds after the loop starts; answer it
+        // after real time, so the measured round trip is not zero.
+        loop {
+            let packet = client.read_packet_within(Duration::from_secs(60)).await;
+            let (id, body) = split_packet_id(&packet).expect("configuration packet");
+            if id == plank_protocol::ids_26_3::configuration::clientbound::KEEP_ALIVE {
+                let challenge = decode_exact::<cfg::KeepAlive>(body).expect("keep-alive").id;
+                std::thread::sleep(Duration::from_millis(100));
+                client.send(&cfg::KeepAlive { id: challenge }).await;
+                break;
+            }
+        }
+        client.send(&cfg::FinishConfigurationAck).await;
+        // The mock game sends one play packet on the join.
+        let _ = client.read_packet().await;
+        let latencies = game.join_latencies();
+        assert_eq!(latencies.len(), 1, "{latencies:?}");
+        assert!(
+            latencies[0] > 0,
+            "configuration latency was lost: {latencies:?}"
+        );
+        server.stop();
     }
 
     #[tokio::test]

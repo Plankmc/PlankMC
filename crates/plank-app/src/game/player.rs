@@ -328,7 +328,7 @@ impl Player {
             movement: Movement::new(pos),
             keep_alive_pending: None,
             keep_alive_sent: now,
-            latency_ms: 0,
+            latency_ms: request.latency_ms,
             address: request.address,
             skin_parts,
             allows_listing,

@@ -69,6 +69,7 @@ fn join_with(
             connection,
             profile: GameProfile::offline(name),
             client_info: info,
+            latency_ms: 0,
             address: Some(address(50_000 + u16::try_from(connection).unwrap())),
             sink: Box::new(recorder.clone()),
         }),

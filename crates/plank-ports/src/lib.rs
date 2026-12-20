@@ -172,6 +172,9 @@ pub struct JoinRequest {
     pub profile: GameProfile,
     /// Client settings, if the client sent them during configuration.
     pub client_info: Option<ClientInformation>,
+    /// The latency measured by the configuration keep-alives, in milliseconds (vanilla's
+    /// `CommonListenerCookie.latency`, carried into play).
+    pub latency_ms: i32,
     /// The client's socket address, for the spawn log line; `None` for in-memory clients.
     pub address: Option<SocketAddr>,
     /// Where the game sends this player's packets.

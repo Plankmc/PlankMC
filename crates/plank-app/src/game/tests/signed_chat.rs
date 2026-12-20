@@ -209,6 +209,7 @@ fn request_join(
             connection,
             profile,
             client_info: None,
+            latency_ms: 0,
             address,
             sink: Box::new(recorder.clone()),
         }),

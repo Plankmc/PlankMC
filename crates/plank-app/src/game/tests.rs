@@ -269,6 +269,7 @@ fn request_join(state: &mut ServerState, connection: ConnectionId, name: &str) -
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

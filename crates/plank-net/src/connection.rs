@@ -511,9 +511,9 @@ pub(crate) async fn handle(
                 address,
             };
             conn.state = State::Configuration;
-            let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
+            let configured = configuration_phase(&mut conn, &shared, spawn).await?;
             conn.set_state(State::Play);
-            play_phase(id, conn, &shared, profile, client_info, address).await
+            play_phase(id, conn, &shared, profile, configured, address).await
         }
     }
 }
@@ -1200,7 +1200,7 @@ async fn configuration_phase(
     conn: &mut Conn,
     shared: &Shared,
     spawn: SpawnRequestFor<'_>,
-) -> Result<Option<ClientInformation>> {
+) -> Result<ConfiguredClient> {
     let mut asked = false;
     let result = configuration_loop(conn, shared, &spawn, &mut asked).await;
     if result.is_err() && asked {
@@ -1209,13 +1209,22 @@ async fn configuration_phase(
     result
 }
 
+/// What the configuration phase hands to play: the client's settings and the keep-alive
+/// latency measured there (vanilla's `CommonListenerCookie` fields).
+struct ConfiguredClient {
+    /// Client settings, if the client sent them during configuration.
+    client_info: Option<ClientInformation>,
+    /// The smoothed keep-alive round trip, in milliseconds.
+    latency_ms: i32,
+}
+
 #[allow(clippy::too_many_lines, reason = "one arm per configuration packet")]
 async fn configuration_loop(
     conn: &mut Conn,
     shared: &Shared,
     spawn: &SpawnRequestFor<'_>,
     asked: &mut bool,
-) -> Result<Option<ClientInformation>> {
+) -> Result<ConfiguredClient> {
     let plan = shared.ports.configuration.plan();
     conn.set_state(State::Configuration);
     for packet in &plan.initial {
@@ -1225,6 +1234,7 @@ async fn configuration_loop(
     let mut client_info = None;
     let mut keep_alive_pending: Option<i64> = None;
     let mut keep_alive_sent = Instant::now();
+    let mut latency_ms: i32 = 0;
     let started = Instant::now();
     let mut ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL,
@@ -1280,14 +1290,21 @@ async fn configuration_loop(
                         gate = Some(rx);
                     }
                 }
-                cfg::Serverbound::FinishConfiguration(_) => return Ok(client_info),
+                cfg::Serverbound::FinishConfiguration(_) => {
+                    return Ok(ConfiguredClient {
+                        client_info,
+                        latency_ms,
+                    });
+                }
                 cfg::Serverbound::KeepAlive(reply) => {
                     if keep_alive_pending == Some(reply.id) {
                         keep_alive_pending = None;
-                        trace!(
-                            "configuration keep-alive rtt {:?}",
-                            keep_alive_sent.elapsed()
-                        );
+                        let rtt = i32::try_from(keep_alive_sent.elapsed().as_millis())
+                            .unwrap_or(i32::MAX);
+                        // `ServerCommonPacketListenerImpl.handleKeepAlive`: a smoothed
+                        // average, carried into play by the listener cookie.
+                        latency_ms = latency_ms.wrapping_mul(3).wrapping_add(rtt) / 4;
+                        trace!("configuration keep-alive rtt {rtt} ms (latency {latency_ms} ms)");
                     } else {
                         let reason = TextComponent::translatable("disconnect.timeout", vec![]);
                         return config_disconnect(conn, reason).await;
@@ -1373,7 +1390,7 @@ async fn play_phase(
     conn: Conn,
     shared: &Shared,
     profile: GameProfile,
-    client_info: Option<ClientInformation>,
+    configured: ConfiguredClient,
     peer: SocketAddr,
 ) -> Result<()> {
     let Conn {
@@ -1407,7 +1424,8 @@ async fn play_phase(
     shared.ports.game.join(JoinRequest {
         connection: id,
         profile,
-        client_info,
+        client_info: configured.client_info,
+        latency_ms: configured.latency_ms,
         address: Some(peer),
         sink: Box::new(QueueSink::new(
             tx,

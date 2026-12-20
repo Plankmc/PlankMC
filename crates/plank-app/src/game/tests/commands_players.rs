@@ -1128,6 +1128,7 @@ fn join_loaded(
             connection,
             profile: GameProfile::offline(name),
             client_info: Some(client_info()),
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

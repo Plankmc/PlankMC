@@ -118,6 +118,7 @@ fn join_from(
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: Some(SocketAddr::new(address, 50000)),
             sink: Box::new(recorder.clone()),
         }),
