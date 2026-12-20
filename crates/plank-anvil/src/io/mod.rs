@@ -275,13 +275,28 @@ fn list_structure_templates(generated: &std::path::Path) -> Vec<String> {
     ids
 }
 
-/// Reads a structure template file back (`NbtIo.readCompressed` with an unlimited
-/// accounter), gated by its `DataVersion` like every other saved object: a template
-/// saved by a version Plank does not read directly is refused (and named in the log),
-/// so the manager falls through to its next source instead of decoding it as current.
+/// Reads a structure template file back (gzip NBT, decompressed up to the same limit
+/// the region records use), gated by its `DataVersion` like every other saved object: a
+/// template saved by a version Plank does not read directly is refused (and named in
+/// the log), so the manager falls through to its next source instead of decoding it as
+/// current. A file decompressing past the limit is refused the same way.
 fn read_structure_file(path: &std::path::Path) -> Option<plank_nbt::Compound> {
+    read_structure_file_capped(path, crate::region::MAX_DECOMPRESSED_BYTES)
+}
+
+/// [`read_structure_file`] with an explicit decompressed-size cap (the tests pass a
+/// small one).
+fn read_structure_file_capped(path: &std::path::Path, limit: usize) -> Option<plank_nbt::Compound> {
     let bytes = std::fs::read(path).ok()?;
-    let (raw, _) = RegionCompression::Gzip.decompress_prefix(&bytes, usize::MAX);
+    let (raw, error) = RegionCompression::Gzip.decompress_prefix(&bytes, limit);
+    if let Some(error) = error {
+        warn!(
+            "Structure template {} decompresses past {limit} bytes ({error}); refusing \
+             to load it",
+            path.display()
+        );
+        return None;
+    }
     let (_, tag) = plank_nbt::from_file_bytes(&raw).ok()?;
     let found = crate::gate::data_version(&tag);
     if let crate::gate::Gate::Refuse { found } =
@@ -904,6 +919,22 @@ mod tests {
             assert!(write(Some(5136)).is_some());
             assert!(write(Some(5137)).is_none());
         });
+    }
+
+    #[test]
+    fn structure_template_files_over_the_cap_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.nbt");
+        let tag = plank_nbt::Compound::new()
+            .with("size", plank_nbt::Tag::List(Vec::new()))
+            .with("DataVersion", 5023);
+        assert!(write_structure_file(&path, &tag));
+        let decoded = plank_nbt::to_file_bytes("", &tag).unwrap().len();
+        assert!(
+            read_structure_file_capped(&path, decoded - 1).is_none(),
+            "a template decompressing past the cap is refused"
+        );
+        assert!(read_structure_file_capped(&path, decoded).is_some());
     }
 
     #[test]

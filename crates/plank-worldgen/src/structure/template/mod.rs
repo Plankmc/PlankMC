@@ -303,14 +303,21 @@ pub(crate) fn bounding_box(
 ) -> BoundingBox {
     let (sx, sy, sz) = template.size;
     let a = transform(rotation, (0, 0, 0));
-    let b = transform(rotation, (sx - 1, sy - 1, sz - 1));
+    let b = transform(
+        rotation,
+        (
+            sx.saturating_sub(1),
+            sy.saturating_sub(1),
+            sz.saturating_sub(1),
+        ),
+    );
     BoundingBox::new(
-        a.0 + position.x,
-        a.1 + position.y,
-        a.2 + position.z,
-        b.0 + position.x,
-        b.1 + position.y,
-        b.2 + position.z,
+        a.0.saturating_add(position.x),
+        a.1.saturating_add(position.y),
+        a.2.saturating_add(position.z),
+        b.0.saturating_add(position.x),
+        b.1.saturating_add(position.y),
+        b.2.saturating_add(position.z),
     )
 }
 
@@ -326,18 +333,22 @@ pub(crate) fn bounding_box_with(
     let pivot = (pivot.x, pivot.y, pivot.z);
     let a = transform_pos((0, 0, 0), mirror, rotation, pivot);
     let b = transform_pos(
-        (size.0 - 1, size.1 - 1, size.2 - 1),
+        (
+            size.0.saturating_sub(1),
+            size.1.saturating_sub(1),
+            size.2.saturating_sub(1),
+        ),
         mirror,
         rotation,
         pivot,
     );
     BoundingBox::new(
-        a.0.min(b.0) + position.x,
-        a.1.min(b.1) + position.y,
-        a.2.min(b.2) + position.z,
-        a.0.max(b.0) + position.x,
-        a.1.max(b.1) + position.y,
-        a.2.max(b.2) + position.z,
+        a.0.min(b.0).saturating_add(position.x),
+        a.1.min(b.1).saturating_add(position.y),
+        a.2.min(b.2).saturating_add(position.z),
+        a.0.max(b.0).saturating_add(position.x),
+        a.1.max(b.1).saturating_add(position.y),
+        a.2.max(b.2).saturating_add(position.z),
     )
 }
 
@@ -984,6 +995,22 @@ mod tests {
         assert_eq!(wall.palette_count(), 0);
         let shipwreck = template("minecraft:shipwreck/rightsideup_full").unwrap();
         assert!(shipwreck.palette_count() > 1);
+    }
+
+    /// Size metadata from an imported template file goes into bounds arithmetic: an
+    /// extreme size must not overflow it.
+    #[test]
+    fn bounding_box_tolerates_extreme_file_sizes() {
+        let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+        let tag = Compound::new()
+            .with("size", ints([i32::MIN, 1, i32::MAX]))
+            .with("palette", Tag::List(Vec::new()))
+            .with("blocks", Tag::List(Vec::new()))
+            .with("entities", Tag::List(Vec::new()))
+            .with("DataVersion", 5023);
+        let template = from_nbt(&tag);
+        let bbox = template.bounding_box_for(&PlaceSettings::default(), BlockPos::new(5, 5, 5));
+        assert!(bbox.min_x <= bbox.max_x);
     }
 
     #[test]
