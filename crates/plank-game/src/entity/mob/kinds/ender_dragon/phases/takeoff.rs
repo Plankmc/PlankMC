@@ -70,28 +70,37 @@ impl TakeoffPhase {
 
     /// `navigateToNextPathNode`.
     fn navigate(&mut self, cx: &mut PhaseCx<'_>) {
-        let Some(path) = &mut self.path else {
+        let Some(flown) = &mut self.path else {
             return;
         };
-        path.advance();
-        if path.is_done() {
+        // This phase steps past the first node before reading the next one, so the
+        // opening node of the path is never flown to.
+        flown.advance();
+        if flown.is_done() {
             return;
         }
-        let current = path.next_node_pos();
-        path.advance();
+        let next_pos = flown.next_node_pos();
+        flown.advance();
         #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
-        let base = current.1 as f32;
-        let y = loop {
-            let y = base + cx.random().next_float() * 20.0;
-            if y >= base {
-                break y;
-            }
-        };
+        let node_height = next_pos.1 as f32;
+        // Draw order matters: the height is drawn only after the second advance.
+        let drawn_height = redrawn_height_above(node_height, cx.random());
         self.target = Some(Vec3::new(
-            f64::from(current.0),
-            f64::from(y),
-            f64::from(current.2),
+            f64::from(next_pos.0),
+            f64::from(drawn_height),
+            f64::from(next_pos.2),
         ));
+    }
+}
+
+/// A target height drawn above `base_y`, redrawn until it is not below the base: each
+/// attempt is one float draw added to the base height.
+fn redrawn_height_above(base_y: f32, random: &mut crate::util::java_random::JavaRandom) -> f32 {
+    loop {
+        let drawn = base_y + random.next_float() * 20.0;
+        if drawn >= base_y {
+            return drawn;
+        }
     }
 }
 
