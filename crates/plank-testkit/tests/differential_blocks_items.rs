@@ -31,7 +31,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use plank_protocol::packets::play::{PlayerAction, PlayerActionKind};
+use plank_protocol::packets::play::{InteractionHand, PlayerAction, PlayerActionKind};
 use plank_protocol::types::VarInt;
 use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::tick_cases::{
@@ -425,6 +425,50 @@ fn archaeology_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Re
     Box::pin(archaeology_script(server))
 }
 
+/// A dyed bundle throws its contents while it is used: the one dirt leaves the bundle (the
+/// contents become empty) and lies in the world as an item entity.
+async fn dyed_bundle_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    let mut report = Report::default();
+    s.commands(&[
+        "clear Alpha",
+        r#"give Alpha minecraft:red_bundle[minecraft:bundle_contents=[{id:"minecraft:dirt",count:1}]] 1"#,
+    ])
+    .await?;
+    s.steps("settle bundle", 3).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .use_item(InteractionHand::MainHand, 180.0, 0.0)
+        .await?;
+    s.end("use bundle", &marks).await?;
+    s.steps("throw", 5).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, -60, 0),
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.end("release bundle", &marks).await?;
+    let rows = s
+        .commands(&[
+            r#"data get entity Alpha Inventory[0].components."minecraft:bundle_contents""#,
+            "data get entity @e[type=item,limit=1] Item.id",
+            "data get entity @e[type=item,limit=1] Item.count",
+        ])
+        .await?;
+    for (i, row) in rows.iter().enumerate() {
+        report.put(format!("row {i}"), row.clone());
+    }
+    s.finish().await
+}
+
+fn dyed_bundle_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(dyed_bundle_script(server))
+}
+
 fn bookshelf_and_pot_run(
     server: &TickServer,
 ) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
@@ -448,4 +492,11 @@ fn bookshelf_and_pot() {
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn cauldrons() {
     differential("cauldrons", &setup(), cauldrons_run);
+}
+
+/// A dyed bundle's throw against Paper (see the module documentation).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dyed_bundle_throws_its_contents() {
+    differential("dyed_bundle_throws_its_contents", &setup(), dyed_bundle_run);
 }
