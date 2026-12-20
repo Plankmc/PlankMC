@@ -283,9 +283,10 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | Family::CoralWallFan
         | Family::Ladder => facing.map(Direction::opposite) == Some(direction),
         Family::CeilingHangingSign | Family::Hanging { .. } => direction == Direction::Up,
-        Family::WallHangingSign => {
-            is_horizontal(direction) && facing.map(|f| axis(clockwise(f))) == Some(axis(direction))
-        }
+        // `WallHangingSignBlock.updateShape` consults `canSurvive`, which the class does
+        // not override (always true): the attachment rule is a placement check only, so a
+        // sign whose support goes stays.
+        Family::WallHangingSign => false,
         Family::FaceAttached { .. } => {
             face_connected(state).map(Direction::opposite) == Some(direction)
         }

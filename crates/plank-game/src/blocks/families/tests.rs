@@ -1634,6 +1634,39 @@ mod m9b {
     }
 }
 
+/// MV-B2: a wall hanging sign is checked for a support only at placement. Its shape update
+/// keeps it when the block beside it goes, because `WallHangingSignBlock` does not override
+/// `canSurvive` (always true there) and Plank used the placement rule as `canSurvive`.
+#[test]
+fn mv_b2_wall_hanging_sign_stays_when_its_support_goes() {
+    use crate::blocks::shape_update::ShapeUpdate;
+
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 0, 0);
+    // Facing south, so it hangs on the east or west side.
+    let sign = sw("oak_wall_hanging_sign", &[("facing", "south")]);
+    world.put(pos, sign);
+    // Placement still needs the attachment.
+    assert!(!super::can_survive(&world, sign, pos));
+    for (direction, neighbour) in [
+        (Direction::East, p(1, 0, 0)),
+        (Direction::West, p(-1, 0, 0)),
+        (Direction::North, p(0, 0, -1)),
+    ] {
+        let kept = super::attach::update_shape(
+            &mut world,
+            &ShapeUpdate {
+                pos,
+                state: sign,
+                direction,
+                neighbor_pos: neighbour,
+                neighbor_state: 0,
+            },
+        );
+        assert_eq!(kept, sign, "{direction:?}");
+    }
+}
+
 /// MV-B2: 26.3 also reschedules a leaf next to a log when it already holds distance 1; 26.4
 /// only reschedules when the neighbour's distance differs from the stored one.
 #[test]
