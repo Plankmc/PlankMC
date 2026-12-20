@@ -661,6 +661,71 @@ fn place_template_generated_26_4() {
     );
 }
 
+/// The full extended `/place template` form (rotation, mirror, integrity, seed and
+/// `strict`) places at its explicit position, rotated, not at Alpha's position. The
+/// seed is fixed so the chest's loot seed agrees on both servers.
+async fn place_template_extended_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    build(lab).await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (3, 2, 2);
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "fill 2 -60 2 4 -59 3 minecraft:air",
+        "kill @e[type=minecraft:pig,tag=SBPlaced]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let answer = lab
+        .cmd("place template test:build 30 -60 30 clockwise_90 none 1.0 999 strict")
+        .await?;
+    lab.out.push(format!("place answer = {}", answer.trim()));
+    lab.steps("placed", 1).await?;
+    lab.window("place template extended", from, Style::QUIET, &sb_line);
+    // Clockwise 90 maps the build's stone (0,0,0) to the origin and its dirt (1,0,0) to
+    // (0,0,1) relative to it.
+    for (holder, x, z, block) in [
+        ("#stone", 30, 30, "minecraft:stone"),
+        ("#dirt", 30, 31, "minecraft:dirt"),
+    ] {
+        lab.cmd(&format!(
+            "execute if block {x} -60 {z} {block} run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} check failed (got {value})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_template_extended() {
+    differential("structure_blocks_place_template_extended", |lab| {
+        Box::pin(place_template_extended_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_template_extended_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(
+        &setup,
+        "structure_blocks_place_template_extended_26_4",
+        |lab| Box::pin(place_template_extended_body(lab)),
+    );
+}
+
 #[test]
 #[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
 fn save_load_detect_26_4() {

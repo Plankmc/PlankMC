@@ -258,31 +258,33 @@ fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comman
 // =============================================================================================
 
 fn template_tree(registry: &mut CommandRegistry) -> Builder {
+    // Every extended form carries the explicit `pos` argument (loaded-checked), exactly
+    // as vanilla's registration does; only the bare `template` form defaults to the source.
     let strict = literal("strict").runs(registry, |context, exec| {
-        let pos = source_pos(exec);
+        let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
         place_template(context, exec, pos, true)
     });
     let seed = argument("seed", integer())
         .runs(registry, |context, exec| {
-            let pos = source_pos(exec);
+            let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
             place_template(context, exec, pos, false)
         })
         .then(strict);
     let integrity = argument("integrity", float_range(0.0, 1.0))
         .runs(registry, |context, exec| {
-            let pos = source_pos(exec);
+            let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
             place_template(context, exec, pos, false)
         })
         .then(seed);
     let mirror = argument("mirror", TemplateMirrorArgument)
         .runs(registry, |context, exec| {
-            let pos = source_pos(exec);
+            let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
             place_template(context, exec, pos, false)
         })
         .then(integrity);
     let rotation = argument("rotation", TemplateRotationArgument)
         .runs(registry, |context, exec| {
-            let pos = source_pos(exec);
+            let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
             place_template(context, exec, pos, false)
         })
         .then(mirror);
@@ -707,6 +709,28 @@ mod tests {
             server.block(BlockPos::new(8, -60, 8)),
             plank_data::blocks::default_state("minecraft:stone").unwrap()
         );
+    }
+
+    /// The extended forms (rotation, and the full form through `strict`) place at the
+    /// explicitly given position, not at the command source.
+    #[test]
+    fn extended_template_forms_use_the_given_position() {
+        use plank_ports::WorldStorage as _;
+        let mut server = server();
+        assert!(
+            server
+                .storage
+                .save_structure_template("test:mark", &mark_template())
+        );
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        server.run("place template test:mark 8 -60 8 clockwise_90");
+        assert_eq!(server.only_key(), "commands.place.template.success");
+        assert_eq!(server.block(BlockPos::new(8, -60, 8)), stone);
+        assert_ne!(server.block(BlockPos::new(0, -60, 0)), stone);
+
+        server.run("place template test:mark 9 -60 9 clockwise_90 none 1.0 7 strict");
+        assert_eq!(server.only_key(), "commands.place.template.success");
+        assert_eq!(server.block(BlockPos::new(9, -60, 9)), stone);
     }
 
     #[test]
