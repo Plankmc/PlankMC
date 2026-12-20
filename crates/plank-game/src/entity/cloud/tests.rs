@@ -85,11 +85,12 @@ fn cloud(world: &MemoryWorld, id: i32) -> Option<(&EntityBase, &AreaEffectCloud)
     }
 }
 
-/// `AreaEffectCloud.serverTick`: the entity list is queried once, but each candidate is
-/// tested against the radius left by earlier applications, so a `radius_on_use` shrink can
-/// skip a target that was inside at the start of the scan.
+/// Paper's `AreaEffectCloud.serverTick` patch: the apply event collects every target
+/// within the radius of the scan's start, and every collected target is applied even after
+/// `radius_on_use` shrank the radius below it; once the radius falls under 0.5 the cloud is
+/// discarded and the pass returns at once (vanilla re-checks each candidate instead).
 #[test]
-fn a_shrinking_cloud_skips_targets_outside_its_current_radius() {
+fn a_shrinking_cloud_applies_to_every_collected_target() {
     let mut world = new_world();
     // Two players inside the initial radius 3, neither within 0.5 of the centre.
     world.add_player(PlayerFacts::standing(5, Vec3::new(0.5, 64.0, 2.5)));
@@ -122,10 +123,13 @@ fn a_shrinking_cloud_skips_targets_outside_its_current_radius() {
     for _ in 0..5 {
         phase(&mut world, &mut port);
     }
-    // The first application takes the radius to 0.5; the second target is outside it and
-    // skipped (the old scan had already collected it, applied to it and discarded the cloud).
-    assert_eq!(port.log.len(), 1, "{:?}", port.log);
-    assert_eq!(cloud(&world, id).map(|(_, c)| c.radius), Some(0.5));
+    // Both collected players got the effect: the first shrink (3 -> 0.5) does not spare the
+    // second, whose own shrink takes the radius below 0.5, discarding the cloud.
+    assert_eq!(port.log.len(), 2, "{:?}", port.log);
+    assert!(
+        cloud(&world, id).is_none(),
+        "discarded after the second shrink"
+    );
 }
 
 /// B25 (X1 S11): a strength cloud on a player waits until age 10, shrinks by 0.005 a tick from

@@ -12,14 +12,14 @@
 //! 3. The radius changes by `radius_per_tick`; below 0.5 the cloud is discarded.
 //! 4. Every 5 ticks of age: the reapplication map drops the entries whose time came; a cloud
 //!    without effects clears it; otherwise the living entities (players and mobs; no spectators, none dead)
-//!    whose box meets the cloud's box, that are not in the map, alive, and that can take at least one of the effects (`canBeAffected`)
-//!    are collected first (Paper's apply event), then each one whose position is within the
-//!    current radius sideways (the radius left by earlier applications of this pass) is
-//!    put in the map until `age + reapplication_delay` and gets every effect (the potion's and
+//!    whose box meets the cloud's box, that are not in the map, alive, that can take at least
+//!    one of the effects (`canBeAffected`), and whose position is within the radius sideways
+//!    are collected first (Paper's apply event), then every collected one is put in the map
+//!    until `age + reapplication_delay` and gets every effect (the potion's and
 //!    the custom ones, durations × `potion_duration_scale` floored, at least 1): instant ones
 //!    at scale 0.5 ([`instant_effect`]), the others as they are; after each one the
-//!    radius changes by `radius_on_use` (below 0.5: discarded) and a finite duration by
-//!    `duration_on_use` (0 or less: discarded).
+//!    radius changes by `radius_on_use` (below 0.5: discarded and the pass returns) and a
+//!    finite duration by `duration_on_use` (0 or less: discarded).
 //!
 //! The box follows the radius (`2 × radius` wide, 0.5 high, centred on the position). The
 //! trackers' radius, waiting flag and particle are the view's (`plank-app`), from these fields.
@@ -218,11 +218,6 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         let Some((_, cloud)) = cloud_mut(world, id) else {
             return;
         };
-        // ...and each collected target is applied only if it is still within the radius left
-        // by the applications before it (vanilla's inner check).
-        if !within_radius(&target, centre, radius) {
-            continue;
-        }
         cloud.victims.push((
             target.entity.id(),
             age.wrapping_add(cloud.reapplication_delay),
