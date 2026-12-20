@@ -1383,6 +1383,15 @@ fn portal_random_tick_spawns_zombified_piglin() {
     assert_eq!(piglin.base.block_pos(), p(4, 64, 4));
     assert_eq!(piglin.base.portal_cooldown, 300);
 
+    // A magma floor: the block's spawn predicate accepts fire-immune types (official
+    // 26.3 and 26.4 `Blocks.MAGMA_BLOCK` registration), and the zombified piglin is
+    // fire-immune, so the same roll spawns on magma too.
+    let mut world = setup();
+    world.put(floor, s("magma_block"));
+    let mut random = SimpleRandom::new(seed);
+    portal::random_tick(&mut world, portal_default(), pos, &mut random);
+    assert_eq!(piglins(&world), 1, "magma accepts the fire-immune piglin");
+
     // Peaceful, monsters off, the attribute off or no player: no spawn.
     for change in 0..4 {
         let mut world = setup();
