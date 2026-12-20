@@ -626,7 +626,8 @@ fn players_beyond_the_tracking_range_are_not_seen() {
 
 #[test]
 fn the_viewers_view_distance_limits_the_range() {
-    // Alpha asks for 2 chunks: 32 blocks.
+    // Alpha asks for 2 chunks; Paper's send distance adds one, so Alpha's range is 3
+    // chunks: 48 blocks.
     let mut game = game(10);
     let alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 2);
     game.join(2, "Bravo", Some(stored_at([30.5, -60.0, 8.5], true)), 10);
@@ -634,13 +635,19 @@ fn the_viewers_view_distance_limits_the_range() {
     assert_eq!(game.state.tracking.viewers(2), vec![1]);
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
 
-    // Bravo walks away; past 32 blocks Alpha gets `remove_entities`.
+    // Bravo walks away; past 48 blocks Alpha gets `remove_entities`.
     let mark = packets(&alpha).len();
-    for x in [34.5, 38.5, 42.5] {
+    for x in [34.5, 38.5, 42.5, 46.5, 50.5, 54.5, 58.5] {
         game.walk(2, Vec3::new(x, -60.0, 8.5), true);
         game.tick();
     }
-    assert!(game.state.tracking.viewers(2).is_empty());
+    assert!(
+        game.state.tracking.viewers(2).is_empty(),
+        "alpha radius {} at {:?}, bravo at {:?}",
+        game.player(1).view().radius,
+        game.player(1).pos(),
+        game.player(2).pos()
+    );
     let removals: Vec<RemoveEntities> = decoded(&alpha, cb::REMOVE_ENTITIES);
     assert_eq!(removals, vec![RemoveEntities::single(game.entity_id(2))]);
     assert!(
@@ -650,6 +657,24 @@ fn the_viewers_view_distance_limits_the_range() {
     );
     // Bravo (view distance 10) still sees Alpha.
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
+}
+
+/// Paper's automatic client send distance (its default): the send radius is the client's
+/// requested view distance plus one, capped at the server's view distance — with a server
+/// distance of 10 and a client request of 4, five chunks are sent.
+#[test]
+fn paper_send_distance_adds_one_to_the_client_request() {
+    let mut game = game(10);
+    game.join(1, "Alpha", None, 4);
+    assert_eq!(game.player(1).view().radius, 5);
+    game.join(2, "Bravo", None, 12);
+    assert_eq!(
+        game.player(2).view().radius,
+        10,
+        "capped at the server distance"
+    );
+    game.join(3, "Carol", None, 2);
+    assert_eq!(game.player(3).view().radius, 3);
 }
 
 #[test]

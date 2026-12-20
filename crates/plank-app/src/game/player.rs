@@ -1237,14 +1237,15 @@ impl Player {
     }
 
     fn view_for(&self, settings: &ServerSettings, center: ChunkPos) -> ViewArea {
-        let radius = self.client_view_distance.clamp(
-            MIN_VIEW_DISTANCE,
-            settings.view_distance.max(MIN_VIEW_DISTANCE),
+        // Paper's automatic client send distance (its default): one chunk more than the
+        // client asked for, capped at the server's view distance (vanilla caps the request
+        // itself at the server distance, without the plus one).
+        let requested = i32::from(self.client_view_distance) + 1;
+        let radius = requested.clamp(
+            i32::from(MIN_VIEW_DISTANCE),
+            i32::from(settings.view_distance.max(MIN_VIEW_DISTANCE)),
         );
-        ViewArea {
-            center,
-            radius: i32::from(radius),
-        }
+        ViewArea { center, radius }
     }
 
     /// This player's tab list entry with every initializing field.
