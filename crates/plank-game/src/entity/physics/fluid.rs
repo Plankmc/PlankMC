@@ -3,7 +3,7 @@
 //!
 //! Water first, then lava, each a scan of the blocks in the box (deflated by 0.001) holding
 //! that fluid whose top (block Y + fluid height) is not below the box bottom: the height over
-//! the box bottom (the largest), and, for an entity pushed by fluids, the flow vectors
+//! the entity's own box bottom (the largest), and, for an entity pushed by fluids, the flow vectors
 //! ([`crate::fluids::flow::flow_vector`]) summed (each scaled by the height found so far while
 //! it is under 0.4) and counted. A non-zero sum is averaged, normalised for non-players,
 //! scaled (water 0.014; lava 0.0023333333333333335, or 0.007 where the dimension has
@@ -40,9 +40,9 @@ pub const MIN_PUSH: f64 = 0.004_500_000_000_000_000_5;
 /// `Entity.fluidHeight` for water and lava after an update.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FluidHeights {
-    /// Height of water over the box bottom (0 when not in water).
+    /// Height of water over the entity box bottom (0 when not in water).
     pub water: f64,
-    /// Height of lava over the box bottom (0 when not in lava).
+    /// Height of lava over the entity box bottom (0 when not in lava).
     pub lava: f64,
     /// Touching water (`isInWater`).
     pub in_water: bool,
@@ -257,7 +257,7 @@ fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64)
     Some(height)
 }
 
-/// The scan of one fluid (water or lava): the height over the box bottom, the summed flow
+/// The scan of one fluid (water or lava): the height over the entity box bottom, the summed flow
 /// and its count; `None` when not touching it.
 fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64, Vec3, i32)> {
     let b = body.bounding_box();
@@ -317,7 +317,9 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
                     continue;
                 }
                 touching = true;
-                height = height.max(top - area[1]);
+                // The official height is over the entity's own box bottom, not the
+                // 0.001-deflated interaction box used for the contact test.
+                height = height.max(top - b[1]);
                 if body.pushed_by_fluid {
                     let mut current = flow_vector(world, pos, state);
                     if height < 0.4 {
@@ -588,13 +590,13 @@ mod tests {
 
     #[test]
     fn water_push_normalised_minimum() {
-        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 − 0.001 ≥ 0.4): the
+        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 ≥ 0.4): the
         // normalised flow × 0.014 is shorter than 0.0045? No: 0.014 is kept as is.
         let mut world = stream();
         let id = spawn(&mut world, Vec3::new(1.5, 1.0, 0.5), Vec3::ZERO);
         let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
         assert!(heights.in_water && !heights.in_lava);
-        assert!((heights.water - (7.0_f64 / 9.0 - 0.001)).abs() < 1e-6);
+        assert!((heights.water - 7.0_f64 / 9.0).abs() < 1e-6);
         assert_eq!(motion(&world, id), Vec3::new(WATER_PUSH, 0.0, 0.0));
         // Shallow contact (the box bottom 0.02 under the surface): the flow is scaled by the
         // height, then normalised for a non-player, so the push is 0.014 again.
@@ -798,6 +800,24 @@ mod tests {
             crate::blocks::sign::sound_id("minecraft:entity.player.splash.high_speed").unwrap()
         );
         assert!((volume - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn item_buoyancy_measures_depth_from_the_unshrunk_bottom() {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), water(0));
+        let surface = f64::from(8.0_f32 / 9.0);
+        // The box bottom 0.1005 under the surface: the official depth is 0.1005, over the
+        // item's 0.1 float cutoff; the deflated bottom would measure 0.0995.
+        let id = spawn(
+            &mut world,
+            Vec3::new(0.5, surface - 0.1005, 0.5),
+            Vec3::ZERO,
+        );
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
+        assert!(heights.in_water);
+        assert!(heights.water > 0.1, "{}", heights.water);
+        assert!((heights.water - 0.1005).abs() < 1e-6, "{}", heights.water);
     }
 
     #[test]
