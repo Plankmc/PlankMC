@@ -222,7 +222,7 @@ impl LaunchConfig {
             .parse()
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let settings = ServerSettings {
-            motd: TextComponent::text(props.motd.clone()),
+            motd: TextComponent::from_legacy_section(&props.motd),
             max_players: props.max_players,
             online_mode: props.online_mode,
             proxy_online_mode: plank.proxy_online_mode(props.online_mode),
@@ -1656,6 +1656,22 @@ mod tests {
         let config = LaunchConfig::from_properties(&parsed, None, server_dir);
         assert_eq!(config.world.pregen_radius, 4);
         assert_eq!(config.world.compression, RegionCompression::Zlib);
+    }
+
+    /// The MOTD goes through the legacy section parser like Paper's `setMotd`: a colour code
+    /// becomes a component style, not literal text.
+    #[test]
+    fn the_motd_is_parsed_as_legacy_section_text() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut props = Properties::default();
+        props.set("motd", "§aHello §lWorld");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
+        let motd = &config.settings.motd;
+        assert_eq!(motd.to_plain_string(), "Hello World");
+        let json = motd.to_json().to_string();
+        assert!(json.contains("\"color\":\"green\""), "{json}");
+        assert!(json.contains("\"bold\":true"), "{json}");
     }
 
     fn plank_config(velocity: (bool, bool, &str), bungee: (bool, bool)) -> PlankConfig {
