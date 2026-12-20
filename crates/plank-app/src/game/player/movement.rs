@@ -27,7 +27,7 @@
 //! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
 //! travel glides (`fly_into_wall` included, [`ServerState::players_server_travel`]).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use plank_data::blocks;
 use plank_data::shapes::Aabb;
@@ -148,6 +148,9 @@ pub(super) struct Movement {
     shift_key_down: bool,
     /// Sprinting (refreshed like `shift_key_down`).
     sprinting: bool,
+    /// When the last jump's sprint boost was granted (Paper's `lastJumpTime`): the boost is
+    /// granted at most once per 250 ms of real time.
+    last_sprint_jump: Option<Instant>,
     /// The pose (`Player.updatePlayerPose`, run by the player's entity tick:
     /// [`Player::update_pose`]); it decides the box the move checks collide.
     pose: physics::Pose,
@@ -246,6 +249,7 @@ impl Movement {
             travel_due: 0,
             shift_key_down: false,
             sprinting: false,
+            last_sprint_jump: None,
             pose: physics::Pose::Standing,
             swimming: false,
             piston_deltas: ([0.0; 3], i64::MIN),
@@ -258,6 +262,21 @@ impl Movement {
             player_movement_check: true,
             elytra_movement_check: true,
         }
+    }
+
+    /// Paper's sprint-jump interval: a jump (sprinting or not) refreshes the stamp, and the
+    /// forward boost is granted only when more than 250 ms of real time passed since the
+    /// last granted jump. Returns whether this jump's boost is granted.
+    fn take_sprint_jump_boost(&mut self, now: Instant) -> bool {
+        const MIN_INTERVAL: Duration = Duration::from_millis(250);
+        let allowed = self.last_sprint_jump.is_none_or(|stamp| {
+            now.checked_duration_since(stamp)
+                .is_none_or(|elapsed| elapsed > MIN_INTERVAL)
+        });
+        if allowed {
+            self.last_sprint_jump = Some(now);
+        }
+        allowed
     }
 
     /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed, and the player is not
@@ -1185,10 +1204,13 @@ impl Player {
             return;
         }
         let sprinting = self.movement.sprinting;
+        // Paper refreshes the sprint-jump stamp on every jump; the boost itself is granted
+        // at most once per 250 ms.
+        let sprint_boost = self.movement.take_sprint_jump_boost(Instant::now());
         let angle = self.yaw * (std::f32::consts::PI / 180.0);
         let body = &mut self.movement.vitals.body;
         body.motion.y = f64::from(power).max(body.motion.y);
-        if sprinting {
+        if sprinting && sprint_boost {
             body.motion.x += f64::from(-angle.sin()) * 0.2;
             body.motion.z += f64::from(angle.cos()) * 0.2;
         }
