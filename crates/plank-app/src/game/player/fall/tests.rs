@@ -537,3 +537,66 @@ fn a_rider_fall_is_capped_by_the_impulse() {
     assert_eq!(before - state.players[&1].living().health, 3.0);
     assert_eq!(state.players[&1].living().impulse.impact, None);
 }
+
+/// 26.4 `updateFallDistanceAndCheckFallDamage` reads the fluid interaction of the last base
+/// tick, not the fluid at the move's end: the lava a move ends in does not halve that move's
+/// fall yet, the stored lava does, and stored water resets it.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn the_fall_check_reads_the_stored_fluid_state_in_26_4() {
+    use plank_data::GameVersion;
+    use plank_game::entity::physics::fluid::FluidHeights;
+
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        let (mut state, spawn) = joined();
+        state.handle(
+            Inbound::Console {
+                line: format!(
+                    "setblock {} {} {} minecraft:lava",
+                    spawn.x.floor() as i32,
+                    spawn.y.floor() as i32,
+                    spawn.z.floor() as i32
+                ),
+            },
+            Instant::now(),
+        );
+        let set = |state: &mut ServerState, heights: FluidHeights, water: bool| {
+            state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .living_mut()
+                .fall_distance = 10.0;
+            let body = &mut state.players.get_mut(&1).unwrap().movement.vitals.body;
+            body.fluid_heights = heights;
+            body.was_touching_water = water;
+        };
+        // The stored state is dry: the lava under the move's end does not halve it yet.
+        set(&mut state, FluidHeights::default(), false);
+        state.check_fall_damage(1, -1.0, false, 1.0);
+        assert_eq!(
+            state.players[&1].living().fall_distance,
+            11.0,
+            "no lava multiplier before the base tick sees the lava"
+        );
+        // The stored state is in lava: the multiplier is 0.5.
+        set(
+            &mut state,
+            FluidHeights {
+                lava: 1.0,
+                in_lava: true,
+                ..FluidHeights::default()
+            },
+            false,
+        );
+        state.check_fall_damage(1, -1.0, false, 1.0);
+        assert_eq!(state.players[&1].living().fall_distance, 5.5);
+        // The stored state is in water: the fall resets.
+        set(&mut state, FluidHeights::default(), true);
+        state.check_fall_damage(1, -1.0, false, 1.0);
+        assert_eq!(state.players[&1].living().fall_distance, 0.0);
+    });
+}
