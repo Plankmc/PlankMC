@@ -378,6 +378,8 @@ fn m9b_item_use_on(
             fire::starter::use_on(world, context, hand, stack, hit)
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
+        // `EnderEyeItem.useOn`: an eye into an empty end portal frame.
+        "minecraft:ender_eye" => super::ender_eye::use_on(world, context.placer, stack, hit),
         // `BrushItem.useOn`: always consumes; the held use starts only when the
         // view ray finds a block (the application's `start_brushing`).
         "minecraft:brush" => {
@@ -1211,6 +1213,200 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The level events in the world outbox, in order: (event, pos, data, global).
+    fn level_events(world: &MemoryWorld) -> Vec<(i32, BlockPos, i32, bool)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::LevelEvent {
+                    event,
+                    pos,
+                    data,
+                    global,
+                    ..
+                } => Some((*event, *pos, *data, *global)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An end portal frame state.
+    fn frame(facing: &str, eye: bool) -> u16 {
+        sw(
+            "end_portal_frame",
+            &[
+                ("facing", facing),
+                ("eye", if eye { "true" } else { "false" }),
+            ],
+        )
+    }
+
+    /// `EnderEyeItem.useOn`: an empty frame gains the eye (state change, one eye used,
+    /// level event 1503); a filled frame passes.
+    #[test]
+    fn ender_eye_inserts_into_an_empty_frame() {
+        let mut world = MemoryWorld::new();
+        let at = p(0, -1, 0);
+        world.put(at, frame("north", false));
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("minecraft:ender_eye", 2);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(at), frame("north", true));
+        assert_eq!(stack.count(), 1);
+        assert_eq!(level_events(&world), [(1503, at, 0, false)]);
+        // A filled frame passes: no second eye is used.
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        });
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(stack.count(), 1);
+        assert_eq!(level_events(&world).len(), 1);
+    }
+
+    /// Paper's `EntityChangeBlockEvent` cancel: the eye stays and the frame is unchanged.
+    #[test]
+    fn ender_eye_insertion_can_be_cancelled() {
+        use std::sync::Arc;
+
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+
+        let mut world = MemoryWorld::new();
+        let at = p(0, -1, 0);
+        world.put(at, frame("north", false));
+        let hooks = Arc::new(RecordingHooks::new());
+        hooks.answer(HookId::EntityChangeBlock, Answer::Cancel);
+        world.context().hooks = hooks;
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        });
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(world.state(at), frame("north", false));
+        assert_eq!(stack.count(), 1);
+        assert!(level_events(&world).is_empty());
+    }
+
+    /// The 5×5 frame ring with its centre at (2, -1, 2): every frame filled facing the
+    /// centre but `empty`, which keeps its no-eye state.
+    fn frame_ring(world: &mut MemoryWorld, empty: BlockPos) {
+        for x in 0..=4 {
+            for z in 0..=4 {
+                let pos = p(x, -1, z);
+                let state = if (1..=3).contains(&x) && (1..=3).contains(&z) {
+                    continue;
+                } else if z == 0 && (1..=3).contains(&x) {
+                    frame("south", pos != empty)
+                } else if z == 4 && (1..=3).contains(&x) {
+                    frame("north", pos != empty)
+                } else if x == 0 && (1..=3).contains(&z) {
+                    frame("east", pos != empty)
+                } else if x == 4 && (1..=3).contains(&z) {
+                    frame("west", pos != empty)
+                } else {
+                    frame("north", false)
+                };
+                world.put(pos, state);
+            }
+        }
+    }
+
+    /// Completing the ring opens the portal: the interior (including a stone cell, which
+    /// is destroyed for its drop) becomes end portal blocks, with the fill event 1503
+    /// and the global spawn event 1038 at the centre.
+    #[test]
+    fn ender_eye_completing_the_ring_opens_the_portal() {
+        let mut world = MemoryWorld::new();
+        let clicked = p(2, -1, 0);
+        frame_ring(&mut world, clicked);
+        world.put(p(2, -1, 2), s("stone"));
+        let who = looking_down(GameMode::Survival, 2.5, 2.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(clicked),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(clicked), frame("south", true));
+        for x in 1..=3 {
+            for z in 1..=3 {
+                assert_eq!(world.state(p(x, -1, z)), s("end_portal"), "({x}, {z})");
+            }
+        }
+        let events = level_events(&world);
+        assert!(events.contains(&(1503, clicked, 0, false)), "{events:?}");
+        assert!(events.contains(&(1038, p(2, -1, 2), 0, true)), "{events:?}");
+    }
+
+    /// A ring missing another eye stays closed: the clicked frame fills, the interior is
+    /// untouched and no spawn event fires.
+    #[test]
+    fn ender_eye_in_an_incomplete_ring_opens_nothing() {
+        let mut world = MemoryWorld::new();
+        let clicked = p(2, -1, 0);
+        frame_ring(&mut world, p(2, -1, 4));
+        // The clicked frame is filled in the ring above; empty it again.
+        world.put(clicked, frame("south", false));
+        let who = looking_down(GameMode::Survival, 2.5, 2.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(clicked),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(clicked), frame("south", true));
+        assert_eq!(world.state(p(1, -1, 1)), 0);
+        assert_eq!(world.state(p(2, -1, 4)), frame("north", false));
+        assert!(
+            level_events(&world)
+                .iter()
+                .all(|(event, ..)| *event != 1038),
+            "{:?}",
+            level_events(&world)
+        );
     }
 
     /// ADR 0022: `block.place` sees the captured door halves; a cancel reverts both, keeps

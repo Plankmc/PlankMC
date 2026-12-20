@@ -15,6 +15,7 @@ use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
 use super::clip::{self, ClipFluid};
+use super::place_context::{Hit, Placer};
 use super::shoot::{Archer, fresh_projectile, kind_mut, sound_at};
 use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::entity::EntityRef;
@@ -109,6 +110,193 @@ pub(crate) fn use_in_air(
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Server,
     )))
+}
+
+/// Level event 1503 (`END_PORTAL_FRAME_FILL`): an eye was inserted into a frame.
+pub const FILL_EVENT: i32 = 1503;
+/// The global level event 1038 (`SOUND_END_PORTAL_SPAWN`) when the ring completes.
+pub const SPAWN_EVENT: i32 = 1038;
+
+/// `EnderEyeItem.useOn`: on an end portal frame without an eye, insert one (the frame's
+/// state changes with flag 2, entities are pushed up by the taller collision shape, the
+/// output signal updates, one eye is used and level event 1503 fires); when the ring
+/// then matches the portal shape, its interior blocks are destroyed (with drops) and
+/// replaced by end portal blocks and the global spawn event fires at the centre. A
+/// cancelled `entity.change_block` (Paper) passes. `None` for another item, a frame
+/// that already holds an eye, or a cancel (`PASS`).
+pub(crate) fn use_on(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    stack: &mut ItemStack,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    if stack.item().name() != ITEM || stack.is_empty() {
+        return None;
+    }
+    let pos = hit.pos;
+    let state = world.state(pos);
+    if crate::blocks::families::state::name(state) != "minecraft:end_portal_frame"
+        || crate::blocks::families::state::get_bool(state, "eye")
+    {
+        return None;
+    }
+    let changed = crate::blocks::families::state::with_bool(state, "eye", true);
+    let event = crate::hooks::EntityChangeBlock {
+        entity: placer.entity_id,
+        pos,
+        to: changed,
+        cancelled: false,
+    };
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    match context
+        .hooks
+        .ask(|hooks| hooks.entity_change_block(scope, &event))
+    {
+        crate::hooks::Decision::Allow | crate::hooks::Decision::Modify(true) => {}
+        crate::hooks::Decision::Cancel | crate::hooks::Decision::Modify(false) => return None,
+    }
+    let new_state = crate::entity::push_up::push_entities_up(world, state, changed, pos);
+    world.set_block_default(pos, new_state, crate::world::flags::UpdateFlags::CLIENTS);
+    crate::redstone::signal::update_neighbour_for_output_signal(
+        world,
+        pos,
+        crate::world::block_id(state),
+    );
+    stack.shrink(1);
+    world
+        .context()
+        .events
+        .push(crate::world::events::WorldEvent::LevelEvent {
+            event: FILL_EVENT,
+            pos,
+            data: 0,
+            global: false,
+            except: None,
+        });
+    if let Some(front) = find_portal_shape(world, pos) {
+        let base = BlockPos::new(front.x - 3, front.y, front.z - 3);
+        let portal = plank_data::blocks::default_state("minecraft:end_portal").unwrap_or(0);
+        for dx in 0..3 {
+            for dz in 0..3 {
+                let cell = BlockPos::new(base.x + dx, base.y, base.z + dz);
+                crate::world::destroy_block(
+                    world,
+                    cell,
+                    true,
+                    None,
+                    crate::world::flags::UPDATE_LIMIT,
+                );
+                world.set_block_default(cell, portal, crate::world::flags::UpdateFlags::CLIENTS);
+            }
+        }
+        world
+            .context()
+            .events
+            .push(crate::world::events::WorldEvent::LevelEvent {
+                event: SPAWN_EVENT,
+                pos: BlockPos::new(base.x + 1, base.y, base.z + 1),
+                data: 0,
+                global: true,
+                except: None,
+            });
+    }
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
+}
+
+/// The portal shape's pattern rows (`EndPortalFrameBlock.getOrCreatePortalShape`): `?`
+/// anywhere, `v`/`^`/`>`/`<` a frame with an eye facing north/south/west/east. Indexed
+/// `[forwards][right]`.
+const PORTAL_PATTERN: [[u8; 5]; 5] = [*b"?vvv?", *b">???<", *b">???<", *b">???<", *b"?^^^?"];
+
+/// The facing a pattern cell requires, `None` for the anywhere cell.
+fn required_facing(cell: u8) -> Option<crate::world::Direction> {
+    use crate::world::Direction;
+    Some(match cell {
+        b'v' => Direction::North,
+        b'^' => Direction::South,
+        b'>' => Direction::West,
+        b'<' => Direction::East,
+        _ => return None,
+    })
+}
+
+/// `BlockPattern.find(level, origin)` for the portal shape: every pattern origin in the
+/// cube `origin..origin+4` (x fastest, then y, then z), every `forwards`/`up` pair in
+/// `Direction` order (`right = forwards × up`), the first match's origin (its
+/// front-top-left).
+fn find_portal_shape(world: &dyn BlockWorld, origin: BlockPos) -> Option<BlockPos> {
+    use crate::world::Direction;
+    const DIRECTIONS: [(Direction, (i32, i32, i32)); 6] = [
+        (Direction::Down, (0, -1, 0)),
+        (Direction::Up, (0, 1, 0)),
+        (Direction::North, (0, 0, -1)),
+        (Direction::South, (0, 0, 1)),
+        (Direction::West, (-1, 0, 0)),
+        (Direction::East, (1, 0, 0)),
+    ];
+    for oz in 0..5 {
+        for oy in 0..5 {
+            for ox in 0..5 {
+                let start = BlockPos::new(origin.x + ox, origin.y + oy, origin.z + oz);
+                for (_, forwards) in DIRECTIONS {
+                    for (_, up) in DIRECTIONS {
+                        // Parallel pairs are not a frame (vanilla's validity check).
+                        let dot = forwards.0 * up.0 + forwards.1 * up.1 + forwards.2 * up.2;
+                        if dot != 0 {
+                            continue;
+                        }
+                        let right = (
+                            forwards.1 * up.2 - forwards.2 * up.1,
+                            forwards.2 * up.0 - forwards.0 * up.2,
+                            forwards.0 * up.1 - forwards.1 * up.0,
+                        );
+                        if portal_matches(world, start, right, forwards) {
+                            return Some(start);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the portal pattern placed at `start` with the given `right` and `forwards`
+/// axes matches: every required cell is a frame with an eye facing as required.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "pattern indices are 0..5"
+)]
+fn portal_matches(
+    world: &dyn BlockWorld,
+    start: BlockPos,
+    right: (i32, i32, i32),
+    forwards: (i32, i32, i32),
+) -> bool {
+    for (lz, row) in PORTAL_PATTERN.iter().enumerate() {
+        for (lx, &cell) in row.iter().enumerate() {
+            let Some(facing) = required_facing(cell) else {
+                continue;
+            };
+            let pos = BlockPos::new(
+                start.x + right.0 * lx as i32 + forwards.0 * lz as i32,
+                start.y + right.1 * lx as i32 + forwards.1 * lz as i32,
+                start.z + right.2 * lx as i32 + forwards.2 * lz as i32,
+            );
+            let state = world.state(pos);
+            if crate::blocks::families::state::name(state) != "minecraft:end_portal_frame"
+                || !crate::blocks::families::state::get_bool(state, "eye")
+                || crate::blocks::families::state::get_dir(state, "facing") != Some(facing)
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// `Entity.blockPosition` of `pos`: the floored position.
