@@ -187,8 +187,10 @@ fn connected_update_detects_pauses_and_picks_the_state() {
     let rewarded = crate::world::PlayerFacts::standing(3, Vec3::new(8.5, 64.0, 8.5));
     let far = crate::world::PlayerFacts::standing(4, Vec3::new(20.5, 64.0, 8.5));
     world.set_players(vec![near, spectator, rewarded, far]);
-    let mut server = VaultServerData::default();
-    server.rewarded_players = vec![3];
+    let mut server = VaultServerData {
+        rewarded_players: vec![3],
+        ..VaultServerData::default()
+    };
     let config = VaultConfig::default();
     let mut shared = VaultSharedData {
         connected_players: vec![1],
