@@ -11,7 +11,7 @@ use plank_types::BlockPos;
 use crate::block_entity::LiveState;
 use crate::block_entity::beehive::{self, BeeReleaseStatus};
 use crate::blocks::families::state::{get_int, in_tag};
-use crate::blocks::sign::play_block_sound;
+use crate::blocks::sign::{play_block_sound, sound_id};
 use crate::entity::ai::goal::target::inflate;
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::{
@@ -19,6 +19,7 @@ use crate::interaction::use_on::{
 };
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::events::{SoundSource, WorldEvent};
 
 /// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
 pub const HARVEST_HONEYCOMB: i32 = 3;
@@ -63,7 +64,18 @@ pub fn use_item_on(
         emptied = true;
     } else if name == "minecraft:glass_bottle" {
         stack.shrink(1);
-        play_block_sound(world, pos, "minecraft:item.bottle.fill");
+        // `playSound(player, player.getX(), ..., BOTTLE_FILL, BLOCKS, 1, 1)`: at the player,
+        // excluded from hearing it.
+        if let Some(sound) = sound_id("minecraft:item.bottle.fill") {
+            world.context().events.push(WorldEvent::Sound {
+                sound,
+                source: SoundSource::Blocks,
+                pos: [placer.feet.x, placer.feet.y, placer.feet.z],
+                volume: 1.0,
+                pitch: 1.0,
+                except: Some(placer.entity_id),
+            });
+        }
         if let Some(element) = plank_items::ItemId::from_name("minecraft:honey_bottle") {
             let honey = ItemStack::of(element, 1);
             if stack.is_empty() {
