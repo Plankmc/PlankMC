@@ -54,7 +54,7 @@ impl Placer for SimpleBlock {
             }
             place_double_plant(level, state, origin, UPDATE_CLIENTS);
         } else if name(state) == PALE_MOSS_CARPET {
-            place_mossy_carpet(level, origin, UPDATE_CLIENTS);
+            place_mossy_carpet(level, origin, UPDATE_CLIENTS, random);
         } else {
             level.set_block(origin, state, UPDATE_CLIENTS);
         }
@@ -119,14 +119,27 @@ fn get(state: u16, name: &str) -> &'static str {
     property(state, name).unwrap_or("")
 }
 
-/// `MossyCarpetBlock.placeAt`: a base carpet with its sides against walls, then, when one
-/// fits, a topper above whose sides each pass a coin flip of the region's random, and the base
-/// carpet updated again for the topper.
-pub(super) fn place_mossy_carpet(level: &mut FeatureLevel<'_>, pos: BlockPos, flags: u32) {
+/// `MossyCarpetBlock.placeAt(level, pos, level.getRandom())`: a base carpet with its
+/// sides against walls, then, when one fits, a topper above whose sides each pass a
+/// coin flip of that random — the placement's own `random` in a recording (live)
+/// placement, the region random while generating.
+pub(super) fn place_mossy_carpet(
+    level: &mut FeatureLevel<'_>,
+    pos: BlockPos,
+    flags: u32,
+    random: &mut Random,
+) {
     let simple = super::default_state(PALE_MOSS_CARPET);
     let adjusted = mossy_updated(level, simple, pos, true);
     level.set_block(pos, adjusted, flags);
-    let topper = mossy_topper(level, pos);
+    let topper = if level.records_writes() {
+        mossy_topper(level, pos, random)
+    } else {
+        let mut region = std::mem::replace(level.region_random(), Random::legacy(0));
+        let topper = mossy_topper(level, pos, &mut region);
+        *level.region_random() = region;
+        topper
+    };
     if !is_air(topper) {
         level.set_block(offset(pos, 0, 1, 0), topper, flags);
         let bottom = mossy_updated(level, adjusted, pos, true);
@@ -190,7 +203,7 @@ fn mossy_has_faces(state: u16) -> bool {
 }
 
 /// `createTopperWithSideChance(level, pos, random::nextBoolean)` with the region's random.
-fn mossy_topper(level: &mut FeatureLevel<'_>, pos: BlockPos) -> u16 {
+fn mossy_topper(level: &FeatureLevel<'_>, pos: BlockPos, random: &mut Random) -> u16 {
     let air = super::default_state("minecraft:air");
     let above = offset(pos, 0, 1, 0);
     let previous = level.block(above);
@@ -204,7 +217,7 @@ fn mossy_topper(level: &mut FeatureLevel<'_>, pos: BlockPos) -> u16 {
     let mut topper = mossy_updated(level, no_base, above, true);
     for direction in HORIZONTAL {
         let side = side_name(direction);
-        if get(topper, side) != "none" && !level.region_random().next_boolean() {
+        if get(topper, side) != "none" && !random.next_boolean() {
             topper = with_property(topper, side, "none");
         }
     }
@@ -212,5 +225,57 @@ fn mossy_topper(level: &mut FeatureLevel<'_>, pos: BlockPos) -> u16 {
         topper
     } else {
         air
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_game::loot::random::RandomSource;
+    use rustc_hash::FxHashMap;
+
+    use super::*;
+    use crate::feature::level::{FeatureLevel, ProtoChunk};
+
+    #[test]
+    fn mossy_topper_flips_come_from_the_placement_random() {
+        // `MossyCarpetBlock.placeAt(level, pos, level.getRandom())`: in a recording
+        // (live) placement the topper's side flips draw from the placement random
+        // the caller passes, not from the level's region random.
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let origin = plank_types::ChunkPos::new(0, 0);
+        let mut chunk = plank_world::Chunk::empty(origin, dimension, 0);
+        let stone = super::super::default_state("minecraft:stone");
+        let pos = BlockPos::new(8, 64, 8);
+        // A floor and walls north and east of the carpet and of the cell above it:
+        // the topper grows low sides there, each passing one coin flip (north
+        // first, then east).
+        chunk.set_block(8, 63, 8, stone);
+        chunk.set_block(8, 64, 7, stone);
+        chunk.set_block(9, 64, 8, stone);
+        chunk.set_block(8, 65, 7, stone);
+        chunk.set_block(9, 65, 8, stone);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(origin, ProtoChunk::new(chunk));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut writes = Vec::new();
+        let mut level = FeatureLevel::new(&mut chunks, origin, 1, 63, &fallback).recording(
+            &mut writes,
+            0,
+            Random::legacy(999),
+        );
+        let mut random = Random::legacy(7);
+        place_mossy_carpet(&mut level, pos, UPDATE_CLIENTS, &mut random);
+
+        let mut replay = Random::legacy(7);
+        let north_kept = replay.next_boolean();
+        let east_kept = replay.next_boolean();
+        assert_eq!(random.next_long(), replay.next_long());
+        let topper = level.block(offset(pos, 0, 1, 0));
+        assert_eq!(
+            get(topper, "north"),
+            if north_kept { "low" } else { "none" }
+        );
+        assert_eq!(get(topper, "east"), if east_kept { "low" } else { "none" });
     }
 }
