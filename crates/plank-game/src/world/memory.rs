@@ -101,6 +101,8 @@ pub struct MemoryWorld {
     game_event_deliveries: Vec<super::game_event::Delivery>,
     /// The game events posted to this world, for the emitters' tests (M11c2 GX).
     game_event_records: Vec<GameEventPost>,
+    /// The exploration-map seam a test installed ([`MemoryWorld::set_exploration_maps`]).
+    exploration_maps: Option<Box<dyn crate::exploration::ExplorationMaps>>,
 }
 
 impl Default for MemoryWorld {
@@ -145,7 +147,13 @@ impl MemoryWorld {
             raids_dirty: false,
             game_event_deliveries: Vec::new(),
             game_event_records: Vec::new(),
+            exploration_maps: None,
         }
+    }
+
+    /// Installs the exploration-map seam (and its map-store answers) for a test.
+    pub fn set_exploration_maps(&mut self, maps: Box<dyn crate::exploration::ExplorationMaps>) {
+        self.exploration_maps = Some(maps);
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -1449,6 +1457,10 @@ impl BlockWorld for MemoryWorld {
 
     fn context_ref(&self) -> &WorldContext {
         &self.context
+    }
+
+    fn exploration_maps(&self) -> Option<&dyn crate::exploration::ExplorationMaps> {
+        self.exploration_maps.as_deref()
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {

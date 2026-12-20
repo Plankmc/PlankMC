@@ -230,3 +230,42 @@ fn an_exploration_map_is_centred_on_the_structure() {
         (400.0, -800.0, 180.0)
     );
 }
+
+/// The seam reads a map's scale for the crafting rules and allocates the scaled map of a
+/// crafted result (`onCraftedBySystem`): the stack gets the new id, the post-processing
+/// marker is cleared, and the new data is one scale larger.
+#[test]
+fn the_seam_reads_scales_and_post_processes_crafted_maps() {
+    use plank_items::components::scalar::MapPostProcessing;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut maps = Maps::new();
+    let mut index = MapIndex::with_last(6);
+    let id = maps.create(&mut index, 0.0, 0.0, 0, true, false, overworld());
+    assert_eq!(id, 7);
+    let generator = std::sync::Arc::new(MapGenerator {
+        structure: plank_types::BlockPos::new(0, 64, 0),
+        biome: overworld(),
+    });
+    let seam = MapSeam::new(generator, &mut maps, &mut index, overworld());
+    assert_eq!(seam.map_scale(7), Some(0));
+    assert_eq!(seam.map_scale(99), None);
+    let mut stack = ItemStack::of(
+        ItemId::from_name("minecraft:filled_map").expect("filled map"),
+        1,
+    );
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    stack.set(
+        ComponentType::MAP_POST_PROCESSING,
+        ComponentValue::Enum(MapPostProcessing::Scale as u8),
+    );
+    seam.crafted_map_post_process(&mut stack);
+    drop(seam);
+    assert!(!stack.has(ComponentType::MAP_POST_PROCESSING));
+    assert_eq!(
+        stack.get(ComponentType::MAP_ID),
+        Some(&ComponentValue::Int(8))
+    );
+    assert_eq!(maps.get(8).expect("the scaled map").data.scale, 1);
+}

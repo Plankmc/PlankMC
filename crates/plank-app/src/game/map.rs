@@ -371,11 +371,6 @@ pub(crate) fn update_packet(update: MapUpdate) -> play::MapItemData {
 }
 
 impl ServerState {
-    /// The next map id (`ServerLevel.getFreeMapId`, the overworld's `MapIndex`).
-    pub(crate) fn next_map_id(&mut self) -> MapId {
-        self.map_index.next_id()
-    }
-
     /// Applies the `map_post_processing` component of crafted map results (vanilla's
     /// `Item.onCraftedBy`): a locked or scaled map gets a new id. The component is transient,
     /// so this only sees stacks that a craft just produced.
@@ -599,14 +594,6 @@ impl ServerState {
         }
     }
 
-    /// The map of a stack in the level being worked on, if it exists.
-    fn stack_map(stack: &ItemStack) -> Option<MapId> {
-        match stack.get(ComponentType::MAP_ID) {
-            Some(ComponentValue::Int(id)) => Some(*id),
-            _ => None,
-        }
-    }
-
     /// Cartography table "clone" (map + map): two stacks of the *same* map (the id is shared,
     /// like vanilla's `mapStack.copyWithCount(2)`), or the stack unchanged when it has no map
     /// id.
@@ -623,66 +610,20 @@ impl ServerState {
     /// new id. A map that is already locked is left alone (the menu does not offer it).
     #[allow(dead_code, reason = "the cartography table menu (v1/menus) calls it")]
     pub(crate) fn lock_map(&mut self, stack: &mut ItemStack) -> bool {
-        let Some(id) = Self::stack_map(stack) else {
-            return false;
-        };
-        let Some(entry) = self.maps.get(id) else {
-            return false;
-        };
-        if entry.data.locked {
-            return false;
-        }
-        let data = entry.data.locked();
-        // `MapItemSavedData.locked` copies the decorations too (frame markers are not in
-        // the locked data, but their decorations carry over).
-        let runtime = entry.runtime.copied_decorations();
-        let new_id = self.next_map_id();
-        self.maps.insert(new_id, data);
-        if let Some(entry) = self.maps.get_mut(new_id) {
-            entry.runtime = runtime;
-        }
-        stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
-        true
+        lock_stack(&mut self.maps, &mut self.map_index, stack)
     }
 
     /// Cartography table "scale up" (paper): gives `stack` a map one scale larger under a new
     /// id. A locked or maximum-scale map is left alone (the menu does not offer it).
     #[allow(dead_code, reason = "the cartography table menu (v1/menus) calls it")]
     pub(crate) fn scale_map(&mut self, stack: &mut ItemStack) -> bool {
-        let Some(id) = Self::stack_map(stack) else {
-            return false;
-        };
-        let Some(entry) = self.maps.get(id) else {
-            return false;
-        };
-        if entry.data.locked || entry.data.scale >= plank_game::map::MAX_SCALE {
-            return false;
-        }
-        let data = entry.data.scaled();
-        let new_id = self.next_map_id();
-        self.maps.insert(new_id, data);
-        stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
-        true
+        scale_stack(&mut self.maps, &mut self.map_index, stack)
     }
 
     /// `MapItem.onCraftedPostProcess`: applies and clears the `map_post_processing`
     /// component of a crafted stack (`LOCK` or `SCALE`).
     pub(crate) fn post_process_map(&mut self, stack: &mut ItemStack) {
-        let Some(ComponentValue::Enum(kind)) =
-            stack.get(ComponentType::MAP_POST_PROCESSING).cloned()
-        else {
-            return;
-        };
-        stack.remove(ComponentType::MAP_POST_PROCESSING);
-        match plank_items::components::scalar::MapPostProcessing::from_index(usize::from(kind)) {
-            Some(plank_items::components::scalar::MapPostProcessing::Lock) => {
-                self.lock_map(stack);
-            }
-            Some(plank_items::components::scalar::MapPostProcessing::Scale) => {
-                self.scale_map(stack);
-            }
-            None => {}
-        }
+        apply_map_post_processing(&mut self.maps, &mut self.map_index, stack);
     }
 
     /// The hook for the item frame code (`ServerEntity.sendChanges`, every 10 ticks): tracks
@@ -773,6 +714,77 @@ impl ServerState {
     /// `entity_id` loses its decoration and saved marker.
     pub(crate) fn forget_frame_markers(&mut self, entity_id: i32) {
         self.maps.forget_frame_markers(entity_id);
+    }
+}
+
+/// The map id of `stack`, if it is a filled map.
+fn stack_map_id(stack: &ItemStack) -> Option<MapId> {
+    match stack.get(ComponentType::MAP_ID) {
+        Some(ComponentValue::Int(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// `MapItemSavedData.locked` under a fresh id on `stack` (the cartography lock and the
+/// crafted-map `LOCK` post-processing share this): a map that is already locked is left
+/// alone. The live decorations copy over, like vanilla's.
+fn lock_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> bool {
+    let Some(id) = stack_map_id(stack) else {
+        return false;
+    };
+    let Some(entry) = maps.get(id) else {
+        return false;
+    };
+    if entry.data.locked {
+        return false;
+    }
+    let data = entry.data.locked();
+    let runtime = entry.runtime.copied_decorations();
+    let new_id = index.next_id();
+    maps.insert(new_id, data);
+    if let Some(entry) = maps.get_mut(new_id) {
+        entry.runtime = runtime;
+    }
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
+    true
+}
+
+/// `MapItemSavedData.scaled` under a fresh id on `stack` (the cartography scale-up and the
+/// crafted-map `SCALE` post-processing share this): a locked or maximum-scale map is left
+/// alone here; the crafting paths that may scale a locked map are the caller's to allow.
+fn scale_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> bool {
+    let Some(id) = stack_map_id(stack) else {
+        return false;
+    };
+    let Some(entry) = maps.get(id) else {
+        return false;
+    };
+    if entry.data.locked || entry.data.scale >= plank_game::map::MAX_SCALE {
+        return false;
+    }
+    let data = entry.data.scaled();
+    let new_id = index.next_id();
+    maps.insert(new_id, data);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
+    true
+}
+
+/// `MapItem.onCraftedPostProcess` over a map store: applies and clears the
+/// `map_post_processing` component of a crafted stack (`LOCK` or `SCALE`).
+fn apply_map_post_processing(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) {
+    let Some(ComponentValue::Enum(kind)) = stack.get(ComponentType::MAP_POST_PROCESSING).cloned()
+    else {
+        return;
+    };
+    stack.remove(ComponentType::MAP_POST_PROCESSING);
+    match plank_items::components::scalar::MapPostProcessing::from_index(usize::from(kind)) {
+        Some(plank_items::components::scalar::MapPostProcessing::Lock) => {
+            lock_stack(maps, index, stack);
+        }
+        Some(plank_items::components::scalar::MapPostProcessing::Scale) => {
+            scale_stack(maps, index, stack);
+        }
+        None => {}
     }
 }
 
@@ -873,6 +885,20 @@ impl ExplorationMaps for MapSeam<'_> {
             .unwrap_or_else(DecorationType::player);
         MapData::add_target_decoration(stack, pos, "+", decoration);
         true
+    }
+
+    /// The scale of `id` in the server-wide store (`ServerLevel.getMapData`).
+    fn map_scale(&self, id: MapId) -> Option<i8> {
+        self.maps.borrow().get(id).map(|entry| entry.data.scale)
+    }
+
+    /// `onCraftedBySystem` against the store and counter behind the seam.
+    fn crafted_map_post_process(&self, stack: &mut ItemStack) {
+        apply_map_post_processing(
+            &mut self.maps.borrow_mut(),
+            &mut self.index.borrow_mut(),
+            stack,
+        );
     }
 }
 
