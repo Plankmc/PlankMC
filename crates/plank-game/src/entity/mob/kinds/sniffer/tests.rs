@@ -52,7 +52,7 @@ fn m11d_sn_digging_posts_entity_action_every_ten_ticks() {
     h.world.listen(BlockPos::new(8, 64, 8), 16);
     h.mob(|cx| {
         cx.base_mut().tick_count = 10;
-        digging_entity_action(cx);
+        <Hooks as super::super::d1::Hooks>::pre_tick(&Hooks, cx);
     });
     let posted = h.world.take_game_events();
     assert_eq!(
@@ -64,7 +64,7 @@ fn m11d_sn_digging_posts_entity_action_every_ten_ticks() {
     );
     h.mob(|cx| {
         cx.base_mut().tick_count = 11;
-        digging_entity_action(cx);
+        <Hooks as super::super::d1::Hooks>::pre_tick(&Hooks, cx);
     });
     assert!(h.world.take_game_events().is_empty());
 }
