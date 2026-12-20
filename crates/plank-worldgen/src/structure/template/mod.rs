@@ -87,6 +87,21 @@ pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     Ok(template)
 }
 
+/// `StructureBlockEntity.createRandom(seed)`: a zero seed draws from the current time,
+/// any other seed is used as it stands.
+pub(crate) fn create_random(seed: i64) -> Random {
+    if seed == 0 {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
+        Random::legacy(millis)
+    } else {
+        Random::legacy(seed)
+    }
+}
+
 /// A template decoded from a structure file's NBT (`StructureTemplate.load`).
 pub(crate) fn from_nbt(tag: &Compound) -> Template {
     palette::decode_nbt(tag)
@@ -133,15 +148,23 @@ impl Template {
     }
 
     /// `settings.getRandomPalette(palettes, position)`: `None` without palettes.
+    /// `settings_stream` is the settings' own stream when the placement started one
+    /// ([`SettingsRandom::Seeded`]); without one a seeded choice draws from a fresh
+    /// stream of that seed.
     fn choose_palette(
         &self,
         settings: &PlaceSettings,
         position: BlockPos,
         random: &mut Random,
+        settings_stream: Option<&mut Random>,
     ) -> Option<usize> {
         let count = i32::try_from(self.palettes.len()).ok().filter(|&n| n > 0)?;
         let index = match settings.random {
             SettingsRandom::Placement => random.next_int_bounded(count),
+            SettingsRandom::Seeded(seed) => match settings_stream {
+                Some(stream) => stream.next_int_bounded(count),
+                None => create_random(seed).next_int_bounded(count),
+            },
             SettingsRandom::Positional => {
                 Random::legacy(positional_seed(position.x, position.y, position.z))
                     .next_int_bounded(count)
@@ -160,7 +183,7 @@ impl Template {
         block: u32,
         random: &mut Random,
     ) -> Vec<BlockInfo> {
-        let Some(palette) = self.choose_palette(settings, position, random) else {
+        let Some(palette) = self.choose_palette(settings, position, random, None) else {
             return Vec::new();
         };
         self.palettes[palette]
@@ -188,7 +211,7 @@ impl Template {
             ..PlaceSettings::default()
         };
         let mut unused = Random::legacy(0);
-        let Some(palette) = self.choose_palette(&settings, position, &mut unused) else {
+        let Some(palette) = self.choose_palette(&settings, position, &mut unused, None) else {
             return Vec::new();
         };
         let jigsaw = known().jigsaw;
@@ -410,7 +433,15 @@ pub(crate) fn place_in_world(
     random: &mut Random,
     flags: u32,
 ) -> Placement {
-    let Some(palette) = template.choose_palette(settings, position, random) else {
+    // A seeded settings random is its own stream, seeded exactly like the placement
+    // stream but advanced only by the palette choice and the processors.
+    let mut settings_stream = match settings.random {
+        SettingsRandom::Seeded(seed) => Some(create_random(seed)),
+        SettingsRandom::Placement | SettingsRandom::Positional => None,
+    };
+    let Some(palette) =
+        template.choose_palette(settings, position, random, settings_stream.as_mut())
+    else {
         return Placement::default();
     };
     let blocks = &template.palettes[palette];
@@ -419,7 +450,15 @@ pub(crate) fn place_in_world(
     if (blocks.is_empty() && !has_entities) || sx < 1 || sy < 1 || sz < 1 {
         return Placement::default();
     }
-    let processed = process_block_infos(level, position, reference, settings, blocks, random);
+    let processed = process_block_infos(
+        level,
+        position,
+        reference,
+        settings,
+        blocks,
+        random,
+        settings_stream.as_mut(),
+    );
     let waterlog = settings.applies_waterlogging();
     let mut placed: Vec<BlockPos> = Vec::with_capacity(processed.len());
     let mut to_fill: Vec<BlockPos> = Vec::new();
@@ -539,6 +578,7 @@ pub(crate) fn process_block_infos(
     settings: &PlaceSettings,
     blocks: &[BlockInfo],
     random: &mut Random,
+    settings_stream: Option<&mut Random>,
 ) -> Vec<BlockInfo> {
     let whole_piece = settings
         .processors
@@ -549,6 +589,7 @@ pub(crate) fn process_block_infos(
         position,
         reference,
         settings_random: settings.random,
+        settings_stream,
         random,
     };
     let mut processed = Vec::with_capacity(blocks.len());
@@ -943,6 +984,19 @@ mod tests {
         assert_eq!(wall.palette_count(), 0);
         let shipwreck = template("minecraft:shipwreck/rightsideup_full").unwrap();
         assert!(shipwreck.palette_count() > 1);
+    }
+
+    #[test]
+    fn create_random_seeds_zero_from_the_current_time() {
+        // `createRandom(0)` draws from the current time, not from a literal zero seed:
+        // its first long is not the zero stream's.
+        let mut zero = Random::legacy(0);
+        let mut timed = create_random(0);
+        assert_ne!(timed.next_long(), zero.next_long());
+        // A nonzero seed is used as it stands.
+        let mut seeded = create_random(7);
+        let mut expected = Random::legacy(7);
+        assert_eq!(seeded.next_long(), expected.next_long());
     }
 
     #[test]

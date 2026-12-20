@@ -24,6 +24,7 @@ struct TestPlace {
     writes: usize,
     flat_chunks: bool,
     missing: Vec<ChunkPos>,
+    block_entity_nbt: std::collections::HashMap<BlockPos, Compound>,
 }
 
 impl TestPlace {
@@ -35,6 +36,7 @@ impl TestPlace {
             writes: 0,
             flat_chunks: false,
             missing: Vec::new(),
+            block_entity_nbt: std::collections::HashMap::new(),
         }
     }
 
@@ -77,6 +79,7 @@ impl PlaceLevel for TestPlace {
     }
 
     fn set_block_entity(&mut self, pos: BlockPos, nbt: Compound) {
+        self.block_entity_nbt.insert(pos, nbt.clone());
         if let Some(entity) = self.world.block_entity_mut(pos) {
             entity.nbt = nbt;
         }
@@ -281,6 +284,94 @@ fn structure_block_loads_skip_the_loaded_chunk_precheck() {
         &mut level,
     );
     assert_eq!(placed, PlaceOutcome::NotLoaded);
+}
+
+/// Integrity and placement draw from separate random streams seeded alike: the palette
+/// choice and the rot draws advance the integrity stream only, so a retained chest's
+/// loot seed is still the placement stream's first long.
+#[test]
+fn integrity_and_placement_randoms_are_separate_streams() {
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let state = |id: &str| Tag::Compound(Compound::new().with("id", id.to_owned()));
+    let nbt = Compound::new()
+        .with("size", ints([3, 1, 1]))
+        .with(
+            "palettes",
+            Tag::List(vec![
+                Tag::List(vec![
+                    state("minecraft:stone"),
+                    state("minecraft:stone"),
+                    state("minecraft:chest"),
+                ]),
+                Tag::List(vec![
+                    state("minecraft:dirt"),
+                    state("minecraft:dirt"),
+                    state("minecraft:chest"),
+                ]),
+            ]),
+        )
+        .with(
+            "blocks",
+            Tag::List(vec![
+                Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([0, 0, 0]))
+                        .with("state", 0),
+                ),
+                Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([1, 0, 0]))
+                        .with("state", 1),
+                ),
+                Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([2, 0, 0]))
+                        .with("state", 2)
+                        .with(
+                            "nbt",
+                            Compound::new()
+                                .with("id", "minecraft:chest")
+                                .with("LootTable", "minecraft:chests/igloo_chest"),
+                        ),
+                ),
+            ]),
+        )
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023);
+
+    let mut level = TestPlace::new();
+    let placed = plank_worldgen::place_structure_template(
+        &mut level,
+        &nbt,
+        BlockPos::new(0, 64, 0),
+        0,
+        0,
+        false,
+        0.5,
+        7,
+        false,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    let chest_pos = BlockPos::new(2, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    assert_eq!(
+        level.world.state(chest_pos),
+        chest_state,
+        "the chest was retained by the integrity draw"
+    );
+    let mut expected = LegacyRandom::new(7);
+    let expected_seed = expected.next_long();
+    let seed = level
+        .block_entity_nbt
+        .get(&chest_pos)
+        .and_then(|nbt| nbt.long("LootTableSeed"));
+    assert_eq!(
+        seed,
+        Some(expected_seed),
+        "the chest loot seed must be the placement stream's first long"
+    );
 }
 
 #[test]

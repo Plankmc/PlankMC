@@ -2079,7 +2079,7 @@ fn place_template_inner(
         ..PlaceSettings::default()
     };
     if let Some(integrity) = processor_integrity {
-        settings.random = SettingsRandom::Placement;
+        settings.random = SettingsRandom::Seeded(seed);
         settings.processors.push(Processor::BlockRot {
             rottable: None,
             integrity,
@@ -2104,7 +2104,7 @@ fn place_template_inner(
         }
     }
     let flags = 2 | if strict { 816 } else { 0 };
-    let mut random = crate::random::Random::legacy(seed);
+    let mut random = crate::structure::template::create_random(seed);
     let chunk = pos.chunk();
     let world_seed = level.seed();
     // The snapshot and write area cover the template's whole box, one chunk beyond it for
