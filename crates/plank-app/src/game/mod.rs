@@ -75,7 +75,7 @@ use plank_ports::{
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
-use plank_types::TextComponent;
+use plank_types::{GameProfile, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -119,6 +119,15 @@ const DATA_UNAVAILABLE_MESSAGE: &str =
 pub enum Inbound {
     /// A client in the configuration phase asks for its spawn to be prepared (M12 SP).
     PrepareSpawn(SpawnRequest),
+    /// A login of a profile replaces its sessions (vanilla's
+    /// `PlayerList.disconnectAllPlayersWithProfile`): the game disconnects them and answers
+    /// on `gate` once they are gone.
+    DisconnectDuplicates {
+        /// The logging-in profile.
+        profile: GameProfile,
+        /// Answered when the replaced sessions are removed.
+        gate: flume::Sender<()>,
+    },
     /// A player finished configuration.
     Join(JoinRequest),
     /// A play packet from a joined player.
@@ -687,6 +696,10 @@ impl ServerState {
     fn handle(&mut self, message: Inbound, now: Instant) {
         match message {
             Inbound::PrepareSpawn(request) => self.prepare_spawn(request),
+            Inbound::DisconnectDuplicates { profile, gate } => {
+                self.disconnect_duplicates(&profile);
+                let _ = gate.send(());
+            }
             Inbound::Join(request) => self.join(request, now),
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Kick { connection, reason } => {
@@ -1245,6 +1258,29 @@ impl ServerState {
         }
     }
 
+    /// `PlayerList.disconnectAllPlayersWithProfile`: kicks every online session of `profile`
+    /// (and, in proxy online mode, every session of the same name ignoring case, D9) and
+    /// removes it from the world at once.
+    fn disconnect_duplicates(&mut self, profile: &GameProfile) {
+        let same_name = self.settings.proxy_online_mode;
+        let mut duplicates: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, player)| {
+                player.uuid() == profile.id
+                    || (same_name && player.name().eq_ignore_ascii_case(&profile.name))
+            })
+            .map(|(connection, _)| *connection)
+            .collect();
+        duplicates.sort_unstable();
+        for connection in duplicates {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.kick(duplicate_login());
+            }
+            self.remove(connection, "You logged in from another location");
+        }
+    }
+
     /// First half of a join (§6 data flow 3): resolve duplicates, then request the player's
     /// data. The player enters the game in [`ServerState::finish_join`].
     fn begin_join(&mut self, joiner: Joiner) {
@@ -1289,23 +1325,7 @@ impl ServerState {
         // same profile is kicked (and, in proxy online mode, also one with the same name
         // ignoring case, D9). Its quit save is submitted here, before the new load, so the
         // per-UUID FIFO makes the new session read it (G2).
-        let same_name = self.settings.proxy_online_mode;
-        let mut duplicates: Vec<ConnectionId> = self
-            .players
-            .iter()
-            .filter(|(_, player)| {
-                player.uuid() == uuid
-                    || (same_name && player.name().eq_ignore_ascii_case(&joiner.profile.name))
-            })
-            .map(|(connection, _)| *connection)
-            .collect();
-        duplicates.sort_unstable();
-        for connection in duplicates {
-            if let Some(player) = self.players.get_mut(&connection) {
-                player.kick(duplicate_login());
-            }
-            self.remove(connection, "You logged in from another location");
-        }
+        self.disconnect_duplicates(&joiner.profile);
         // A join still waiting for its data or its spawn is replaced; its load completes as
         // stale.
         if let Some(old) = self.pending.remove(&uuid) {

@@ -218,6 +218,9 @@ mod tests {
         kicks: Mutex<Vec<(u64, String)>>,
         sink: Mutex<Option<Box<dyn ClientSink>>>,
         join_latencies: Mutex<Vec<i32>>,
+        duplicate_calls: Mutex<Vec<String>>,
+        held_gate: Mutex<Option<flume::Sender<()>>>,
+        hold_duplicates: std::sync::atomic::AtomicBool,
     }
 
     impl TestGame {
@@ -228,12 +231,39 @@ mod tests {
                 kicks: Mutex::new(Vec::new()),
                 sink: Mutex::new(None),
                 join_latencies: Mutex::new(Vec::new()),
+                duplicate_calls: Mutex::new(Vec::new()),
+                held_gate: Mutex::new(None),
+                hold_duplicates: std::sync::atomic::AtomicBool::new(false),
             })
         }
 
         fn join_latencies(&self) -> Vec<i32> {
             match self.join_latencies.lock() {
                 Ok(latencies) => latencies.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
+
+        /// Makes the next duplicate requests wait until [`Self::release_duplicates`].
+        fn hold_duplicates(&self) {
+            self.hold_duplicates
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn release_duplicates(&self) {
+            let gate = self
+                .held_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(gate) = gate {
+                let _ = gate.send(());
+            }
+        }
+
+        fn duplicate_calls(&self) -> Vec<String> {
+            match self.duplicate_calls.lock() {
+                Ok(calls) => calls.clone(),
                 Err(poisoned) => poisoned.into_inner().clone(),
             }
         }
@@ -311,6 +341,24 @@ mod tests {
         }
 
         fn leave(&self, _connection: u64) {}
+
+        fn disconnect_duplicates(&self, profile: &GameProfile, gate: flume::Sender<()>) {
+            self.duplicate_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(profile.name.clone());
+            if self
+                .hold_duplicates
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *self
+                    .held_gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate);
+            } else {
+                let _ = gate.send(());
+            }
+        }
     }
 
     struct TestLogin {
@@ -1630,6 +1678,39 @@ mod tests {
             client.expect_disconnect().await,
             "multiplayer.disconnect.transfers_disabled"
         );
+        server.stop();
+    }
+
+    /// A login waits for the sessions it replaces to leave before it finishes
+    /// (`WAITING_FOR_DUPE_DISCONNECT` in the references).
+    #[tokio::test]
+    async fn a_login_waits_for_replaced_sessions_before_finishing() {
+        let game = TestGame::new(false);
+        game.hold_duplicates();
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            Arc::new(TestConfiguration::default()),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        // The login asks the game to replace Alex's sessions, then waits for the answer.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), client.read_login())
+                .await
+                .is_err(),
+            "login finished before the replaced session left"
+        );
+        assert_eq!(game.duplicate_calls(), ["Alex"]);
+        game.release_duplicates();
+        let login::Clientbound::LoginFinished(finished) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile, GameProfile::offline("Alex"));
         server.stop();
     }
 

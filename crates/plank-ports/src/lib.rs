@@ -240,6 +240,14 @@ pub trait GameGateway: Send + Sync {
 
     /// A player enters the game.
     fn join(&self, request: JoinRequest);
+    /// A login of `profile` replaces the sessions already in the world (vanilla's
+    /// `PlayerList.disconnectAllPlayersWithProfile`): the game disconnects them and answers
+    /// on `gate` once they have left. The login waits for that answer before it finishes
+    /// (`WAITING_FOR_DUPE_DISCONNECT`). The default answers at once, for games with no
+    /// sessions to replace.
+    fn disconnect_duplicates(&self, _profile: &GameProfile, gate: flume::Sender<()>) {
+        let _ = gate.send(());
+    }
     /// A play-state packet from a joined player. Queueing never blocks the caller: when
     /// the game's bounded network inbox is full the packet comes back in `Err` and an
     /// async caller waits and retries with it (the network forwarder does exactly

@@ -562,6 +562,26 @@ async fn login_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<T
     Err(ConnectionError::Disconnected(text))
 }
 
+/// Asks the game to disconnect the sessions this login replaces and waits for them to
+/// leave, within the login deadline (`ServerLoginPacketListenerImpl`'s
+/// `WAITING_FOR_DUPE_DISCONNECT`; the references do this after the admission checks and
+/// before `login_finished`).
+async fn wait_for_replaced_sessions(
+    conn: &mut Conn,
+    shared: &Shared,
+    profile: &GameProfile,
+    deadline: TokioInstant,
+) -> Result<()> {
+    let (gate, wait) = flume::bounded(1);
+    shared.ports.game.disconnect_duplicates(profile, gate);
+    let remaining = deadline.saturating_duration_since(TokioInstant::now());
+    match tokio::time::timeout(remaining, wait.recv_async()).await {
+        // A dropped game (shutdown) answers nothing: the join is refused later anyway.
+        Ok(_) => Ok(()),
+        Err(_) => login_disconnect(conn, login_flow::slow_login()).await,
+    }
+}
+
 /// Reads one login packet, turning the total deadline and framing errors into kicks.
 async fn read_login_packet(conn: &mut Conn) -> Result<Vec<u8>> {
     match conn.read_packet().await {
@@ -695,6 +715,8 @@ async fn login_phase(
         .await?;
         conn.set_compression(Some(threshold));
     }
+    // After the admission checks and before the login finishes (`WAITING_FOR_DUPE_DISCONNECT`).
+    wait_for_replaced_sessions(conn, shared, &profile, deadline).await?;
     send_login(
         conn,
         "minecraft:login_finished",
@@ -868,6 +890,8 @@ async fn login_phase_26_4(
         )
         .await?;
     }
+    // After the admission checks and before the login finishes (`WAITING_FOR_DUPE_DISCONNECT`).
+    wait_for_replaced_sessions(conn, shared, &profile, deadline).await?;
     send_login_named(
         conn,
         "minecraft:login_finished",
