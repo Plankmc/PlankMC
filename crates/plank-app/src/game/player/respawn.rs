@@ -602,6 +602,9 @@ impl Player {
         living.attributes.take_dirty();
         living.attributes.take_changed();
         living.respawn = old.respawn.clone();
+        // `restoreFrom` copies the position where the nether was entered (the
+        // `nether_travel` trigger of a later return trip).
+        living.entered_nether_position = old.entered_nether_position;
         if keep {
             living.experience = old.experience.clone();
             // `restoreFrom` resets `lastSentExp`: the player tick sends the kept experience

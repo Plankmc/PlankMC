@@ -637,6 +637,42 @@ fn anchors_in_the_nether_hold_the_respawn() {
     assert!(state.players[&1].living().respawn.config.is_none());
 }
 
+/// `restoreFrom` copies the nether entry position: a death and respawn (here at a forced
+/// point in the nether) keeps the overworld position where the nether was entered.
+#[test]
+fn a_respawn_keeps_the_nether_entry_position() {
+    use plank_game::living::respawn::RespawnConfig;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 6);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    let entered = Vec3::new(100.5, 64.0, 200.5);
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        player.living_mut().entered_nether_position = Some(entered);
+        player.living_mut().respawn.set_config_in(
+            "minecraft:the_nether",
+            Some(RespawnConfig {
+                pos: BlockPos::new(0, 64, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                forced: true,
+            }),
+        );
+    }
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    assert_eq!(
+        state.players[&1].living().entered_nether_position,
+        Some(entered)
+    );
+}
+
 /// Cross-level `/tp` (C2's seam): `execute in` the nether moves the player there, and back;
 /// `/spawnpoint` run in the nether stores a nether point.
 #[test]
