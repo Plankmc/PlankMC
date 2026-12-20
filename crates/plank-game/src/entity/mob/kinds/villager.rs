@@ -952,6 +952,54 @@ pub fn release_all_pois(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// The places the living villagers of the level still remember (`HOME`, `JOB_SITE`,
+/// `POTENTIAL_JOB_SITE` and `MEETING_POINT`, in this level): the holder set a loaded
+/// chunk's saved tickets are reconciled against (see
+/// [`PoiManager::reconcile_chunk`](crate::village::poi::PoiManager::reconcile_chunk)).
+/// A dead villager holds nothing; neither does one of another level.
+pub fn poi_holders(world: &dyn BlockWorld) -> Vec<PoiClaim> {
+    const MEMORIES: [MemoryId; 4] = [
+        MemoryId::Home,
+        MemoryId::JobSite,
+        MemoryId::PotentialJobSite,
+        MemoryId::MeetingPoint,
+    ];
+    let dimension = world.context_ref().environment.dimension;
+    let mut claims = Vec::new();
+    for entity in world.context_ref().entities.iter() {
+        if !entity.base.is_alive() {
+            continue;
+        }
+        let EntityKind::Mob(mob) = &entity.kind else {
+            continue;
+        };
+        let (Some(state), Some(brain)) = (
+            state(mob),
+            mob.ai.as_ref().and_then(|ai| ai.brain.as_deref()),
+        ) else {
+            continue;
+        };
+        let profession = state.data.profession;
+        let villager = entity.base.id;
+        for memory in MEMORIES {
+            if let Some(MemoryValue::GlobalPos {
+                dimension: held_dimension,
+                pos,
+            }) = brain.memories.get(memory)
+                && held_dimension == dimension
+            {
+                claims.push(PoiClaim {
+                    pos: *pos,
+                    memory,
+                    profession,
+                    villager,
+                });
+            }
+        }
+    }
+    claims
+}
+
 /// `Villager.actuallyHurt`'s reputation part: the hurt adds `VILLAGER_HURT` gossip about the
 /// mob responsible for the damage (`resolveMobResponsibleForDamage`: a living source, not
 /// `#no_anger`), and a responsible player angers the villager (entity event 13, through

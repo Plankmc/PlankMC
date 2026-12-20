@@ -1127,6 +1127,19 @@ impl ServerState {
                 self.rejoin_saved_raid(id);
             }
         }
+        // The chunks that became Ready since the last entity phase have their villagers
+        // in the store now: their saved POI tickets are reconciled against the living
+        // villagers' memories, freeing the tickets no villager remembers.
+        let pending = self.world.chunks.take_poi_reconcile_pending();
+        if !pending.is_empty() {
+            let claims = {
+                let world = self.level_blocks();
+                plank_game::entity::mob::kinds::villager::poi_holders(&world)
+            };
+            for pos in pending {
+                self.world.chunks.reconcile_poi_holders(pos, &claims);
+            }
+        }
         self.push_chunk_levels();
     }
 

@@ -205,6 +205,10 @@ pub(crate) struct ChunkManager {
     pub(in crate::game) ticking: ticking::TickingAreas,
     /// Lifecycle transitions not taken yet, in order (M9 D5).
     transitions: Vec<ChunkTransition>,
+    /// Chunks whose POI tickets wait to be reconciled against the living villagers'
+    /// memories, queued when the chunk became Ready and drained by the game loop once
+    /// the chunk's loaded villagers have joined the store.
+    poi_reconcile_pending: Vec<ChunkPos>,
     /// The `ender_pearl` tickets (M10b B22, `tickets.rs`).
     pearl_tickets: tickets::TimedTickets,
     /// The `portal` tickets (M12 Q2, `tickets.rs`).
@@ -281,6 +285,7 @@ impl ChunkManager {
             lighting: Lighting::default(),
             ticking: ticking::TickingAreas::default(),
             transitions: Vec::new(),
+            poi_reconcile_pending: Vec::new(),
             pearl_tickets: tickets::TimedTickets::default(),
             portal_tickets: tickets::TimedTickets::default(),
             travel_tickets: tickets::TimedTickets::default(),
@@ -368,6 +373,27 @@ impl ChunkManager {
             return;
         };
         self.poi.on_chunk_ready(chunk);
+        // The chunk's tickets wait for its villagers: they join the store in the entity
+        // phase, and only then can a saved ticket be told from a held one.
+        if !self.poi_reconcile_pending.contains(&pos) {
+            self.poi_reconcile_pending.push(pos);
+        }
+    }
+
+    /// The chunks whose POI tickets wait for the living villagers' memories, taken out
+    /// by the game loop after it adopted the loaded records.
+    pub fn take_poi_reconcile_pending(&mut self) -> Vec<ChunkPos> {
+        std::mem::take(&mut self.poi_reconcile_pending)
+    }
+
+    /// Frees the tickets of `pos`'s records that none of `claims` (the living
+    /// villagers' memories) holds; see [`super::village::poi::PoiLevel::reconcile_chunk`].
+    pub fn reconcile_poi_holders(
+        &mut self,
+        pos: ChunkPos,
+        claims: &[plank_game::entity::mob::kinds::villager::PoiClaim],
+    ) {
+        self.poi.reconcile_chunk(pos, claims);
     }
 
     /// Queues a lifecycle transition for step 5b.

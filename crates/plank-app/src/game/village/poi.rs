@@ -10,6 +10,9 @@
 //!   invalid stored sections are rebuilt keeping their tickets, valid ones are left alone;
 //! * [`PoiLevel::on_block_changed`] keeps the records of a loaded chunk current
 //!   (`ServerLevel.updatePOIOnBlockStateChange`);
+//! * [`PoiLevel::reconcile_chunk`] frees a loaded chunk's tickets that no living
+//!   villager remembers, once its villagers have joined the store (a repair for
+//!   tickets an older build took without a holder; see the game manager);
 //! * [`PoiLevel::dirty_sections`] and [`PoiLevel::on_chunk_unload`] hand the changed sections
 //!   back, which the caller stores with the chunk's POI record (valid sections with their
 //!   tickets).
@@ -114,6 +117,13 @@ impl PoiLevel {
                 });
         }
         self.run_releases(pos);
+    }
+
+    /// The chunk's villagers are in the store: frees the tickets of its records that
+    /// no living villager remembers (the repair [`PoiManager::reconcile_chunk`] does;
+    /// see there). Returns the number of tickets freed.
+    pub(crate) fn reconcile_chunk(&mut self, pos: ChunkPos, claims: &[PoiClaim]) -> usize {
+        self.manager.reconcile_chunk(pos, claims)
     }
 
     /// A block of a loaded chunk changed from `old` to `new` (vanilla's
@@ -601,6 +611,66 @@ mod tests {
         assert_eq!(level.release(bed, 1), Some(true));
         assert_eq!(level.free_tickets(bed), Some(1));
         assert_eq!(level.on_chunk_unload(pos).len(), 1);
+    }
+
+    /// A workstation whose only ticket was taken by an older build's wrong claim (the
+    /// holder's memory was erased without a release, so the saved record has no free
+    /// ticket) becomes claimable again when the chunk's tickets are reconciled against
+    /// the living villagers' memories at load; a ticket a villager still holds as its
+    /// job site stays taken.
+    #[test]
+    fn a_leaked_workstation_ticket_is_claimable_after_load() {
+        use plank_game::entity::ai::brain::memory::MemoryId;
+
+        let profession = |name: &str| {
+            plank_data::registry::static_registry("minecraft:villager_profession")
+                .unwrap()
+                .id_of(name)
+                .unwrap()
+        };
+        let pos = ChunkPos::new(0, 0);
+        let composter = BlockPos::new(1, 70, 2);
+        let farmer_claim = PoiClaim {
+            pos: composter,
+            memory: MemoryId::JobSite,
+            profession: profession("minecraft:farmer"),
+            villager: 7,
+        };
+
+        let mut chunk = chunk(pos);
+        chunk.set_block_state(1, 70, 2, state("minecraft:composter"));
+
+        // No living villager remembers the composter: the leaked ticket is freed and
+        // the workstation can be claimed again.
+        let mut level = PoiLevel::new();
+        level.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.free_tickets(composter), Some(0));
+        assert_eq!(level.reconcile_chunk(pos, &[]), 1);
+        assert_eq!(level.free_tickets(composter), Some(1));
+        assert!(
+            level.acquire_job_site(composter, 8, 3).is_some(),
+            "the freed workstation is claimable"
+        );
+
+        // A farmer still holding the composter as his job site keeps its ticket.
+        let mut level = PoiLevel::new();
+        level.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.reconcile_chunk(pos, &[farmer_claim]), 0);
+        assert_eq!(level.free_tickets(composter), Some(0));
+        assert!(
+            level.acquire_job_site(composter, 8, 3).is_none(),
+            "the held workstation stays taken"
+        );
     }
 
     #[test]
