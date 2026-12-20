@@ -388,19 +388,24 @@ impl Storage for FurnaceSlots<'_> {
         self.contents.get(index)
     }
 
-    fn set(&mut self, index: usize, slot: ItemSlot) {
-        let keeps = keeps_input(self.contents.get(index), &slot);
-        set_quietly(self.contents, index, slot);
-        if index == INPUT_SLOT && !keeps {
-            let input = self
-                .contents
-                .get(INPUT_SLOT)
-                .stack()
-                .cloned()
-                .unwrap_or_default();
-            self.keys.input_changed(self.recipe_type, &input);
-            self.contents.set_changed();
+    fn set(&mut self, which: usize, incoming: ItemSlot) {
+        // Whether the input survives is judged against the stack being replaced, before
+        // the replacement (with its size limit) is written.
+        let input_survives = keeps_input(self.contents.get(which), &incoming);
+        set_quietly(self.contents, which, incoming);
+        if which != INPUT_SLOT || input_survives {
+            return;
         }
+        // A changed input: the total is recomputed from the new input stack and the
+        // change is counted after the recompute.
+        let new_input = self
+            .contents
+            .get(INPUT_SLOT)
+            .stack()
+            .cloned()
+            .unwrap_or_default();
+        self.keys.input_changed(self.recipe_type, &new_input);
+        self.contents.set_changed();
     }
 
     fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
