@@ -27,8 +27,8 @@
 //! animal rule reads the light), runs the pass of every region chunk with the runtime pass's
 //! seeding ([`crate::game::PregenLevel`]: the world seed, difficulty, `spawn_mobs` and sea level
 //! of the new level) and writes the region's chunks FULL with the mobs in their entity record.
-//! The margin chunks are only neighbours and are never written. The light is then written as
-//! the `[light]` settings say (unlit by default).
+//! The margin chunks are only neighbours and are never written by the region that borrowed
+//! them. The light is then written as the `[light]` settings say (unlit by default).
 //!
 //! **Light (M8 D34, D36).** By default chunks are written unlit (no light keys): the server
 //! lights them when it loads them, and Paper relights them at their LIGHT step. With
@@ -36,11 +36,24 @@
 //! a one-chunk margin, lights all of them row by row with the light engine and writes the
 //! region's chunks with trusted light; the margin chunks are only neighbours and are not
 //! written (their own region lights them again with its margin).
+//!
+//! **One copy of every chunk.** A chunk belongs to one region but is the margin neighbour of
+//! the regions around it, and a second answer from the generator for the same chunk need not
+//! be the first (a copy rebuilt after the generator dropped its finished one can differ where
+//! decorations overlap). Lighting or running the creature pass of an edge chunk against a
+//! margin copy that is not the chunk its own region goes on to save would write light (and
+//! spawn choices) that follow blocks nobody saved, in whichever order the workers happened
+//! to run. So the first copy made of a chunk, whether as a region chunk or as a margin, is
+//! the copy every region lights against and its own region saves: the retained copies are
+//! dropped once every region whose margin holds the chunk has taken its copy, which keeps
+//! the retained set to the chunks along region borders. Vanilla reaches the same place by
+//! gating a chunk's LIGHT step on its neighbours' finished features and its SPAWN step on
+//! its own light, over one shared proto chunk; here the shared copy plays that part.
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -166,6 +179,7 @@ pub fn pregenerate_with_light(
     }
     let regions = RegionCursor::new(r.center, radius);
     let total = regions.chunk_count();
+    let square = regions.square;
     info!("Pregenerating {total} chunks around the spawn (radius {radius})...");
     let shared = Shared {
         request: r,
@@ -173,6 +187,8 @@ pub fn pregenerate_with_light(
         generator,
         storage,
         regions: Mutex::new(regions),
+        square,
+        final_chunks: Mutex::new(HashMap::new()),
         submitted: AtomicU64::new(0),
         failed: AtomicBool::new(false),
     };
@@ -211,10 +227,23 @@ struct Shared<'a> {
     storage: &'a dyn WorldStorage,
     /// Hands out the regions, nearest first.
     regions: Mutex<RegionCursor>,
+    /// The square being pregenerated (for counting a chunk's regions).
+    square: Option<Region>,
+    /// The one copy of a chunk that every region containing it in its region-plus-margin
+    /// set lights against and that its own region saves (see the module documentation).
+    /// A copy leaves the map once the last of those regions took its own clone.
+    final_chunks: Mutex<HashMap<ChunkPos, RetainedChunk>>,
     /// Chunks handed to storage so far.
     submitted: AtomicU64,
     /// Storage reported a dead worker, or a pregeneration thread panicked: stop everything.
     failed: AtomicBool,
+}
+
+/// The retained copy of one chunk and how many regions still have to take their clone of it
+/// (the regions whose region-plus-margin set holds it).
+struct RetainedChunk {
+    chunk: Arc<OnceLock<Chunk>>,
+    users_left: usize,
 }
 
 impl Shared<'_> {
@@ -272,6 +301,77 @@ impl Shared<'_> {
         true
     }
 
+    /// This worker's copy of `pos` for a region-plus-margin set: the one retained copy (see
+    /// the module documentation), made by whichever region asks for the chunk first. Every
+    /// region whose set holds `pos` asks exactly once, so the retained copy is dropped
+    /// after the last of them took its clone; chunks only one region holds are dropped at
+    /// once.
+    fn final_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        let retained = {
+            let mut finals = self
+                .final_chunks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(
+                &finals
+                    .entry(pos)
+                    .or_insert_with(|| RetainedChunk {
+                        chunk: Arc::new(OnceLock::new()),
+                        users_left: self.users_of(pos),
+                    })
+                    .chunk,
+            )
+        };
+        // One worker makes the chunk, the others wait for that copy: asking the generator
+        // again could give a rebuilt chunk that differs where decorations overlap.
+        let pristine = retained.get_or_init(|| {
+            let mut chunk = self.generator.generate(pos, dimension);
+            chunk.put_light(ChunkLight::null(dimension.section_count() + 2));
+            chunk
+        });
+        let chunk = pristine.clone();
+        let mut finals = self
+            .final_chunks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = finals.get_mut(&pos) {
+            entry.users_left = entry.users_left.saturating_sub(1);
+            if entry.users_left == 0 {
+                finals.remove(&pos);
+            }
+        }
+        chunk
+    }
+
+    /// How many regions hold `pos` in their region-plus-margin set: the regions of the
+    /// chunks around `pos` whose part of the square, widened by one chunk, contains it.
+    fn users_of(&self, pos: ChunkPos) -> usize {
+        let Some(square) = self.square else {
+            return 1;
+        };
+        let region_keys = |coordinate: i32| {
+            let low = (i64::from(coordinate) - 1).div_euclid(i64::from(REGION_CHUNKS));
+            let high = (i64::from(coordinate) + 1).div_euclid(i64::from(REGION_CHUNKS));
+            (low..=high).collect::<Vec<i64>>()
+        };
+        let mut users = 0;
+        for rz in region_keys(pos.z) {
+            for rx in region_keys(pos.x) {
+                let Some(piece) = region_piece(square, rx, rz) else {
+                    continue;
+                };
+                let inside = i64::from(piece.min_x) - 1 <= i64::from(pos.x)
+                    && i64::from(pos.x) <= i64::from(piece.max_x) + 1
+                    && i64::from(piece.min_z) - 1 <= i64::from(pos.z)
+                    && i64::from(pos.z) <= i64::from(piece.max_z) + 1;
+                if inside {
+                    users += 1;
+                }
+            }
+        }
+        users.max(1)
+    }
+
     /// Generates `region` and a one-chunk margin, lights them row by row, runs the creature
     /// pass of the region's chunks and submits them, with trusted light under `write-trusted`
     /// and unlit otherwise. Returns `false` when the run must stop.
@@ -289,8 +389,7 @@ impl Shared<'_> {
             if self.stopping() {
                 return false;
             }
-            let mut chunk = self.generator.generate(pos, dimension);
-            chunk.put_light(ChunkLight::null(dimension.section_count() + 2));
+            let chunk = self.final_chunk(pos, dimension);
             chunks.insert(pos, chunk);
         }
         light_in_order(engine, &mut chunks, dimension, &order);
@@ -578,22 +677,30 @@ impl RegionCursor {
 
     /// The part of region `(rx, rz)` inside the square.
     fn part(&self, rx: i64, rz: i64) -> Option<Region> {
-        let sq = self.square?;
-        let clip = |lo: i32, hi: i32, rc: i64| {
-            let start = rc * i64::from(REGION_CHUNKS);
-            let first = start.max(i64::from(lo));
-            let last = (start + i64::from(REGION_CHUNKS) - 1).min(i64::from(hi));
-            Some((i32::try_from(first).ok()?, i32::try_from(last).ok()?))
-        };
-        let (min_x, max_x) = clip(sq.min_x, sq.max_x, rx)?;
-        let (min_z, max_z) = clip(sq.min_z, sq.max_z, rz)?;
-        Some(Region {
-            min_x,
-            max_x,
-            min_z,
-            max_z,
-        })
+        region_piece(self.square?, rx, rz)
     }
+}
+
+/// The part of region `(rx, rz)` inside `square`, or `None` when the region holds no chunk
+/// of the square.
+fn region_piece(square: Region, rx: i64, rz: i64) -> Option<Region> {
+    let clip = |lo: i32, hi: i32, rc: i64| {
+        let start = rc * i64::from(REGION_CHUNKS);
+        let first = start.max(i64::from(lo));
+        let last = (start + i64::from(REGION_CHUNKS) - 1).min(i64::from(hi));
+        if first > last {
+            return None;
+        }
+        Some((i32::try_from(first).ok()?, i32::try_from(last).ok()?))
+    };
+    let (min_x, max_x) = clip(square.min_x, square.max_x, rx)?;
+    let (min_z, max_z) = clip(square.min_z, square.max_z, rz)?;
+    Some(Region {
+        min_x,
+        max_x,
+        min_z,
+        max_z,
+    })
 }
 
 impl Iterator for RegionCursor {
@@ -860,8 +967,9 @@ mod tests {
             assert_eq!(pending, vec![false; 9]);
             let generated = generator.generated.load(Ordering::SeqCst);
             // The square crosses region borders at 0: regions of 1 and 2 chunks a side, each
-            // with its own margin, (3 + 4)² chunks.
-            assert_eq!(generated, if creatures { 49 } else { 9 });
+            // with its own margin, but every chunk of the square plus its one-chunk margin
+            // (5 × 5) is made only once and shared between the regions holding it.
+            assert_eq!(generated, if creatures { 25 } else { 9 });
             let lights = storage.lights.lock().unwrap().clone();
             assert!(lights.iter().all(|(_, has_data)| !has_data), "{lights:?}");
         }
@@ -899,12 +1007,9 @@ mod tests {
                 .iter()
                 .all(|(origin, _)| *origin == LightOrigin::Trusted)
         );
-        // Every part of a region was generated with a one-chunk margin: 3×3, 3×2, 2×3 and
-        // 2×2 chunks here, so 5×5 + 5×4 + 4×5 + 4×4 generations.
-        assert_eq!(
-            generator.generated.load(Ordering::SeqCst),
-            25 + 20 + 20 + 16
-        );
+        // One copy of every chunk of the square plus its one-chunk margin (7 × 7) is made
+        // and shared between the regions holding it in their margin.
+        assert_eq!(generator.generated.load(Ordering::SeqCst), 49);
     }
 
     /// Block light at a world position of an overworld chunk.

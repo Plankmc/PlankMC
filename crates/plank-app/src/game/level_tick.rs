@@ -130,7 +130,7 @@ impl ServerState {
     }
 
     /// The creature pass of a newly generated chunk, once, when it and its neighbours are
-    /// ready and it is lit (asked whenever a chunk of its 3×3 is lit; vanilla's `SPAWN` status, see [`super::spawning::chunk_gen`]); generators without one skip it.
+    /// ready and lit (asked whenever a chunk of its 3×3 is lit; vanilla's `SPAWN` status, see [`super::spawning::chunk_gen`]); generators without one skip it.
     fn generation_spawn(&mut self, pos: ChunkPos) {
         if !self.world.chunks.take_generation_spawn(pos) {
             return;
