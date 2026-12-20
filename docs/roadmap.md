@@ -110,7 +110,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
   command blocks run (impulse, repeating and chain, with their saved fields, output capture
   and comparator signal, gated by the `command_blocks_work` rule at gamemaster level; the
-  client screen and its packets are a later package); data packs are not
+  client screen and its packets are a later package); structure blocks save, load, scan
+  and trigger by redstone behind their screen packet; data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world

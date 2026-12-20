@@ -948,7 +948,7 @@ const LECTERN_CLASS: &str = "LecternBlock";
 /// * The classes of [`MENU_CLASSES_OUTSIDE_M7`]: `SUCCESS`.
 /// * Game-master blocks (command, structure, jigsaw and test blocks): `SUCCESS` for a player
 ///   who may use them (creative, op level 2) when the block entity is there; their screens are
-///   client-side, opened from block entity data Plank does not send.
+///   client-side, opened from the block entity data the chunk and block updates carry.
 pub(crate) fn menu_outside_m7(
     world: &dyn BlockWorld,
     placer: &Placer,
