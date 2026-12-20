@@ -9,8 +9,9 @@
 //! and foot are removed and a fire explosion of power 5 goes off at the head's centre with the
 //! `bad_respawn_point` source (Paper explodes an occupied bed too, and sends the rule's error
 //! message after the explosion; vanilla's rules have none there); a straw bed's head is
-//! removed with `block.straw_bed.break_leave`. Otherwise an occupied bed answers
-//! `block.minecraft.bed.occupied`; a bed farther than 3 blocks laterally or 2 vertically from
+//! removed with `block.straw_bed.break_leave`. Otherwise an occupied bed only kicks a
+//! sleeping mob out of it, or answers `block.minecraft.bed.occupied` when a player lies
+//! there; a bed farther than 3 blocks laterally or 2 vertically from
 //! the user (head and foot) is `too_far_away`; a suffocating block above the head or the foot
 //! is `obstructed`; then the spawn is set at the head with the user's angles when the rule's
 //! `can_set_spawn` holds ([`UseReply::SetRespawn`]), and when its `can_sleep` does not hold the
@@ -80,11 +81,12 @@ pub fn use_without_item(
         return Some(outcome);
     }
     if get_bool(head, "occupied") {
-        // A sleeping mob in the bed is kicked out for the player; a bed another player
-        // occupies is refused.
-        if !wake_sleeping_at(world.as_dyn_mut(), pos) {
-            return Some(refused(success, "block.minecraft.bed.occupied"));
+        // An occupied bed only kicks a sleeping mob out of it (or refuses when another
+        // player lies there); the click ends here, with no spawn set and no sleep.
+        if wake_sleeping_at(world.as_dyn_mut(), pos) {
+            return Some(UseOutcome::of(success));
         }
+        return Some(refused(success, "block.minecraft.bed.occupied"));
     }
     let feet = context.placer.feet;
     let foot = pos.offset(-fx, 0, -fz);
@@ -514,11 +516,25 @@ mod tests {
         assert!(cx.start_sleeping(head));
         let near = Vec3::new(1.5, 0.0, 0.5);
         world.set_game_time(4242);
-        // The player takes the bed: the villager is woken and the sleep starts.
+        // The click only kicks the villager out: no spawn is set and no sleep starts
+        // on this click (a second click does both).
         let outcome = use_bed(&mut world, head, near);
         assert_eq!(
-            outcome.replies.last(),
-            Some(&UseReply::StartSleep { pos: head })
+            outcome.result,
+            InteractionResult::Success(SwingSource::Server)
+        );
+        assert!(outcome.replies.is_empty(), "{:?}", outcome.replies);
+        // The next click sets the spawn and starts the player's sleep.
+        let outcome = use_bed(&mut world, head, near);
+        assert_eq!(
+            outcome.replies,
+            [
+                UseReply::SetRespawn {
+                    pos: head,
+                    anchor: false
+                },
+                UseReply::StartSleep { pos: head }
+            ]
         );
         match &world.context_ref().entities.get(id).unwrap().kind {
             EntityKind::Mob(mob) => assert_eq!(mob.mob.sleeping_pos, None),

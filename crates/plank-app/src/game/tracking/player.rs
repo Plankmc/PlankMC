@@ -292,6 +292,11 @@ pub(super) struct Tracked {
     /// The synched data went out before the entity phase this tick
     /// ([`Tracking::sync_players_before_phase`]): the change pass still runs.
     pub(super) data_sent_early: bool,
+    /// The position at the last waypoint relay: vanilla relays on every
+    /// `setPosRaw`, Plank once per tracking pass for a changed position (a move the
+    /// client packet path already relayed re-relays nothing: the connection state
+    /// suppresses the duplicate).
+    pub(super) waypoint_pos: Vec3,
 }
 
 impl Tracked {
@@ -326,6 +331,7 @@ impl Tracked {
             effect_dirty: BTreeMap::new(),
             swing: SwingState::default(),
             first_tick: true,
+            waypoint_pos: player.pos(),
         }
     }
 

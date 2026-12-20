@@ -528,6 +528,31 @@ impl Tracking {
         for &(_, connection) in &order {
             self.entity_tick(connection, players, chunks);
         }
+        // Server-side movement (vanilla's `setPosRaw`, which also fires for a push,
+        // a fall or a teleport between client packets): every position a player
+        // changed this pass relays its waypoint links and its own incoming ones,
+        // exactly as the packet path does for a client move.
+        let mut moved: Vec<ConnectionId> = Vec::new();
+        for &(_, connection) in &order {
+            let (Some(player), Some(tracked)) =
+                (players.get(&connection), self.tracked.get_mut(&connection))
+            else {
+                continue;
+            };
+            if tracked.waypoint_pos != player.pos() {
+                tracked.waypoint_pos = player.pos();
+                moved.push(connection);
+            }
+        }
+        if !moved.is_empty() {
+            let views = self.waypoint_views(players);
+            let mut out = Vec::new();
+            for connection in moved {
+                self.waypoints.update_waypoint(&views, connection, &mut out);
+                self.waypoints.update_player(&views, connection, &mut out);
+            }
+            send_waypoints(players, out);
+        }
         // The mob transmitters: links follow the stored mobs' movement and
         // presence, like the players' (`updateWaypoint` on every move).
         let views = self.waypoint_views(players);

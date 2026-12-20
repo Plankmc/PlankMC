@@ -226,6 +226,36 @@ fn exposure_grid() {
     assert!((points - points.round()).abs() < 1e-4, "{seen}");
 }
 
+/// Paper's Moonrise exposure folds the lateral offset into the start and computes each
+/// origin with one fused multiply-add per axis (one rounding); the two-rounding form
+/// flips rays that graze the bottom-slab row below `exposure_grid`. These TNT-sized
+/// boxes (found by sweeping the box origin in ulp steps across the row's shadow edge)
+/// are seen by 6 and 9 of their 27 points only with the fused origins.
+#[test]
+fn exposure_grid_origins_round_once_like_paper() {
+    let context = CollisionContext::empty();
+    let mut world = MemoryWorld::new();
+    let low = block("minecraft:stone_slab")
+        .unwrap()
+        .state_with(&[("type", "bottom")])
+        .unwrap();
+    for x in 0..16 {
+        world.put(BlockPos::new(x, 64, 10), low);
+    }
+    let centre = Vec3::new(8.5, 64.6, 11.5);
+    for (min_y, seen_count) in [
+        (63.738_054_253_837_824, 6_u16),
+        (63.760_126_303_837_815, 9_u16),
+    ] {
+        let aabb = [8.01, min_y, 8.01, 8.01 + 0.98, min_y + 0.98, 8.01 + 0.98];
+        assert_eq!(
+            seen_percent(&world, centre, &aabb, &context),
+            f32::from(seen_count) / 27.0,
+            "min_y {min_y}"
+        );
+    }
+}
+
 #[test]
 fn damage_formula() {
     // At the centre, fully exposed: (1 + 1) / 2 × 7 × 8 + 1 = 57.

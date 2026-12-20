@@ -849,8 +849,10 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
     let mut air = base.air;
     let old = air;
     let breathes = type_tagged(base.type_id, "minecraft:can_breathe_under_water")
-        || has_effect(&mob.living, "minecraft:water_breathing")
-        || has_effect(&mob.living, "minecraft:conduit_power");
+        || crate::living::effects::behaviour::has_water_breathing(&mob.living.effects);
+    // Underwater the effects refill the air only when they should (`shouldEffectsRefillAirsupply`).
+    let refills = !under_water
+        || crate::living::effects::behaviour::should_refill_air_supply(&mob.living.effects);
     let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
     // AX: the axolotl's maximum is 6000, not the shared 300.
     let max_air = if matches!(mob.species, super::species::Species::Axolotl(_)) {
@@ -869,7 +871,7 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
             air = 0;
             drowned = true;
         }
-    } else if air < max_air {
+    } else if refills && air < max_air {
         air = (air + 4).min(max_air);
     }
     if let Some((base, _)) = mob_mut(world, id) {

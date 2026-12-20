@@ -385,6 +385,55 @@ fn dragon_fireball_cloud_moves_to_the_hit_entity() {
     assert_eq!(cloud.radius, 3.0);
 }
 
+/// `DragonFireball.onHit`: the cloud centres on the first living entity within four
+/// blocks under `EntitySelector.NO_SPECTATORS` — an armor stand is a living entity, so
+/// with no mob or player near, the cloud moves to the stand.
+#[test]
+fn dragon_fireball_cloud_moves_to_an_armor_stand() {
+    let mut world = world();
+    world.put(BlockPos::new(0, 64, 0), block("minecraft:stone"));
+    world.put(BlockPos::new(2, 64, 0), block("minecraft:stone"));
+    let type_id = types::type_id("minecraft:armor_stand").unwrap();
+    let info = types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let base = EntityBase::new(
+        id,
+        0x7100 + u128::from(id.unsigned_abs()),
+        type_id,
+        Vec3::new(2.5, 65.0, 0.5),
+        info.width,
+        info.height,
+    );
+    add_fresh_entity(
+        &mut world,
+        Entity {
+            base,
+            kind: EntityKind::Static(crate::entity::static_entity::StaticEntity {
+                raw: plank_nbt::Compound::new().with("id", "minecraft:armor_stand"),
+            }),
+        },
+    );
+    let id = spawn(
+        &mut world,
+        "minecraft:dragon_fireball",
+        Vec3::new(0.5, 66.5, 0.5),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    world.step(3);
+    assert!(!present(&world, id));
+    let pos = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::AreaEffectCloud(_) => Some(entity.base.pos),
+            _ => None,
+        })
+        .expect("a cloud");
+    assert_eq!(pos, Vec3::new(2.5, 65.0, 0.5), "at the armor stand's feet");
+}
+
 /// MV-C: 26.4 removed the owner check from `DragonFireball.onHit`, so a fireball that hits
 /// its owner still leaves the breath cloud (and is discarded); 26.3 skips the cloud and the
 /// shot goes on. The fireball starts clear of the owner so that `leftOwner` latches first

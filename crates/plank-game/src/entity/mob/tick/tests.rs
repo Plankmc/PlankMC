@@ -46,6 +46,35 @@ fn add(
     crate::entity::add_fresh_entity(world, entity)
 }
 
+/// Breath of the Nautilus counts as water breathing for a mob too (`MobEffectUtil.
+/// hasWaterBreathing`): underwater with it, the air neither drops nor refills.
+#[test]
+fn breath_of_the_nautilus_keeps_a_mobs_air_underwater() {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for y in 63..=66 {
+        world.put(BlockPos::new(0, y, 0), water);
+    }
+    let id = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let effect =
+        u32::from(plank_data::effects::mob_effect_id("minecraft:breath_of_the_nautilus").unwrap());
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.air = 100;
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob")
+        };
+        mob.living
+            .effects
+            .add(crate::living::effects::MobEffectInstance::new(
+                effect, 600, 0,
+            ));
+    }
+    tick_air(&mut world, id, Vec3::new(0.5, 65.3, 0.5));
+    let air = world.context_ref().entities.get(id).unwrap().base.air;
+    assert_eq!(air, 100, "no drowning loss, no refill");
+}
+
 fn mob(world: &MemoryWorld, id: i32) -> &super::super::Mob {
     match &world.context_ref().entities.get(id).unwrap().kind {
         EntityKind::Mob(mob) => mob,

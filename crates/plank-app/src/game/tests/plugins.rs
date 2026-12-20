@@ -9,7 +9,7 @@ use plank_protocol::packets::play::{
     Chat, ChatCommand, CustomPayload, LastSeenUpdate, PlayerChat, ServerboundCustomPayload,
     SystemChat,
 };
-use plank_protocol::types::{BoundedString, RawBytes};
+use plank_protocol::types::{BoundedRawBytes, BoundedString};
 use plank_types::Identifier;
 
 use super::*;
@@ -78,7 +78,7 @@ fn command(state: &mut ServerState, connection: ConnectionId, line: &str) {
 fn payload(state: &mut ServerState, connection: ConnectionId, channel: &str, data: &[u8]) {
     let packet = play::Serverbound::CustomPayload(ServerboundCustomPayload {
         channel: Identifier::parse(channel).unwrap(),
-        data: RawBytes(data.to_vec()),
+        data: BoundedRawBytes(data.to_vec()),
     });
     state.handle(Inbound::Packet { connection, packet }, Instant::now());
 }

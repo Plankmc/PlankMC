@@ -292,6 +292,7 @@ pub(in crate::game) struct PlayerCtx<'a> {
     on_ground: bool,
     in_water: bool,
     client_loaded: bool,
+    spectator: bool,
     motion: Vec3,
     motion_set: bool,
     /// The players behind damage sources, resolved on demand.
@@ -334,6 +335,7 @@ impl<'a> PlayerCtx<'a> {
             on_ground: player.on_ground(),
             in_water: vitals.body.was_touching_water,
             client_loaded: player.has_client_loaded(),
+            spectator: player.game_mode() == plank_types::GameMode::Spectator,
             motion: vitals.body.motion,
             motion_set: false,
             sources,
@@ -432,6 +434,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn abilities(&self) -> Abilities {
         self.abilities
+    }
+
+    fn is_spectator(&self) -> bool {
+        self.spectator
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -716,6 +722,63 @@ impl ServerState {
             self.tracking.sync_effect_data(connection, effect_data);
             self.tracking
                 .sync_effect_flags(connection, invisible, glowing);
+        }
+    }
+
+    /// `ServerPlayer.removeEntitiesOnShoulder` at once (a switch to spectator): every
+    /// shoulder entity respawns at the player's feet + 0.7 with the player as its owner,
+    /// no grace period.
+    pub(in crate::game) fn drop_shoulders_now(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.shoulders().is_empty() {
+            return;
+        }
+        let (owner, pos) = (player.uuid().as_u128(), player.pos());
+        let shoulders = player.shoulders().clone();
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
+        }
+        self.tracking.sync_shoulder_parrots(
+            connection,
+            &plank_game::entity::mob::shoulder::ShoulderData::default(),
+        );
+        for tag in [shoulders.left, shoulders.right] {
+            self.respawn_shoulder_entity(&tag, pos, owner);
+        }
+    }
+
+    /// `EnchantmentHelper.stopLocationBasedEffects(this)` at a switch to spectator: every
+    /// active location-based effect of the player's equipment is deactivated (in equipment
+    /// order); deactivation removes its attribute modifiers.
+    pub(in crate::game) fn stop_location_effects(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let equipment = crate::game::inventory::equipment::current_equipment(player);
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let mut outcomes = Vec::new();
+        for (slot, stack) in EQUIPMENT_ORDER.iter().zip(equipment.iter()) {
+            outcomes.extend(plank_game::enchant::location::stop_location_based_effects(
+                *slot,
+                stack,
+                &mut player.vitals_mut().body.location,
+            ));
+        }
+        for outcome in outcomes {
+            if let plank_game::enchant::location::EnchantOutcome::RemoveModifier {
+                attribute,
+                modifier,
+            } = outcome
+            {
+                player
+                    .living_mut()
+                    .attributes
+                    .remove_modifier(&attribute, &modifier.id);
+            }
         }
     }
 

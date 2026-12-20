@@ -706,10 +706,25 @@ fn m11c2_de_destroyed_crystal_hurts_the_head() {
     on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), Some(7));
     assert_eq!(mob(&world, id).living.health, before - 10.0);
     let source = last_damage_source(&world, id).expect("a damage event");
-    assert_eq!(source.kind, "minecraft:explosion");
+    // `damageSources().explosion(crystal, player)`: with a player credited the type is
+    // `player_explosion`, not plain `explosion`.
+    assert_eq!(source.kind, "minecraft:player_explosion");
     assert_eq!(source.direct, Some(EntityRef::Stored(crystal)));
     assert_eq!(source.causing, Some(EntityRef::Player(7)));
     assert_eq!(source.position, Some(Vec3::new(5.5, 64.0, 0.5)));
+}
+
+/// Without any player credited (none broke the crystal, none near it) the head hit keeps
+/// the plain `explosion` type.
+#[test]
+fn m11c2_de_crystal_hurt_without_a_player_is_a_plain_explosion() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(crystal);
+    on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), None);
+    let source = last_damage_source(&world, id).expect("a damage event");
+    assert_eq!(source.kind, "minecraft:explosion");
+    assert_eq!(source.causing, None);
 }
 
 /// A destroyed crystal that is not the one the dragon heals from does not hurt it.
@@ -1531,6 +1546,41 @@ fn m11c2_de_strafe_path_ends_at_the_player() {
     assert_eq!(path.target, (0, -61, 0));
 }
 
+/// `DragonStrafePlayerPhase.doServerTick`: the fireball charge rises only while the dragon
+/// has line of sight to its target; without sight it falls by one per tick.
+#[test]
+fn strafe_charge_needs_line_of_sight() {
+    let (mut world, id) = strafe_world();
+    // A stone block on the dragon-to-player segment (x = z = 0.5, between the eyes).
+    world.put(BlockPos::new(0, -50, 0), fixture::state("stone"));
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .phases
+        .strafe
+        .fireball_charge = 3;
+    world.step(1);
+    assert_eq!(
+        record::of(&world, id)
+            .unwrap()
+            .phases
+            .strafe
+            .fireball_charge,
+        2,
+        "no line of sight: the charge falls"
+    );
+    world.put(BlockPos::new(0, -50, 0), fixture::state("air"));
+    world.step(1);
+    assert_eq!(
+        record::of(&world, id)
+            .unwrap()
+            .phases
+            .strafe
+            .fireball_charge,
+        3,
+        "with line of sight: the charge rises"
+    );
+}
+
 /// The strafe ends: the dragon dives at the player, lines up and goes back to the holding
 /// pattern (one dragon fireball is spawned by the shot).
 #[test]
@@ -1602,6 +1652,26 @@ fn m11c2_de_hover_does_not_move_paper() {
     assert_eq!(travel, 0.0, "a hovering dragon has no path length");
 }
 
+/// The strafe aim angle divides by `(float)π` widened to double, as officially; with the
+/// double-precision π these dots land one f32 ulp lower.
+#[test]
+fn strafe_angle_uses_the_float_pi() {
+    // The f32 dots nearest cos(0.8°), cos(1.5°) and cos(2.0°).
+    for dot in [
+        f32::from_bits(0x3f7f_f99d),
+        f32::from_bits(0x3f7f_e98b),
+        f32::from_bits(0x3f7f_d814),
+    ] {
+        let expected =
+            (f64::from(dot).acos() * 180.0 / f64::from(std::f32::consts::PI)) as f32 + 0.5;
+        assert_eq!(
+            phases::combat::strafe_angle_degrees(dot),
+            expected,
+            "dot {dot}"
+        );
+    }
+}
+
 /// MV-B2: 26.4 pushes the dragon vertically ten times harder toward its target; 26.3 keeps
 /// the old push.
 #[test]
@@ -1614,18 +1684,25 @@ fn mv_b2_dragon_vertical_push_is_ten_times_stronger_in_26_4() {
     });
 }
 
-/// MV-C: 26.4's `addDeltaMovement` refuses a non-finite momentum, so a NaN push leaves the
-/// motion alone; 26.3's `setDeltaMovement(getDeltaMovement().add(...))` keeps the NaN.
+/// Both versions drop a non-finite vertical push: 26.4's `addDeltaMovement` refuses a
+/// non-finite momentum, and 26.3's `setDeltaMovement(getDeltaMovement().add(...))` refuses
+/// the resulting non-finite vector.
 #[test]
-fn mv_b2_dragon_vertical_push_keeps_a_finite_motion_in_26_4() {
+fn mv_b2_dragon_vertical_push_drops_non_finite_in_both_versions() {
     use plank_data::{GameVersion, game_data};
 
     let mut y = 1.0;
     super::movement::apply_vertical_push(&mut y, f64::NAN);
-    assert!(y.is_nan());
+    assert_eq!(y, 1.0, "26.3 drops the NaN push");
     game_data::with_version(GameVersion::V26_4, || {
         let mut y = 1.0;
         super::movement::apply_vertical_push(&mut y, f64::NAN);
-        assert_eq!(y, 1.0);
+        assert_eq!(y, 1.0, "26.4 drops the NaN push");
+        let mut y = 1.0;
+        super::movement::apply_vertical_push(&mut y, f64::INFINITY);
+        assert_eq!(y, 1.0, "26.4 drops the infinite push");
     });
+    let mut y = 1.0;
+    super::movement::apply_vertical_push(&mut y, f64::INFINITY);
+    assert_eq!(y, 1.0, "26.3 drops the infinite push");
 }

@@ -1528,10 +1528,8 @@ fn instance_of(
         ambient: details.ambient,
         visible: details.show_particles,
         show_icon: details.show_icon,
-        hidden: details
-            .hidden_effect
-            .as_ref()
-            .map(|hidden| Box::new(instance_of(effect, hidden))),
+        // The copy constructor keeps only the details: no hidden chain.
+        hidden: None,
     }
 }
 

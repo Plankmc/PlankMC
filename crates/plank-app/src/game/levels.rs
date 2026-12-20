@@ -199,15 +199,32 @@ impl ServerState {
         let Some(mut incoming) = self.levels.parked.remove(&level) else {
             return false;
         };
-        // What the levels share moves to the level worked on.
+        // What the levels share moves to the level worked on. The difficulty is not
+        // shared (Paper keeps it per level): each level's values stay with its world,
+        // riding in the shared state only while that level is worked on.
+        let outgoing_difficulty = (
+            self.world.level_state.difficulty(),
+            self.world.level_state.difficulty_locked(),
+        );
+        let incoming_difficulty = (
+            incoming.world.level_state.difficulty(),
+            incoming.world.level_state.difficulty_locked(),
+        );
         std::mem::swap(&mut self.world.level_state, &mut incoming.world.level_state);
         std::mem::swap(&mut self.world.ticking, &mut incoming.world.ticking);
         self.block_changes.hand_over_shared(&mut incoming.changes);
-        let outgoing = ParkedLevel {
+        let mut outgoing = ParkedLevel {
             world: std::mem::replace(&mut self.world, incoming.world),
             changes: std::mem::replace(&mut self.block_changes, incoming.changes),
             entities: std::mem::replace(&mut self.entities, incoming.entities),
         };
+        self.world
+            .level_state
+            .set_difficulty_values(incoming_difficulty.0, incoming_difficulty.1);
+        outgoing
+            .world
+            .level_state
+            .set_difficulty_values(outgoing_difficulty.0, outgoing_difficulty.1);
         self.levels.parked.insert(outgoing.world.level, outgoing);
         self.tracking.set_level(level);
         true

@@ -30,7 +30,8 @@
 //!   own delta, Feather Falling IV, `fall_damage false` and creative (D25).
 //! * [`contact_and_air`]: fire, lava (to death), cactus, magma standing and sneaking, a sweet
 //!   berry bush still and moving, a lit campfire, powder snow to 140 frozen ticks, drowning,
-//!   suffocation in sand and none in glass, and the void in creative (D11, D24).
+//!   breath of the nautilus holding the air and water breathing refilling it, suffocation in
+//!   sand and none in glass, and the void in creative (D11, D24).
 //! * [`food_and_eating`]: hunger timelines with Paper's duplicate `set_health` on each food
 //!   decrement, the saturation effect, natural regeneration and starvation; eating bread, a
 //!   golden apple, a cake slice, a honey bottle, suspicious stew, chorus fruit and milk (D28–D30,
@@ -38,7 +39,8 @@
 //! * [`effects_and_totems`]: `/effect give` flags and their packets to the player and an
 //!   observer, a refused weaker effect, `/effect clear`, the hidden chain, the 600-tick refresh,
 //!   absorption removed at zero, poison stopping at 1, instant health at full and instant damage,
-//!   a totem in each hand and weaving on death (D27, D31, D33's `update_attributes` snapshot).
+//!   a totem in each hand, weaving on a player's and on a mob's death, and infested
+//!   letting silverfish out under repeated hurts (D27, D31, D33's `update_attributes` snapshot).
 //! * [`death_and_respawn`]: the death order with an inventory, armor, experience and an open
 //!   chest, the body removed after 20 ticks, the respawn sequence, `keep_inventory`,
 //!   `show_death_messages false`, a fall death, a plain `/spawnpoint`, a bed, a missing bed, an
@@ -1404,6 +1406,26 @@ fn max_data(l: &Living, marks: &Marks, name: &str, index: &str) -> Result<String
     Ok(best.map_or_else(|| "-".to_owned(), |b| b.to_string()))
 }
 
+/// The last value of synched data `index` `name` received for itself since `marks`.
+fn last_data(l: &Living, marks: &Marks, name: &str, index: &str) -> Result<String> {
+    let key = format!("{index}=");
+    let last = l
+        .crew
+        .lines(marks, name)?
+        .iter()
+        .filter(|line| line.text.starts_with("set_entity_data self"))
+        .flat_map(|line| {
+            line.text
+                .split(['[', ',', ']'])
+                .map(str::trim)
+                .filter_map(|part| part.strip_prefix(key.as_str()))
+                .filter_map(|v| v.trim_end_matches('f').parse::<f64>().ok())
+                .collect::<Vec<_>>()
+        })
+        .last();
+    Ok(last.map_or_else(|| "-".to_owned(), |b| b.to_string()))
+}
+
 async fn contact_script(server: &TickServer) -> Result<Report> {
     let mut l = Living::start(server, &["Alpha"]).await?;
     l.crew
@@ -1530,6 +1552,47 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     )?;
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
     l.pump(2.0).await?;
+    reset_contact(&mut l).await?;
+
+    // Air with effects: Breath of the Nautilus holds the air underwater without
+    // refilling it; Water Breathing refills it (4 per tick) to full.
+    l.crew.teleport(a, 36.5, -63.0, 10.5).await?;
+    l.pump(2.0).await?;
+    l.rcon("effect give Alpha minecraft:breath_of_the_nautilus 30 0")
+        .await?;
+    l.pump(1.0).await?;
+    let m = l.marks();
+    l.pump(2.0).await?;
+    let airs: Vec<String> = l
+        .crew
+        .lines(&m, a)?
+        .iter()
+        .filter(|line| line.text.starts_with("set_entity_data self"))
+        .filter_map(|line| {
+            line.text.split(['[', ',', ']']).find_map(|part| {
+                part.trim()
+                    .strip_prefix("1=")
+                    .map(|v| v.trim_end_matches('f').to_owned())
+            })
+        })
+        .collect();
+    l.put(
+        format!("{CHECK}breath_of_the_nautilus @Alpha air held underwater"),
+        airs.windows(2).all(|w| w[0] == w[1]).to_string(),
+    );
+    l.rcon("effect clear Alpha").await?;
+    let m = l.marks();
+    l.rcon("effect give Alpha minecraft:water_breathing 30 0")
+        .await?;
+    l.pump(3.0).await?;
+    let refilled = last_data(&l, &m, a, "1")?;
+    l.put(
+        format!("{CHECK}water_breathing @Alpha air refilled underwater"),
+        (refilled == "300").to_string(),
+    );
+    l.rcon("effect clear Alpha").await?;
+    l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
+    l.pump(1.0).await?;
     reset_contact(&mut l).await?;
 
     // Suffocation: the eye in sand (in_wall), then in glass (nothing).
@@ -2107,6 +2170,53 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.put(
         format!("{CHECK}death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),
+    );
+
+    // Weaving on a mob's death: a killed weaving pig drops cobwebs around its body.
+    let weave_pig = "@e[type=minecraft:pig,x=5,y=-60,z=5,distance=..2,limit=1]";
+    l.rcons(&[
+        "summon minecraft:pig 5.5 -60 5.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
+        &format!("effect give {weave_pig} minecraft:weaving 30 0"),
+    ])
+    .await?;
+    l.pump(0.6).await?;
+    let m = l.marks();
+    l.rcon(&format!("kill {weave_pig}")).await?;
+    l.pump(1.5).await?;
+    let webs =
+        l.count(&m, "Bravo", "block_update")? + l.count(&m, "Bravo", "section_blocks_update")?;
+    l.put(
+        format!("{CHECK}mob_death:weaving @Bravo cobwebs placed"),
+        (webs > 0).to_string(),
+    );
+
+    // Infested: a pig with Resistance V takes no damage, but every hurt rolls (one in
+    // ten) to let silverfish out.
+    let infested_pig = "@e[type=minecraft:pig,x=9,y=-60,z=5,distance=..2,limit=1]";
+    l.rcons(&[
+        "summon minecraft:pig 9.5 -60 5.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}",
+        &format!("effect give {infested_pig} minecraft:infested 60 0"),
+        &format!("effect give {infested_pig} minecraft:resistance 60 4"),
+    ])
+    .await?;
+    l.pump(0.6).await?;
+    let m = l.marks();
+    // Rising amounts: equal hits inside the damage cooldown are refused before they
+    // land; rising ones each exceed `lastHurt` and land (Resistance V still deals 0).
+    let hits: Vec<String> = (1..=60)
+        .map(|n| format!("damage {infested_pig} {n} minecraft:generic"))
+        .collect();
+    let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
+    l.crew.rcon_burst(&hits).await?;
+    l.pump(1.5).await?;
+    let spawned = l
+        .crew
+        .lines(&m, "Bravo")?
+        .iter()
+        .any(|line| line.text.starts_with("add_entity") && line.text.contains("silverfish"));
+    l.put(
+        format!("{CHECK}infested @Bravo silverfish spawned"),
+        spawned.to_string(),
     );
     l.finish_clocked().await
 }

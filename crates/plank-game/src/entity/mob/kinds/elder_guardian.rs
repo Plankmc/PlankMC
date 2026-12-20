@@ -146,6 +146,14 @@ pub fn curse(cx: &mut MobCtx<'_>) {
         .collect();
     let affected: Vec<i32> = candidates
         .into_iter()
+        // `addEffectToPlayersAround`: the curse never reaches the elder's allies.
+        .filter(|&player| {
+            !crate::combat::sweep::is_allied_ref(
+                cx.world.as_dyn(),
+                EntityRef::Stored(cx.id),
+                EntityRef::Player(player),
+            )
+        })
         .filter(|&player| {
             let current = cx.players.living(player).and_then(|living| {
                 living

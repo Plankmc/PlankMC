@@ -15,15 +15,19 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use plank_anvil::nbt_file::{encode_gzip_nbt, read_gzip_nbt, write_atomic};
 use plank_app::{ServerSettings, StorageTuning};
+use plank_config::PlankConfig;
 use plank_nbt::{Compound, Tag};
+use plank_net::RconSettings;
 use plank_protocol::packets::play::LightData;
 use plank_protocol::types::BitSet;
 use plank_server::WorldConfig;
 use plank_testkit::client::{JoinTrace, Kicked, Session};
 use plank_testkit::compare::{self, ChunkView, OVERWORLD_SECTIONS};
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_in,
+    PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
+    start_plank_in, start_plank_launch,
 };
+use plank_testkit::rcon::RconTarget;
 use plank_testkit::world_scan::{self, ChunkRecord};
 use plank_types::{ChunkPos, GameMode, offline_uuid};
 
@@ -436,7 +440,31 @@ fn a_dead_player_respawns_and_keeps_its_keys() {
     let world = TempWorld::from_fixture("flat").unwrap();
     let before = read_nbt(&player_file(world.path(), BOT04));
     assert_eq!(before.float("Health"), Some(0.0));
-    let plank = start(world, reference_settings(), 0);
+    // The fixture's clock is night on a flat bedrock surface: monsters spawn around
+    // the world spawn while the visit waits for its chunks, and an idle respawned
+    // survival player collects their hits before it disconnects (on a loaded runner
+    // the visit stretches enough for a creeper's worth of damage). The respawn being
+    // pinned here is the health reset and the kept keys, not night combat, so the
+    // visit runs at day with monster spawning off, as a settled test world would.
+    let mut launch = launch_config_with(
+        &world,
+        reference_settings(),
+        config(0),
+        None,
+        PlankConfig::default(),
+    )
+    .unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: "persistence-e2e".to_owned(),
+    });
+    let plank = start_plank_launch(world, launch).unwrap();
+    let mut rcon = RconTarget::new(plank.rcon_addr().unwrap(), "persistence-e2e")
+        .wait_ready(Duration::from_secs(30))
+        .unwrap();
+    rcon.command("time set day").unwrap();
+    rcon.command("gamerule spawn_monsters false").unwrap();
+    drop(rcon);
     visit(&plank, BOT04);
     let world = plank.shutdown();
 

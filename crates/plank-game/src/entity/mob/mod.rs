@@ -406,9 +406,10 @@ pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
 pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
     // ES: a dying slime splits first (`AbstractCubeMob.remove`).
     kinds::before_remove(world, id);
-    // CU: `LivingEntity.remove`: a killed mob's oozing effect lets its slimes out.
+    // CU: `LivingEntity.remove`: for a killed mob every effect's `onMobRemoved` runs
+    // (oozing's slimes, weaving's cobwebs, wind charged's burst).
     if reason == RemovalReason::Killed {
-        oozing_on_removed(world, id);
+        death_effects_on_removed(world, id);
     }
     // M11d LD: a destroyed holder unleashes what it held (the HOLDER_GONE path); an unload
     // keeps the saved identity for the relink. The mob's own leash goes without a drop
@@ -425,6 +426,40 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
             cause: reason,
         });
     Some(removed)
+}
+
+/// `triggerOnDeathMobEffects` of the stored mob `id`: every active effect's
+/// `onMobRemoved` at the body (weaving's cobwebs, wind charged's burst, oozing's slimes;
+/// oozing keeps its own call with the mob's real box).
+fn death_effects_on_removed(world: &mut dyn BlockWorld, id: i32) {
+    oozing_on_removed(world, id);
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    if mob.living.effects.is_empty() {
+        return;
+    }
+    let body = crate::living::effects::behaviour::Body {
+        feet: entity.base.pos,
+        height: f64::from(entity.base.height),
+        player: false,
+    };
+    let oozing = plank_data::effects::mob_effect_id("minecraft:oozing").map_or(0, u32::from);
+    let instances: Vec<_> = mob
+        .living
+        .effects
+        .iter()
+        .filter(|instance| instance.effect != oozing)
+        .cloned()
+        .collect();
+    living::with_living(world, id, |_state, ctx| {
+        for instance in &instances {
+            crate::living::effects::behaviour::on_mob_removed(ctx, instance, body);
+        }
+    });
 }
 
 /// `OozingMobEffect.onMobRemoved` of the stored mob `id` when it has the effect.
