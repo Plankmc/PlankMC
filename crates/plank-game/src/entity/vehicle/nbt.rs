@@ -521,11 +521,20 @@ mod tests {
         plank_nbt::to_network_bytes(&Tag::Compound(compound.clone())).unwrap()
     }
 
-    /// Decodes, re-encodes and checks the bytes are unchanged; returns the record.
+    /// Decodes, re-encodes and checks the bytes are unchanged; returns the record. A
+    /// command cart is the exception: `BaseCommandBlock.save` always writes its keys, so
+    /// a minimal stored cart gains the load defaults on save.
     fn round_trip(stored: &Compound) -> Vehicle {
         let vehicle = decode(stored).expect("a vehicle");
         let encoded = encode(&vehicle);
-        assert_eq!(bytes(&encoded), bytes(stored), "{stored:?}");
+        let mut expected = stored.clone();
+        if stored.string("id") == Some("minecraft:command_block_minecart") {
+            expected.insert("Command", Tag::String(String::new()));
+            expected.insert("SuccessCount", Tag::Int(0));
+            expected.insert("TrackOutput", Tag::Byte(1));
+            expected.insert("UpdateLastExecution", Tag::Byte(1));
+        }
+        assert_eq!(bytes(&encoded), bytes(&expected), "{stored:?}");
         vehicle
     }
 
