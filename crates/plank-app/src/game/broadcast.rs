@@ -407,6 +407,76 @@ fn broadcast_global_level_event(
     }
 }
 
+/// The end-portal spawn level event (`LevelEvent.SOUND_END_PORTAL_SPAWN`): Paper sends
+/// it with its own relative placement instead of `globalLevelEvent` (see
+/// [`broadcast_paper_relative_level_event`]).
+pub(crate) const END_PORTAL_SPAWN_EVENT: i32 = 1038;
+
+/// Paper's end-portal spawn sound (its `EnderEyeItem` patch, replacing the vanilla
+/// `globalLevelEvent` call): with `global_sound_events` on, every player of every level
+/// gets the event with `global` set; off, only this level's players within the sound
+/// radius (the configured radius, 64 blocks by default here). The position is the
+/// event's own block within the view distance (horizontal), else that far from the
+/// player toward it horizontally, at the event's height.
+#[allow(clippy::too_many_arguments)] // the packet's fields and the rule
+fn broadcast_paper_relative_level_event(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    except: Option<i32>,
+    level: LevelId,
+    event: i32,
+    pos: BlockPos,
+    data: i32,
+    global_sound_events: bool,
+    view_distance_blocks: i32,
+) {
+    let view = f64::from(view_distance_blocks);
+    let radius_squared = 64.0 * 64.0;
+    let mut ids: Vec<ConnectionId> = players.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let Some(player) = players.get(&id) else {
+            continue;
+        };
+        if Some(player.entity_id()) == except {
+            continue;
+        }
+        if !global_sound_events && player.level() != level {
+            continue;
+        }
+        let at = player.pos();
+        let (dx, dz) = (f64::from(pos.x) - at.x, f64::from(pos.z) - at.z);
+        let distance_squared = dx * dx + dz * dz;
+        if !global_sound_events && distance_squared > radius_squared {
+            continue;
+        }
+        let out_pos = if distance_squared > view * view {
+            let length = distance_squared.sqrt();
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "Java's (int) cast of the relative position"
+            )]
+            BlockPos::new(
+                (at.x + dx / length * view) as i32,
+                pos.y,
+                (at.z + dz / length * view) as i32,
+            )
+        } else {
+            pos
+        };
+        let packet = LevelEvent {
+            event,
+            pos: out_pos,
+            data,
+            global: true,
+        };
+        if let Some(bytes) = encode(&packet)
+            && let Some(player) = players.get_mut(&id)
+        {
+            player.send_bytes(&bytes);
+        }
+    }
+}
+
 /// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: 16
 /// blocks, more for louder sounds; Plank models no fixed-range event) but `except`.
 #[allow(clippy::too_many_arguments)] // the packet's fields
@@ -436,6 +506,44 @@ fn send_sound(
     broadcast_near(players, except, pos, range, &packet);
 }
 
+/// One `level_event` outbox entry: `ServerLevel.globalLevelEvent` reads the rule; off,
+/// the event is a plain `levelEvent`. The end-portal spawn event is Paper's own relative
+/// placement in both rule states (see [`broadcast_paper_relative_level_event`]).
+#[allow(clippy::too_many_arguments)] // the packet's fields and the rule
+fn send_level_event(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    level: LevelId,
+    view_distance_blocks: i32,
+    global_sound_events: bool,
+    event: i32,
+    pos: BlockPos,
+    data: i32,
+    global: bool,
+    except: Option<i32>,
+) {
+    if global && event == END_PORTAL_SPAWN_EVENT {
+        broadcast_paper_relative_level_event(
+            players,
+            except,
+            level,
+            event,
+            pos,
+            data,
+            global_sound_events,
+            view_distance_blocks,
+        );
+    } else if global && global_sound_events {
+        broadcast_global_level_event(players, except, level, event, pos, data);
+    } else if let Some(packet) = encode(&LevelEvent {
+        event,
+        pos,
+        data,
+        global: false,
+    }) {
+        broadcast_near(players, except, corner(pos), LEVEL_EVENT_RANGE, &packet);
+    }
+}
+
 /// Sends the outbox's packet side effects, in push order (see the module documentation), and
 /// returns the item events (`DropResources`, `SpawnItem`) and experience awards
 /// (`AwardExperience`) in push order.
@@ -443,6 +551,7 @@ pub(crate) fn dispatch_events(
     changes: &mut BlockChanges,
     players: &mut FxHashMap<ConnectionId, Player>,
     level: LevelId,
+    view_distance_blocks: i32,
 ) -> Vec<WorldEvent> {
     let events: Vec<WorldEvent> = changes.context.events.drain().collect();
     let mut items = Vec::new();
@@ -454,23 +563,17 @@ pub(crate) fn dispatch_events(
                 data,
                 global,
                 except,
-            } => {
-                // `ServerLevel.globalLevelEvent` reads the rule; off, the event is a plain
-                // `levelEvent`.
-                if global && changes.context.rules.global_sound_events {
-                    broadcast_global_level_event(players, except, level, event, pos, data);
-                } else {
-                    let Some(packet) = encode(&LevelEvent {
-                        event,
-                        pos,
-                        data,
-                        global: false,
-                    }) else {
-                        continue;
-                    };
-                    broadcast_near(players, except, corner(pos), LEVEL_EVENT_RANGE, &packet);
-                }
-            }
+            } => send_level_event(
+                players,
+                level,
+                view_distance_blocks,
+                changes.context.rules.global_sound_events,
+                event,
+                pos,
+                data,
+                global,
+                except,
+            ),
             WorldEvent::Sound {
                 sound,
                 source,

@@ -10,10 +10,9 @@
 //! target and does not survive its death. The death sound is the entity's own
 //! (`playSound` at its position, `NEUTRAL`, volume and pitch 1), skipped when silent.
 //!
-//! Saved keys: `Item` after `Projectile`'s common keys (the shared projectile codec
-//! writes `HasBeenShot` too; the eye's owner is never set, so `Owner` stays absent).
-//! The target, life and survive roll are not saved, as in vanilla: a loaded eye flies
-//! straight and shatters.
+//! Saved keys: `Item` only beside the entity's common keys (its own codec branch in
+//! [`super::nbt`]: no `Projectile` common keys, as in vanilla). The target, life and
+//! survive roll are not saved, as in vanilla: a loaded eye flies straight and shatters.
 
 use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};

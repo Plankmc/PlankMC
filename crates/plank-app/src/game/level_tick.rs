@@ -259,6 +259,7 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            i32::from(self.settings.view_distance) * 16,
         );
         self.spawn_from_events(items);
         self.block_changes.context.events.prepend(earlier);

@@ -1857,6 +1857,7 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            i32::from(self.settings.view_distance) * 16,
         );
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
         self.spawn_from_events(item_events);
