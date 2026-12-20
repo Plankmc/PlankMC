@@ -125,6 +125,24 @@ impl Trace {
     }
 }
 
+/// The reusable scratch buffers of ore placement (see
+/// [`FeatureLevel::take_ore_scratch`]).
+pub(crate) struct OreScratch {
+    /// Visited-position bitset words (26.3 placement).
+    pub(crate) tested: Vec<u64>,
+    /// Vein sphere centres and radii.
+    pub(crate) data: Vec<f64>,
+    /// Per-axis squared offsets (26.3) / per-Z squared offsets (26.4).
+    pub(crate) axis: Vec<f64>,
+    /// 26.4 per-column covered Y ranges.
+    pub(crate) column_min_y: Vec<i32>,
+    pub(crate) column_max_y: Vec<i32>,
+    /// 26.4 candidate states of one column.
+    pub(crate) column_states: Vec<u16>,
+    /// 26.4 deferred writes of one column (`(y, state)`).
+    pub(crate) column_writes: Vec<(i32, u16)>,
+}
+
 /// The level features see (vanilla `WorldGenRegion` during the features step).
 pub struct FeatureLevel<'a> {
     chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
@@ -158,6 +176,7 @@ pub struct FeatureLevel<'a> {
     ore_column_min_y: Vec<i32>,
     ore_column_max_y: Vec<i32>,
     ore_column_states: Vec<u16>,
+    ore_column_writes: Vec<(i32, u16)>,
     /// Reused scratch of placed-feature placement: the depth-first stack and its output.
     placement_stack: Vec<(BlockPos, usize)>,
     placement_produced: Vec<BlockPos>,
@@ -254,6 +273,7 @@ impl<'a> FeatureLevel<'a> {
             ore_column_min_y: Vec::new(),
             ore_column_max_y: Vec::new(),
             ore_column_states: Vec::new(),
+            ore_column_writes: Vec::new(),
             placement_stack: Vec::new(),
             placement_produced: Vec::new(),
             last_biome: std::cell::Cell::new(None),
@@ -261,37 +281,38 @@ impl<'a> FeatureLevel<'a> {
     }
 
     /// Takes the ore-placement scratch buffers ([`FeatureLevel::restore_ore_scratch`] puts
-    /// them back): the visited-position bitset, the vein data, the per-axis offsets and
-    /// the per-column covered Y ranges.
-    pub(crate) fn take_ore_scratch(
-        &mut self,
-    ) -> (Vec<u64>, Vec<f64>, Vec<f64>, Vec<i32>, Vec<i32>, Vec<u16>) {
-        (
-            std::mem::take(&mut self.ore_tested),
-            std::mem::take(&mut self.ore_data),
-            std::mem::take(&mut self.ore_axis),
-            std::mem::take(&mut self.ore_column_min_y),
-            std::mem::take(&mut self.ore_column_max_y),
-            std::mem::take(&mut self.ore_column_states),
-        )
+    /// them back): the visited-position bitset, the vein data, the per-axis offsets,
+    /// the per-column covered Y ranges, column states and deferred column writes.
+    pub(crate) fn take_ore_scratch(&mut self) -> OreScratch {
+        OreScratch {
+            tested: std::mem::take(&mut self.ore_tested),
+            data: std::mem::take(&mut self.ore_data),
+            axis: std::mem::take(&mut self.ore_axis),
+            column_min_y: std::mem::take(&mut self.ore_column_min_y),
+            column_max_y: std::mem::take(&mut self.ore_column_max_y),
+            column_states: std::mem::take(&mut self.ore_column_states),
+            column_writes: std::mem::take(&mut self.ore_column_writes),
+        }
     }
 
     /// Puts the ore-placement scratch buffers back.
-    pub(crate) fn restore_ore_scratch(
-        &mut self,
-        tested: Vec<u64>,
-        data: Vec<f64>,
-        axis: Vec<f64>,
-        column_min_y: Vec<i32>,
-        column_max_y: Vec<i32>,
-        column_states: Vec<u16>,
-    ) {
+    pub(crate) fn restore_ore_scratch(&mut self, scratch: OreScratch) {
+        let OreScratch {
+            tested,
+            data,
+            axis,
+            column_min_y,
+            column_max_y,
+            column_states,
+            column_writes,
+        } = scratch;
         self.ore_tested = tested;
         self.ore_data = data;
         self.ore_axis = axis;
         self.ore_column_min_y = column_min_y;
         self.ore_column_max_y = column_max_y;
         self.ore_column_states = column_states;
+        self.ore_column_writes = column_writes;
     }
 
     /// Takes the placed-feature scratch buffers ([`FeatureLevel::restore_placement_scratch`]
@@ -723,6 +744,52 @@ impl<'a> FeatureLevel<'a> {
                     state,
                 );
             }
+        }
+    }
+
+    /// Applies deferred `(y, state)` writes of one column `(x, z)` in order,
+    /// exactly as [`FeatureLevel::set_block_in_section`] on each, but with the
+    /// chunk looked up once and each section resolved once per run of writes
+    /// into it. Writes are distinct positions in increasing Y (ore placement),
+    /// so grouping consecutive same-section writes changes nothing observable.
+    pub(crate) fn write_column_blocks(&mut self, x: i32, z: i32, writes: &[(i32, u16)]) {
+        if writes.is_empty() {
+            return;
+        }
+        let level_min_y = self.min_y;
+        let level_top = self.min_y + self.height;
+        let Some(proto) = self.chunks.get_mut(&ChunkPos::new(x >> 4, z >> 4)) else {
+            return;
+        };
+        let chunk = &mut proto.chunk;
+        let local_x = usize::try_from(x & 15).unwrap_or(0);
+        let local_z = usize::try_from(z & 15).unwrap_or(0);
+        let mut start = 0;
+        while start < writes.len() {
+            let (y, _) = writes[start];
+            if y < level_min_y || y >= level_top {
+                start += 1;
+                continue;
+            }
+            let index = usize::try_from((y - chunk.min_y()) >> 4).unwrap_or(0);
+            let mut end = start + 1;
+            while end < writes.len() {
+                let (next_y, _) = writes[end];
+                if next_y < level_min_y
+                    || next_y >= level_top
+                    || usize::try_from((next_y - chunk.min_y()) >> 4).unwrap_or(0) != index
+                {
+                    break;
+                }
+                end += 1;
+            }
+            if let Some(section) = chunk.section_mut(index) {
+                for &(write_y, state) in &writes[start..end] {
+                    let local_y = usize::try_from(write_y & 15).unwrap_or(0);
+                    section.set_block(local_x, local_y, local_z, state);
+                }
+            }
+            start = end;
         }
     }
 

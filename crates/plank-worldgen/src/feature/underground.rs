@@ -9,7 +9,7 @@ use plank_types::BlockPos;
 use plank_world::HeightmapKind;
 
 use super::config::FeatureKind;
-use super::level::{FeatureLevel, offset};
+use super::level::{FeatureLevel, OreScratch, offset};
 use super::predicate::BlockPredicate;
 use super::provider::{BlockStateProvider, IntProvider};
 use super::{FeatureContext, FeatureError, Placer, Resolver, invalid};
@@ -456,8 +456,15 @@ fn do_place_ore(
     let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
     // Reused across ore features: the visited-position bitset, the vein data and the
     // per-axis normalized offsets.
-    let (mut tested, mut data, mut axis, column_min_y, column_max_y, column_states) =
-        region.take_ore_scratch();
+    let OreScratch {
+        mut tested,
+        mut data,
+        mut axis,
+        column_min_y,
+        column_max_y,
+        column_states,
+        column_writes,
+    } = region.take_ore_scratch();
     tested.clear();
     tested.resize(tested_len.div_ceil(64), 0);
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
@@ -599,14 +606,15 @@ fn do_place_ore(
         }
         index += 1;
     }
-    region.restore_ore_scratch(
+    region.restore_ore_scratch(OreScratch {
         tested,
         data,
         axis,
         column_min_y,
         column_max_y,
         column_states,
-    );
+        column_writes,
+    });
     placed > 0
 }
 
@@ -637,8 +645,15 @@ fn do_place_ore_26_4(
 ) -> bool {
     let sine = Sine::current();
     let mut placed = 0;
-    let (tested, mut data, mut axis, mut column_min_y, mut column_max_y, mut column_states) =
-        region.take_ore_scratch();
+    let OreScratch {
+        tested,
+        mut data,
+        mut axis,
+        mut column_min_y,
+        mut column_max_y,
+        mut column_states,
+        mut column_writes,
+    } = region.take_ore_scratch();
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
     let mut max_radius = 0.0_f64;
     let mut index = 0;
@@ -780,6 +795,11 @@ fn do_place_ore_26_4(
         collect_height_ranges(&target.target, &mut height_ranges);
     }
     let use_match_cache = height_ranges.len() <= 64;
+    // With no air-exposure discard chance the air test never draws and never
+    // reads a neighbour, and candidate states come from the column snapshot,
+    // so this column's writes can be applied at its end (one chunk lookup)
+    // instead of one lookup per written block.
+    let defer_writes = config.discard_chance_on_air_exposure <= 0.0;
     let mut grid_x = touched_min_x;
     while grid_x <= touched_max_x {
         let x = x_start + grid_x;
@@ -797,8 +817,10 @@ fn do_place_ore_26_4(
                     // block. Each position is written at most once here, at its
                     // own turn, so its snapshot state is the state a fresh read
                     // at that turn would give; neighbour (air-exposure) reads
-                    // still go through `region.block` and see the writes.
+                    // still go through `region.block` and, on the non-deferred
+                    // path, see the writes already applied.
                     region.fill_column_states(x, z, y_min, y_max, &mut column_states);
+                    column_writes.clear();
                     let mut cached_match: Option<(u16, u64, Option<usize>)> = None;
                     let mut y = y_min;
                     while y <= y_max {
@@ -827,12 +849,22 @@ fn do_place_ore_26_4(
                         if let Some(target_index) = outcome {
                             let pos = BlockPos::new(x, y, z);
                             if air_exposure_allows(config, region, random, pos) {
-                                region
-                                    .set_block_in_section(pos, config.targets[target_index].state);
+                                if defer_writes {
+                                    column_writes.push((y, config.targets[target_index].state));
+                                } else {
+                                    region.set_block_in_section(
+                                        pos,
+                                        config.targets[target_index].state,
+                                    );
+                                }
                                 placed += 1;
                             }
                         }
                         y += 1;
+                    }
+                    if defer_writes {
+                        region.write_column_blocks(x, z, &column_writes);
+                        column_writes.clear();
                     }
                 }
             }
@@ -840,14 +872,15 @@ fn do_place_ore_26_4(
         }
         grid_x += 1;
     }
-    region.restore_ore_scratch(
+    region.restore_ore_scratch(OreScratch {
         tested,
         data,
         axis,
         column_min_y,
         column_max_y,
         column_states,
-    );
+        column_writes,
+    });
     placed > 0
 }
 
