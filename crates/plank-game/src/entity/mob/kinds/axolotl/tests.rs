@@ -189,6 +189,16 @@ fn m11d_ax_axolotl_bucket_round_trips() {
             data.variant = AxolotlVariant::Cyan;
         }
         mob.living.health = 7.0;
+        let ageable = mob.mob.ageable.as_mut().unwrap();
+        ageable.age = -100;
+        ageable.age_locked = true;
+        let brain = mob.ai.as_deref_mut().unwrap().brain.as_deref_mut().unwrap();
+        brain.memories.register(MemoryId::HasHuntingCooldown);
+        brain.memories.set_with_expiry(
+            MemoryId::HasHuntingCooldown,
+            crate::entity::ai::brain::memory::MemoryValue::Bool(true),
+            50,
+        );
     }
     let stack = {
         let entity = world.context_ref().entities.get(id).unwrap();
