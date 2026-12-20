@@ -1931,8 +1931,8 @@ fn horse_step_sounds_by_block_and_gallop() {
     }
 }
 
-/// 26.4 `AbstractHorse.tickRidden`: the rider's client input also resets the gallop sound
-/// counter (not forward, or backward); 26.3 only the ridden input's forward axis.
+/// 26.4 `AbstractHorse.tickRidden`: the rider's client input resets the gallop sound
+/// counter (not forward, or backward); 26.3 never resets it on the server.
 #[test]
 fn gallop_counter_resets_on_client_input_in_26_4() {
     use plank_data::{GameVersion, game_data};
@@ -1987,6 +1987,52 @@ fn sprint_counter_only_advances_in_26_3() {
                 horse_of(cx.world, id).sprint_counter,
                 expected,
                 "{version:?}"
+            );
+        });
+    }
+}
+
+/// `AbstractHorse.tickRidden`: the ridden input's forward axis never resets the gallop
+/// counter on the server (the authoritative branch is the client's); 26.4 resets from the
+/// rider's last client input only (not forward, or backward).
+#[test]
+fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    // Version, ridden forward axis, client forward, client backward, resets.
+    for (version, ridden_forward, forward, backward, resets) in [
+        (GameVersion::V26_3, 0.0, true, false, false),
+        (GameVersion::V26_3, -1.0, true, false, false),
+        (GameVersion::V26_3, 1.0, true, false, false),
+        (GameVersion::V26_4, 0.0, true, false, false),
+        (GameVersion::V26_4, 1.0, true, false, false),
+        (GameVersion::V26_4, 1.0, false, false, true),
+        (GameVersion::V26_4, 1.0, true, true, true),
+    ] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+            let id = world.add_mob("minecraft:horse", AT);
+            edit_horse(&mut world, id, |h| h.gallop_sound_counter = 7);
+            let mut players = world.memory_players().clone();
+            players.set_ride_input(
+                PLAYER,
+                crate::entity::riding::RideInput {
+                    forward,
+                    backward,
+                    ..Default::default()
+                },
+            );
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, ridden_forward));
+            assert_eq!(
+                horse_of(cx.world, id).gallop_sound_counter,
+                if resets { 0 } else { 7 },
+                "{version:?} ridden={ridden_forward} forward={forward} backward={backward}"
             );
         });
     }
