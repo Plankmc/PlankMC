@@ -1275,15 +1275,17 @@ impl ServerState {
                     source,
                     volume,
                     pitch,
+                    exclude_self,
                 } => {
                     let pos = player.pos();
-                    crate::game::inventory::play_sound_now(
+                    crate::game::inventory::play_sound_now_except(
                         self,
                         sound,
                         source,
                         [pos.x, pos.y, pos.z],
                         volume,
                         pitch,
+                        exclude_self.then_some(connection),
                     );
                 }
                 LivingEvent::OwnEntityEvent(event) => {

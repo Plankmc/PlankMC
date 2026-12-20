@@ -247,9 +247,19 @@ fn eat_completion_order_in(version: plank_data::GameVersion) {
                 sound,
                 source,
                 volume,
+                exclude_self,
                 ..
-            }
-            | LivingEvent::LevelSound {
+            } => format!(
+                "{} {source:?} {volume} others_only={exclude_self}",
+                if *sound == eat {
+                    "eat"
+                } else if *sound == burp {
+                    "burp"
+                } else {
+                    "?"
+                }
+            ),
+            LivingEvent::LevelSound {
                 sound,
                 source,
                 volume,
@@ -271,7 +281,10 @@ fn eat_completion_order_in(version: plank_data::GameVersion) {
     assert_eq!(shape[0], "event 9");
     assert!(shape[1].starts_with("eat players") && shape[1].ends_with("others_only=true"));
     let (eat_expect, burp_expect) = if version == GameVersion::V26_4 {
-        ("eat Players 1", "burp players 0.5 others_only=false")
+        (
+            "eat Players 1 others_only=true",
+            "burp players 0.5 others_only=true",
+        )
     } else {
         ("eat Neutral 1", "burp Players 0.5")
     };
