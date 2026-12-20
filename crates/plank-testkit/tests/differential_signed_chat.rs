@@ -31,9 +31,10 @@ use anyhow::Result;
 use plank_config::PlankConfig;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::play::clientbound as cb;
+use plank_protocol::packets::configuration::ClientInformation;
 use plank_protocol::packets::play::{
-    Chat, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat, PlayerInfoUpdate,
-    SystemChat, player_info_action,
+    Chat, ClientInformationPacket, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat,
+    PlayerInfoUpdate, SystemChat, player_info_action,
 };
 use plank_protocol::types::{BoundedString, VarInt};
 use plank_testkit::auth_server::{FakeMode, FakeServices};
@@ -471,4 +472,86 @@ fn signed_chat_matches_paper() {
         paper.shorter_kick.as_deref(),
         Some("multiplayer.disconnect.expired_public_key")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chat spam
+// ---------------------------------------------------------------------------------------------
+
+/// Joins, switches to Commands Only, sends one refused chat message (waiting for its
+/// `chat.cannotSend` notice), then a burst of three more; returns the kick that ends the
+/// session, if any. The chat spam threshold is two seconds: the first message is under it,
+/// the burst is not, so only a server that counts refused attempts kicks.
+async fn spam_script(addr: SocketAddr) -> Result<Option<String>> {
+    let mut session = Session::join(addr, "Spammer").await?;
+    session.wait_ready().await?;
+    session.pump_for(Duration::from_millis(200)).await?;
+    session
+        .send(&ClientInformationPacket(ClientInformation {
+            language: BoundedString("en_us".to_owned()),
+            view_distance: 10,
+            chat_visibility: VarInt(1),
+            chat_colors: true,
+            skin_parts: 0x7F,
+            main_hand: VarInt(1),
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: VarInt(0),
+        }))
+        .await?;
+    let notices = count(session.trace(), cb::SYSTEM_CHAT);
+    let message = |i: usize| Chat {
+        message: BoundedString(format!("spam {i}")),
+        timestamp: now_ms(),
+        salt: 0,
+        signature: None,
+        last_seen: LastSeenUpdate::default(),
+    };
+    session.send(&message(0)).await?;
+    // The refusal proves the server applied the Commands Only visibility before the burst.
+    session
+        .pump_until(WAIT, &mut |t| count(t, cb::SYSTEM_CHAT) > notices)
+        .await?;
+    let batch: Vec<Chat> = (1..4).map(message).collect();
+    session.send_batch(&batch).await?;
+    Ok(kick_within(&mut session, WAIT).await)
+}
+
+/// Paper counts refused chat attempts (Commands Only) toward its spam threshold, so a
+/// configured threshold kicks on both servers, and the kick reason matches.
+#[test]
+#[ignore = "starts a throwaway Paper in Docker; run with --run-ignored all"]
+fn chat_spam_kick_matches_paper() {
+    let empty = tempfile::tempdir().unwrap();
+    let paper = ThrowawayPaper::start(
+        &empty.path().join("new"),
+        &PaperProps::flat(VIEW_DISTANCE).with("chat-spam-threshold-seconds", "2"),
+    )
+    .unwrap();
+    println!("Paper build: {}", paper.build());
+    let paper_kick = runtime().block_on(spam_script(paper.addr())).unwrap();
+
+    let mut settings = reference_settings();
+    settings.view_distance = VIEW_DISTANCE;
+    settings.simulation_distance = VIEW_DISTANCE;
+    settings.chat_spam_threshold_seconds = 2;
+    let server = start_plank_with(
+        TempWorld::empty().unwrap(),
+        settings,
+        reference_world(Path::new("unused")),
+        None,
+        PlankConfig::default(),
+    )
+    .unwrap();
+    let plank_kick = runtime()
+        .block_on(spam_script(server.local_addr()))
+        .unwrap();
+    server.shutdown();
+
+    assert_eq!(
+        paper_kick.as_deref(),
+        Some("disconnect.spam"),
+        "Paper kicks a Commands Only sender for spam"
+    );
+    assert_eq!(plank_kick, paper_kick, "Paper vs Plank");
 }
