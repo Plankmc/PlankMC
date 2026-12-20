@@ -195,18 +195,27 @@ pub fn start(
     UseStart::Started
 }
 
-/// `Item.onUseTick` of the stack in use, `remaining` ticks before the countdown (B32): the
-/// consumable's sounds, the crossbow's charge, the spear's kinetic charge.
+/// `ItemStack.onUseTick` of the stack in use, `remaining` ticks before the countdown (B32):
+/// the consumable's sounds for any stack carrying one, then the kinetic weapon's hits when
+/// the stack has one, else the item's own per-tick work (the crossbow's charge, the brush,
+/// the bundle's throws).
 pub fn on_use_tick(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     stack: &ItemStack,
     remaining: i32,
 ) {
+    // `Consumable.shouldEmitParticlesAndSounds` runs before the item's own tick and is not
+    // exclusive with it.
+    consume::on_use_tick(state, ctx, stack);
+    // `if (kineticWeapon != null && !level.isClientSide()) ... else getItem().onUseTick(...)`.
+    if stack.has(ComponentType::KINETIC_WEAPON) {
+        crate::combat::spear::kinetic_tick(state, ctx, stack, remaining);
+        return;
+    }
     match kind(stack) {
-        UseKind::Consumable => consume::on_use_tick(state, ctx, stack),
+        UseKind::Consumable => {}
         UseKind::Crossbow => shoot::crossbow_use_tick(state, ctx, stack, remaining),
-        UseKind::Spear => crate::combat::spear::kinetic_tick(state, ctx, stack, remaining),
         UseKind::Brush => crate::block_entity::brushable::on_use_tick(state, ctx, stack, remaining),
         UseKind::Bundle => bundle::on_use_tick(state, ctx, stack, remaining),
         _ => {}
