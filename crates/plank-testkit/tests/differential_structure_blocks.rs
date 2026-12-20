@@ -531,6 +531,77 @@ fn jigsaw_edit_generate_26_4() {
     );
 }
 
+/// A 48-block wall saved through a structure block and loaded at the east edge of chunk
+/// (0, 0), so it spans chunks (0, 0) to (3, 0): the far cells are checked by name, past
+/// the origin chunk's neighbours.
+async fn large_wall_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmds(&[
+        "fill 2 -60 2 49 -60 2 minecraft:stone",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.name = "test:wall".to_owned();
+    save.offset = (2, 0, 2);
+    save.size = (48, 1, 1);
+    save.ignore_entities = true;
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "fill 2 -60 2 49 -60 2 minecraft:air",
+        "setblock 14 -60 0 minecraft:structure_block[mode=load]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let mut load = packet(BlockPos::new(14, -60, 0), StructureUpdateType::LoadArea);
+    load.name = "test:wall".to_owned();
+    load.offset = (0, 0, 0);
+    load.size = (48, 1, 1);
+    structure_packet(lab, &load).await?;
+    lab.s.run_ticks("the large load", 3).await?;
+    lab.window("large wall load", from, Style::QUIET, &sb_line);
+    for (holder, x) in [
+        ("#w0", 14),
+        ("#w1", 31),
+        ("#w2", 32),
+        ("#w3", 47),
+        ("#w4", 61),
+    ] {
+        lab.cmd(&format!(
+            "execute if block {x} -60 0 minecraft:stone run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} at x={x} is not stone (got {value})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn large_template_wall() {
+    differential("structure_blocks_large_template_wall", |lab| {
+        Box::pin(large_wall_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn large_template_wall_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(&setup, "structure_blocks_large_template_wall_26_4", |lab| {
+        Box::pin(large_wall_body(lab))
+    });
+}
+
 #[test]
 #[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
 fn save_load_detect_26_4() {

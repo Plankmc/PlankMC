@@ -2023,34 +2023,83 @@ pub(crate) fn place_template_in(
     seed: i64,
     strict: bool,
 ) -> PlaceOutcome {
-    use crate::structure::template::{
-        PlaceSettings, Processor, SettingsRandom, place_in_world, template,
-    };
+    use crate::structure::template::template;
 
     let Ok(template) = template(template_id) else {
         return PlaceOutcome::Failed;
     };
+    let processor_integrity = (integrity < 1.0).then_some(integrity);
+    place_template_inner(
+        level,
+        &template,
+        pos,
+        rotation,
+        mirror,
+        false,
+        processor_integrity,
+        seed,
+        strict,
+        true,
+    )
+}
+
+/// One template placement on a live level, shared by `/place template` and a structure
+/// block's load: the settings carry the entity switch and strictness, a partial integrity
+/// adds the block-rot processor, and the placement writes straight to the level — every
+/// chunk the template's box covers (plus one chunk of margin) is snapshotted and writable,
+/// never cut off past the origin's neighbours. `check_loaded` is the command's loaded-chunk
+/// precheck (the position chunk to its far corner); a structure block load has none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeInWorld"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the shared placement body of placeTemplate and placeStructure"
+)]
+fn place_template_inner(
+    level: &mut dyn PlaceLevel,
+    template: &crate::structure::template::Template,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    ignore_entities: bool,
+    processor_integrity: Option<f32>,
+    seed: i64,
+    strict: bool,
+    check_loaded: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::{PlaceSettings, Processor, SettingsRandom, place_in_world};
+
     let mut settings = PlaceSettings {
         rotation,
         mirror,
+        ignore_entities,
         known_shape: strict,
         ..PlaceSettings::default()
     };
-    if integrity < 1.0 {
+    if let Some(integrity) = processor_integrity {
         settings.random = SettingsRandom::Placement;
         settings.processors.push(Processor::BlockRot {
             rottable: None,
             integrity,
         });
     }
-    // Vanilla checks every chunk from the position to the template's far corner is loaded.
-    let size = template.raw_size();
-    let min_chunk = pos.chunk();
-    let max_chunk = BlockPos::new(pos.x + size.0, pos.y + size.1, pos.z + size.2).chunk();
-    for chunk_x in min_chunk.x..=max_chunk.x {
-        for chunk_z in min_chunk.z..=max_chunk.z {
-            if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
-                return PlaceOutcome::NotLoaded;
+    if check_loaded {
+        // Vanilla checks every chunk from the position to the template's far corner is loaded.
+        let size = template.raw_size();
+        let min_chunk = pos.chunk();
+        let max_chunk = BlockPos::new(
+            pos.x.saturating_add(size.0),
+            pos.y.saturating_add(size.1),
+            pos.z.saturating_add(size.2),
+        )
+        .chunk();
+        for chunk_x in min_chunk.x..=max_chunk.x {
+            for chunk_z in min_chunk.z..=max_chunk.z {
+                if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
+                    return PlaceOutcome::NotLoaded;
+                }
             }
         }
     }
@@ -2058,13 +2107,26 @@ pub(crate) fn place_template_in(
     let mut random = crate::random::Random::legacy(seed);
     let chunk = pos.chunk();
     let world_seed = level.seed();
-    let placed = crate::live::run_place(
+    // The snapshot and write area cover the template's whole box, one chunk beyond it for
+    // the reads and shape updates at its edge.
+    let bbox = template.bounding_box_for(&settings, pos);
+    let min_chunk = ChunkPos::new(
+        (bbox.min_x >> 4).saturating_sub(1),
+        (bbox.min_z >> 4).saturating_sub(1),
+    );
+    let max_chunk = ChunkPos::new(
+        (bbox.max_x >> 4).saturating_add(1),
+        (bbox.max_z >> 4).saturating_add(1),
+    );
+    let placed = crate::live::run_place_area(
         level,
         chunk,
+        min_chunk,
+        max_chunk,
         world_seed,
         &mut random,
         |feature_level, random| {
-            place_in_world(feature_level, &template, pos, pos, &settings, random, flags).placed
+            place_in_world(feature_level, template, pos, pos, &settings, random, flags).placed
         },
     );
     if placed {
@@ -2092,54 +2154,22 @@ pub(crate) fn place_template_nbt_in(
     seed: i64,
     strict: bool,
 ) -> PlaceOutcome {
-    use crate::structure::template::{
-        PlaceSettings, Processor, SettingsRandom, from_nbt, place_in_world,
-    };
+    use crate::structure::template::from_nbt;
 
     let template = from_nbt(template_nbt);
-    let mut settings = PlaceSettings {
+    let processor_integrity = (integrity < 1.0).then(|| integrity.clamp(0.0, 1.0));
+    place_template_inner(
+        level,
+        &template,
+        pos,
         rotation,
         mirror,
         ignore_entities,
-        known_shape: strict,
-        ..PlaceSettings::default()
-    };
-    if integrity < 1.0 {
-        settings.random = SettingsRandom::Placement;
-        settings.processors.push(Processor::BlockRot {
-            rottable: None,
-            integrity: integrity.clamp(0.0, 1.0),
-        });
-    }
-    // Vanilla checks every chunk from the position to the template's far corner is loaded.
-    let size = template.raw_size();
-    let min_chunk = pos.chunk();
-    let max_chunk = BlockPos::new(pos.x + size.0, pos.y + size.1, pos.z + size.2).chunk();
-    for chunk_x in min_chunk.x..=max_chunk.x {
-        for chunk_z in min_chunk.z..=max_chunk.z {
-            if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
-                return PlaceOutcome::NotLoaded;
-            }
-        }
-    }
-    let flags = 2 | if strict { 816 } else { 0 };
-    let mut random = crate::random::Random::legacy(seed);
-    let chunk = pos.chunk();
-    let world_seed = level.seed();
-    let placed = crate::live::run_place(
-        level,
-        chunk,
-        world_seed,
-        &mut random,
-        |feature_level, random| {
-            place_in_world(feature_level, &template, pos, pos, &settings, random, flags).placed
-        },
-    );
-    if placed {
-        PlaceOutcome::Placed
-    } else {
-        PlaceOutcome::Failed
-    }
+        processor_integrity,
+        seed,
+        strict,
+        true,
+    )
 }
 
 impl ChunkGenerator for NoiseChunkGenerator {

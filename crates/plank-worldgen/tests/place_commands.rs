@@ -150,6 +150,61 @@ fn places_a_template_with_rotation_and_integrity() {
     assert!(level.filled(BlockPos::new(0, 64, 0), 12) > 100);
 }
 
+/// A 48-block stone wall template file (`size` [48, 1, 1], one stone palette entry).
+fn wall_template_nbt() -> Compound {
+    use plank_nbt::Tag;
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let blocks: Vec<Tag> = (0..48)
+        .map(|x| {
+            Tag::Compound(
+                Compound::new()
+                    .with("pos", ints([x, 0, 0]))
+                    .with("state", 0),
+            )
+        })
+        .collect();
+    Compound::new()
+        .with("size", ints([48, 1, 1]))
+        .with(
+            "palette",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:stone"),
+            )]),
+        )
+        .with("blocks", Tag::List(blocks))
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023)
+}
+
+/// A template spanning more than the origin chunk and its neighbours places every
+/// block it covers: the official placement writes straight to the level, so a wall
+/// from the east edge of chunk (0, 0) to chunk (3, 0) stands whole.
+#[test]
+fn a_large_template_places_past_the_origin_neighbours() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let mut level = TestPlace::new();
+    let placed = plank_worldgen::place_structure_template(
+        &mut level,
+        &wall_template_nbt(),
+        BlockPos::new(14, 64, 0),
+        0,
+        0,
+        false,
+        1.0,
+        0,
+        false,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in [14, 31, 32, 47, 61] {
+        assert_eq!(
+            level.world.state(BlockPos::new(x, 64, 0)),
+            stone,
+            "the wall is cut off before x={x}"
+        );
+    }
+}
+
 #[test]
 fn places_a_jigsaw_structure() {
     plank_mojang::testing::install_templates().expect("official server jar");

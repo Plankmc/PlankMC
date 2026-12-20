@@ -129,6 +129,10 @@ impl Trace {
 pub struct FeatureLevel<'a> {
     chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
     center: ChunkPos,
+    /// The writable chunk rectangle (inclusive); the centre's 3×3 by default, wider for a
+    /// live placement that writes straight to the level over a whole template.
+    write_min: ChunkPos,
+    write_max: ChunkPos,
     seed: i64,
     zoom_seed: i64,
     sea_level: i32,
@@ -229,6 +233,8 @@ impl<'a> FeatureLevel<'a> {
         });
         Self {
             chunks,
+            write_min: ChunkPos::new(center.x - 1, center.z - 1),
+            write_max: ChunkPos::new(center.x + 1, center.z + 1),
             center,
             seed,
             zoom_seed: plank_game::environment::biome_zoom::hashed_seed(seed),
@@ -287,6 +293,33 @@ impl<'a> FeatureLevel<'a> {
     ) {
         self.placement_stack = stack;
         self.placement_produced = produced;
+    }
+
+    /// Widens the writable chunk rectangle to `min..=max` (inclusive): a live placement
+    /// that writes straight to the level over a whole template, instead of the centre's
+    /// 3×3 generation neighbourhood.
+    #[must_use]
+    pub fn with_write_area(mut self, min: ChunkPos, max: ChunkPos) -> Self {
+        self.write_min = min;
+        self.write_max = max;
+        self
+    }
+
+    /// Sets the build height from the live level's own dimensions, for a placement whose
+    /// centre chunk is not in the snapshot (an unloaded origin).
+    #[must_use]
+    pub fn with_dimensions(mut self, min_y: i32, height: i32) -> Self {
+        self.min_y = min_y;
+        self.height = height;
+        self
+    }
+
+    /// Whether `chunk` is inside the writable rectangle.
+    const fn in_write_area(&self, chunk: ChunkPos) -> bool {
+        chunk.x >= self.write_min.x
+            && chunk.x <= self.write_max.x
+            && chunk.z >= self.write_min.z
+            && chunk.z <= self.write_max.z
     }
 
     /// Reads `facts` as the live level's difficulty, clocks and moon (a new world's by
@@ -520,10 +553,10 @@ impl<'a> FeatureLevel<'a> {
         physics::state(self.block(pos)).map_or(physics::Fluid::Empty, |state| state.fluid)
     }
 
-    /// `ensureCanWrite`: the chunk of `pos` is in the 3×3 write zone.
+    /// `ensureCanWrite`: the chunk of `pos` is in the write zone (the centre's 3×3, or the
+    /// wider rectangle of [`FeatureLevel::with_write_area`]).
     pub fn can_write(&self, pos: BlockPos) -> bool {
-        let chunk = pos.chunk();
-        (chunk.x - self.center.x).abs() <= 1 && (chunk.z - self.center.z).abs() <= 1
+        self.in_write_area(pos.chunk())
     }
 
     /// `setBlock(pos, state, flags)`: whether the write was accepted (in the write zone).
@@ -652,8 +685,7 @@ impl<'a> FeatureLevel<'a> {
     /// (26.3, and 26.4 while generating) answers its cell as before.
     pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
         let chunk_pos = ChunkPos::new(quart_x >> 2, quart_z >> 2);
-        let near =
-            (chunk_pos.x - self.center.x).abs() <= 1 && (chunk_pos.z - self.center.z).abs() <= 1;
+        let near = self.in_write_area(chunk_pos);
         match self.proto(chunk_pos) {
             Some(proto) if near => {
                 let chunk = &proto.chunk;
