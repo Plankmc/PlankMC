@@ -136,7 +136,7 @@ impl PlayerActionKind {
     /// The 26.3 ordinal (the list before 26.4 inserted [`Self::CancelUseItem`]).
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // at most 8
     pub fn ordinal(self) -> i32 {
-        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
     }
 
     /// The wire ordinal of `version`, `None` for an action that version does not have
@@ -345,7 +345,7 @@ impl StructureUpdateType {
 
     /// The wire ordinal.
     pub fn ordinal(self) -> i32 {
-        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
     }
 
     fn from_ordinal(ordinal: i32) -> Option<Self> {
@@ -388,7 +388,7 @@ impl StructureModeKind {
 
     /// The wire ordinal.
     pub fn ordinal(self) -> i32 {
-        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
     }
 
     fn from_ordinal(ordinal: i32) -> Option<Self> {
@@ -429,7 +429,7 @@ impl StructureMirror {
 
     /// The wire ordinal.
     pub fn ordinal(self) -> i32 {
-        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
     }
 
     fn from_ordinal(ordinal: i32) -> Option<Self> {
@@ -478,7 +478,7 @@ impl StructureRotation {
 
     /// The wire id.
     pub fn ordinal(self) -> i32 {
-        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
     }
 
     fn from_id(id: i32) -> Self {
@@ -511,6 +511,10 @@ pub const MAX_STRUCTURE_SIZE: i32 = 48;
 /// decode (-48..=48 and 0..=48 per axis), as is the integrity (0..=1); the four switches
 /// travel as one flags byte (ignore entities 1, show air 2, show bounding box 4, strict 8).
 #[derive(Debug, Clone, PartialEq, Packet)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the packet carries four independent switches in one flags byte"
+)]
 #[packet(id = sb::SET_STRUCTURE_BLOCK)]
 pub struct SetStructureBlock {
     /// The block.
@@ -553,6 +557,10 @@ fn write_axis_byte(value: i32, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     u8::try_from(value.rem_euclid(256)).unwrap_or(0).encode(out)
 }
 
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "the wire byte is a signed axis value"
+)]
 fn read_axis_byte(input: &mut &[u8], min: i32, max: i32) -> Result<i32, DecodeError> {
     let byte = u8::decode(input)?;
     #[allow(clippy::cast_sign_loss)]
@@ -1410,6 +1418,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::cast_sign_loss,
+        reason = "the raw bytes are signed axis values on purpose"
+    )]
     fn set_structure_block_round_trip_and_clamps() {
         let packet = SetStructureBlock {
             pos: BlockPos::new(1, 64, -2),

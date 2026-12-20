@@ -218,7 +218,8 @@ async fn save_load_detect_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     let mut scan = packet(BlockPos::new(10, -60, 10), StructureUpdateType::ScanArea);
     scan.mode = StructureModeKind::Save;
-    scan.name = "test:scan".to_owned();
+    scan.name.clear();
+    scan.name.push_str("test:scan");
     structure_packet(lab, &scan).await?;
     for path in ["posX", "posY", "posZ", "sizeX", "sizeY", "sizeZ"] {
         get_field(lab, BlockPos::new(10, -60, 10), path).await?;
@@ -420,13 +421,14 @@ fn read_template_file(world: &Path) -> Result<Compound> {
             anyhow::bail!(
                 "expected the template at {}; the world holds: {}",
                 expected.display(),
-                std::fs::read_dir(world)
-                    .map(|entries| entries
+                match std::fs::read_dir(world) {
+                    Ok(entries) => entries
                         .flatten()
                         .map(|e| e.file_name().to_string_lossy().into_owned())
                         .collect::<Vec<_>>()
-                        .join(", "))
-                    .unwrap_or_default()
+                        .join(", "),
+                    Err(_) => String::new(),
+                }
             );
         }
         found.into_iter().next().unwrap()
@@ -476,40 +478,46 @@ fn normalize(tag: &mut Tag) {
 
 /// Every place `a` and `b` differ, as dotted paths (for the failure message), capped so
 /// a wholly different file does not flood the log.
-fn all_differences(a: &Tag, b: &Tag, path: &str, out: &mut Vec<String>) {
+fn all_differences(left: &Tag, right: &Tag, path: &str, out: &mut Vec<String>) {
     if out.len() >= 40 {
         return;
     }
-    match (a, b) {
-        (Tag::Compound(x), Tag::Compound(y)) => {
-            let mut keys: Vec<String> = x
+    match (left, right) {
+        (Tag::Compound(left_map), Tag::Compound(right_map)) => {
+            let mut keys: Vec<String> = left_map
                 .iter()
                 .map(|(key, _)| key.to_owned())
-                .chain(y.iter().map(|(key, _)| key.to_owned()))
+                .chain(right_map.iter().map(|(key, _)| key.to_owned()))
                 .collect();
             keys.sort();
             keys.dedup();
             for key in keys {
                 let here = format!("{path}/{key}");
-                match (x.get(key.as_str()), y.get(key.as_str())) {
-                    (Some(u), Some(v)) => all_differences(u, v, &here, out),
+                match (left_map.get(key.as_str()), right_map.get(key.as_str())) {
+                    (Some(left_value), Some(right_value)) => {
+                        all_differences(left_value, right_value, &here, out);
+                    }
                     (Some(_), None) => out.push(format!("{here}: only in the first")),
                     (None, Some(_)) => out.push(format!("{here}: only in the second")),
                     (None, None) => {}
                 }
             }
         }
-        (Tag::List(x), Tag::List(y)) => {
-            if x.len() != y.len() {
-                out.push(format!("{path}: {} entries against {}", x.len(), y.len()));
+        (Tag::List(left_list), Tag::List(right_list)) => {
+            if left_list.len() != right_list.len() {
+                out.push(format!(
+                    "{path}: {} entries against {}",
+                    left_list.len(),
+                    right_list.len()
+                ));
                 return;
             }
-            for (i, (u, v)) in x.iter().zip(y).enumerate() {
-                all_differences(u, v, &format!("{path}[{i}]"), out);
+            for (index, (left_item, right_item)) in left_list.iter().zip(right_list).enumerate() {
+                all_differences(left_item, right_item, &format!("{path}[{index}]"), out);
             }
         }
-        _ if a == b => {}
-        _ => out.push(format!("{path}: {a:?} against {b:?}")),
+        _ if left == right => {}
+        _ => out.push(format!("{path}: {left:?} against {right:?}")),
     }
 }
 

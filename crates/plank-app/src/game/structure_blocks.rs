@@ -156,7 +156,6 @@ pub(crate) fn set_structure_block(
         return;
     }
     let pos = packet.pos;
-    let message: Option<plank_types::TextComponent>;
     let current = {
         let mut world = state.level_blocks();
         if fields(&world, pos).is_none() || !is_structure_block(world.state(pos)) {
@@ -171,7 +170,7 @@ pub(crate) fn set_structure_block(
             this.size = packet.size;
             this.mirror = packet_mirror(packet.mirror);
             this.rotation = packet_rotation(packet.rotation);
-            this.metadata = packet.data.clone();
+            this.metadata.clone_from(&packet.data);
             this.ignore_entities = packet.ignore_entities;
             this.strict = packet.strict;
             this.show_air = packet.show_air;
@@ -187,68 +186,7 @@ pub(crate) fn set_structure_block(
     let Some(current) = current else {
         return;
     };
-    if current.has_structure_name() {
-        let name = current.name.clone();
-        let arg = |name: &str| {
-            vec![TranslationArg::Component(plank_types::TextComponent::text(
-                name.to_owned(),
-            ))]
-        };
-        message = match packet.update_type {
-            StructureUpdateType::UpdateData => None,
-            StructureUpdateType::SaveArea => Some(if save_structure(state, pos, &current, true) {
-                plank_types::TextComponent::translatable_with(
-                    "structure_block.save_success",
-                    arg(&name),
-                )
-            } else {
-                plank_types::TextComponent::translatable_with(
-                    "structure_block.save_failure",
-                    arg(&name),
-                )
-            }),
-            StructureUpdateType::LoadArea => Some(if !is_loadable(state, &current) {
-                plank_types::TextComponent::translatable_with(
-                    "structure_block.load_not_found",
-                    arg(&name),
-                )
-            } else if place_if_same_size(state, pos, &current) {
-                plank_types::TextComponent::translatable_with(
-                    "structure_block.load_success",
-                    arg(&name),
-                )
-            } else {
-                plank_types::TextComponent::translatable_with(
-                    "structure_block.load_prepare",
-                    arg(&name),
-                )
-            }),
-            StructureUpdateType::ScanArea => {
-                let detected = {
-                    let mut world = state.level_blocks();
-                    plank_game::blocks::structure_block::detect_size(&mut world, pos)
-                };
-                Some(if detected {
-                    plank_types::TextComponent::translatable_with(
-                        "structure_block.size_success",
-                        arg(&name),
-                    )
-                } else {
-                    plank_types::TextComponent::translatable_with(
-                        "structure_block.size_failure",
-                        Vec::new(),
-                    )
-                })
-            }
-        };
-    } else {
-        message = Some(plank_types::TextComponent::translatable_with(
-            "structure_block.invalid_structure_name",
-            vec![TranslationArg::Component(plank_types::TextComponent::text(
-                packet.name.clone(),
-            ))],
-        ));
-    }
+    let message = update_message(state, packet, pos, &current);
     if let Some(content) = message
         && let Some(player) = state.players.get_mut(&connection)
     {
@@ -256,6 +194,70 @@ pub(crate) fn set_structure_block(
             content,
             overlay: false,
         });
+    }
+}
+
+/// The chat answer to a packet's update (the official `structure_block.*` messages), or
+/// none for a plain data update. An absent structure name is answered with the raw packet
+/// name.
+fn update_message(
+    state: &mut ServerState,
+    packet: &SetStructureBlock,
+    pos: BlockPos,
+    current: &Fields,
+) -> Option<plank_types::TextComponent> {
+    if !current.has_structure_name() {
+        return Some(plank_types::TextComponent::translatable_with(
+            "structure_block.invalid_structure_name",
+            vec![TranslationArg::Component(plank_types::TextComponent::text(
+                packet.name.clone(),
+            ))],
+        ));
+    }
+    let name = &current.name;
+    let arg = |text: &str| {
+        vec![TranslationArg::Component(plank_types::TextComponent::text(
+            text.to_owned(),
+        ))]
+    };
+    let named = |key: &'static str| {
+        Some(plank_types::TextComponent::translatable_with(
+            key,
+            arg(name),
+        ))
+    };
+    match packet.update_type {
+        StructureUpdateType::UpdateData => None,
+        StructureUpdateType::SaveArea => {
+            if save_structure(state, pos, current, true) {
+                named("structure_block.save_success")
+            } else {
+                named("structure_block.save_failure")
+            }
+        }
+        StructureUpdateType::LoadArea => {
+            if !is_loadable(state, current) {
+                named("structure_block.load_not_found")
+            } else if place_if_same_size(state, pos, current) {
+                named("structure_block.load_success")
+            } else {
+                named("structure_block.load_prepare")
+            }
+        }
+        StructureUpdateType::ScanArea => {
+            let detected = {
+                let mut world = state.level_blocks();
+                plank_game::blocks::structure_block::detect_size(&mut world, pos)
+            };
+            if detected {
+                named("structure_block.size_success")
+            } else {
+                Some(plank_types::TextComponent::translatable_with(
+                    "structure_block.size_failure",
+                    Vec::new(),
+                ))
+            }
+        }
     }
 }
 
@@ -473,17 +475,17 @@ pub(crate) fn save_structure(
         let world = state.level_blocks();
         fill_from_world(&world, origin, fields.size, !fields.ignore_entities)
     };
-    let (nbt, size) = match &filled {
-        Some(filled) => (filled.clone(), fields.size),
-        None => {
-            // A size with a zero axis fills nothing: the cached template stands.
-            let cached = template_or_create(state, id.as_str());
-            let nbt = match &cached.source {
-                TemplateSource::Nbt(nbt) => nbt.clone(),
-                TemplateSource::Jar(_) => empty_template_nbt(),
-            };
-            (nbt, cached.size)
-        }
+    let (nbt, size) = if let Some(filled) = &filled {
+        (filled.clone(), fields.size)
+    } else {
+        // A size with a zero axis fills nothing: the cached template stands.
+        let cached = template_or_create(state, id.as_str());
+        let nbt = if let TemplateSource::Nbt(nbt) = &cached.source {
+            nbt.clone()
+        } else {
+            empty_template_nbt()
+        };
+        (nbt, cached.size)
     };
     let data = TemplateData {
         size,
@@ -498,6 +500,13 @@ pub(crate) fn save_structure(
     } else {
         true
     }
+}
+
+/// One block of the area being filled, before the placement ordering.
+struct Info {
+    pos: (i32, i32, i32),
+    state: u16,
+    nbt: Option<Compound>,
 }
 
 /// `fillFromWorld`: the file NBT of the area at `origin` of `size`, or `None` when any
@@ -526,11 +535,6 @@ fn fill_from_world(
         origin.y.max(far.y),
         origin.z.max(far.z),
     );
-    struct Info {
-        pos: (i32, i32, i32),
-        state: u16,
-        nbt: Option<Compound>,
-    }
     let mut full: Vec<Info> = Vec::new();
     let mut others: Vec<Info> = Vec::new();
     let mut with_nbt: Vec<Info> = Vec::new();
@@ -669,6 +673,10 @@ fn fill_entity_list(world: &dyn BlockWorld, min: BlockPos, max: BlockPos) -> Vec
     entities
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a relative entity position fits a block coordinate"
+)]
 fn entity_info(entity: &Entity, min: BlockPos) -> Option<Tag> {
     let nbt = plank_game::entity::nbt::encode(entity)?;
     let pos = entity.base.pos;

@@ -821,7 +821,7 @@ impl ServerState {
             S::EntityTagQuery(query) => self.entity_tag_query(connection, query),
             S::SetGameRule(packet) => self.set_game_rule_packet(connection, &packet),
             S::SetStructureBlock(packet) => {
-                structure_blocks::set_structure_block(self, connection, &packet)
+                structure_blocks::set_structure_block(self, connection, &packet);
             }
             // M9 R8: the crafter menu's slot toggles.
             S::ContainerSlotStateChanged(p) => containers::slot_state_changed(

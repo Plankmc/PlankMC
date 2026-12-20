@@ -171,6 +171,10 @@ fn with_mode(state: u16, mode: Mode) -> u16 {
 
 /// The saved fields of a structure block entity.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the saved keys"
+)]
 pub struct Fields {
     /// `name`: the structure name as its identifier text, or empty when it has none.
     pub name: String,
@@ -332,7 +336,8 @@ impl Fields {
 
     /// `createdBy`: the author's plain-text name is the placer.
     pub fn created_by(&mut self, name: &str) {
-        self.author = name.to_owned();
+        self.author.clear();
+        self.author.push_str(name);
     }
 }
 

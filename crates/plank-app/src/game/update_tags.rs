@@ -55,7 +55,7 @@ pub(crate) fn update_tag(kind: u32, state: u16, saved: &Compound) -> Option<Comp
             plank_game::blocks::structure_block::Fields::decode(saved).encode(&mut tag);
         }
         "minecraft:jigsaw" | "minecraft:test_block" | "minecraft:test_instance_block" => {
-            custom_data(saved, &mut tag)
+            custom_data(saved, &mut tag);
         }
         "minecraft:end_gateway" => end_gateway(saved, &mut tag),
         "minecraft:conduit" => copy_uuid(saved, &mut tag, "Target"),

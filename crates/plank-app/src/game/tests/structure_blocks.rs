@@ -293,6 +293,7 @@ fn invalid_name_message() {
 /// Save a small build, then load it elsewhere: the chat answers, the saved template in
 /// storage, and the placed blocks.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one linear save-then-load scenario")]
 fn save_then_load_area() {
     let (mut state, storage, _channel, recorder) = ready();
     rcon(&mut state, "op Alex");
@@ -434,7 +435,7 @@ fn load_not_found_message() {
     );
 }
 
-/// SCAN_AREA finds the size from matching corner blocks; without corners it fails.
+/// `SCAN_AREA` finds the size from matching corner blocks; without corners it fails.
 #[test]
 fn scan_area_detects_size() {
     let (mut state, _storage, _channel, recorder) = ready();

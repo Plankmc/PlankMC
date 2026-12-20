@@ -149,6 +149,10 @@ pub(super) fn decode(value: &Value) -> Result<Template, FeatureError> {
     Ok(Template::new(size, palettes, entities))
 }
 
+/// One file block before palette sorting: its position, palette index and block entity
+/// NBT.
+type RawBlock = ((i32, i32, i32), i32, Option<Compound>);
+
 /// Decodes a structure template file's NBT (`StructureTemplate.load`): the size list, one
 /// palette per `palettes` entry (or the single `palette`), the block list against each
 /// palette, and the entity infos. A block whose state index is past its palette is air; a
@@ -184,7 +188,7 @@ pub(super) fn decode_nbt(tag: &Compound) -> Template {
             .collect(),
         None => vec![palette_states(tag.list("palette").unwrap_or(&[]))],
     };
-    let infos: Vec<((i32, i32, i32), i32, Option<Compound>)> = blocks
+    let infos: Vec<RawBlock> = blocks
         .iter()
         .filter_map(|block| match block {
             Tag::Compound(block) => {
