@@ -85,9 +85,11 @@ pub(crate) const VELOCITY_BAD_SIGNATURE: &str = "Unable to verify player details
 /// Paper's text when `BungeeCord` is enabled but the client did not forward an address.
 pub(crate) const BUNGEE_REQUIRED: &str =
     "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!";
-/// Paper's text when a client sends `BungeeCord` data to a server without `bungeecord: true`.
+/// The text when a client sends `BungeeCord` data to a server without forwarding enabled.
+/// Paper's text names `spigot.yml`, which Plank never reads; the switch here is the
+/// `proxies.bungee-cord` table of `plank.toml`, so the text names that instead.
 pub(crate) const BUNGEE_UNKNOWN_DATA: &str =
-    "Unknown data in login hostname, did you forget to enable BungeeCord in spigot.yml?";
+    "Unknown data in login hostname, did you forget to enable BungeeCord forwarding in plank.toml?";
 
 /// Maps a Velocity forwarding failure to Paper's kick.
 ///
@@ -185,6 +187,8 @@ mod tests {
         known_packs: Vec<plank_protocol::packets::configuration::KnownPack>,
         registries: Vec<Bytes>,
         registries_with_data: Vec<Bytes>,
+        resource_pack_push: Option<Bytes>,
+        resource_pack_required: bool,
         finish: Bytes,
     }
 
@@ -195,6 +199,8 @@ mod tests {
                 known_packs: Vec::new(),
                 registries: Vec::new(),
                 registries_with_data: Vec::new(),
+                resource_pack_push: None,
+                resource_pack_required: false,
                 finish: Bytes::new(),
             })
         }
@@ -207,6 +213,8 @@ mod tests {
                 known_packs: self.known_packs.clone(),
                 registries: self.registries.clone(),
                 registries_with_data: self.registries_with_data.clone(),
+                resource_pack_push: self.resource_pack_push.clone(),
+                resource_pack_required: self.resource_pack_required,
                 finish: self.finish.clone(),
             })
         }
@@ -568,7 +576,36 @@ mod tests {
             max_connections_per_ip: crate::DEFAULT_MAX_CONNECTIONS_PER_IP,
             game_version: plank_data::game_version::GameVersion::default(),
             allowed_connection_ids: String::new(),
+            log_ips: true,
+            enable_status: true,
         }
+    }
+
+    #[tokio::test]
+    async fn status_intent_is_ignored_when_enable_status_is_off() {
+        let mut muted = settings(TIMEOUT);
+        muted.enable_status = false;
+        let server = TestServer::start(
+            muted,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::connect(server.address).await;
+        client
+            .send(&plank_protocol::packets::handshake::Intention {
+                protocol_version: VarInt(GameVersion::default().protocol()),
+                host: BoundedString::from("localhost"),
+                port: 25565,
+                intent: Intent::Status,
+            })
+            .await;
+        client
+            .send(&plank_protocol::packets::status::StatusRequest)
+            .await;
+        client.expect_eof().await;
+        server.stop();
     }
 
     fn settings_26_4(timeout: Duration) -> NetSettings {

@@ -154,6 +154,13 @@ pub struct ConfigurationPlan {
     /// Registry data with every entry's data, followed by Update Tags. Vanilla sends this when
     /// the client's known-packs answer differs from the offer (modded or non-vanilla clients).
     pub registries_with_data: Vec<Bytes>,
+    /// The server resource pack push, sent after the registries when a pack is configured
+    /// (`resource-pack`); configuration then waits for a terminal answer before the spawn
+    /// preparation, as vanilla's resource pack task does.
+    pub resource_pack_push: Option<Bytes>,
+    /// Whether declining the configured pack disconnects the client
+    /// (`require-resource-pack`); meaningless without a push.
+    pub resource_pack_required: bool,
     /// Finish configuration.
     pub finish: Bytes,
 }

@@ -376,10 +376,15 @@ fn run_workers(shared: &Shared<'_>, total: u64) {
     thread::scope(|scope| {
         let mut handles = Vec::with_capacity(threads);
         for i in 0..threads {
+            // The worker keeps the version of the server that started it: several in-process
+            // servers of different versions may share this process (tests).
+            let version = plank_data::game_data::current();
             let spawned = thread::Builder::new()
                 .name(format!("Plank Pregen #{i}"))
                 .stack_size(WORKER_STACK)
-                .spawn_scoped(scope, || shared.work());
+                .spawn_scoped(scope, move || {
+                    plank_data::game_data::with_version(version, || shared.work());
+                });
             match spawned {
                 Ok(handle) => handles.push(handle),
                 Err(err) => warn!("Could not start pregeneration thread {i}: {err}"),

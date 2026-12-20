@@ -93,6 +93,8 @@ impl ConfigurationSource for Control {
             known_packs: Vec::new(),
             registries: Vec::new(),
             registries_with_data: Vec::new(),
+            resource_pack_push: None,
+            resource_pack_required: false,
             finish: self.finish.clone().into(),
         })
     }
@@ -142,6 +144,8 @@ async fn main() -> Result<()> {
             max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
             game_version: GameVersion::V26_3,
             allowed_connection_ids: String::new(),
+            log_ips: true,
+            enable_status: true,
         },
         NetPorts {
             status: control.clone(),

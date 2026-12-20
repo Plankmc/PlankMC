@@ -528,11 +528,13 @@ impl ServerState {
             return;
         };
         let entity_id = player.entity_id();
+        let percentage = self.settings.broadcast_range_percentage();
         let mut targets: Vec<ConnectionId> = self
             .players
             .values()
             .filter(|viewer| {
-                viewer.connection_id() == connection || super::tracking::can_see(viewer, player)
+                viewer.connection_id() == connection
+                    || super::tracking::can_see(viewer, player, percentage)
             })
             .map(super::player::Player::connection_id)
             .collect();

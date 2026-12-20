@@ -471,10 +471,14 @@ fn spawn(
     env: &WorkerEnv,
     body: impl FnOnce() + Send + 'static,
 ) -> Option<JoinHandle<()>> {
+    // The worker keeps the version of the server that opened the storage: one process may
+    // host several in-process servers of different versions (tests), and the codec here
+    // reads version-selected data.
+    let version = plank_data::game_data::current();
     match thread::Builder::new()
         .name(name.to_owned())
         .stack_size(WORKER_STACK_BYTES)
-        .spawn(body)
+        .spawn(move || plank_data::game_data::with_version(version, body))
     {
         Ok(handle) => Some(handle),
         Err(e) => {

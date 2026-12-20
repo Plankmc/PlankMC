@@ -1345,7 +1345,11 @@ impl ServerState {
             self.tracking
                 .strength_event(connection, StrengthEvent::MainHandItemChanged);
         }
-        equipment::detect_changes(&mut self.players, connection);
+        equipment::detect_changes(
+            &mut self.players,
+            connection,
+            self.settings.broadcast_range_percentage(),
+        );
     }
 
     /// The entity `id` as a combat target: an online player whose body is still there, or a

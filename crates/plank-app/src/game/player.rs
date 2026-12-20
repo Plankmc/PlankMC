@@ -1438,6 +1438,14 @@ impl Player {
                     action.payload.as_ref()
                 );
             }
+            // Resource pack answers are handled by the game loop (a declined required pack
+            // disconnects there, before any per-player handling).
+            S::ResourcePack(_) => {
+                trace!(
+                    "{}: resource pack answer handled by the game loop",
+                    self.profile.name
+                );
+            }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }
     }

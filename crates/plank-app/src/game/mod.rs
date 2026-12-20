@@ -59,6 +59,7 @@ mod tick_rate;
 mod tracking;
 mod update_tags;
 mod village;
+mod watchdog;
 mod workstations;
 mod world;
 #[allow(dead_code, reason = "the world commands (M6 W2) call this API")]
@@ -237,11 +238,25 @@ impl GameLoop {
     /// (`/tick sprint`) takes no time budget: the loop only handles the messages already
     /// waiting and ticks again at once (vanilla `MinecraftServer.runServer`).
     pub fn run(mut self) {
-        let mut next_tick = Instant::now() + self.state.tick_rate.period();
+        let origin = Instant::now();
+        let mut next_tick = origin + self.state.tick_rate.period();
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
+        // The watchdog (vanilla's `ServerWatchdog`): it watches the next scheduled tick
+        // published below and halts the process when a tick hangs past `max-tick-time`.
+        let watchdog = watchdog::Watchdog::new(origin);
+        let shared = Arc::clone(&self.state.shared);
+        let watchdog_handle = watchdog.spawn(
+            self.state.settings.max_tick_time_ms,
+            Arc::new(move || {
+                if !shared.watchdog_halt.call() {
+                    std::process::exit(1);
+                }
+            }),
+        );
         loop {
+            watchdog.publish(next_tick, self.state.tick_rate.period());
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
             // the tick is already due, only the messages waiting now.
             loop {
@@ -256,6 +271,9 @@ impl GameLoop {
                 }
                 match self.inbox.recv_deadline(next_tick) {
                     Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
+                        if let Some(handle) = &watchdog_handle {
+                            handle.stop();
+                        }
                         self.state.shutdown();
                         return;
                     }
@@ -321,6 +339,9 @@ impl GameLoop {
                 self.state.tick(start);
             }));
             if let Err(payload) = ticked {
+                if let Some(handle) = &watchdog_handle {
+                    handle.stop();
+                }
                 self.state.stop_after_panic(payload.as_ref());
                 return;
             }
@@ -398,10 +419,18 @@ impl Joiner {
         }
     }
 
-    /// The address for log lines.
-    fn address_text(&self) -> String {
-        self.address
-            .map_or_else(|| "local".to_owned(), |a| a.to_string())
+    /// The address for log lines: `local` without one, `IP hidden` when `log-ips` is off.
+    fn address_text(&self, log_ips: bool) -> String {
+        self.address.map_or_else(
+            || "local".to_owned(),
+            |address| {
+                if log_ips {
+                    address.to_string()
+                } else {
+                    "IP hidden".to_owned()
+                }
+            },
+        )
     }
 
     /// Disconnects the joiner: a play `Disconnect` once the client is in play, else the
@@ -460,6 +489,8 @@ pub(crate) struct ServerState {
     /// Players seeing each other and the locator bar (M4 W1-A).
     tracking: tracking::Tracking,
     tick_count: u64,
+    /// Consecutive ticks with no player, for `pause-when-empty-seconds`.
+    empty_ticks: u64,
     started: Instant,
     tick_times: TickTimes,
     /// The command registry and its encoded trees (M6 W1-A), shared with running commands.
@@ -593,6 +624,7 @@ impl ServerState {
             latency_timer: chat::LatencyTimer::default(),
             tracking: tracking::Tracking::default(),
             tick_count: 0,
+            empty_ticks: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
             commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
@@ -629,6 +661,7 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
+        state.apply_server_settings();
         state.load_saved_levels(other_levels, &info, &tuning, debug_blocks);
         state
     }
@@ -659,6 +692,18 @@ impl ServerState {
         }
         let bar = self.world.level_state.rules().get_bool("locator_bar");
         self.tracking.set_locator_bar(bar, &mut self.players);
+    }
+
+    /// Applies the settings the world setup reads at load: the broadcast range
+    /// percentage on the tracker and `max-world-size` as the overworld border's
+    /// absolute maximum (Paper applies it to the overworld only).
+    fn apply_server_settings(&mut self) {
+        self.tracking
+            .set_broadcast_range_percentage(self.settings.broadcast_range_percentage());
+        self.world
+            .chunks
+            .world_border
+            .set_absolute_max_size(self.settings.max_world_size);
     }
 
     /// Starts the generation workers (ADR 0004) when a level's generator is slow
@@ -759,6 +804,7 @@ impl ServerState {
             | S::MovePlayerStatusOnly(_)
             | S::ClientTickEnd(_)
             | S::KeepAlive(_)
+            | S::ResourcePack(_)
             // A respawn may cross levels (`player::respawn`).
             | S::ClientCommand(_) => false,
             _ => true,
@@ -835,6 +881,32 @@ impl ServerState {
                 );
             }
             S::ChatAck(ack) => chat::handle_ack(&mut self.players, connection, &ack),
+            // The common listener's pack answer, in play as in configuration: declining a
+            // required pack disconnects; every other answer only logs nothing and passes.
+            S::ResourcePack(response)
+                if response.action.0
+                    == plank_protocol::packets::configuration::resource_pack_action::DECLINED
+                    && self
+                        .settings
+                        .resource_pack
+                        .as_ref()
+                        .is_some_and(|pack| pack.required) =>
+            {
+                if let Some(player) = self.players.get(&connection) {
+                    info!(
+                        "Disconnecting {} due to resource pack {} rejection",
+                        player.name(),
+                        response.id
+                    );
+                }
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "multiplayer.requiredTexturePrompt.disconnect",
+                        vec![],
+                    ));
+                }
+            }
+            S::ResourcePack(_) => {}
             S::ChatSessionUpdate(update) => {
                 let authority = Arc::clone(&self.ports.profile_keys);
                 chat::handle_session_update(
@@ -1243,7 +1315,7 @@ impl ServerState {
             info!(
                 "Disconnecting {} ({}): {}",
                 pending.joiner.profile.name,
-                pending.joiner.address_text(),
+                pending.joiner.address_text(self.settings.log_ips),
                 reason.to_plain_string()
             );
             pending.joiner.kick(reason);
@@ -1283,7 +1355,7 @@ impl ServerState {
             info!(
                 "Disconnecting {} ({}): {}",
                 joiner.profile.name,
-                joiner.address_text(),
+                joiner.address_text(self.settings.log_ips),
                 reason.to_plain_string()
             );
             joiner.kick(reason);
@@ -1456,6 +1528,10 @@ impl ServerState {
         let enforces_secure_chat = self.enforces_secure_chat();
 
         let mut player = Player::new(request, entity_id, spawn, now, self.tick_count);
+        // `chat-spam-threshold-seconds`: vanilla builds the throttler at login.
+        player
+            .chat_spam_mut()
+            .set_threshold(self.settings.chat_spam_threshold_seconds.saturating_mul(20));
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
@@ -1513,7 +1589,14 @@ impl ServerState {
 
         info!(
             "{}",
-            chat::spawn_log_line(&name, address, entity_id, self.world.name(), pos)
+            chat::spawn_log_line(
+                &name,
+                address,
+                entity_id,
+                self.world.name(),
+                pos,
+                self.settings.log_ips,
+            )
         );
         // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
         let ignored = self
@@ -1664,7 +1747,42 @@ impl ServerState {
     /// M12: steps 4b to 6d run once per loaded level, in vanilla's level order, each with the
     /// players of the other levels set aside (`levels`); a level other than the overworld with
     /// no loaded chunk and no player is skipped, since nothing can happen in it.
+    /// `pause-when-empty-seconds`: with the threshold reached and no player online (and
+    /// no sprint running), the world pauses: the counter freezes, connections still tick
+    /// (vanilla's `tickConnection`), and entering the pause autosaves once.
+    fn paused_for_empty(&mut self) -> bool {
+        let threshold = self.settings.pause_when_empty_seconds;
+        if threshold <= 0 {
+            self.empty_ticks = 0;
+            return false;
+        }
+        if !self.players.is_empty() || self.tick_rate.is_sprinting() {
+            self.empty_ticks = 0;
+            return false;
+        }
+        self.empty_ticks += 1;
+        let limit = u64::try_from(threshold).unwrap_or(0) * 20;
+        if self.empty_ticks >= limit {
+            if self.empty_ticks == limit {
+                info!("Server empty for {threshold} seconds, pausing");
+                self.save_level();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The connection-side tick work that also runs while paused (`tickConnection`).
+    fn tick_connections(&mut self, now: Instant) {
+        self.expire_pending_joins();
+        self.tick_spawn_preparations(now);
+    }
+
     fn tick(&mut self, now: Instant) {
+        if self.paused_for_empty() {
+            self.tick_connections(now);
+            return;
+        }
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
         // game runs normally (M6 D16).
         self.tick_count += 1;
@@ -1705,8 +1823,7 @@ impl ServerState {
 
         // 4. Joins whose data did not arrive in time, then the joins waiting for their spawn
         // area (M12 SP; the configuration tick of `PrepareSpawnTask`).
-        self.expire_pending_joins();
-        self.tick_spawn_preparations(now);
+        self.tick_connections(now);
         // Respawns waiting for their chunks (M12 SP).
         self.tick_held_respawns();
 

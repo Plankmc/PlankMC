@@ -158,6 +158,27 @@ fn say(state: &mut ServerState, connection: ConnectionId, message: &str, checksu
     state.handle(Inbound::Packet { connection, packet }, Instant::now());
 }
 
+#[test]
+fn chat_spam_threshold_from_settings_kicks_after_one_burst() {
+    // A 1-second threshold allows a single burst of 19 steps... the first message adds
+    // 20 and reaches the threshold of 20, kicking a non-operator at once.
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.chat_spam_threshold_seconds = 1;
+        },
+        test_ports(),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    say(&mut state, 1, "hello", 0);
+    assert!(
+        state.players[&1].is_disconnected(),
+        "one burst over a 1 s threshold kicks"
+    );
+}
+
 fn system_chat(key: &str, color: NamedColor) -> Vec<u8> {
     let mut out = Vec::new();
     SystemChat {

@@ -28,7 +28,6 @@
 //!   (`containers::with_menus`).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -269,8 +268,13 @@ fn display_entry(entry: &DisplayEntry) -> RecipeDisplayEntry {
 
 /// Every display in its wire form, by display id.
 fn wire_entries() -> &'static [RecipeDisplayEntry] {
-    static ENTRIES: OnceLock<Vec<RecipeDisplayEntry>> = OnceLock::new();
-    ENTRIES.get_or_init(|| manager().displays().iter().map(display_entry).collect())
+    // One slot per served version: a process may host both versions (tests), and the entry
+    // list is built from version-selected recipe data.
+    static ENTRIES: plank_data::game_data::PerVersion<Vec<RecipeDisplayEntry>> =
+        plank_data::game_data::PerVersion::new();
+    ENTRIES
+        .get_or_init(|| manager().displays().iter().map(display_entry).collect())
+        .as_slice()
 }
 
 /// The wire form of display `id`.
@@ -278,9 +282,12 @@ fn wire_entry(id: u32) -> Option<&'static RecipeDisplayEntry> {
     wire_entries().get(id as usize)
 }
 
-/// The `update_recipes` packet, encoded once.
+/// The `update_recipes` packet, encoded once per served version.
 pub(crate) fn update_recipes_packet() -> &'static Bytes {
-    static PACKET: OnceLock<Bytes> = OnceLock::new();
+    // One slot per served version: the packet is built from version-selected recipe data,
+    // and a single cache would send the first version's packet to the other one.
+    static PACKET: plank_data::game_data::PerVersion<Bytes> =
+        plank_data::game_data::PerVersion::new();
     PACKET.get_or_init(|| {
         let m = manager();
         let packet = UpdateRecipes {

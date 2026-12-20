@@ -119,6 +119,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   original never modified); a full DataFixerUpper port is still missing.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
+- Server operation: the GS4 query listener, the `rate-limit` connection kick, the code of
+  conduct prompt, chat text filtering and the JSON-RPC management server are not
+  implemented (their keys are written to a fresh `server.properties`); everything else in
+  `server.properties` is read, including the resource pack offer, `max-world-size`,
+  `pause-when-empty-seconds`, the broadcast percentage and the spam thresholds.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
   implemented; their remaining per-system differences are in the known differences.

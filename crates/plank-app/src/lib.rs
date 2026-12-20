@@ -25,7 +25,7 @@ pub use frontend::Frontend;
 pub use game::light::LightSettings;
 pub use game::{GameLoop, Inbound};
 pub use inbox::GameInbox;
-pub use settings::{ServerSettings, StorageTuning};
+pub use settings::{ServerResourcePack, ServerSettings, StorageTuning};
 
 /// The byte length of one component value at the start of `value` (the
 /// [`plank_protocol::types::ComponentValueLength`] measure), read with the component's
@@ -126,6 +126,9 @@ pub struct SharedState {
     pub admin: RwLock<Arc<admin::AdminSnapshot>>,
     /// What the game calls when a command (`/stop`) asks the server to stop.
     pub stop_handler: StopHandler,
+    /// What the watchdog calls when a tick is declared hung; uninstalled, the watchdog
+    /// exits the process, as vanilla halts.
+    pub watchdog_halt: StopHandler,
 }
 
 impl SharedState {
@@ -300,6 +303,13 @@ impl Server {
     /// RCON): the composition root then stops like for a console `stop`.
     pub fn on_stop_request(&self, handler: impl Fn() + Send + 'static) {
         self.shared.stop_handler.set(handler);
+    }
+
+    /// Installs what runs when the watchdog declares a tick hung. Without a handler the
+    /// watchdog thread exits the process (vanilla's halt), which an in-process host that
+    /// prefers another unwedging action can replace through this.
+    pub fn on_watchdog_halt(&self, handler: impl Fn() + Send + 'static) {
+        self.shared.watchdog_halt.set(handler);
     }
 
     /// Whether [`Server::shutdown`] was called.

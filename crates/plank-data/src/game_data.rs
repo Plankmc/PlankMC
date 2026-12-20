@@ -217,18 +217,35 @@ impl<T> Default for PerVersion<T> {
     }
 }
 
+/// A thread's version selection, restored when it drops (see [`select_version`]).
+#[derive(Debug)]
+#[must_use = "the selection ends when the guard drops"]
+pub struct VersionSelection(Option<GameVersion>);
+
+impl Drop for VersionSelection {
+    fn drop(&mut self) {
+        THREAD_VERSION.with(|cell| cell.set(self.0));
+    }
+}
+
+/// Selects `version` on this thread until the returned guard drops: [`with_version`] for a
+/// scope that outlives one call (a server start pins its own threads this way).
+pub fn select_version(version: GameVersion) -> VersionSelection {
+    let previous = THREAD_VERSION.with(|cell| cell.replace(Some(version)));
+    VersionSelection(previous)
+}
+
+/// Selects `version` on this thread for the rest of its life: a worker thread inherits the
+/// version of the server that started it.
+pub fn keep_version(version: GameVersion) {
+    THREAD_VERSION.with(|cell| cell.set(Some(version)));
+}
+
 /// Runs `f` with `version`'s data selected on this thread, restoring the previous selection
 /// afterwards. Parallel tests are independent; a cached table built inside `f` keeps its
 /// version because each version has its own cache.
 pub fn with_version<R>(version: GameVersion, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<GameVersion>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            THREAD_VERSION.with(|cell| cell.set(self.0));
-        }
-    }
-    let previous = THREAD_VERSION.with(|cell| cell.replace(Some(version)));
-    let _restore = Restore(previous);
+    let _selection = select_version(version);
     f()
 }
 

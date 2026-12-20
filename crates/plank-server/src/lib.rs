@@ -193,19 +193,23 @@ impl LaunchConfig {
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::from_parts(props, icon, server_dir, PlankConfig::default())
     }
 
     /// Maps vanilla `server.properties` and `plank.toml` onto Plank's settings. `icon` is the
     /// PNG bytes of `server-icon.png`, if present; `server_dir` is the folder the world folder
     /// (`level-name`) is relative to.
+    ///
+    /// Fails when `server-ip` is neither empty, an IP literal nor a resolvable host name:
+    /// vanilla resolves the value with a host-name lookup and refuses to start when it cannot
+    /// be resolved, instead of listening on every interface.
     pub fn from_parts(
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
         plank: PlankConfig,
-    ) -> Self {
+    ) -> Result<Self> {
         let seed = props.seed(|| {
             // A random seed: 64 bits of a v4 UUID are as good as any other source here.
             let bytes = uuid::Uuid::new_v4().into_bytes();
@@ -213,16 +217,11 @@ impl LaunchConfig {
             first.copy_from_slice(&bytes[..8]);
             i64::from_le_bytes(first)
         });
-        let ip: IpAddr = props
-            .server_ip
-            .parse()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let ip = resolve_bind_ip(&props.server_ip)
+            .with_context(|| format!("resolving server-ip `{}`", props.server_ip))?;
         // `rcon.ip` already falls back to `server-ip` when absent; an empty value is all
-        // interfaces, as in the official listener.
-        let rcon_ip: IpAddr = props
-            .rcon_ip
-            .parse()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        // interfaces, as in the official listener. An unresolvable RCON address only disables
+        // RCON (vanilla warns and continues), handled where the listener is built below.
         let settings = ServerSettings {
             motd: TextComponent::text(props.motd.clone()),
             max_players: props.max_players,
@@ -261,24 +260,23 @@ impl LaunchConfig {
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
             hide_online_players: props.hide_online_players,
+            max_world_size: props.max_world_size,
+            log_ips: props.log_ips,
+            max_tick_time_ms: props.max_tick_time,
+            pause_when_empty_seconds: props.pause_when_empty_seconds,
+            entity_broadcast_range_percentage: u32::try_from(
+                props.entity_broadcast_range_percentage,
+            )
+            .unwrap_or(100),
+            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
+            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
+            bug_report_link: validated_bug_link(&props.bug_report_link),
+            resource_pack: server_resource_pack(props),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
         let net = net_settings(props, ip, &plank);
-        // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
-        // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
-        // password is refused when the listener starts.
-        let rcon = match (props.enable_rcon, props.rcon_port) {
-            (false, _) => None,
-            (true, 0) => {
-                warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
-                None
-            }
-            (true, port) => Some(RconSettings {
-                bind: SocketAddr::new(rcon_ip, port),
-                password: props.rcon_password.clone(),
-            }),
-        };
+        let rcon = rcon_settings(props);
         let world = WorldConfig {
             level_name: props.level_name.clone(),
             level_type: props.level_type.clone(),
@@ -293,7 +291,7 @@ impl LaunchConfig {
             allow_end: plank.levels.allow_end,
             ..WorldConfig::new(server_dir.join(&props.level_name))
         };
-        Self {
+        Ok(Self {
             settings,
             net,
             plank,
@@ -301,7 +299,7 @@ impl LaunchConfig {
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
-        }
+        })
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
@@ -314,9 +312,166 @@ impl LaunchConfig {
     /// (or mutate) the process environment.
     fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
-        let icon = std::fs::read(dir.join("server-icon.png")).ok();
+        let icon = load_status_icon(dir, &props.level_name);
         let plank = PlankConfig::load_with_env(dir, env)?;
-        Ok(Self::from_parts(&props, icon.as_deref(), dir, plank))
+        Self::from_parts(&props, icon.as_deref(), dir, plank)
+    }
+}
+
+/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` when present,
+/// else the world's `icon.png`. Only a 64×64 PNG is used; anything else logs an error and
+/// leaves the status without an icon (a bad `server-icon.png` does not fall back).
+fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
+    let server_icon = dir.join("server-icon.png");
+    let world_icon = dir.join(level_name).join("icon.png");
+    let path = if server_icon.is_file() {
+        server_icon
+    } else if world_icon.is_file() {
+        world_icon
+    } else {
+        return None;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!("Couldn't load server icon: {error}");
+            return None;
+        }
+    };
+    match png_dimensions(&bytes) {
+        Some((64, 64)) => Some(bytes),
+        Some((width, height)) => {
+            error!(
+                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
+                 but expected [64, 64]"
+            );
+            None
+        }
+        None => {
+            error!("Couldn't load server icon: file is not a PNG");
+            None
+        }
+    }
+}
+
+/// The width and height from a PNG's IHDR chunk, when the bytes carry one.
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((width, height))
+}
+
+/// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
+/// lookup does: empty is every interface, an IP literal is itself, and any other text is a
+/// host name resolved through the system resolver. Java's `InetAddress.getByName` prefers
+/// IPv4 addresses by default (`java.net.preferIPv6Addresses` is false), so when the name has
+/// both families the first IPv4 address wins, whatever order the resolver returns. An
+/// unresolvable name is an error; the caller decides whether that refuses the start
+/// (`server-ip`) or only disables RCON (`rcon.ip`).
+fn resolve_bind_ip(text: &str) -> Result<IpAddr> {
+    use std::net::ToSocketAddrs;
+    resolve_bind_ip_with(text, |host, port| (host, port).to_socket_addrs())
+}
+
+/// [`resolve_bind_ip`] with an injected resolver, so tests never depend on DNS.
+fn resolve_bind_ip_with(
+    text: &str,
+    resolve: impl FnOnce(&str, u16) -> std::io::Result<std::vec::IntoIter<SocketAddr>>,
+) -> Result<IpAddr> {
+    if text.is_empty() {
+        return Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    if let Ok(ip) = text.parse() {
+        return Ok(ip);
+    }
+    match resolve(text, 0) {
+        Ok(addrs) => {
+            let addrs: Vec<SocketAddr> = addrs.collect();
+            // Java's InetAddress.getByName prefers IPv4 by default
+            // (`java.net.preferIPv6Addresses=false`): a name with both families binds IPv4.
+            addrs
+                .iter()
+                .find(|addr| addr.is_ipv4())
+                .or_else(|| addrs.first())
+                .map(SocketAddr::ip)
+                .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses"))
+        }
+        Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
+    }
+}
+
+/// The configured server resource pack as the application setting.
+fn server_resource_pack(props: &ServerProperties) -> Option<plank_app::ServerResourcePack> {
+    props
+        .resource_pack
+        .as_ref()
+        .map(|pack| plank_app::ServerResourcePack {
+            id: pack.id,
+            url: pack.url.clone(),
+            hash: pack.hash.clone(),
+            required: pack.required,
+            prompt: pack.prompt.clone(),
+        })
+}
+
+/// The RCON listener settings: RCON listens on `rcon.ip` (which is `server-ip` when that
+/// key is absent) and refuses port 0; an empty RCON password is refused when the listener
+/// starts. An unresolvable address warns and disables RCON only.
+fn rcon_settings(props: &ServerProperties) -> Option<RconSettings> {
+    match (props.enable_rcon, props.rcon_port) {
+        (false, _) => None,
+        (true, 0) => {
+            warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
+            None
+        }
+        (true, port) => match resolve_bind_ip(&props.rcon_ip) {
+            Ok(rcon_ip) => Some(RconSettings {
+                bind: SocketAddr::new(rcon_ip, port),
+                password: props.rcon_password.clone(),
+            }),
+            Err(error) => {
+                // Vanilla resolves the RCON address inside its listener's try block: a
+                // failure warns and disables RCON, and the server still starts.
+                let shown = if props.rcon_ip.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    props.rcon_ip.as_str()
+                };
+                warn!("Unable to initialise RCON on {shown}:{port}: {error}");
+                None
+            }
+        },
+    }
+}
+
+/// Validates `bug-report-link` as vanilla's link factory does: the value must parse as a
+/// URI whose scheme is `http` or `https`. Anything else warns and offers no link.
+fn validated_bug_link(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let scheme_ok = raw.split_once(':').is_some_and(|(scheme, rest)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.is_empty()
+            && rest.chars().all(|c| !c.is_control() && c != ' ')
+    });
+    if scheme_ok {
+        Some(raw.to_owned())
+    } else {
+        warn!("Failed to parse bug link {raw}");
+        None
     }
 }
 
@@ -591,6 +746,8 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
         max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
         game_version: plank.world.game_version,
         allowed_connection_ids: props.allowed_connection_ids.clone(),
+        log_ips: props.log_ips,
+        enable_status: props.enable_status,
     }
 }
 
@@ -679,10 +836,15 @@ pub fn launch_cancellable(
         return Err(anyhow::Error::new(eula::EulaNotAccepted));
     }
     let config = apply_plank_settings(config);
+    let version = config.settings.game_version;
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
     // One version per server process: every versioned data lookup reads this version.
-    plank_data::game_data::install(config.settings.game_version);
+    plank_data::game_data::install(version);
+    // The install above is first-call-wins, which a production process (one server) never
+    // notices. Tests run several in-process servers in one process, so every thread this
+    // start owns selects its own version through the thread-local override instead.
+    let _version = plank_data::game_data::select_version(version);
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
@@ -772,6 +934,9 @@ pub fn launch_cancellable(
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("Netty Server IO")
+        // The network threads encode packets with version-selected item and registry data:
+        // they read this server's version, not another in-process server's.
+        .on_thread_start(move || plank_data::game_data::keep_version(version))
         .build()
         .context("creating the network runtime")?;
     let net = runtime
@@ -790,7 +955,11 @@ pub fn launch_cancellable(
     let game_thread = std::thread::Builder::new()
         .name("Server thread".into())
         .stack_size(LARGE_STACK)
-        .spawn(move || tracing::dispatcher::with_default(&dispatch, || game.run()))
+        .spawn(move || {
+            plank_data::game_data::with_version(version, || {
+                tracing::dispatcher::with_default(&dispatch, || game.run());
+            });
+        })
         .context("spawning the server thread")?;
 
     info!(
@@ -925,8 +1094,10 @@ fn prepare_world(
             .name("Plank world setup".into())
             .stack_size(LARGE_STACK)
             .spawn_scoped(scope, move || {
-                tracing::dispatcher::with_default(&dispatch, || {
-                    open_and_pregenerate(config, sink, &cancel, early_rings)
+                plank_data::game_data::with_version(config.settings.game_version, || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        open_and_pregenerate(config, sink, &cancel, early_rings)
+                    })
                 })
             })
             .context("spawning the world setup thread")?;
@@ -1504,6 +1675,8 @@ mod tests {
                 max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
+                log_ips: true,
+                enable_status: true,
             },
             plank,
             world: WorldConfig {
@@ -1636,6 +1809,114 @@ mod tests {
     }
 
     #[test]
+    fn server_ip_hostname_binds_the_resolved_loopback_not_every_interface() {
+        // Vanilla resolves `server-ip` as a host name (`InetAddress.getByName`): `localhost`
+        // binds loopback only, never every interface.
+        let mut props = Properties::default();
+        props.set("server-ip", "localhost");
+        let config = LaunchConfig::from_properties(
+            &ServerProperties::from_properties(&props).unwrap(),
+            None,
+            Path::new("srv"),
+        )
+        .unwrap();
+        assert!(
+            config.net.bind.ip().is_loopback(),
+            "server-ip=localhost must bind loopback, got {}",
+            config.net.bind.ip()
+        );
+    }
+
+    #[test]
+    fn bind_ip_resolution_matches_the_host_name_lookup() {
+        let no_dns = |_: &str, _: u16| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such host",
+            ))
+        };
+        let one = |_: &str, port: u16| {
+            Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))].into_iter())
+        };
+        // Empty is every interface; a literal is itself (the resolver is not consulted).
+        assert_eq!(
+            resolve_bind_ip_with("", no_dns).unwrap(),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            resolve_bind_ip_with("192.0.2.7", no_dns).unwrap(),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))
+        );
+        // A host name takes the resolver's first answer.
+        assert_eq!(
+            resolve_bind_ip_with("localhost", one).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        assert!(resolve_bind_ip_with("256.256.256.256", no_dns).is_err());
+    }
+
+    #[test]
+    fn host_name_resolution_prefers_ipv4_like_java() {
+        use std::net::Ipv6Addr;
+        // Java's InetAddress.getByName prefers IPv4 by default
+        // (`java.net.preferIPv6Addresses=false`): when a name has both families, the first
+        // IPv4 address wins, not the resolver's first answer.
+        let both_v6_first = |_: &str, port: u16| {
+            Ok(vec![
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            ]
+            .into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", both_v6_first).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "a name with both families binds IPv4, as Java does by default"
+        );
+        let both_v4_first = |_: &str, port: u16| {
+            Ok(vec![
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ]
+            .into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", both_v4_first).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        let only_v6 = |_: &str, port: u16| {
+            Ok(vec![SocketAddr::from((Ipv6Addr::LOCALHOST, port))].into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", only_v6).unwrap(),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            "an IPv6-only name still resolves to its address"
+        );
+    }
+
+    #[test]
+    fn unresolvable_server_ip_refuses_the_start() {
+        let mut props = Properties::default();
+        props.set("server-ip", "256.256.256.256");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        assert!(LaunchConfig::from_properties(&parsed, None, Path::new("srv")).is_err());
+    }
+
+    #[test]
+    fn unresolvable_rcon_ip_only_disables_rcon() {
+        let mut props = Properties::default();
+        props.set("enable-rcon", "true");
+        props.set("rcon.password", "pw");
+        props.set("rcon.ip", "256.256.256.256");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
+        assert!(
+            config.rcon.is_none(),
+            "RCON alone is disabled, the server starts"
+        );
+    }
+
+    #[test]
     fn rcon_properties() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let mut props = Properties::default();
@@ -1645,6 +1926,7 @@ mod tests {
                 None,
                 Path::new("srv"),
             )
+            .unwrap()
         };
         assert!(parse(&props).rcon.is_none());
         assert_eq!(parse(&props).admin_dir.as_deref(), Some(Path::new("srv")));
@@ -1703,6 +1985,7 @@ mod tests {
                 None,
                 dir.path(),
             )
+            .unwrap()
             .rcon
             .expect("RCON enabled");
             assert_eq!(rcon.bind.ip(), expected, "rcon.ip={rcon_ip}");
@@ -1799,7 +2082,7 @@ mod tests {
         props.set("generator-settings", r#"{"layers":[]}"#);
         props.set("region-file-compression", "lz4");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, server_dir);
+        let config = LaunchConfig::from_properties(&parsed, None, server_dir).unwrap();
         assert_eq!(config.world.dir, server_dir.join("my world"));
         assert_eq!(config.world.level_name, "my world");
         assert_eq!(config.world.level_type, "minecraft:flat");
@@ -1813,7 +2096,7 @@ mod tests {
         props.set("plank-pregen-radius", "4");
         props.set("region-file-compression", "bogus");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, server_dir);
+        let config = LaunchConfig::from_properties(&parsed, None, server_dir).unwrap();
         assert_eq!(config.world.pregen_radius, 4);
         assert_eq!(config.world.compression, RegionCompression::Zlib);
     }
@@ -1844,7 +2127,7 @@ mod tests {
     fn from_properties_uses_the_default_plank_config() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let parsed = ServerProperties::from_properties(&Properties::default()).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
         assert_eq!(config.plank, PlankConfig::default());
         assert_eq!(config.settings.proxy_online_mode, parsed.online_mode);
     }
@@ -1859,7 +2142,8 @@ mod tests {
         props.set("plank-max-connections-per-ip", "3");
         let parsed = ServerProperties::from_properties(&props).unwrap();
         let plank = plank_config((true, false, "secret"), (true, false));
-        let config = LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone());
+        let config =
+            LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone()).unwrap();
         assert_eq!(config.plank, plank);
         assert!(config.net.prevent_proxy_connections);
         assert!(config.net.accepts_transfers);
@@ -1868,7 +2152,7 @@ mod tests {
         assert_eq!(config.net.max_connections, 7);
         assert_eq!(config.net.max_connections_per_ip, 3);
         let defaults = ServerProperties::from_properties(&Properties::default()).unwrap();
-        let config = LaunchConfig::from_parts(&defaults, None, Path::new("srv"), plank);
+        let config = LaunchConfig::from_parts(&defaults, None, Path::new("srv"), plank).unwrap();
         assert_eq!(
             config.net.max_connections,
             plank_net::DEFAULT_MAX_CONNECTIONS
@@ -1903,7 +2187,8 @@ mod tests {
                                     None,
                                     Path::new("srv"),
                                     plank,
-                                );
+                                )
+                                .unwrap();
                                 let effective_velocity = velocity_enabled && !secret.is_empty();
                                 let expected = online_mode
                                     || (bungee_enabled && bungee_online)
@@ -2049,6 +2334,46 @@ max-fluid-ticks = 2
         )
         .unwrap();
         assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
+    }
+
+    /// A minimal PNG: signature plus an IHDR chunk with the given dimensions.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bytes.extend_from_slice(&[0, 0, 0, 13]);
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_a_64x64_icon_is_used_and_the_world_icon_is_the_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        // Neither file: no icon.
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+        // The world's icon.png is the fallback; a wrong size is refused.
+        std::fs::create_dir_all(dir.path().join("world")).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png(32, 32)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(
+            config.settings.favicon.is_none(),
+            "32x32 is not a server icon"
+        );
+        std::fs::write(dir.path().join("world/icon.png"), png(64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some(), "the world icon is used");
+        // server-icon.png wins over the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), png(64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some());
+        // A malformed server icon is refused, with no fallback to the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+        // The dimension reader itself.
+        assert_eq!(png_dimensions(&png(64, 64)), Some((64, 64)));
+        assert_eq!(png_dimensions(b"short"), None);
     }
 
     #[test]

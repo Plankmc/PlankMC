@@ -515,12 +515,14 @@ impl ServerState {
                 command: command.to_owned(),
             });
         }
-        let under = self
-            .command_players
-            .entry(connection)
-            .or_default()
-            .commands
-            .increment_and_under_threshold();
+        let command_state = self.command_players.entry(connection).or_default();
+        // `command-spam-threshold-seconds`: vanilla builds the throttler at login.
+        command_state.commands.set_threshold(
+            self.settings
+                .command_spam_threshold_seconds
+                .saturating_mul(20),
+        );
+        let under = command_state.commands.increment_and_under_threshold();
         if !under
             && !self.is_op(uuid)
             && let Some(player) = self.players.get_mut(&connection)

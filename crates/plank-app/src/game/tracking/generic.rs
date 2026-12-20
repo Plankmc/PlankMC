@@ -241,6 +241,8 @@ pub(in crate::game) struct EntityTracker {
     pub(super) last_passengers: Vec<i32>,
     /// M11b: `wasRiding`.
     pub(super) was_riding: bool,
+    /// `entity-broadcast-range-percentage` at this tracker's creation.
+    pub(super) broadcast_range_percentage: i32,
 }
 
 /// `getOwner` of a projectile for its `add_entity` data: the entity id of the owner with UUID
@@ -308,9 +310,15 @@ impl EntityTracker {
         (!dirty.is_empty()).then_some(dirty)
     }
 
-    pub(super) fn new(view: &EntityView, extras: &EntityExtras, level: LevelId) -> Self {
+    pub(super) fn new(
+        view: &EntityView,
+        extras: &EntityExtras,
+        level: LevelId,
+        broadcast_range_percentage: i32,
+    ) -> Self {
         Self {
             level,
+            broadcast_range_percentage,
             seen_by: BTreeSet::new(),
             base: view.pos,
             last_motion: view.motion,
@@ -412,7 +420,8 @@ impl EntityTracker {
             let Some(viewer) = players.get(&id) else {
                 continue;
             };
-            let visible = viewer.level() == self.level && can_see_entity(viewer, view);
+            let visible = viewer.level() == self.level
+                && can_see_entity(viewer, view, self.broadcast_range_percentage);
             let seen = self.seen_by.contains(&id);
             if visible && !seen {
                 added.push(id);
@@ -729,8 +738,8 @@ impl EntityTracker {
 /// `min(range, view distance × 16)` and the entity's chunk sent to the viewer (Paper). Every
 /// player sees non-player entities (`Entity.broadcastToPlayer`), except a dead player whose
 /// body was removed (out of the level until it respawns, M10 D31).
-pub(super) fn can_see_entity(viewer: &Player, view: &EntityView) -> bool {
-    let range = (view.range * BROADCAST_RANGE_PERCENTAGE / 100).min(viewer.view().radius * 16);
+pub(super) fn can_see_entity(viewer: &Player, view: &EntityView, percentage: i32) -> bool {
+    let range = super::scaled_range(view.range, percentage).min(viewer.view().radius * 16);
     let range = f64::from(range);
     let dx = viewer.pos().x - view.pos.x;
     let dz = viewer.pos().z - view.pos.z;
@@ -750,7 +759,8 @@ impl Tracking {
         players: &mut FxHashMap<ConnectionId, Player>,
         owner_of: &dyn Fn(u128) -> Option<i32>,
     ) {
-        let mut tracker = EntityTracker::new(view, extras, self.level);
+        let mut tracker =
+            EntityTracker::new(view, extras, self.level, self.broadcast_range_percentage);
         tracker.update_viewers(view, players, owner_of);
         self.entities.insert(view.id, tracker);
     }

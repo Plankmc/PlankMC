@@ -69,6 +69,12 @@ impl TickThrottler {
     pub const fn count(&self) -> i32 {
         self.count
     }
+
+    /// Replaces the threshold (the configured `*-spam-threshold-seconds` values are
+    /// applied when a player's throttler is first used, as vanilla builds it at login).
+    pub fn set_threshold(&mut self, threshold: i32) {
+        self.threshold = threshold;
+    }
 }
 
 #[cfg(test)]

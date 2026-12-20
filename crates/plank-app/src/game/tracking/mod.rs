@@ -76,6 +76,13 @@ pub(super) const PLAYER_TRACKING_RANGE: i32 = 128;
 /// `entity-broadcast-range-percentage` default (D2).
 pub(super) const BROADCAST_RANGE_PERCENTAGE: i32 = 100;
 
+/// The tracking range scaled by the broadcast percentage (`getScaledTrackingDistance`:
+/// `percentage * range / 100`, computed wide so the ender dragon's range cannot wrap).
+pub(super) fn scaled_range(range: i32, percentage: i32) -> i32 {
+    let scaled = i64::from(range) * i64::from(percentage) / 100;
+    i32::try_from(scaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(i32::MAX)
+}
+
 /// `EntityTypes.PLAYER.updateInterval`: players are evaluated every second tick.
 const UPDATE_INTERVAL: u32 = 2;
 /// `ServerEntity.FORCED_POS_UPDATE_PERIOD`.
@@ -204,13 +211,12 @@ fn block_of(pos: Vec3) -> BlockPos {
 }
 
 /// `ChunkMap.TrackedEntity.updatePlayer`'s visibility test (Paper: Spigot range, sent chunks).
-pub(super) fn can_see(viewer: &Player, entity: &Player) -> bool {
+pub(super) fn can_see(viewer: &Player, entity: &Player, percentage: i32) -> bool {
     // M12: players only see the players of their own level.
     if viewer.connection_id() == entity.connection_id() || viewer.level() != entity.level() {
         return false;
     }
-    let range =
-        (PLAYER_TRACKING_RANGE * BROADCAST_RANGE_PERCENTAGE / 100).min(viewer.view().radius * 16);
+    let range = scaled_range(PLAYER_TRACKING_RANGE, percentage).min(viewer.view().radius * 16);
     let dx = viewer.pos().x - entity.pos().x;
     let dz = viewer.pos().z - entity.pos().z;
     let range = f64::from(range);
@@ -226,10 +232,12 @@ pub(super) fn can_see(viewer: &Player, entity: &Player) -> bool {
 
 /// Entity tracking and the locator bar for every placed player, and the trackers of the
 /// non-player entities.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Tracking {
     tracked: FxHashMap<ConnectionId, Tracked>,
     waypoints: Waypoints,
+    /// `entity-broadcast-range-percentage`: tracking ranges scale by this percent.
+    broadcast_range_percentage: i32,
     /// The team color override per player name (`Waypoint.Icon.cloneAndAssignStyle`:
     /// a black team's color is `0x303030`, any other team's its `rgb()`), refreshed
     /// from the scoreboard by the state before the passes that send waypoints.
@@ -246,7 +254,26 @@ pub(crate) struct Tracking {
     level: LevelId,
 }
 
+impl Default for Tracking {
+    fn default() -> Self {
+        Self {
+            tracked: FxHashMap::default(),
+            waypoints: Waypoints::default(),
+            broadcast_range_percentage: BROADCAST_RANGE_PERCENTAGE,
+            team_rgb: FxHashMap::default(),
+            team_state: FxHashMap::default(),
+            entities: FxHashMap::default(),
+            level: LevelId::default(),
+        }
+    }
+}
+
 impl Tracking {
+    /// Sets the broadcast range percentage from `entity-broadcast-range-percentage`.
+    pub(in crate::game) fn set_broadcast_range_percentage(&mut self, percentage: i32) {
+        self.broadcast_range_percentage = percentage;
+    }
+
     /// The game now works on `level` (`ServerState::enter_level`).
     pub(in crate::game) fn set_level(&mut self, level: LevelId) {
         self.level = level;

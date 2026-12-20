@@ -23,6 +23,16 @@ use super::super::tests::{Channel, Recorder, pump, state_with};
 use super::super::{Inbound, ServerState};
 use super::*;
 
+#[test]
+fn broadcast_percentage_scales_ranges() {
+    assert_eq!(scaled_range(128, 100), 128);
+    assert_eq!(scaled_range(128, 10), 12);
+    assert_eq!(scaled_range(96, 50), 48);
+    assert_eq!(scaled_range(96, 1000), 960);
+    // The ender dragon's range cannot overflow at the largest percentage.
+    assert_eq!(scaled_range(i32::MAX / 100, 1000), 214_748_360);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------------------------
