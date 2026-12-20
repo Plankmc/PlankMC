@@ -345,6 +345,11 @@ pub struct ChunkNoise<'a> {
     context: SamplerContext<'a>,
     volume: DensityVolume,
     aquifer: RefCell<Option<NoiseAquifer<'a>>>,
+    /// The aquifer's skip-above Y, copied out at construction (it never changes
+    /// afterwards) so the per-block early-outs in `compute_substance` answer
+    /// the settings' global fluid without borrowing the aquifer. `None` when
+    /// the settings have no aquifer.
+    aquifer_skip_y: Option<i32>,
 }
 
 impl<'a> ChunkNoise<'a> {
@@ -366,11 +371,15 @@ impl<'a> ChunkNoise<'a> {
                 &cx,
             )
         });
+        let aquifer_skip_y = aquifer
+            .as_ref()
+            .map(|aquifer| aquifer.skip_sampling_above_y);
         Self {
             settings,
             context: cx,
             volume,
             aquifer: RefCell::new(aquifer),
+            aquifer_skip_y,
         }
     }
 
@@ -410,6 +419,18 @@ impl<'a> ChunkNoise<'a> {
         // of a chunk are solid, so this keeps them off the aquifer borrow and its grid.
         if density > 0.0 {
             return (None, false);
+        }
+        if let Some(skip) = self.aquifer_skip_y {
+            probe_add(1);
+            // The same two early-outs `substance` applies first (its global
+            // fluid at this Y is the settings' global fluid): most gated
+            // blocks of a chunk leave here, so they never borrow the aquifer.
+            if pos.y > skip {
+                return (Some(self.settings.global_fluid(pos.y)), false);
+            }
+            if self.settings.global_fluid(pos.y) == Fluid::Lava {
+                return (Some(Fluid::Lava), false);
+            }
         }
         let mut aquifer = self.aquifer.borrow_mut();
         if let Some(aquifer) = aquifer.as_mut() {
@@ -1026,8 +1047,41 @@ impl AnchorCandidates {
         }
     }
 
+    /// The four nearest cells of block Y `y`, as `(distance², cell)` in rank order, from
+    /// one walk over the candidates: the same slot shifts and the same `<=` tie rule
+    /// (a later candidate wins a tie) as the two-pass `nearest_two`/`next_two` oracle
+    /// kept for tests, so the ranking is identical — only the repeated distance
+    /// evaluations of the second pass are gone. `substance` still fetches cell
+    /// statuses lazily in the old order; this computes distances only.
+    fn nearest_four(&self, y: i32) -> [(i32, usize); 4] {
+        probe_add(2);
+        let mut nearest = [(i32::MAX, 0usize); 4];
+        for candidate in &self.cells {
+            let dy = candidate.location_y - y;
+            let distance = candidate.distance_xz + dy * dy;
+            if distance <= nearest[0].0 {
+                nearest[3] = nearest[2];
+                nearest[2] = nearest[1];
+                nearest[1] = nearest[0];
+                nearest[0] = (distance, candidate.cell);
+            } else if distance <= nearest[1].0 {
+                nearest[3] = nearest[2];
+                nearest[2] = nearest[1];
+                nearest[1] = (distance, candidate.cell);
+            } else if distance <= nearest[2].0 {
+                nearest[3] = nearest[2];
+                nearest[2] = (distance, candidate.cell);
+            } else if distance <= nearest[3].0 {
+                nearest[3] = (distance, candidate.cell);
+            }
+        }
+        nearest
+    }
+
     /// The two nearest cells of block Y `y`, as `(distance², cell)`. Ties keep the later
-    /// candidate first, like the four-slot walk they replace.
+    /// candidate first, like the four-slot walk they replace. Test oracle for
+    /// [`Self::nearest_four`]; production code uses the fused walk.
+    #[cfg(test)]
     fn nearest_two(&self, y: i32) -> ((i32, usize), (i32, usize)) {
         probe_add(2);
         let mut first = (i32::MAX, 0);
@@ -1046,6 +1100,8 @@ impl AnchorCandidates {
     }
 
     /// The third and fourth nearest cells of block Y `y`, given the two nearest.
+    /// Test oracle for [`Self::nearest_four`]; production code uses the fused walk.
+    #[cfg(test)]
     fn next_two(&self, y: i32, first: usize, second: usize) -> ((i32, usize), (i32, usize)) {
         probe_add(3);
         let mut third = (i32::MAX, 0);
@@ -1316,7 +1372,6 @@ impl<'a> NoiseAquifer<'a> {
         if density > 0.0 {
             return (None, false);
         }
-        probe_add(1);
         let global = self.global_fluid(pos.y);
         if pos.y > self.skip_sampling_above_y {
             return (Some(global.at(pos.y)), false);
@@ -1333,10 +1388,10 @@ impl<'a> NoiseAquifer<'a> {
         // The 2×3×2 cells around an anchor are fixed; only the distance to `pos` changes per
         // block, and the Y part of it is all that is left once the anchor is known.
         self.search.update(&self.grid, anchor, pos.x, pos.z);
-        // The two nearest usually decide the block: unless they are within 25 squared blocks
-        // the similarity is non-positive and no pressure test runs, so ranking two slots is
-        // enough. The third and fourth are ranked in a second pass only when they can matter.
-        let (first, second) = self.search.nearest_two(pos.y);
+        // One walk ranks all four candidates: the first two usually decide the
+        // block, and the third/fourth statuses are still fetched lazily below,
+        // exactly when the old second-pass ranking could reach them.
+        let [first, second, third, fourth] = self.search.nearest_four(pos.y);
 
         let flowing = FLOWING_UPDATE_SIMILARITY;
         let first_status = self.status(cx, first.1);
@@ -1355,7 +1410,7 @@ impl<'a> NoiseAquifer<'a> {
         }
 
         let similarity_12 = similarity(first.0, second.0);
-        let (third, fourth) = self.search.next_two(pos.y, first.1, second.1);
+        probe_add(3);
 
         let second_status = self.status(cx, second.1);
         let mut barrier_noise = None;
@@ -2624,6 +2679,7 @@ mod aquifer_reference {
                 }
             }
             assert_eq!([first, second, third, fourth], nearest, "round {round}");
+            assert_eq!(candidates.nearest_four(y), nearest, "fused round {round}");
         }
     }
 
