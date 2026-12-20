@@ -266,7 +266,7 @@ fn tempt_scare_reacts_to_a_close_player_who_moved_or_turned() {
     let mut facts = crate::world::PlayerFacts::standing(100, Vec3::new(2.5, 64.0, 0.5));
     facts.hands[0] = item("wheat");
     let mut port = crate::world::memory::MemoryPlayers::new();
-    port.add(facts.clone());
+    port.add(facts);
     h.world.add_player(facts);
     goal.player = Some(EntityRef::Player(100));
     // Close, and the remembered spot is elsewhere: scared off, and the remembered
