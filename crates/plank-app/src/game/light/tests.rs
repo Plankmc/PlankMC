@@ -96,6 +96,37 @@ fn manager(settings: LightSettings) -> ChunkManager {
     chunks
 }
 
+/// The creature pass of a generated chunk reads its light, so it waits until the chunk
+/// and its eight neighbours are lit: a neighbour lit later still writes its light into
+/// this chunk, and running the pass before that would make the spawns depend on which
+/// neighbour was lit first.
+#[test]
+fn generation_spawn_waits_for_the_last_neighbour_to_be_lit() {
+    let mut chunks = manager(LightSettings::default());
+    let centre = ChunkPos::new(0, 0);
+    let east = ChunkPos::new(1, 0);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let pos = ChunkPos::new(dx, dz);
+            add_ready(&mut chunks, Chunk::empty(pos, overworld(), 0), pos != east);
+        }
+    }
+    chunks
+        .holders
+        .get_mut(&centre)
+        .unwrap()
+        .generation_spawn_pending = true;
+    assert!(
+        !chunks.take_generation_spawn(centre),
+        "the east neighbour is ready but not lit yet"
+    );
+    chunks.queue_lighting(east);
+    assert_eq!(chunks.run_lighting(), 1);
+    assert!(chunks.is_lit(east));
+    assert!(chunks.take_generation_spawn(centre));
+    assert!(!chunks.take_generation_spawn(centre));
+}
+
 #[test]
 fn trusted_chunk_gets_edge_checks() {
     let (a, stale, reference) = stale_neighbour();

@@ -662,6 +662,12 @@ mod tests {
         panic_at: Option<usize>,
         /// The generator has a creature pass.
         creatures: bool,
+        /// Put glowstone at the west edge of a chunk the first time it is made: a chunk asked
+        /// for twice (as one region's margin and as its own region's chunk) then comes back
+        /// different the second time, as a rebuilt chunk can differ from the copy a neighbour
+        /// decoration first made.
+        first_glow: bool,
+        seen: Mutex<HashSet<ChunkPos>>,
     }
 
     impl TestGenerator {
@@ -672,6 +678,8 @@ mod tests {
                 cancel_after: None,
                 panic_at: None,
                 creatures: false,
+                first_glow: false,
+                seen: Mutex::new(HashSet::new()),
             }
         }
     }
@@ -685,7 +693,12 @@ mod tests {
             {
                 flag.store(true, Ordering::SeqCst);
             }
-            Chunk::empty(pos, dimension, 0)
+            let mut chunk = Chunk::empty(pos, dimension, 0);
+            if self.first_glow && self.seen.lock().unwrap().insert(pos) {
+                let glowstone = plank_data::blocks::default_state("minecraft:glowstone").unwrap();
+                chunk.set_block(0, -60, 8, glowstone);
+            }
+            chunk
         }
 
         fn creature_spawn_random(&self, _chunk: ChunkPos) -> Option<plank_ports::RegionRandomSeed> {
@@ -706,6 +719,8 @@ mod tests {
     /// adds one pending write that only `set_writes` clears, like a slow storage worker.
     #[derive(Default)]
     struct TestStorage {
+        /// The chunk of every save, by position.
+        chunks: Mutex<HashMap<ChunkPos, Chunk>>,
         saves: Mutex<Vec<(ChunkKey, SaveIntent, i64)>>,
         /// Per save: the light origin and whether any light section has data.
         lights: Mutex<Vec<(LightOrigin, bool)>>,
@@ -735,6 +750,10 @@ mod tests {
         fn load_chunk(&self, _key: ChunkKey) {}
 
         fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
+            self.chunks
+                .lock()
+                .unwrap()
+                .insert(key.pos, save.chunk.as_ref().clone());
             let count = {
                 let mut saves = self.saves.lock().unwrap();
                 saves.push((key, save.intent, save.game_time));
@@ -885,6 +904,45 @@ mod tests {
         assert_eq!(
             generator.generated.load(Ordering::SeqCst),
             25 + 20 + 20 + 16
+        );
+    }
+
+    /// Block light at a world position of an overworld chunk.
+    fn block_light_at(chunk: &Chunk, x: i32, y: i32, z: i32) -> u8 {
+        let light_index = usize::try_from((y + 64) / 16 + 1).unwrap();
+        let local = usize::try_from((x & 15) | ((z & 15) << 4) | ((y & 15) << 8)).unwrap();
+        chunk.light().block()[light_index].level(local)
+    }
+
+    /// The saved light of a region-edge chunk must follow the neighbour chunk that is
+    /// actually saved beside it, not the copy that region happened to generate as its
+    /// margin: the generator here puts glowstone in a chunk's west edge only the first
+    /// time the chunk is made, so the margin copy of (32, 0) (made by the centre region
+    /// around (31, 0) before (32, 0)'s own region runs) and the saved (32, 0) differ.
+    #[test]
+    fn saved_light_uses_the_saved_neighbour_not_a_margin_copy() {
+        let mut generator = TestGenerator::new();
+        generator.first_glow = true;
+        let mut req = request(1, 1);
+        req.center = ChunkPos::new(31, 0);
+        let light = LightSettings {
+            chunks_per_tick: 32,
+            write_trusted: true,
+        };
+        let storage = TestStorage::default();
+        let report = pregenerate_with_light(&req, light, &generator, &storage);
+        assert_eq!(report.outcome, PregenOutcome::Completed);
+        assert_eq!(report.submitted, 9);
+        let chunks = storage.chunks.lock().unwrap();
+        let west = &chunks[&ChunkPos::new(31, 0)];
+        let east = &chunks[&ChunkPos::new(32, 0)];
+        let glowstone = plank_data::blocks::default_state("minecraft:glowstone").unwrap();
+        let east_has_glowstone = east.block(0, -60, 8) == glowstone;
+        let expected = if east_has_glowstone { 14 } else { 0 };
+        assert_eq!(
+            block_light_at(west, 511, -60, 8),
+            expected,
+            "east chunk saved with glowstone: {east_has_glowstone}"
         );
     }
 
