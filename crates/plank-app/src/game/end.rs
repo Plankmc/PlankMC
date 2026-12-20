@@ -83,8 +83,8 @@ fn arena_loaded(state: &ServerState) -> bool {
 /// discards) a dragon already in the world, and makes sure an exit portal exists.
 fn scan_state(world: &mut dyn BlockWorld, state: &mut EndFightState) {
     info!("Scanning for legacy world dragon fight...");
-    let active = has_active_exit_portal(world);
-    if active {
+    let portal_active = has_active_exit_portal(world);
+    if portal_active {
         info!("Found that the dragon has been killed in this world already.");
         state.previously_killed = true;
     } else {
@@ -94,31 +94,38 @@ fn scan_state(world: &mut dyn BlockWorld, state: &mut EndFightState) {
             spawn_exit_portal(world, state, false);
         }
     }
-    let dragons: Vec<i32> = world
+    adopt_first_dragon(world, state, portal_active);
+    // A dragon found alive above already cleared this; with none adopted, a world
+    // that never killed one keeps the dragon alive by clearing the killed flag.
+    state.dragon_killed = state.dragon_killed && state.previously_killed;
+}
+
+/// Adopt the first living dragon in the world, discarding it again when there is no
+/// active portal for it to guard; with no dragon, the fight counts as killed.
+fn adopt_first_dragon(world: &mut dyn BlockWorld, state: &mut EndFightState, portal_active: bool) {
+    let living_dragons: Vec<i32> = world
         .context_ref()
         .entities
         .iter()
         .filter(|entity| entity.base.is_alive() && ender_dragon::record::is_dragon(entity))
         .map(|entity| entity.base.id)
         .collect();
-    if let Some(&first) = dragons.first() {
-        state.dragon_uuid = world
-            .context_ref()
-            .entities
-            .get(first)
-            .map(|entity| Uuid::from_u128(entity.base.uuid));
-        info!("Found that there's a dragon still alive ({first})");
-        state.dragon_killed = false;
-        if !active {
-            info!("But we didn't have a portal, let's remove it.");
-            ender_dragon::remove_dragon(world, first);
-            state.dragon_uuid = None;
+    match living_dragons.first() {
+        Some(&first_id) => {
+            state.dragon_uuid = world
+                .context_ref()
+                .entities
+                .get(first_id)
+                .map(|entity| Uuid::from_u128(entity.base.uuid));
+            info!("Found that there's a dragon still alive ({first_id})");
+            state.dragon_killed = false;
+            if !portal_active {
+                info!("But we didn't have a portal, let's remove it.");
+                ender_dragon::remove_dragon(world, first_id);
+                state.dragon_uuid = None;
+            }
         }
-    } else {
-        state.dragon_killed = true;
-    }
-    if !state.previously_killed && state.dragon_killed {
-        state.dragon_killed = false;
+        None => state.dragon_killed = true,
     }
 }
 
