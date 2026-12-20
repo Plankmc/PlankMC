@@ -1540,14 +1540,16 @@ fn out_from_origin(origin: i32, lower: i32, upper: i32, step: i32) -> Vec<i32> {
 
 impl NoiseChunkGenerator {
     /// `/locate structure` (see [`ChunkGenerator::locate_structure`]): a ring scan of the
-    /// structure sets holding a wanted structure, checking each placement's candidate chunk.
+    /// structure sets holding a wanted structure, checking each placement's candidate chunk
+    /// (a candidate outside the world border is skipped, as Paper skips ring positions).
     pub fn locate_structure(
         &self,
         targets: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        self.find_structure(targets, origin, radius, false)
+        self.find_structure(targets, origin, radius, false, chunk_in_bounds)
     }
 
     /// `StructureManager.getStructureWithPieceAt`: whether `pos` lies inside a piece
@@ -1617,7 +1619,9 @@ impl NoiseChunkGenerator {
         radius: i32,
         create_reference: bool,
     ) -> Option<BlockPos> {
-        self.find_structure(targets, origin, radius, create_reference)
+        // The border check only exists on the concentric-rings path in Paper; a map's
+        // random-spread scan is not bounded, and no vanilla map targets a ring structure.
+        self.find_structure(targets, origin, radius, create_reference, &|_| true)
             .map(|(pos, _)| pos)
     }
 
@@ -1629,6 +1633,7 @@ impl NoiseChunkGenerator {
         origin: BlockPos,
         radius: i32,
         create_reference: bool,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
         if !self.structures {
             return None;
@@ -1646,7 +1651,8 @@ impl NoiseChunkGenerator {
         let contains = |index: usize| wanted.contains(&index);
         let env = self.structure_env();
         // Stronghold rings first, like vanilla.
-        if let Some(found) = self.find_structure_in_rings(&env, &contains, origin, create_reference)
+        if let Some(found) =
+            self.find_structure_in_rings(&env, &contains, origin, create_reference, chunk_in_bounds)
         {
             return Some(found);
         }
@@ -1660,6 +1666,7 @@ impl NoiseChunkGenerator {
         contains: &dyn Fn(usize) -> bool,
         origin: BlockPos,
         create_reference: bool,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
         let placement = self.starts.placement(*env);
         let mut nearest: Option<(BlockPos, Identifier)> = None;
@@ -1677,6 +1684,9 @@ impl NoiseChunkGenerator {
                 continue;
             };
             for chunk in rings.positions() {
+                if !chunk_in_bounds(*chunk) {
+                    continue;
+                }
                 if let Some(found) = self.structure_at(
                     env,
                     *chunk,
@@ -2136,8 +2146,9 @@ impl ChunkGenerator for NoiseChunkGenerator {
         structures: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        self.locate_structure(structures, origin, radius)
+        self.locate_structure(structures, origin, radius, chunk_in_bounds)
     }
 
     fn structure_has_piece_at<'a>(
@@ -2331,8 +2342,10 @@ impl ChunkGenerator for OverworldGenerator {
         structures: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        self.0.locate_structure(structures, origin, radius)
+        self.0
+            .locate_structure(structures, origin, radius, chunk_in_bounds)
     }
 
     fn structure_has_piece_at<'a>(
@@ -2704,13 +2717,39 @@ mod m11b_tests {
     /// A located position is the start chunk's corner plus the placement's `locate_offset`
     /// (`StructurePlacement.getLocatePos`): buried treasure's placement is offset by 9 in x
     /// and z.
+    /// Paper skips concentric-ring candidates outside the world border
+    /// (`locateStructuresOutsideWorldBorder` is off by default): a border excluding
+    /// every ring chunk finds no stronghold, while the unbounded search does.
+    #[test]
+    fn locate_structure_skips_ring_chunks_outside_the_world_border() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let targets = [Identifier::parse("minecraft:stronghold").unwrap()];
+        let origin = BlockPos::new(0, 64, 0);
+        let found = generator
+            .locate_structure(&targets, origin, 512, &|_| true)
+            .expect("a stronghold to locate");
+        assert_eq!(
+            generator
+                .locate_structure(&targets, origin, 512, &|chunk| chunk == ChunkPos::new(0, 0)),
+            None,
+            "a border around the origin excludes every stronghold ring chunk"
+        );
+        let chunk = ChunkPos::new(found.0.x >> 4, found.0.z >> 4);
+        assert_eq!(
+            generator.locate_structure(&targets, origin, 512, &|candidate| candidate == chunk),
+            Some(found),
+            "the chunk holding the found stronghold is accepted"
+        );
+    }
+
     #[test]
     fn locate_structure_applies_the_locate_offset() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let generator = overworld_generator();
         let targets = [Identifier::parse("minecraft:buried_treasure").unwrap()];
         let found = generator
-            .locate_structure(&targets, BlockPos::new(0, 64, 0), 100)
+            .locate_structure(&targets, BlockPos::new(0, 64, 0), 100, &|_| true)
             .expect("a buried treasure within 100 chunks");
         assert_eq!(
             (
@@ -2874,6 +2913,7 @@ mod m11b_tests {
                 std::slice::from_ref(&stronghold),
                 BlockPos::new(0, 64, 0),
                 512,
+                &|_| true,
             )
             .expect("a stronghold to locate");
         let index = generator

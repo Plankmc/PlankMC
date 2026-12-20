@@ -148,9 +148,12 @@ fn places_a_structure_found_by_locate() {
     plank_mojang::testing::install_templates().expect("official server jar");
     let generator = generator();
     let id = plank_types::Identifier::minecraft("mineshaft").unwrap();
-    let Some((pos, _)) =
-        generator.locate_structure(std::slice::from_ref(&id), BlockPos::new(0, 64, 0), 8)
-    else {
+    let Some((pos, _)) = generator.locate_structure(
+        std::slice::from_ref(&id),
+        BlockPos::new(0, 64, 0),
+        8,
+        &|_| true,
+    ) else {
         // No mineshaft within eight chunks of the origin for this seed: nothing to place.
         return;
     };
