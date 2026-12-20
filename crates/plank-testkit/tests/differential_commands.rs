@@ -2937,6 +2937,48 @@ async fn commands_2_script(server: &Server) -> Report {
     }
     s.run("Bravo", "dialog show @s minecraft:quick_actions")
         .await;
+    // Every codec message the inline dialog validation can produce, one per
+    // branch (the exact texts are Paper's).
+    for command in [
+        // Components.
+        r#"dialog show @s {type:"minecraft:notice",title:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{foo:"bar"}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{text:"T",extra:5}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{score:{objective:"o"}}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",external_title:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",after_action:"bogus"}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",after_action:5}"#,
+        // Bodies.
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[5]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:plain_message"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:plain_message",contents:"C",width:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:bogus"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:item"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:item",item:"minecraft:nope"}]}"#,
+        // Inputs.
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[5]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{type:"minecraft:boolean",label:"L"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"bad name",type:"minecraft:boolean",label:"L"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:bogus"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:boolean"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:text",label:"L",max_length:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:number_range",label:"L",start:0,end:1,step:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:number_range",label:"L",start:"x",end:1}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:single_option",label:"L",options:[]}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:single_option",label:"L",options:[{display:"D"}]}]}"#,
+        // Buttons and actions.
+        r#"dialog show @s {type:"minecraft:confirmation",title:"T",yes:5,no:{label:"N"}}"#,
+        // Lists and the other dialog types.
+        r#"dialog show @s {type:"minecraft:dialog_list",title:"T",dialogs:["minecraft:nope"]}"#,
+        r#"dialog show @s {type:"minecraft:server_links",title:"T",columns:0}"#,
+        r#"dialog show @s {type:"minecraft:server_links",title:"T",button_width:0}"#,
+        r#"dialog show @s {type:"minecraft:multi_action",title:"T",actions:[]}"#,
+    ] {
+        s.run("Alpha", command).await;
+    }
+
     // `/stopwatch` (queries masked: the elapsed time differs).
     s.run("Alpha", "stopwatch create test:main").await;
     for command in [
