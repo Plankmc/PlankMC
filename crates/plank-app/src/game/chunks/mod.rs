@@ -80,6 +80,23 @@ pub(crate) use holder::{
     ChunkHolder, EntitySlot, HolderState, Persistence, RetrogenPending, VolatileReason,
 };
 
+/// One blocking step of an ensured read: read the position, or run what it owes.
+enum EnsureStep {
+    Load,
+    Generate {
+        persistence: Persistence,
+        intent: SaveIntent,
+        carry: Option<Box<ProtoCarry>>,
+        retrogen: Option<Box<RetrogenPending>>,
+    },
+}
+
+/// Steps a blocking ensured read may take before it gives up (a retrogen neighbour cycle,
+/// or a worker that never answers): the command then reads what is there.
+const MAX_ENSURE_STEPS: usize = 32;
+/// The retrogen neighbour chain a blocking ensured read follows.
+const MAX_ENSURE_DEPTH: usize = 4;
+
 /// Why a pending retrogen cannot run yet.
 enum RetrogenWait {
     /// This neighbour position is not resolved yet.
@@ -252,6 +269,9 @@ pub(crate) struct ChunkManager {
     /// number of loaded chunks when the bookkeeping stays local).
     #[cfg(test)]
     retrogen_prune_steps: u64,
+    /// Positions whose in-flight load was read synchronously by
+    /// [`ChunkManager::ensure_ready`]: the load's own completion is dropped when it arrives.
+    consumed_loads: rustc_hash::FxHashSet<ChunkPos>,
 }
 
 impl ChunkManager {
@@ -299,6 +319,7 @@ impl ChunkManager {
             retrogen_checks: VecDeque::new(),
             #[cfg(test)]
             retrogen_prune_steps: 0,
+            consumed_loads: rustc_hash::FxHashSet::default(),
         }
     }
 
@@ -483,6 +504,10 @@ impl ChunkManager {
         poi: PoiLoadResult,
         now: u64,
     ) {
+        // A blocking ensured read already handled this load: its result is stale now.
+        if self.consumed_loads.remove(&pos) {
+            return;
+        }
         let Some(holder) = self.holders.get_mut(&pos) else {
             warn!(
                 "Chunk [{}, {}] finished loading but is not loaded",
@@ -870,7 +895,7 @@ impl ChunkManager {
             };
             budget -= 1;
             if let Some(pending) = retrogen {
-                match self.run_retrogen(pos, *pending, ctx, persistence, intent, now) {
+                match self.run_retrogen(pos, *pending, ctx, persistence, intent, now, false) {
                     RetrogenOutcome::Finished => stats.generated += 1,
                     RetrogenOutcome::Wait(pending, wait) => {
                         // Wait on the event (a neighbour resolved), not by polling: the
@@ -1133,6 +1158,10 @@ impl ChunkManager {
     /// kept) while a neighbour still owes the step: its noise must answer them, or the result
     /// would depend on the load order. With every neighbour done, the noise and the record
     /// are dropped and the chunk saves as full.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the holder's own fields and the read's mode, as run_generation passes them"
+    )]
     fn run_retrogen(
         &mut self,
         pos: ChunkPos,
@@ -1141,6 +1170,7 @@ impl ChunkManager {
         persistence: Persistence,
         intent: SaveIntent,
         now: u64,
+        blocking: bool,
     ) -> RetrogenOutcome {
         let dimension = self.dimension;
         let low = pending.chunk.min_section_y();
@@ -1153,6 +1183,26 @@ impl ChunkManager {
             Err(wait) => return RetrogenOutcome::Wait(Box::new(pending), wait),
         };
         if let Some(pool) = self.generation_pool.as_mut() {
+            if blocking {
+                // The official blocking getChunk: the step runs on its turn and answers here.
+                let values = pool.submit_retrogen_blocking(
+                    ChunkKey::new(self.level, pos),
+                    dimension,
+                    sections,
+                    answers,
+                );
+                match values {
+                    Some(values) => {
+                        let mut chunk = *pending.chunk;
+                        for (index, values) in values.into_iter().enumerate() {
+                            chunk.set_section_block_biomes(index, &values);
+                        }
+                        self.complete_retrogen(pos, chunk, persistence, intent, now);
+                        return RetrogenOutcome::Finished;
+                    }
+                    None => return RetrogenOutcome::Wait(Box::new(pending), RetrogenWait::NoStep),
+                }
+            }
             let cancel =
                 pool.submit_retrogen(ChunkKey::new(self.level, pos), dimension, sections, answers);
             return RetrogenOutcome::Submitted(Box::new(pending), cancel);
@@ -1603,9 +1653,12 @@ impl ChunkManager {
 
     /// Loads or generates the chunk at `pos` on the spot, for a command that must
     /// read its terrain now (official `ServerLevel.getBlockState` loads or
-    /// generates the chunk it reads): `true` when the chunk is `Ready`
-    /// afterwards. A holder already on its way (loading, generating, or a
-    /// retrogen step) is left to the tick pipeline and answers `false`. The
+    /// generates the chunk it reads and blocks until it has it): `true` when the
+    /// chunk is `Ready` afterwards. A holder already on its way (a player's
+    /// load, a generation, or a retrogen step) is waited for the same
+    /// official way, one position at a time: only this holder (and the
+    /// neighbours a retrogen step reads) advances, never the whole tick
+    /// pipeline (no unloads, lighting or autosave run inside a command). The
     /// ensured chunk carries no ticket, so it unloads on the usual delay unless
     /// a player's tickets take it meanwhile.
     pub(in crate::game) fn ensure_ready(
@@ -1618,49 +1671,201 @@ impl ChunkManager {
         if self.get(pos).is_some() {
             return true;
         }
-        if self.holders.contains_key(&pos) {
-            return false;
+        for _ in 0..MAX_ENSURE_STEPS {
+            if self.ensure_step(pos, storage, generator, now, 0) {
+                if self
+                    .holders
+                    .get(&pos)
+                    .is_some_and(|holder| holder.refs == 0)
+                {
+                    self.schedule_ensured_unload(pos, now);
+                }
+                return true;
+            }
         }
-        let epoch = self.epoch();
-        let mut holder = ChunkHolder::queued(epoch);
-        holder.state = HolderState::Loading { doomed: false };
-        self.holders.insert(pos, holder);
-        self.in_flight += 1;
-        let key = ChunkKey::new(self.level, pos);
-        let (result, entities, poi) = storage.load_chunk_blocking(key);
-        self.on_loaded_with_records(pos, result, entities, poi, now);
+        false
+    }
+
+    /// One blocking step of the official `getChunk` at `pos`: read it if it is absent,
+    /// queued or loading, then run the generation (or 26.4 biomes step) it owes. A
+    /// retrogen step that waits for a neighbour has that neighbour brought in first,
+    /// like the official read. `depth` bounds the neighbours' own waits. Whether `pos`
+    /// is `Ready` now.
+    fn ensure_step(
+        &mut self,
+        pos: ChunkPos,
+        storage: &dyn WorldStorage,
+        generator: &dyn ChunkGenerator,
+        now: u64,
+        depth: usize,
+    ) -> bool {
         if self.get(pos).is_some() {
-            self.schedule_ensured_unload(pos, now);
             return true;
         }
-        // The load left a generation owed (missing or proto): make it now,
-        // through the pool's turn order when there is one, mirroring
-        // [`Self::run_generation`].
-        let generating = matches!(
-            self.holders.get(&pos).map(|h| &h.state),
-            Some(HolderState::Generating { retrogen: None, .. })
-        );
-        if !generating {
+        if depth > MAX_ENSURE_DEPTH {
             return false;
         }
+        // A retrogen chunk waiting for a neighbour: bring the neighbour in, then let the
+        // step plan again (it re-waits if the neighbour is still not resolved).
+        if let Some(at) = self.retrogen_waiting_for.get(&pos).copied() {
+            if !self.ensure_step(at, storage, generator, now, depth + 1) {
+                return false;
+            }
+            self.forget_waiter(pos);
+        }
+        let step = match self.holders.get(&pos).map(|holder| &holder.state) {
+            None | Some(HolderState::Queued | HolderState::Loading { .. }) => EnsureStep::Load,
+            Some(HolderState::Ready { .. }) => return true,
+            Some(HolderState::Generating {
+                persistence,
+                intent,
+                carry,
+                retrogen,
+            }) => EnsureStep::Generate {
+                persistence: *persistence,
+                intent: *intent,
+                carry: carry.clone(),
+                retrogen: retrogen.clone(),
+            },
+            Some(HolderState::GenerationPending {
+                persistence,
+                intent,
+                carry,
+                retrogen,
+                cancel,
+            }) => {
+                // The worker's result comes back through the inbox, which a command cannot
+                // read: cancel it (its ordered turn still runs, making nothing) and run the
+                // work here instead.
+                cancel.cancel();
+                EnsureStep::Generate {
+                    persistence: *persistence,
+                    intent: *intent,
+                    carry: carry.clone(),
+                    retrogen: retrogen.clone(),
+                }
+            }
+        };
+        match step {
+            EnsureStep::Load => {
+                // A load already in flight is read again synchronously; its own completion
+                // is dropped when it arrives. A queued or absent position starts one here.
+                let was_loading = matches!(
+                    self.holders.get(&pos).map(|holder| &holder.state),
+                    Some(HolderState::Loading { .. })
+                );
+                if !was_loading {
+                    let epoch = self.epoch();
+                    let holder = self
+                        .holders
+                        .entry(pos)
+                        .or_insert_with(|| ChunkHolder::queued(epoch));
+                    holder.state = HolderState::Loading { doomed: false };
+                    self.in_flight += 1;
+                }
+                let key = ChunkKey::new(self.level, pos);
+                let (result, entities, poi) = storage.load_chunk_blocking(key);
+                self.on_loaded_with_records(pos, result, entities, poi, now);
+                if was_loading {
+                    // The in-flight load's completion arrives later with this result.
+                    self.consumed_loads.insert(pos);
+                }
+                self.get(pos).is_some()
+            }
+            EnsureStep::Generate {
+                persistence,
+                intent,
+                carry,
+                retrogen,
+            } => {
+                if let Some(holder) = self.holders.get_mut(&pos) {
+                    holder.state = HolderState::Generating {
+                        persistence,
+                        intent,
+                        carry,
+                        retrogen,
+                    };
+                }
+                self.run_generation_now(pos, storage, generator, now);
+                self.get(pos).is_some()
+            }
+        }
+    }
+
+    /// Runs the owed generation (or 26.4 biomes step) of `pos` on this thread, through the
+    /// pool's turn order when there is one (a blocking submit), like the official blocking
+    /// `getChunk`: the rest of the tick's pipeline does not run.
+    fn run_generation_now(
+        &mut self,
+        pos: ChunkPos,
+        storage: &dyn WorldStorage,
+        generator: &dyn ChunkGenerator,
+        now: u64,
+    ) {
         self.generation.retain(|at| *at != pos);
         let Some(holder) = self.holders.get_mut(&pos) else {
-            return false;
+            return;
         };
         let HolderState::Generating {
             persistence,
             intent,
             carry,
-            retrogen: _,
+            retrogen,
         } = std::mem::replace(&mut holder.state, HolderState::Queued)
         else {
-            return false;
+            return;
         };
-        let persistence = if persistence == Persistence::Persistent && !generator.persistent() {
+        let persistence = if persistence == Persistence::Persistent
+            && !generator.persistent()
+            && retrogen.is_none()
+        {
             Persistence::Volatile(VolatileReason::NotReproducible)
         } else {
             persistence
         };
+        let ctx = ChunkCtx {
+            storage,
+            generator,
+            game_time: i64::try_from(now).unwrap_or(i64::MAX),
+            entities: None,
+        };
+        if let Some(pending) = retrogen {
+            match self.run_retrogen(pos, *pending, &ctx, persistence, intent, now, true) {
+                RetrogenOutcome::Finished => {}
+                RetrogenOutcome::Wait(pending, wait) => {
+                    match wait {
+                        RetrogenWait::Neighbour(at) => self.wait_for_retrogen(pos, at),
+                        RetrogenWait::NoStep => {
+                            warn!(
+                                "Chunk [{}, {}]: the generator cannot run the 26.4 biomes step; the stored chunk is kept untouched",
+                                pos.x, pos.z
+                            );
+                        }
+                    }
+                    if let Some(holder) = self.holders.get_mut(&pos) {
+                        holder.state = HolderState::Generating {
+                            persistence,
+                            intent,
+                            carry,
+                            retrogen: Some(pending),
+                        };
+                    }
+                }
+                RetrogenOutcome::Submitted(pending, cancel) => {
+                    // Not in blocking mode; kept for completeness.
+                    if let Some(holder) = self.holders.get_mut(&pos) {
+                        holder.state = HolderState::GenerationPending {
+                            persistence,
+                            intent,
+                            carry,
+                            retrogen: Some(pending),
+                            cancel,
+                        };
+                    }
+                }
+            }
+            return;
+        }
         let chunk = match self.generation_pool.as_mut() {
             Some(pool) => pool.submit_blocking(ChunkKey::new(self.level, pos), self.dimension),
             None => Some(Box::new(generator.generate(pos, self.dimension))),
@@ -1675,19 +1880,13 @@ impl ChunkManager {
                 now,
                 true,
             );
-            self.schedule_ensured_unload(pos, now);
-            true
-        } else {
-            if let Some(holder) = self.holders.get_mut(&pos) {
-                holder.state = HolderState::Generating {
-                    persistence,
-                    intent,
-                    carry,
-                    retrogen: None,
-                };
-            }
-            self.generation.push_back(pos);
-            false
+        } else if let Some(holder) = self.holders.get_mut(&pos) {
+            holder.state = HolderState::Generating {
+                persistence,
+                intent,
+                carry,
+                retrogen: None,
+            };
         }
     }
 

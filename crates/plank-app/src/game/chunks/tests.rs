@@ -2649,3 +2649,26 @@ fn a_poi_save_failure_only_counts_for_the_holder_that_asked() {
         "the current holder's failure stopped further POI writes"
     );
 }
+
+/// A blocking ensured read of a position already on its way waits for it (the official
+/// `getBlockState` blocks on `getChunk`) instead of answering "not ready": the in-flight
+/// load and the generation it owes both finish, and the load's own late completion is
+/// dropped without touching the holder.
+#[test]
+fn ensure_ready_waits_for_an_in_flight_load() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    let pos = ChunkPos::new(0, 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.tick();
+    assert!(
+        matches!(h.chunks.state(pos), Some(HolderState::Loading { .. })),
+        "{:?}",
+        h.chunks.state(pos)
+    );
+    assert!(h.chunks.ensure_ready(pos, &h.storage, &h.generator, h.now));
+    assert!(h.chunks.get(pos).is_some(), "the chunk waited for is ready");
+    // The load that was in flight completes afterwards: dropped, not a second load.
+    h.complete_all();
+    assert!(h.chunks.get(pos).is_some());
+    assert_eq!(h.chunks.in_flight(), 0, "no load is left unaccounted");
+}

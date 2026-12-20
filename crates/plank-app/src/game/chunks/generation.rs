@@ -123,9 +123,16 @@ struct Job {
     cancel: CancelFlag,
     work: Work,
     /// A blocking submitter waiting here instead of the sink (`None` for a
-    /// normal submit): the ordered part answers on this channel with the chunk
-    /// (`None` when the generation failed or was cancelled).
-    reply: Option<std::sync::mpsc::Sender<Option<Box<Chunk>>>>,
+    /// normal submit): the ordered part answers on this channel.
+    reply: Option<Reply>,
+}
+
+/// The answer of a blocking submit.
+enum Reply {
+    /// A generated chunk (`None` when the generation failed or was cancelled).
+    Chunk(std::sync::mpsc::Sender<Option<Box<Chunk>>>),
+    /// The values of a 26.4 biomes step (`None` when the generator has no step).
+    Retrogen(std::sync::mpsc::Sender<Option<Vec<Vec<u32>>>>),
 }
 
 /// What a job makes: a new chunk, or the 26.4 biomes step of a stored one.
@@ -221,7 +228,7 @@ impl GenerationQueue {
         dimension: &'static DimensionType,
     ) -> Option<Box<Chunk>> {
         let (reply, answer) = std::sync::mpsc::channel();
-        self.enqueue_reply(key, dimension, Work::Generate, Some(reply));
+        self.enqueue_reply(key, dimension, Work::Generate, Some(Reply::Chunk(reply)));
         answer.recv().ok().flatten()
     }
 
@@ -241,6 +248,26 @@ impl GenerationQueue {
         )
     }
 
+    /// Runs the 26.4 biomes step of the stored chunk at `key` through the same turn order,
+    /// blocking the caller until it is done (vanilla's blocking `getChunk`): the
+    /// synchronous read a command needs. `None` when the generator has no step.
+    pub fn submit_retrogen_blocking(
+        &mut self,
+        key: ChunkKey,
+        dimension: &'static DimensionType,
+        sections: Range<i32>,
+        answers: FxHashMap<ChunkPos, Option<Arc<Vec<Vec<u32>>>>>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.enqueue_reply(
+            key,
+            dimension,
+            Work::Retrogen(RetrogenWork { sections, answers }),
+            Some(Reply::Retrogen(reply)),
+        );
+        answer.recv().ok().flatten()
+    }
+
     fn enqueue(
         &mut self,
         key: ChunkKey,
@@ -255,7 +282,7 @@ impl GenerationQueue {
         key: ChunkKey,
         dimension: &'static DimensionType,
         work: Work,
-        reply: Option<std::sync::mpsc::Sender<Option<Box<Chunk>>>>,
+        reply: Option<Reply>,
     ) -> CancelFlag {
         let ticket = self.next_ticket;
         self.next_ticket += 1;
@@ -296,13 +323,23 @@ fn run(sink: &dyn IoCompletionSink, job: Job) {
 }
 
 /// The ordered part of one request, on its turn: its generation or its biomes step,
-/// reported to `sink`.
+/// reported to `sink` or to the blocking submitter.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one match over the work kinds, each arm with its sink and reply forms"
+)]
 fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
     let pos = job.key.pos;
     let generator = job.generator.as_ref();
     if job.cancel.is_cancelled() {
-        if let Some(reply) = &job.reply {
-            let _ = reply.send(None);
+        match &job.reply {
+            Some(Reply::Chunk(reply)) => {
+                let _ = reply.send(None);
+            }
+            Some(Reply::Retrogen(reply)) => {
+                let _ = reply.send(None);
+            }
+            None => {}
         }
         return;
     }
@@ -317,27 +354,37 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
             };
             match result {
                 None => {}
-                Some(Ok(chunk)) => {
-                    if let Some(reply) = &job.reply {
+                Some(Ok(chunk)) => match &job.reply {
+                    Some(Reply::Chunk(reply)) => {
                         let _ = reply.send(Some(Box::new(chunk)));
-                    } else {
+                    }
+                    Some(Reply::Retrogen(_)) => {
+                        unreachable!("a generation job answers with a chunk")
+                    }
+                    None => {
                         sink.complete(IoCompletion::ChunkGenerated {
                             key: job.key,
                             request: job.ticket,
                             chunk: Some(Box::new(chunk)),
                         });
                     }
-                }
+                },
                 Some(Err(_)) => {
                     error!("Generating chunk [{}, {}] failed", pos.x, pos.z);
-                    if let Some(reply) = &job.reply {
-                        let _ = reply.send(None);
-                    } else {
-                        sink.complete(IoCompletion::ChunkGenerated {
-                            key: job.key,
-                            request: job.ticket,
-                            chunk: None,
-                        });
+                    match &job.reply {
+                        Some(Reply::Chunk(reply)) => {
+                            let _ = reply.send(None);
+                        }
+                        Some(Reply::Retrogen(_)) => {
+                            unreachable!("a generation job answers with a chunk")
+                        }
+                        None => {
+                            sink.complete(IoCompletion::ChunkGenerated {
+                                key: job.key,
+                                request: job.ticket,
+                                chunk: None,
+                            });
+                        }
                     }
                 }
             }
@@ -376,11 +423,21 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
                 );
                 None
             };
-            sink.complete(IoCompletion::RetrogenUpscaled {
-                key: job.key,
-                request: job.ticket,
-                values,
-            });
+            match &job.reply {
+                Some(Reply::Retrogen(reply)) => {
+                    let _ = reply.send(values);
+                }
+                Some(Reply::Chunk(_)) => {
+                    unreachable!("a biomes step answers with its values")
+                }
+                None => {
+                    sink.complete(IoCompletion::RetrogenUpscaled {
+                        key: job.key,
+                        request: job.ticket,
+                        values,
+                    });
+                }
+            }
         }
     }
 }
