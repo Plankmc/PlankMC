@@ -1639,3 +1639,95 @@ fn fire_lighters_are_placements_only_in_26_4() {
         });
     }
 }
+
+/// `ItemStack.useOn`: a successful block use applies the pre-use stack's `use_remainder`
+/// (the last stone becomes a bowl) and starts its `use_cooldown`.
+#[test]
+fn block_use_applies_the_remainder_and_starts_the_cooldown() {
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    let bowl = ItemStack::of(ItemId::from_name("minecraft:bowl").unwrap(), 1);
+    let pearl = ItemStack::of(ItemId::from_name("minecraft:ender_pearl").unwrap(), 1);
+    let cooldown = pearl
+        .get(plank_items::components::ComponentType::USE_COOLDOWN)
+        .unwrap()
+        .clone();
+    let mut stone = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+    stone.set(
+        plank_items::components::ComponentType::USE_REMAINDER,
+        plank_items::components::ComponentValue::UseRemainder(std::sync::Arc::new(
+            plank_items::ItemStackTemplate::from_stack(&bowl).unwrap(),
+        )),
+    );
+    stone.set(
+        plank_items::components::ComponentType::USE_COOLDOWN,
+        cooldown,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_main_hand(stone);
+    place_on_top(&mut state, target, 1);
+    assert_eq!(state_name(&mut state, up(target)), "minecraft:stone");
+    assert_eq!(state.players[&1].main_hand_stack(), bowl);
+    // The cooldown group is the item's own (the component names none).
+    assert!(
+        sent::<play::Cooldown>(&recorder)
+            .iter()
+            .any(|cooldown| cooldown.group.to_string() == "minecraft:stone"
+                && cooldown.duration.0 == 20)
+    );
+}
+
+/// `ServerPlayerGameMode.useItemOn`: an item on cooldown is not used on a block.
+#[test]
+fn block_use_on_cooldown_is_skipped() {
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    let pearl = ItemStack::of(ItemId::from_name("minecraft:ender_pearl").unwrap(), 1);
+    let cooldown = pearl
+        .get(plank_items::components::ComponentType::USE_COOLDOWN)
+        .unwrap()
+        .clone();
+    let mut stone = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 2);
+    stone.set(
+        plank_items::components::ComponentType::USE_COOLDOWN,
+        cooldown,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_main_hand(stone);
+    place_on_top(&mut state, target, 1);
+    assert_eq!(state_name(&mut state, up(target)), "minecraft:stone");
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    clear(&recorder);
+    place_on_top(&mut state, up(target), 2);
+    assert_eq!(state_name(&mut state, up(up(target))), "minecraft:air");
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    assert!(sent::<play::Cooldown>(&recorder).is_empty());
+}

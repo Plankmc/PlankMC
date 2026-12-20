@@ -258,6 +258,21 @@ pub fn use_item_on(
     other_hand: &ItemStack,
     hit: Hit,
 ) -> UseOutcome {
+    use_item_on_with(world, context, hand, stack, other_hand, hit, false).0
+}
+
+/// [`use_item_on`] with `on_cooldown`: the held stack is cooling down, so `ItemStack.useOn`
+/// is skipped (the block's own use still runs), as `ServerPlayerGameMode.useItemOn` does.
+/// Returns the outcome and whether the item's `useOn` ran.
+pub fn use_item_on_with(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    other_hand: &ItemStack,
+    hit: Hit,
+    on_cooldown: bool,
+) -> (UseOutcome, bool) {
     let placer = context.placer;
     let pos = hit.pos;
     let state = world.state(pos);
@@ -267,19 +282,25 @@ pub fn use_item_on(
             // Paper: a spectator's click on a block without a menu is an interaction
             // cancelled for the block: the held slot is resent and the click counts as a
             // (predicted) success.
-            return UseOutcome {
-                result: InteractionResult::Success(SwingSource::Client),
-                replies: vec![UseReply::ResyncHeldSlot {
-                    hand,
-                    all: client_predicts_interaction(placer, state, stack),
-                }],
-            };
+            return (
+                UseOutcome {
+                    result: InteractionResult::Success(SwingSource::Client),
+                    replies: vec![UseReply::ResyncHeldSlot {
+                        hand,
+                        all: client_predicts_interaction(placer, state, stack),
+                    }],
+                },
+                false,
+            );
         }
-        return UseOutcome::of(if result.is_some_and(InteractionResult::consumes_action) {
-            InteractionResult::Consume
-        } else {
-            InteractionResult::Pass
-        });
+        return (
+            UseOutcome::of(if result.is_some_and(InteractionResult::consumes_action) {
+                InteractionResult::Consume
+            } else {
+                InteractionResult::Pass
+            }),
+            false,
+        );
     }
     let something_in_hands = !stack.is_empty() || !other_hand.is_empty();
     let original = stack.clone();
@@ -292,17 +313,17 @@ pub fn use_item_on(
                 .context()
                 .award
                 .item_used_on_block(placer.entity_id, pos, state, &original);
-            return outcome;
+            return (outcome, false);
         }
         if result == InteractionResult::TryWithEmptyHand && hand == Hand::Main {
             let outcome = block_use_without_item(world, context, state, hit);
             if outcome.result.consumes_action() {
-                return outcome;
+                return (outcome, false);
             }
         }
     }
-    if stack.is_empty() {
-        return UseOutcome::of(InteractionResult::Pass);
+    if stack.is_empty() || on_cooldown {
+        return (UseOutcome::of(InteractionResult::Pass), false);
     }
     let before = stack.clone();
     let used = item_use_on(world, context, hand, stack, other_hand, hit);
@@ -316,7 +337,7 @@ pub fn use_item_on(
             .award
             .item_used_on_block(placer.entity_id, pos, state, &original);
     }
-    used
+    (used, true)
 }
 
 /// `ItemStack.useOn` with Paper's capture: the adventure-mode `can_place_on` check, then the
