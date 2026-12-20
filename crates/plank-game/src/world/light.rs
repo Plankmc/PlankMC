@@ -133,10 +133,17 @@ pub fn raw_brightness(world: &dyn BlockWorld, pos: BlockPos, darken: i32) -> i32
     sky.max(block_light(world, pos))
 }
 
+/// The fixed horizontal world limit of `LevelReader.getMaxLocalRawBrightness`: blocks at
+/// x or z in [-30_000_000, 30_000_000) read their raw brightness; outside is full light. The
+/// level's configurable world border plays no part, in either official version.
+const WORLD_LIMIT: i32 = 30_000_000;
+
 /// `LevelReader.getMaxLocalRawBrightness(pos)`: [`raw_brightness`] with the level's sky
-/// darkening ([`super::Environment::sky_darken`]); 15 outside the horizontal world limit.
+/// darkening ([`super::Environment::sky_darken`]); 15 outside the fixed horizontal world
+/// limit ([`WORLD_LIMIT`]), never by the level's world border.
 pub fn max_local_raw_brightness(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
-    if !world.world_border().is_within_bounds_block(pos) {
+    if pos.x < -WORLD_LIMIT || pos.x >= WORLD_LIMIT || pos.z < -WORLD_LIMIT || pos.z >= WORLD_LIMIT
+    {
         return MAX_LIGHT;
     }
     raw_brightness(world, pos, world.context_ref().environment.sky_darken)
@@ -185,11 +192,16 @@ mod tests {
         assert_eq!(raw_brightness(&world, pos, 4), 11);
         assert_eq!(max_local_raw_brightness(&world, pos), 11);
         assert_eq!(effective_sky_brightness(&world, pos), 11);
-        // The world border: inside it the sky darkening applies, outside it is full light.
+        // The fixed world limit, not the level's (configurable, here default) world border:
+        // inside [-30_000_000, 30_000_000) the sky darkening applies even where the border
+        // already excludes the block, and at the limit it is full light (`LevelReader`).
         assert_eq!(max_local_raw_brightness(&world, p(-29_999_000, 64, 0)), 11);
-        assert_eq!(max_local_raw_brightness(&world, p(-30_000_000, 64, 0)), 15);
+        assert_eq!(max_local_raw_brightness(&world, p(-29_999_990, 64, 0)), 11);
+        assert_eq!(max_local_raw_brightness(&world, p(-30_000_000, 64, 0)), 11);
+        assert_eq!(max_local_raw_brightness(&world, p(29_999_999, 64, 0)), 11);
         assert_eq!(max_local_raw_brightness(&world, p(30_000_000, 64, 0)), 15);
         assert_eq!(max_local_raw_brightness(&world, p(0, 64, 30_000_000)), 15);
+        assert_eq!(max_local_raw_brightness(&world, p(0, 64, -30_000_001)), 15);
         // A chunk that is not loaded.
         let far = p(100, 64, 100);
         world.unload(far.chunk());
