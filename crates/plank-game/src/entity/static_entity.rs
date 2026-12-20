@@ -903,6 +903,26 @@ pub(crate) fn common_values(
     out
 }
 
+/// Every value whose accessor the type's layout has, by index, defaults included:
+/// values whose accessor the type lacks are left out. The tracker diffs these against
+/// the last update so a field cleared back to its default still goes out (vanilla's
+/// `packDirty` sends a changed value even when it equals the default).
+pub fn indexed_values(
+    values: Vec<(&'static str, StaticValue)>,
+    type_id: i32,
+) -> Vec<(u8, StaticValue)> {
+    let mut out: Vec<(u8, StaticValue)> = values
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let index = data::index(type_id, name)?;
+            data::slot(type_id, index)?;
+            Some((index, value))
+        })
+        .collect();
+    out.sort_by_key(|(index, _)| *index);
+    out
+}
+
 /// The values of type `type_id` that differ from its slots' defaults, in index order (the
 /// pairing's `set_entity_data`, `getNonDefaultValues`): values whose accessor the type's
 /// layout lacks are left out.

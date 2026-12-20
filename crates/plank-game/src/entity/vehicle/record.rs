@@ -579,20 +579,26 @@ impl Vehicle {
                 if let Some(offset) = raw.int("DisplayOffset") {
                     out.push(("DATA_ID_DISPLAY_OFFSET", StaticValue::Int(offset)));
                 }
-                if let Some(command) = raw.string("Command") {
-                    out.push((
-                        "DATA_ID_COMMAND_NAME",
-                        StaticValue::String(command.to_owned()),
-                    ));
-                }
                 if let Some(fuse) = raw.int("fuse") {
                     out.push(("DATA_ID_FUSE", StaticValue::Int(fuse)));
                 }
-                // The synched output is the command block's `getLastOutput`: empty
-                // while the output is not tracked.
-                if raw.boolean("TrackOutput") != Some(false)
-                    && let Some(output) = raw.get("LastOutput").and_then(static_entity::component)
-                {
+                // A command cart's two fields are always present (their defaults are the
+                // empty command and output): the pairing omits defaults, an update sends
+                // a field cleared back to its default.
+                if matches!(self.kind, VehicleKind::Minecart(MinecartKind::CommandBlock)) {
+                    out.push((
+                        "DATA_ID_COMMAND_NAME",
+                        StaticValue::String(raw.string("Command").unwrap_or_default().to_owned()),
+                    ));
+                    // The synched output is the command block's `getLastOutput`: empty
+                    // while the output is not tracked.
+                    let output = if raw.boolean("TrackOutput") != Some(false) {
+                        raw.get("LastOutput")
+                            .and_then(static_entity::component)
+                            .unwrap_or_else(|| Tag::String(String::new()))
+                    } else {
+                        Tag::String(String::new())
+                    };
                     out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));
                 }
             }
@@ -604,5 +610,11 @@ impl Vehicle {
     /// order (the pairing's `set_entity_data`).
     pub fn synched_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
         static_entity::filter_defaults(self.named_values(type_id), type_id)
+    }
+
+    /// Every value of [`Vehicle::named_values`] the type's layout has, defaults included,
+    /// in index order: the tracker diffs these so a cleared field still goes out.
+    pub fn indexed_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
+        static_entity::indexed_values(self.named_values(type_id), type_id)
     }
 }
