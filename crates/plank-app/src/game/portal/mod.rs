@@ -759,7 +759,10 @@ impl ServerState {
                 .primed_heightmap(HeightmapKind::MotionBlockingNoLeaves)
                 .get(index),
         };
-        let top = stored.min_y() + i32::try_from(height).unwrap_or(0) + 1;
+        // The stored heightmap value is already the first free Y above the highest
+        // motion-blocking block, counted from the world's bottom (`adjustSpawnLocation`
+        // adds one to the highest block's Y, which is that same first free Y).
+        let top = stored.min_y() + i32::try_from(height).unwrap_or(0);
         Step::Arrive(Arrival {
             level: self.world.level,
             pos: Vec3::new(

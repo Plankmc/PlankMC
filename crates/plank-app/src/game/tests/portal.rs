@@ -281,6 +281,74 @@ fn an_item_crosses_a_nether_portal() {
     assert!(items[0].1 > 0, "the copy keeps its cooldown");
 }
 
+/// A non-player leaving the End through its portal arrives at the world spawn column at
+/// the first free height (official 26.3 and 26.4 `EndPortalBlock.getPortalDestination` →
+/// `Entity.adjustSpawnLocation`: the highest motion-blocking block's Y plus one, which is
+/// the heightmap's first available Y): with stone top at −61 the item appears at −60, not
+/// one block higher.
+#[test]
+fn a_non_player_leaving_the_end_arrives_at_the_spawn_height() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::END]);
+    // Alex in the End keeps the portal's chunk loaded and ticking.
+    let mut stored = stored_player();
+    stored.pos = Some([110.5, 60.0, 0.5]);
+    stored.world_uuid = Some(Uuid::from_u128(super::levels::END_UUID));
+    storage.script_player(uuid_of("Alex"), loaded(stored));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    // Load the spawn chunk first (a ticket holds it), then put the stone whose top the
+    // spawn column's heightmap reads.
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+    });
+    run(&mut state, &storage, &rx, 8);
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+        state.level_blocks().set_block_default(
+            BlockPos::new(0, -61, 0),
+            block("minecraft:stone"),
+            UpdateFlags(18),
+        );
+    });
+    state.in_level(LevelId::END, false, |state| {
+        state.level_blocks().set_block_default(
+            BlockPos::new(100, 49, 0),
+            block("minecraft:end_portal"),
+            UpdateFlags(18),
+        );
+        let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+        let spec = plank_game::entity::item::SpawnSpec {
+            pos: [100.5, 49.5, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 40,
+            thrower: None,
+        };
+        state.spawn_item(stack, &spec).unwrap();
+    });
+    let mut arrived = None;
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        arrived = state
+            .in_level(LevelId::OVERWORLD, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .map(|e| e.base.pos)
+                    .collect::<Vec<Vec3>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .next();
+        if arrived.is_some() {
+            break;
+        }
+    }
+    assert_eq!(arrived, Some(Vec3::new(0.5, -60.0, 0.5)));
+}
+
 /// M12 Q3: an ender pearl crosses a nether portal (keeping its owner), and its hit in the
 /// nether brings its owner over from the overworld with, the pearl being on portal cooldown
 /// inside the arrival portal, the owner's portal cooldown.
