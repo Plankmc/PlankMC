@@ -297,7 +297,9 @@ pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: Connecti
         return;
     };
     let mut added = Vec::new();
-    let root = state.add_with_passengers(*record, None, &mut added);
+    let Some(root) = state.add_with_passengers(*record, None, &mut added) else {
+        return;
+    };
     for id in &added {
         state.pair_store_entity(*id);
     }

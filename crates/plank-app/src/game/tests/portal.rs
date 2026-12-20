@@ -586,7 +586,9 @@ fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
         panic!("a boat");
     };
     let mut added = Vec::new();
-    let boat_id = state.add_with_passengers(*record, None, &mut added);
+    let boat_id = state
+        .add_with_passengers(*record, None, &mut added)
+        .expect("the boat is added");
     assert_eq!(added.len(), 2, "the loaded boat and its rider");
     state.entity_portal(boat_id, PortalKind::Nether, BlockPos::new(5, -59, 4));
     let mut arrived = false;

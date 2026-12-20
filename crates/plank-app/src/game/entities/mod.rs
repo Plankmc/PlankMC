@@ -1053,11 +1053,11 @@ impl ServerState {
             // M11b (design D11): the vehicle and its simulated passengers join together and
             // pair once linked.
             let mut added = Vec::new();
-            let id = self.add_with_passengers(record, None, &mut added);
+            let imported = self.add_with_passengers(record, None, &mut added);
             for joined in added {
                 self.pair_store_entity(joined);
             }
-            if mob {
+            if mob && let Some(id) = imported {
                 // M11a: `readAdditionalSaveData`'s part that needs the level (the skeleton's
                 // weapon goal).
                 plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
@@ -1129,15 +1129,88 @@ impl ServerState {
         }
     }
 
+    /// The duplicate-UUID policy for a record imported from disk (Paper's default): at most
+    /// one live record keeps a UUID in a level. A record whose UUID a live record already
+    /// has is discarded when the live record is of the same type less than the delete range
+    /// (32 blocks) away, and otherwise receives a fresh UUID; a record with the empty UUID
+    /// receives a fresh one too. References to the UUID keep resolving to the live record
+    /// that kept it. Returns whether the record is admitted (its imported passengers are
+    /// discarded with it when it is not).
+    fn resolve_imported_uuid(&mut self, record: &mut Entity) -> bool {
+        const DELETE_RANGE: f64 = 32.0;
+        let uuid = record.base.uuid;
+        // The clash facts, read before any mutable borrow below.
+        let clash = uuid != 0
+            && self
+                .block_changes
+                .context
+                .entities
+                .id_of_uuid(uuid)
+                .and_then(|other_id| self.block_changes.context.entities.get(other_id))
+                .is_some_and(|other| {
+                    other.base.type_id == record.base.type_id
+                        && other.base.pos.distance_squared(record.base.pos)
+                            < DELETE_RANGE * DELETE_RANGE
+                });
+        let taken = uuid != 0
+            && self
+                .block_changes
+                .context
+                .entities
+                .id_of_uuid(uuid)
+                .is_some();
+        if clash {
+            return false;
+        }
+        if taken {
+            warn!(
+                "imported entity type {} (uuid {uuid:x}) duplicates a live record; assigning it a fresh uuid",
+                record.base.type_id
+            );
+        }
+        if uuid == 0 || taken {
+            let mut fresh = plank_game::util::uuid::insecure_uuid(
+                &mut self.block_changes.context.entity_random,
+            );
+            while self
+                .block_changes
+                .context
+                .entities
+                .id_of_uuid(fresh)
+                .is_some()
+            {
+                fresh = plank_game::util::uuid::insecure_uuid(
+                    &mut self.block_changes.context.entity_random,
+                );
+            }
+            record.base.uuid = fresh;
+            // A static record saves its stored compound unchanged: its UUID tag follows.
+            // (A vehicle's stored UUID is rewritten by its bridge on save.)
+            if let EntityKind::Static(stored) = &mut record.kind
+                && stored.raw.contains_key("UUID")
+            {
+                stored
+                    .raw
+                    .insert("UUID", plank_game::entity::item::uuid_tag(fresh));
+            }
+        }
+        true
+    }
+
     /// Adds `record` unpaired (riding `vehicle`, when given), then its simulated passengers
     /// (`loadEntityRecursive`: their constructor draws after the vehicle's), recursively; the
-    /// ids join `added` in that order. Returns the record's id.
+    /// ids join `added` in that order. Each record first goes through
+    /// [`Self::resolve_imported_uuid`]. Returns the record's id, or `None` when the record
+    /// was discarded as a duplicate (its passengers with it).
     pub(crate) fn add_with_passengers(
         &mut self,
         mut record: Entity,
         vehicle: Option<i32>,
         added: &mut Vec<i32>,
-    ) -> i32 {
+    ) -> Option<i32> {
+        if !self.resolve_imported_uuid(&mut record) {
+            return None;
+        }
         let riders =
             nbt::take_passenger_records(&mut record, &mut self.block_changes.context.entity_random);
         let id = self.add_store_entity_unpaired(record);
@@ -1152,10 +1225,11 @@ impl ServerState {
             }
         }
         for rider in riders {
-            let rider_id = self.add_with_passengers(rider, Some(id), added);
-            plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), rider_id);
+            if let Some(rider_id) = self.add_with_passengers(rider, Some(id), added) {
+                plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), rider_id);
+            }
         }
-        id
+        Some(id)
     }
 
     /// Pushes the level of every chunk holding an entry of the store (D7): HIDDEN with no
