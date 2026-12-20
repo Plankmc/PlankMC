@@ -290,16 +290,19 @@ fn map_stacks(
     out
 }
 
-/// The player facts map tracking reads, for every online player.
+/// The player facts map tracking reads, for every online player — the ones of the level
+/// being worked on and the parked ones of the other levels alike (absence from this lookup
+/// means the player is gone, never merely parked aside).
 fn holder_facts(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, Player>,
+    away: &rustc_hash::FxHashMap<plank_ports::ConnectionId, Player>,
 ) -> HashMap<u64, HolderFacts> {
     use plank_game::inventory::player::{CONTAINER_SIZE, SLOT_OFFHAND};
 
     let invisible_tag =
         plank_data::tags::registry_tag("minecraft:item", "minecraft:map_invisibility_equipment");
     let mut out = HashMap::new();
-    for player in players.values() {
+    for player in players.values().chain(away.values()) {
         let items = &player.inventory().items;
         let mut carried_maps = Vec::new();
         for index in 0..CONTAINER_SIZE {
@@ -435,7 +438,7 @@ impl ServerState {
         self.apply_map_post_processing();
         let game_time = self.game_time();
         let level_dimension = dimension_name(self.world.level);
-        let holders = holder_facts(&self.players);
+        let holders = holder_facts(&self.players, &self.levels.away);
         let mut connections: Vec<plank_ports::ConnectionId> = self
             .players
             .iter()
@@ -663,7 +666,7 @@ impl ServerState {
         };
         let viewer = u64::from(player.entity_id().cast_unsigned());
         let game_time = self.game_time();
-        let holders = holder_facts(&self.players);
+        let holders = holder_facts(&self.players, &self.levels.away);
         let world = LevelMapWorld {
             chunks: &self.world.chunks,
             dimension: self.world.dimension(),

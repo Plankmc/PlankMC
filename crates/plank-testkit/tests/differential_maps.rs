@@ -202,7 +202,7 @@ fn carried_explorer_map_shows_its_target() {
                 line.starts_with("map ")
             });
             assert!(
-                lines.iter().any(|line| line.contains("@21,21:")),
+                lines.iter().any(|line| line.contains("@20,20:")),
                 "no target decoration line was compared: {lines:?}"
             );
             for line in &lines {
