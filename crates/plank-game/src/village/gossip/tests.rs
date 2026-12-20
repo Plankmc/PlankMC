@@ -914,3 +914,54 @@ fn m11e_gp_uuid_map_iteration_matches_java() {
     map.clear();
     assert!(map.is_empty());
 }
+
+#[test]
+fn m11e_gp_remove_type_keeps_the_subjects_other_entries() {
+    let mut gossip = GossipContainer::new();
+    gossip.add(IDS[0], GossipType::Trading, 10);
+    gossip.add(IDS[0], GossipType::MinorPositive, 7);
+    gossip.add(IDS[1], GossipType::Trading, 4);
+    // Dropping a type the subject does not hold changes nothing.
+    gossip.remove_type(IDS[0], GossipType::MajorNegative);
+    assert_eq!(gossip.value(IDS[0], GossipType::Trading), Some(10));
+    assert_eq!(gossip.value(IDS[0], GossipType::MinorPositive), Some(7));
+    // Dropping one of two types keeps the subject and the other entry.
+    gossip.remove_type(IDS[0], GossipType::Trading);
+    assert_eq!(gossip.value(IDS[0], GossipType::Trading), None);
+    assert_eq!(gossip.value(IDS[0], GossipType::MinorPositive), Some(7));
+    assert_eq!(gossip.value(IDS[1], GossipType::Trading), Some(4));
+    // A subject that is not there is not created.
+    gossip.remove_type(IDS[2], GossipType::Trading);
+    assert_eq!(gossip.value(IDS[2], GossipType::Trading), None);
+    assert_eq!(
+        gossip
+            .unpack()
+            .iter()
+            .map(|entry| entry.target)
+            .collect::<Vec<_>>(),
+        [IDS[0], IDS[1]]
+    );
+    // Dropping the last type of a subject removes the subject itself.
+    gossip.remove_type(IDS[0], GossipType::MinorPositive);
+    assert_eq!(
+        gossip
+            .unpack()
+            .iter()
+            .map(|entry| entry.target)
+            .collect::<Vec<_>>(),
+        [IDS[1]]
+    );
+}
+
+#[test]
+fn m11e_gp_add_discards_below_threshold_without_losing_other_types() {
+    let mut gossip = GossipContainer::new();
+    // A first add that lands below the discard threshold leaves no subject behind.
+    gossip.add(IDS[0], GossipType::Trading, 1);
+    assert!(gossip.is_empty());
+    // The same discard on a subject holding another type keeps that type.
+    gossip.add(IDS[0], GossipType::MinorPositive, 9);
+    gossip.add(IDS[0], GossipType::Trading, 1);
+    assert_eq!(gossip.value(IDS[0], GossipType::Trading), None);
+    assert_eq!(gossip.value(IDS[0], GossipType::MinorPositive), Some(9));
+}
