@@ -10,6 +10,7 @@ pub mod clip;
 pub mod consume;
 pub mod destroy_speed;
 pub mod dig;
+pub mod ender_eye;
 pub mod item_use;
 pub mod lead;
 pub mod place;

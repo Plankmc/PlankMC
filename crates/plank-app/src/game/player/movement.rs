@@ -1339,6 +1339,13 @@ impl Player {
         self.movement.pose
     }
 
+    /// Half the bounding-box height of the box pose (`Entity.getY(0.5) - getY()`): an
+    /// ender eye spawns at the player's feet plus this. The pose sizes are the unscaled
+    /// float dimensions, widened.
+    pub(in crate::game) fn half_height(&self) -> f64 {
+        f64::from(self.box_pose().size().1) * 0.5
+    }
+
     /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).
     pub(in crate::game) fn set_sleeping_pose(&mut self) {
         self.movement.pose = physics::Pose::Sleeping;

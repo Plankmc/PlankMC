@@ -128,6 +128,7 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
         | ProjectileKind::ExperienceBottle(item)
         | ProjectileKind::SplashPotion(item)
         | ProjectileKind::LingeringPotion(item) => insert_stack(out, "Item", &item.stack),
+        ProjectileKind::EyeOfEnder(state) => insert_stack(out, "Item", &state.stack),
         ProjectileKind::SmallFireball(fireball) => encode_fireball(out, fireball),
         ProjectileKind::LargeFireball(fireball) => {
             encode_fireball(out, fireball);
@@ -167,7 +168,8 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         | ProjectileKind::EnderPearl(_)
         | ProjectileKind::ExperienceBottle(_)
         | ProjectileKind::SplashPotion(_)
-        | ProjectileKind::LingeringPotion(_) => (ITEM_KEYS, &[]),
+        | ProjectileKind::LingeringPotion(_)
+        | ProjectileKind::EyeOfEnder(_) => (ITEM_KEYS, &[]),
         ProjectileKind::SmallFireball(_) => (FIREBALL_KEYS, &[]),
         ProjectileKind::LargeFireball(_) => (LARGE_FIREBALL_KEYS, &[]),
         ProjectileKind::WindCharge(_) | ProjectileKind::DragonFireball(_) => (HURTING_KEYS, &[]),
@@ -214,6 +216,9 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
         | ProjectileKind::SplashPotion(ItemProjectile { stack })
         | ProjectileKind::LingeringPotion(ItemProjectile { stack }) => {
             read_stack_into(stored, "Item", stack);
+        }
+        ProjectileKind::EyeOfEnder(state) => {
+            read_stack_into(stored, "Item", &mut state.stack);
         }
         ProjectileKind::SmallFireball(fireball) => decode_fireball(stored, fireball),
         ProjectileKind::LargeFireball(fireball) => {

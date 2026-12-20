@@ -1203,6 +1203,7 @@ impl Criterion {
             "minecraft:spear_mobs" => {
                 match_bounds(self.conditions.get("count"), context.count.map(f64::from))
             }
+            "minecraft:used_ender_eye" => match_distance_trigger(&self.conditions, context, false),
             "minecraft:levitation" => match_distance_trigger(&self.conditions, context, true),
             "minecraft:nether_travel"
             | "minecraft:fall_from_height"
@@ -3243,6 +3244,22 @@ mod tests {
                     stone
                 ));
             });
+        }
+    }
+
+    /// `UsedEnderEyeTrigger`: the condition's `distance` bounds read the squared
+    /// horizontal distance the eye throw fired with.
+    #[test]
+    fn used_ender_eye_matches_the_squared_distance() {
+        let criterion = Criterion {
+            name: "near".to_owned(),
+            trigger: "minecraft:used_ender_eye".to_owned(),
+            conditions: serde_json::json!({"distance": {"min": 100.0, "max": 10000.0}}),
+        };
+        for (distance, expected) in [(Some(50.0), false), (Some(2500.0), true), (None, false)] {
+            let mut context = TriggerContext::new("minecraft:overworld");
+            context.distance = distance;
+            assert_eq!(criterion.matches(&context), expected, "{distance:?}");
         }
     }
 }

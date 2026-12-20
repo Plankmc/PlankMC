@@ -101,6 +101,9 @@ pub struct MemoryWorld {
     game_event_deliveries: Vec<super::game_event::Delivery>,
     /// The game events posted to this world, for the emitters' tests (M11c2 GX).
     game_event_records: Vec<GameEventPost>,
+    /// The nearest eye-located structure a test plants for an ender-eye throw
+    /// (`find_nearest_eye_structure`); `None` by default, as a level without one.
+    eye_structure: Option<BlockPos>,
 }
 
 impl Default for MemoryWorld {
@@ -145,7 +148,14 @@ impl MemoryWorld {
             raids_dirty: false,
             game_event_deliveries: Vec::new(),
             game_event_records: Vec::new(),
+            eye_structure: None,
         }
+    }
+
+    /// Plants (or clears) the nearest eye-located structure `find_nearest_eye_structure`
+    /// answers with, for ender-eye throw tests.
+    pub fn set_eye_structure(&mut self, pos: Option<BlockPos>) {
+        self.eye_structure = pos;
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -1449,6 +1459,10 @@ impl BlockWorld for MemoryWorld {
 
     fn context_ref(&self) -> &WorldContext {
         &self.context
+    }
+
+    fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        self.eye_structure
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {

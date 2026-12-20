@@ -25,6 +25,7 @@
 
 pub mod arrow;
 pub mod deflect;
+pub mod eye_of_ender;
 pub mod firework;
 pub mod fishing_hook;
 pub mod hit;
@@ -296,10 +297,15 @@ pub enum ProjectileKind {
     WitherSkull(wither_skull::WitherSkullState),
     /// `minecraft:fishing_bobber`: the fishing hook (not saved, not summonable).
     FishingHook(fishing_hook::FishingHookState),
+    /// `minecraft:eye_of_ender` (a plain `Entity` in vanilla, stored with the projectiles
+    /// here: no owner, no hit test).
+    EyeOfEnder(eye_of_ender::EyeOfEnderState),
 }
 
-/// The `minecraft:entity_type` keys of the 16 projectile kinds, in [`ProjectileKind`] order.
-pub const PROJECTILE_TYPES: [&str; 16] = [
+pub use self::eye_of_ender::EyeOfEnderState;
+
+/// The `minecraft:entity_type` keys of the 17 projectile kinds, in [`ProjectileKind`] order.
+pub const PROJECTILE_TYPES: [&str; 17] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
     "minecraft:trident",
@@ -316,6 +322,7 @@ pub const PROJECTILE_TYPES: [&str; 16] = [
     "minecraft:wind_charge",
     "minecraft:firework_rocket",
     "minecraft:llama_spit",
+    "minecraft:eye_of_ender",
 ];
 
 /// The breeze wind charge's entity type (a wind charge kind of its own, M11c2 BR).
@@ -388,6 +395,9 @@ impl ProjectileKind {
             "minecraft:wither_skull" => {
                 Self::WitherSkull(wither_skull::WitherSkullState::default())
             }
+            "minecraft:eye_of_ender" => Self::EyeOfEnder(eye_of_ender::EyeOfEnderState::new(item(
+                "minecraft:ender_eye",
+            ))),
             _ => return None,
         })
     }
@@ -834,6 +844,7 @@ enum Family {
     LlamaSpit,
     WitherSkull,
     FishingHook,
+    EyeOfEnder,
 }
 
 /// One projectile's tick in the entity phase (B8): dispatches on the kind to
@@ -861,6 +872,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::LlamaSpit => Family::LlamaSpit,
             ProjectileKind::WitherSkull(_) => Family::WitherSkull,
             ProjectileKind::FishingHook(_) => Family::FishingHook,
+            ProjectileKind::EyeOfEnder(_) => Family::EyeOfEnder,
         },
         _ => return,
     };
@@ -878,6 +890,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::LlamaSpit => llama_spit::tick(world, players, id),
         Family::WitherSkull => wither_skull::tick(world, players, id),
         Family::FishingHook => fishing_hook::tick(world, players, id),
+        Family::EyeOfEnder => eye_of_ender::tick(world, players, id),
     }
 }
 

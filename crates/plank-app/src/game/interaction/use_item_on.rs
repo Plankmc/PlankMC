@@ -374,7 +374,8 @@ impl ServerState {
                 game_time,
                 obstacles,
             )
-            .with_players(players);
+            .with_players(players)
+            .with_generator(std::sync::Arc::clone(&self.world.generator));
             let interaction = &mut self.interaction;
             interaction
                 .signs

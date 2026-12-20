@@ -909,6 +909,7 @@ impl ItemUse {
                 known_movement: plank_types::Vec3::ZERO,
                 on_ground: false,
                 fall_flying: false,
+                half_height: super::shoot::DEFAULT_HALF_HEIGHT,
             },
             luck: 0.0,
         }
