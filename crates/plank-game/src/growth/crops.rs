@@ -213,7 +213,7 @@ fn roll_double(random: &mut dyn RandomSource, chance: f64) -> bool {
 }
 
 /// The maximum age of a crop of `class` (`getMaxAge`).
-fn crop_max_age(class: &str) -> i32 {
+pub(crate) fn crop_max_age(class: &str) -> i32 {
     match class {
         "BeetrootBlock" => BEETROOT_MAX_AGE,
         "TorchflowerCropBlock" => TORCHFLOWER_MAX_AGE,

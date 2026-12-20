@@ -672,6 +672,55 @@ fn m11d_be_grow_crop_skips_pitcher_crops() {
     assert_eq!(crops_grown(&h), 0, "no growth is counted");
 }
 
+/// `CropBlock.getStateForAge` on a torchflower crop: its last step (age 1 to 2) is the
+/// torchflower block itself (TorchflowerCropBlock.getStateForAge; the bee grows a crop
+/// through the same conversion).
+#[test]
+fn m11d_be_grow_crop_completes_torchflower() {
+    use crate::redstone::interact::testing::sw;
+
+    let mut h = harness();
+    let pos = BlockPos::new(0, 63, 0);
+    h.world.put(pos, sw("torchflower_crop", &[("age", "1")]));
+    grow_crop_tick(&mut h);
+    assert_eq!(
+        h.world.state(pos),
+        plank_data::blocks::default_state("minecraft:torchflower").unwrap()
+    );
+    assert_eq!(crops_grown(&h), 1, "the growth is counted");
+}
+
+/// The bee bone-meals cave vines (head or body) through the block's own `performBonemeal`:
+/// a berryless body gets berries (CaveVinesPlantBlock.performBonemeal), with the level event
+/// and the counter.
+#[test]
+fn m11d_be_grow_crop_adds_glow_berries() {
+    use crate::redstone::interact::testing::sw;
+
+    let mut h = harness();
+    let pos = BlockPos::new(0, 63, 0);
+    h.world
+        .put(pos, sw("cave_vines_plant", &[("berries", "false")]));
+    grow_crop_tick(&mut h);
+    assert_eq!(
+        h.world.state(pos),
+        sw("cave_vines_plant", &[("berries", "true")])
+    );
+    assert_eq!(crops_grown(&h), 1, "the growth is counted");
+    assert!(
+        h.world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .any(|event| matches!(
+                event,
+                crate::world::events::WorldEvent::LevelEvent { event: 2011, .. }
+            )),
+        "the grow particle level event"
+    );
+}
+
 /// The path requests the navigator recorded so far.
 fn path_requests(h: &Harness) -> usize {
     h.nav
