@@ -491,7 +491,8 @@ pub fn apply_rider_effect(cx: &mut MobCtx<'_>) {
         .iter()
         .any(|(effect, _, duration)| *effect == u32::from(id) && *duration > 0);
     if !has || refresh {
-        let instance = crate::living::effects::MobEffectInstance::new(u32::from(id), 60, 0);
+        let instance =
+            crate::living::effects::MobEffectInstance::with_flags(u32::from(id), 60, 0, true, true);
         let change = PlayerChange::AddEffect {
             effect: instance,
             source: None,

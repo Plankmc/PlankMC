@@ -314,6 +314,8 @@ pub fn dragon_fireball_tick(world: &mut dyn BlockWorld, players: &mut dyn Player
 /// cloud is centred on the first living entity within four blocks when there is one, and the
 /// level event 2006 shows its burst.
 fn dragon_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit: &MoveHit) {
+    use crate::entity::index::IndexEntry;
+    use crate::entity::static_entity::StaticKind;
     match hit {
         // `Projectile.onHit`'s entity part: the redirect, then `onHitEntity` (which
         // `DragonFireball` does not override).
@@ -344,15 +346,42 @@ fn dragon_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i
     area[4] += 2.0;
     area[5] += 4.0;
     let owner_uuid = get(world.as_dyn(), id).and_then(|projectile| projectile.common.owner);
-    // `getEntitiesOfClass(LivingEntity.class, box)`: the first within four blocks moves the
-    // cloud to it.
+    // `getEntitiesOfClass(LivingEntity.class, box)` with `EntitySelector.NO_SPECTATORS`:
+    // the first living entity within four blocks moves the cloud to it. Armor stands are
+    // living entities here, and nothing filters on alive, so a dying mob counts too.
     let mut pos = center;
-    for target in crate::entity::potion_targets::targets_in(world.as_dyn(), &*players, &area) {
-        if target.feet.distance_squared(center) < 16.0 {
-            pos = target.feet;
-            break;
-        }
-    }
+    let mut found = false;
+    world.context_ref().entities.query_each_of(
+        &area,
+        |_, _| true,
+        |entry, record| {
+            if found {
+                return;
+            }
+            let feet = match (entry, record) {
+                (IndexEntry::Player(player_id), _) => players
+                    .living(player_id)
+                    .filter(|living| !living.spectator)
+                    .map(|living| living.feet),
+                (IndexEntry::Entity(_), Some(entity)) => match &entity.kind {
+                    crate::entity::EntityKind::Mob(_) => Some(entity.base.pos),
+                    crate::entity::EntityKind::Static(stored)
+                        if stored.kind() == Some(StaticKind::ArmorStand) =>
+                    {
+                        Some(entity.base.pos)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(feet) = feet
+                && feet.distance_squared(center) < 16.0
+            {
+                pos = feet;
+                found = true;
+            }
+        },
+    );
     // `levelEvent(2006, blockPosition(), isSilent ? -1 : 1)` before the cloud is added.
     world
         .context()

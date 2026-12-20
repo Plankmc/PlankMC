@@ -474,40 +474,48 @@ pub fn drop_horn(cx: &mut MobCtx<'_>) -> bool {
     if cx.mob().is_baby() {
         return false;
     }
-    let Some(data) = goat_data(cx) else {
+    let Some(horn_record) = goat_data(cx) else {
         return false;
     };
-    if !data.has_left_horn && !data.has_right_horn {
+    let (left_horn_present, right_horn_present) =
+        (horn_record.has_left_horn, horn_record.has_right_horn);
+    if !left_horn_present && !right_horn_present {
         return false;
     }
-    let drop_left = if !data.has_left_horn {
-        false
-    } else if !data.has_right_horn {
-        true
-    } else {
-        cx.e().next_boolean()
+    // The side is settled before the flag clears: a lone horn goes without a draw,
+    // and only a pair spends the boolean (true meaning the left horn).
+    let drops_left_horn = match (left_horn_present, right_horn_present) {
+        (false, true | false) => false,
+        (true, false) => true,
+        (true, true) => cx.e().next_boolean(),
     };
-    if let Some(data) = goat_of_mut(cx) {
-        if drop_left {
-            data.has_left_horn = false;
+    if let Some(record) = goat_of_mut(cx) {
+        if drops_left_horn {
+            record.has_left_horn = false;
         } else {
-            data.has_right_horn = false;
+            record.has_right_horn = false;
         }
     }
-    let data = goat_data(cx).unwrap_or_default();
-    let type_id = cx.type_id();
+    let cleared_record = goat_data(cx).unwrap_or_default();
+    let goat_type_id = cx.type_id();
     if let Some(entity) = cx.world.context().entities.get_mut(cx.id)
         && matches!(&entity.kind, crate::entity::EntityKind::Mob(_))
     {
-        sync_data(type_id, &data, &mut entity.base.data);
+        sync_data(goat_type_id, &cleared_record, &mut entity.base.data);
     }
-    let stack = create_horn(cx);
-    let pos = cx.base().pos;
-    let dx = random_between(cx.e(), -0.2, 0.2);
-    let dy = random_between(cx.e(), 0.3, 0.7);
-    let dz = random_between(cx.e(), -0.2, 0.2);
-    spawn_horn_item(cx.world, pos, stack, Vec3::new(dx, dy, dz));
+    let horn_stack = create_horn(cx);
+    let body_pos = cx.base().pos;
+    let toss_motion = horn_toss_motion(cx.e());
+    spawn_horn_item(cx.world, body_pos, horn_stack, toss_motion);
     true
+}
+
+/// The tossed horn's motion: three draws from `E`, sideways, up, sideways.
+fn horn_toss_motion(random: &mut crate::util::java_random::JavaRandom) -> Vec3 {
+    let sideways_x = random_between(random, -0.2, 0.2);
+    let upward_velocity = random_between(random, 0.3, 0.7);
+    let sideways_z = random_between(random, -0.2, 0.2);
+    Vec3::new(sideways_x, upward_velocity, sideways_z)
 }
 
 /// `Mth.randomBetween(random, min, max)`: `min + nextFloat × (max − min)`, a float widened.

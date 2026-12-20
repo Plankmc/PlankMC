@@ -987,6 +987,13 @@ fn immunities_by_tag_and_class_in_every_add_path() {
     }
     assert!(!can_be_affected("minecraft:wither", id("wither")));
     assert!(can_be_affected("minecraft:wither", id("speed")));
+    // The ender dragon's `addEffect` returns false for everything (Paper lets only a
+    // plugin through), while `canBeAffected` still accepts: instant health and damage
+    // reach it through `applyInstantaneousEffect`, not through an add.
+    for effect in ["speed", "poison", "weakness", "wither"] {
+        assert!(!takes("minecraft:ender_dragon", effect), "{effect}");
+    }
+    assert!(can_be_affected("minecraft:ender_dragon", id("speed")));
     // A mob that takes them, and the player.
     for kind in ["minecraft:cow", "minecraft:player"] {
         for effect in ["poison", "regeneration", "infested", "oozing", "wither"] {

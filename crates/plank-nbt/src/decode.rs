@@ -2,13 +2,15 @@
 //!
 //! The decoder is iterative: open lists and compounds live on an explicit stack, so nesting is
 //! bounded by [`MAX_DEPTH`] and never by the thread's stack (a debug build on the 1 MiB Windows
-//! main thread would otherwise overflow long before the cap). Memory is bounded by
-//! [`HEAP_QUOTA`], charged like vanilla's `NbtAccounter` but with Plank's own sizes, so a small
-//! input can never expand into an allocation that aborts the process.
+//! main thread would otherwise overflow long before the cap). Memory is bounded by the
+//! quota the decode started with (see [`NETWORK_QUOTA`] and [`HEAP_QUOTA`]), charged like
+//! vanilla's `NbtAccounter` but with Plank's own sizes, so a small input can never expand
+//! into an allocation that aborts the process and an oversized network value is refused
+//! while it is still being read.
 
 use std::mem::size_of;
 
-use crate::{Compound, HEAP_QUOTA, MAX_DEPTH, NbtError, Tag, TagType, mutf8};
+use crate::{Compound, HEAP_QUOTA, MAX_DEPTH, NETWORK_QUOTA, NbtError, Tag, TagType, mutf8};
 
 /// Estimated heap bytes of one list element: the `Tag` in the list's buffer.
 const LIST_ELEMENT_BYTES: usize = size_of::<Tag>();
@@ -26,7 +28,15 @@ const PREALLOCATED_ELEMENTS: usize = 4096;
 /// Returns the value (`None` for an `End` root, which vanilla uses for "no NBT") and the number
 /// of bytes consumed, so callers can decode NBT embedded in a larger buffer.
 pub fn from_network_bytes(bytes: &[u8]) -> Result<(Option<Tag>, usize), NbtError> {
-    let mut reader = Reader::new(bytes, HEAP_QUOTA);
+    from_network_bytes_with_quota(bytes, NETWORK_QUOTA)
+}
+
+/// [`from_network_bytes`] with an explicit heap quota (tests use small ones).
+pub fn from_network_bytes_with_quota(
+    bytes: &[u8],
+    quota: usize,
+) -> Result<(Option<Tag>, usize), NbtError> {
+    let mut reader = Reader::new(bytes, quota);
     let tag_type = reader.tag_type()?;
     if tag_type == TagType::End {
         return Ok((None, reader.pos));
@@ -569,6 +579,28 @@ mod tests {
             file_prefix_with_quota(&bytes, cost - 1),
             Err(NbtError::TooLarge(cost - 1))
         );
+    }
+
+    #[test]
+    fn network_decoding_fails_at_the_two_mib_quota_during_decode() {
+        // A list of a million empty compounds: about a megabyte on the wire, but each
+        // element is charged during decoding, so the network quota refuses it while
+        // decoding instead of after building the list. The file quota still accepts it.
+        let count: i32 = 1_000_000;
+        let mut bytes = vec![9, 10];
+        bytes.extend_from_slice(&count.to_be_bytes());
+        bytes.resize(bytes.len() + 1_000_000, 0);
+        assert_eq!(
+            from_network_bytes(&bytes),
+            Err(NbtError::TooLarge(2 * 1024 * 1024))
+        );
+        // The same shape as a file document (a compound holding the list) decodes under
+        // the file quota.
+        let mut file = vec![10, 0, 0, 9, 0, 1, b'l', 10];
+        file.extend_from_slice(&count.to_be_bytes());
+        file.resize(file.len() + 1_000_000, 0);
+        file.push(0);
+        assert!(from_file_prefix(&file).is_ok());
     }
 
     #[test]
