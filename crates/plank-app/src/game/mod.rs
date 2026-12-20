@@ -232,6 +232,28 @@ impl GameLoop {
         }
     }
 
+    /// Handles one received message: a network packet or join hands its credit back
+    /// first, then the state handles it under a catch so a panic loses only the
+    /// player behind it (their quit path saves them) while everything else is saved
+    /// (rate-limited) before the loop continues.
+    fn handle_message(&mut self, message: Inbound) {
+        if matches!(message, Inbound::Packet { .. } | Inbound::Join(_)) {
+            let _ = self.credit_tx.try_send(());
+        }
+        let suspect = match &message {
+            Inbound::Packet { connection, .. }
+            | Inbound::Kick { connection, .. }
+            | Inbound::Leave { connection } => Some(*connection),
+            _ => None,
+        };
+        let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.state.handle(message, Instant::now());
+        }));
+        if let Err(payload) = handled {
+            self.state.recover_from_panic(payload.as_ref(), suspect);
+        }
+    }
+
     /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped (the
     /// storage completion sink holds only a weak sender, so it never keeps the loop alive).
     /// Both ways end with the shutdown sequence, which saves the world.
@@ -267,42 +289,37 @@ impl GameLoop {
                 // never-empty inbox would starve every tick. A sprinting tick takes no
                 // time budget and only handles the messages already waiting, which the
                 // deadline below (already due) produces as an immediate timeout when the
-                // inbox is empty.
-                if !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick {
-                    break;
-                }
-                match self.inbox.recv_deadline(next_tick) {
-                    Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
+                // inbox is empty. When the loop is behind by a full period (ticks keep
+                // overrunning), the waiting messages are drained without waiting:
+                // breaking before any receive would starve the inbox outright, leaving
+                // queued packets, credits and leaves unprocessed while ticks keep
+                // overrunning. A single overrun keeps the pacing above.
+                let due = !self.state.tick_rate.is_sprinting()
+                    && next_tick
+                        .checked_add(self.state.tick_rate.period())
+                        .is_some_and(|deadline| Instant::now() >= deadline);
+                let received = if due {
+                    self.inbox.try_recv()
+                } else {
+                    self.inbox
+                        .recv_deadline(next_tick)
+                        .map_err(|error| match error {
+                            flume::RecvTimeoutError::Timeout => flume::TryRecvError::Empty,
+                            flume::RecvTimeoutError::Disconnected => {
+                                flume::TryRecvError::Disconnected
+                            }
+                        })
+                };
+                match received {
+                    Ok(Inbound::Shutdown) | Err(flume::TryRecvError::Disconnected) => {
                         if let Some(handle) = &watchdog_handle {
                             handle.stop();
                         }
                         self.state.shutdown();
                         return;
                     }
-                    Ok(message) => {
-                        // A network packet or join took a credit to be queued here;
-                        // receiving it frees the slot for the next one.
-                        if matches!(message, Inbound::Packet { .. } | Inbound::Join(_)) {
-                            let _ = self.credit_tx.try_send(());
-                        }
-                        // A panic while handling one message must not lose the world: the
-                        // player behind it is disconnected (their quit path saves them) and
-                        // everything else is saved (rate-limited) before the loop continues.
-                        let suspect = match &message {
-                            Inbound::Packet { connection, .. }
-                            | Inbound::Kick { connection, .. }
-                            | Inbound::Leave { connection } => Some(*connection),
-                            _ => None,
-                        };
-                        let handled =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                self.state.handle(message, Instant::now());
-                            }));
-                        if let Err(payload) = handled {
-                            self.state.recover_from_panic(payload.as_ref(), suspect);
-                        }
-                    }
-                    Err(flume::RecvTimeoutError::Timeout) => break,
+                    Ok(message) => self.handle_message(message),
+                    Err(flume::TryRecvError::Empty) => break,
                 }
             }
             if sprint_work {
