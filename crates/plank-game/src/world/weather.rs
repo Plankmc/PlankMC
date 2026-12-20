@@ -53,18 +53,18 @@ pub fn motion_blocking_height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
 
 /// `Level.precipitationAt(pos)`; see the module documentation.
 pub fn precipitation_at(world: &dyn BlockWorld, pos: BlockPos) -> Precipitation {
-    let environment = &world.context_ref().environment;
-    if !environment.raining {
+    let conditions = &world.context_ref().environment;
+    // The three conditions short-circuit in this order (raining, full sky light, then
+    // the column height not above the position); the biome is read only past all three.
+    let raining = conditions.raining;
+    let sky_full = raining && sky_light(world, pos) >= MAX_LIGHT;
+    let column_clear = sky_full && motion_blocking_height(world, pos.x, pos.z) <= pos.y;
+    if !column_clear {
         return Precipitation::None;
     }
-    if sky_light(world, pos) < MAX_LIGHT {
-        return Precipitation::None;
-    }
-    if motion_blocking_height(world, pos.x, pos.z) > pos.y {
-        return Precipitation::None;
-    }
-    let biome = biome_zoom::biome_at(world, pos);
-    climate::precipitation_at(biome, pos, environment.sea_level)
+    let sea_level = conditions.sea_level;
+    let local_biome = biome_zoom::biome_at(world, pos);
+    climate::precipitation_at(local_biome, pos, sea_level)
 }
 
 /// `Level.isRainingAt(pos)`: the precipitation at `pos` is rain.
