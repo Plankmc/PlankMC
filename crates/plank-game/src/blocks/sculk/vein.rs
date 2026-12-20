@@ -230,13 +230,11 @@ pub fn is_valid_state_for_placement(
     // carries this face refuses a second one, and only then is the supporting
     // neighbour read for the attach test.
     let support_pos = relative(cell, face);
-    let same_sheet = name(existing) == SCULK_VEIN;
-    let face_taken = same_sheet && has_face(existing, face);
+    let face_taken = state::same_block(existing, default_vein_state()) && has_face(existing, face);
     if face_taken {
-        false
-    } else {
-        tier2_multiface::can_attach_to(world.state(support_pos), face)
+        return false;
     }
+    tier2_multiface::can_attach_to(world.state(support_pos), face)
 }
 
 /// `MultifaceBlock.getStateForPlacement(oldState, level, placementPos, placementDirection)`.
