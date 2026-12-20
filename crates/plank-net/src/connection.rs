@@ -479,6 +479,12 @@ pub(crate) async fn handle(
         }
         Intent::Login | Intent::Transfer => {
             conn.set_state(State::Login);
+            // `ServerHandshakePacketListenerImpl.handleIntention`: a transfer intent on a
+            // server that does not accept transfers is refused before `beginLogin`, so
+            // this message wins over the throttle and version refusals.
+            if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
+                return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
+            }
             // Paper's connection throttle runs at the start of the login handshake, before
             // the version check: a repeat login from one address inside the window is
             // refused with the throttle message (its default text).
@@ -490,9 +496,6 @@ pub(crate) async fn handle(
             let game_version = shared.settings.game_version;
             if let Some(reason) = protocol_mismatch(intention.protocol_version.0, game_version) {
                 return login_disconnect(&mut conn, reason).await;
-            }
-            if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
-                return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
             }
             // The address is the forwarded one behind a proxy (design D13).
             conn.state = State::Login;

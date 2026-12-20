@@ -1590,6 +1590,32 @@ mod tests {
         accepted.stop();
     }
 
+    /// A transfer to a server that does not accept transfers is refused with the
+    /// transfers-disabled message even when the client's protocol version differs: the
+    /// transfer check runs before the version check (and the throttle).
+    #[tokio::test]
+    async fn a_refused_transfer_reports_transfers_disabled_before_the_version_mismatch() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let other = match GameVersion::default() {
+            GameVersion::V26_3 => GameVersion::V26_4,
+            GameVersion::V26_4 => GameVersion::V26_3,
+        };
+        let mut client =
+            TestClient::begin_version(server.address, Intent::Transfer, "localhost", "Alex", other)
+                .await;
+        assert_eq!(
+            client.expect_disconnect().await,
+            "multiplayer.disconnect.transfers_disabled"
+        );
+        server.stop();
+    }
+
     #[tokio::test]
     async fn online_mode_ignores_forwarded_identity() {
         let forwarding = TestForwarding::velocity(Ok(forwarded("203.0.113.7", 42, "Proxied")));
