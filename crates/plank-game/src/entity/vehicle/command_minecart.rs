@@ -163,8 +163,12 @@ pub fn set_last_output(world: &mut dyn BlockWorld, id: i32, output: Option<Tag>)
     }
 }
 
-/// `BaseCommandBlock`'s saved `LastExecution` (`-1` when never run).
+/// `BaseCommandBlock`'s saved `LastExecution` (`-1` when never run, and when updates are
+/// off: the load discards the saved time then).
 pub fn last_execution(world: &dyn BlockWorld, id: i32) -> i64 {
+    if !update_last_execution(world, id) {
+        return NO_LAST_EXECUTION;
+    }
     raw(world, id)
         .and_then(|raw| raw.long("LastExecution"))
         .unwrap_or(NO_LAST_EXECUTION)
