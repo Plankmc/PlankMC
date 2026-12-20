@@ -550,6 +550,12 @@ fn block_use_item_on(
     {
         return outcome;
     }
+    // Shears carve a pumpkin (`PumpkinBlock.useItemOn`).
+    if let Some(outcome) =
+        crate::blocks::pumpkin::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
     // M11d CG: a copper golem statue's pose cycle and the axe that gives the golem back.
     if let Some(outcome) =
         crate::blocks::golem_statue::use_item_on(world, context, hand, stack, state, hit)
@@ -1717,6 +1723,124 @@ mod tests {
             assert_eq!(posts[0].origin, block_center(gate));
             assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
         }
+    }
+
+    /// `PumpkinBlock.useItemOn`: shears carve a pumpkin into a carved pumpkin facing the
+    /// clicked side (the opposite of the player's facing from a top or bottom click),
+    /// dropping four pumpkin seeds just outside that face with the carve sound, wearing
+    /// the shears by one, posting `shear` and counting the shears used.
+    #[test]
+    fn shears_carve_a_pumpkin() {
+        let awards = crate::award::RecordingAwards::default();
+        let mut world = MemoryWorld::new();
+        world.context().award = Box::new(awards.clone());
+        let pos = p(0, 0, 0);
+        world.put(pos, s("pumpkin"));
+        world.listen(pos, 16);
+        let mut stack = item("minecraft:shears", 1);
+        // Yaw 0 faces south: from the top face the carved pumpkin faces north.
+        let who = Placer {
+            yaw: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(pos),
+            sw("carved_pumpkin", &[("facing", "north")])
+        );
+        assert_eq!(stack.damage(), 1);
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(
+            (heard[0].name.as_str(), heard[0].volume, heard[0].pitch),
+            ("minecraft:block.pumpkin.carve", 1.0, 1.0)
+        );
+        let drops: Vec<_> = world
+            .context()
+            .events
+            .drain()
+            .filter_map(|event| match event {
+                WorldEvent::SpawnItem {
+                    stack,
+                    pos,
+                    motion,
+                    pickup_delay,
+                    ..
+                } => Some((stack, pos, motion, pickup_delay)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].0, item("minecraft:pumpkin_seeds", 4));
+        let at = drops[0].1;
+        assert!(
+            (at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] + 0.15).abs() < 1e-9,
+            "{at:?}"
+        );
+        assert_eq!(drops[0].3, 10);
+        let motion = drops[0].2.expect("a thrown item");
+        assert_eq!(motion[1], 0.05);
+        assert!((0.0..0.02).contains(&motion[0]), "{motion:?}");
+        assert!((-0.05..-0.03).contains(&motion[2]), "{motion:?}");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::SHEAR);
+        assert_eq!(posts[0].origin, block_center(pos));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "award:7:Used:minecraft:shears:1"),
+            "{log:?}"
+        );
+
+        // A side click faces the carved pumpkin that way; the seeds leave that face.
+        world.put(pos, s("pumpkin"));
+        world.context().events.drain();
+        let hit = Hit {
+            pos,
+            face: Direction::East,
+            location: Vec3::new(1.0, 0.5, 0.5),
+            inside: false,
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                hit,
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(pos),
+            sw("carved_pumpkin", &[("facing", "east")])
+        );
+        assert_eq!(stack.damage(), 2);
+        let seed_at = world
+            .context()
+            .events
+            .drain()
+            .find_map(|event| match event {
+                WorldEvent::SpawnItem { pos, .. } => Some(pos),
+                _ => None,
+            });
+        let at = seed_at.expect("seeds from the east face");
+        assert!(
+            (at[0] - 1.15).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] - 0.5).abs() < 1e-9,
+            "{at:?}"
+        );
     }
 
     #[test]

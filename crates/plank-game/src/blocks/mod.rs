@@ -41,6 +41,7 @@ pub mod golem_statue;
 pub mod infested;
 pub mod lightning_rod;
 pub mod projectile_hit;
+pub mod pumpkin;
 pub mod reactor;
 pub mod respawn_anchor;
 pub mod sculk;
