@@ -977,7 +977,11 @@ fn teleport_facing_turns_the_player() {
     clear(&alpha);
     command(&mut state, 1, "tp Alpha 0 64 0 facing entity Bravo eyes");
     let look = &sent::<PlayerLookAt>(&alpha)[0];
-    assert_eq!((look.x, look.y, look.z), (0.5, 64.0 + 1.62, 10.5));
+    // Bravo's eye position: the float eye height 1.62 widened, as getEyeY adds it.
+    assert_eq!(
+        (look.x, look.y, look.z),
+        (0.5, 64.0 + f64::from(1.62_f32), 10.5)
+    );
     assert_eq!(
         look.entity,
         Some(LookAtEntity {

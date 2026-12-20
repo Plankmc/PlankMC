@@ -285,7 +285,22 @@ fn score_nbt_keybind_and_object_contents() {
             .to_plain_string(),
         "\"hello\""
     );
-    // A block source reads the block entity's compound at the coordinates the same way.
+    // `interpret` and `plain` together are rejected at parse time.
+    let (key, _, _) = failure(
+        &ComponentArgument,
+        "{nbt:\"greeting\",entity:\"@s\",interpret:true,plain:true}",
+    );
+    assert_eq!(key, "argument.component.invalid");
+    let _ = Identifier::parse("minecraft:blocks").unwrap();
+}
+
+/// A block source reads the block entity's compound at the coordinates the same way
+/// the storage and entity sources do (the visitor's quoting, `interpret` parsing).
+#[test]
+fn nbt_block_contents_read_the_block_entity() {
+    use std::collections::BTreeMap;
+
+    let mut scored = world();
     scored.block_data = BTreeMap::from([(
         (5, 64, 5),
         plank_nbt::Compound::new().with("msg", "hi").with(
@@ -317,13 +332,6 @@ fn score_nbt_keybind_and_object_contents() {
             .to_plain_string(),
         ""
     );
-    // `interpret` and `plain` together are rejected at parse time.
-    let (key, _, _) = failure(
-        &ComponentArgument,
-        "{nbt:\"greeting\",entity:\"@s\",interpret:true,plain:true}",
-    );
-    assert_eq!(key, "argument.component.invalid");
-    let _ = Identifier::parse("minecraft:blocks").unwrap();
 }
 
 #[test]

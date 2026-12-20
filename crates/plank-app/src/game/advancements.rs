@@ -1305,7 +1305,7 @@ impl ServerState {
         let eye_height = self
             .players
             .get(&connection)
-            .map_or(1.620_000_004_768_371_6, |player| player.eye_height());
+            .map_or(1.620_000_004_768_371_6, super::player::Player::eye_height);
         let eye = Vec3::new(feet.x, feet.y + eye_height, feet.z);
         let view = plank_game::interaction::clip::view_vector(pitch, yaw);
         let to = Vec3::new(
