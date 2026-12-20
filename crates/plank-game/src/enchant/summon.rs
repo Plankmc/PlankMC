@@ -284,7 +284,7 @@ fn summon(world: &mut dyn BlockWorld, effect: &SummonEntity, item: &Use<'_>) {
             at,
             false,
             false,
-            crate::hooks::SpawnReason::Triggered,
+            crate::hooks::SpawnReason::Enchantment,
         ) {
             snap(world, id, item.position);
         }

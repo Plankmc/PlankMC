@@ -278,6 +278,10 @@ pub struct EntityBase {
     pub passenger_ids: Vec<i32>,
     /// Keys Plank does not own (Paper's `Paper.*`, `Bukkit.*`), written back unchanged (D9).
     pub unknown: Compound,
+    /// Paper's `spawnReason` (saved as `Paper.SpawnReason`): why this entity was spawned,
+    /// `None` until it is added with a reason or loaded (the mob codec applies Paper's load
+    /// default there). The natural-spawn caps read it.
+    pub spawn_reason: Option<crate::hooks::SpawnReason>,
     /// What `Entity.move` remembers between calls (stuck speed, supporting block, piston
     /// deltas, this tick's movements, in water; not saved).
     pub physics: physics::movement::MoveState,
@@ -352,6 +356,7 @@ impl EntityBase {
             vehicle: None,
             passenger_ids: Vec::new(),
             unknown: Compound::new(),
+            spawn_reason: None,
             physics: physics::movement::MoveState::default(),
             last_hit: i64::MIN / 2,
             last_equipment: None,

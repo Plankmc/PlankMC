@@ -1836,12 +1836,16 @@ impl ServerState {
         }
         if runs {
             let players = self.player_facts();
-            let level_spawn = self.world.level_state.spawn().pos;
+            // Vanilla applies the 24-block spawn exclusion only in the respawn point's
+            // own dimension.
+            let spawn = self.world.level_state.spawn();
+            let level_spawn = (spawn.level == self.world.level).then_some(spawn.pos);
             let game_time = self.game_time();
             self.spawning.tick(
                 &mut self.world.chunks,
                 &mut self.block_changes.context,
                 &players,
+                level_tick::tick_distance(&self.settings),
                 level_spawn,
                 game_time,
             );

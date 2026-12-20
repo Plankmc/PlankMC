@@ -37,7 +37,7 @@ pub(crate) struct SpawnScheduler {
     /// player who never had one counts for no chunk.
     spawn_radii: Vec<(i32, i32)>,
     /// The level's custom spawners (M11c1: phantoms and patrols).
-    custom: super::custom::CustomSpawners,
+    pub(crate) custom: super::custom::CustomSpawners,
 }
 
 /// The dimension type of the level that ticks the custom spawners.
@@ -57,7 +57,8 @@ impl SpawnScheduler {
         chunks: &mut ChunkManager,
         context: &mut WorldContext,
         players: &[PlayerFacts],
-        level_spawn: BlockPos,
+        tick_radius: i32,
+        level_spawn: Option<BlockPos>,
         game_time: i64,
     ) {
         let spawning = context.rules.spawn_mobs && !players.is_empty();
@@ -65,7 +66,7 @@ impl SpawnScheduler {
             let radius = chunks.view_distance().clamp(0, MAX_SPAWN_RADIUS);
             self.spawn_radii = players.iter().map(|p| (p.entity_id, radius)).collect();
         }
-        self.nearby.rebuild(players);
+        self.nearby.rebuild(players, tick_radius);
         let spawnable: Vec<ChunkPos> = chunks
             .ticking
             .entity_ticking()
@@ -116,9 +117,14 @@ impl SpawnScheduler {
             }
         }
         // M11c1 (design 3.7): `tickCustomSpawners(spawnEnemies)` after the chunk pass, with
-        // `spawn_mobs` on, in the overworld only.
+        // `spawn_mobs` on, in the overworld only. Paper gates it on `doMobSpawning`
+        // (`spawn_mobs` and at least one player in the level): with nobody in the overworld
+        // the custom spawners' timers freeze.
         let rules = world.context_ref().rules;
-        if rules.spawn_mobs && world.context_ref().environment.dimension == OVERWORLD {
+        if rules.spawn_mobs
+            && !players.is_empty()
+            && world.context_ref().environment.dimension == OVERWORLD
+        {
             let spawn_enemies =
                 world.context_ref().environment.difficulty != 0 && rules.spawn_monsters;
             let _ = self.custom.tick(&mut world, players, spawn_enemies);
@@ -308,6 +314,14 @@ impl BlockWorld for SpawnWorld<'_> {
 
     fn is_block_ticking(&self, pos: ChunkPos) -> bool {
         self.chunks.is_block_ticking(pos)
+    }
+
+    fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.chunks.is_entity_ticking(pos)
+    }
+
+    fn world_border(&self) -> plank_game::world::WorldBorder {
+        self.chunks.world_border
     }
 
     fn container_viewers(&self) -> &[ContainerViewer] {

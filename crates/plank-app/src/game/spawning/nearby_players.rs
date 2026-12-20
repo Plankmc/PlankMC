@@ -19,35 +19,33 @@ pub(crate) struct NearbyPlayers {
     by_chunk: BTreeMap<ChunkPos, Vec<usize>>,
     player_ids: Vec<i32>,
     player_chunks: Vec<Option<ChunkPos>>,
+    tick_radius: i32,
     eligible_count: usize,
     counts: RefCell<Vec<[i32; 8]>>,
     backoff: Vec<[i32; 8]>,
     scratch_backoff: Vec<[i32; 8]>,
 }
 
-/// The chunk owning `player`, or `None` when the player is dead or a spectator.
-fn eligible_chunk(player: &PlayerFacts) -> Option<ChunkPos> {
-    if player.alive && !player.spectator {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "world coordinates use the same saturating float-to-int cast"
-        )]
-        let chunk = ChunkPos::new(
-            (player.feet.x.floor() as i32) >> 4,
-            (player.feet.z.floor() as i32) >> 4,
-        );
-        Some(chunk)
-    } else {
-        None
-    }
+/// The chunk owning `player`. Every player entity in the level fills the map (Paper's
+/// `addEntityCallback` adds each `ServerPlayer`): spectators and dead bodies own their
+/// square and count mobs too.
+fn player_chunk(player: &PlayerFacts) -> ChunkPos {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "world coordinates use the same saturating float-to-int cast"
+    )]
+    ChunkPos::new(
+        (player.feet.x.floor() as i32) >> 4,
+        (player.feet.z.floor() as i32) >> 4,
+    )
 }
 
-/// Whether `chunk` lies in the 17x17 area around `center`.
-fn in_area(center: ChunkPos, chunk: ChunkPos) -> bool {
-    chunk.x >= center.x - 8
-        && chunk.x <= center.x + 8
-        && chunk.z >= center.z - 8
-        && chunk.z <= center.z + 8
+/// Whether `chunk` lies in the tick-radius area around `center`.
+fn in_area(center: ChunkPos, chunk: ChunkPos, radius: i32) -> bool {
+    chunk.x >= center.x.saturating_sub(radius)
+        && chunk.x <= center.x.saturating_add(radius)
+        && chunk.z >= center.z.saturating_sub(radius)
+        && chunk.z <= center.z.saturating_add(radius)
 }
 
 fn decay(value: &mut [i32; 8]) {
@@ -57,10 +55,11 @@ fn decay(value: &mut [i32; 8]) {
 }
 
 impl NearbyPlayers {
-    /// Builds the tick-view buckets for the live, non-spectator `players`.
-    pub(crate) fn new(players: &[PlayerFacts]) -> Self {
+    /// Builds the tick-view buckets for `players` at `tick_radius` chunks (Paper's
+    /// tick-view-distance map: `min(simulation distance, view distance)`).
+    pub(crate) fn new(players: &[PlayerFacts], tick_radius: i32) -> Self {
         let mut nearby = Self::default();
-        nearby.rebuild(players);
+        nearby.rebuild(players, tick_radius);
         nearby
     }
 
@@ -69,7 +68,9 @@ impl NearbyPlayers {
     /// or eligibility changed have their buckets updated; a changed player list (join,
     /// leave, reorder) rebuilds the buckets and carries the backoff over by player id,
     /// the last previous entry for an id winning, as a by-id collection did.
-    pub(crate) fn rebuild(&mut self, players: &[PlayerFacts]) {
+    /// Every player entity in the level fills the map (Paper's `addEntityCallback` adds each
+    /// `ServerPlayer`): spectators and dead bodies own their square and count mobs too.
+    pub(crate) fn rebuild(&mut self, players: &[PlayerFacts], tick_radius: i32) {
         // The in-place decay below is per index, which matches the by-id carry-over only
         // when no id repeats: with a repeated id the by-id collection keeps the last
         // previous entry for every slot carrying that id, so those ticks take the slow path.
@@ -78,7 +79,8 @@ impl NearbyPlayers {
                 .iter()
                 .any(|other| other.entity_id == player.entity_id)
         });
-        let ids_unchanged = ids_unique
+        let ids_unchanged = tick_radius == self.tick_radius
+            && ids_unique
             && self.player_ids.len() == players.len()
             && self
                 .player_ids
@@ -92,7 +94,7 @@ impl NearbyPlayers {
             self.reset_counts(players.len());
             self.update_buckets(players);
         } else {
-            self.rebuild_all(players);
+            self.rebuild_all(players, tick_radius);
         }
     }
 
@@ -106,16 +108,20 @@ impl NearbyPlayers {
     /// Fast path: move, add or drop the buckets of the players whose owning chunk changed.
     fn update_buckets(&mut self, players: &[PlayerFacts]) {
         for (index, player) in players.iter().enumerate() {
-            let new_chunk = eligible_chunk(player);
+            let new_chunk = Some(player_chunk(player));
             let old_chunk = self.player_chunks[index];
             if old_chunk == new_chunk {
                 continue;
             }
             if let Some(old) = old_chunk {
-                for x in old.x - 8..=old.x + 8 {
-                    for z in old.z - 8..=old.z + 8 {
+                for x in
+                    old.x.saturating_sub(self.tick_radius)..=old.x.saturating_add(self.tick_radius)
+                {
+                    for z in old.z.saturating_sub(self.tick_radius)
+                        ..=old.z.saturating_add(self.tick_radius)
+                    {
                         let pos = ChunkPos::new(x, z);
-                        if new_chunk.is_none_or(|center| !in_area(center, pos)) {
+                        if new_chunk.is_none_or(|center| !in_area(center, pos, self.tick_radius)) {
                             self.remove_from_bucket(pos, index);
                         }
                     }
@@ -123,10 +129,14 @@ impl NearbyPlayers {
                 self.eligible_count -= 1;
             }
             if let Some(new) = new_chunk {
-                for x in new.x - 8..=new.x + 8 {
-                    for z in new.z - 8..=new.z + 8 {
+                for x in
+                    new.x.saturating_sub(self.tick_radius)..=new.x.saturating_add(self.tick_radius)
+                {
+                    for z in new.z.saturating_sub(self.tick_radius)
+                        ..=new.z.saturating_add(self.tick_radius)
+                    {
                         let pos = ChunkPos::new(x, z);
-                        if old_chunk.is_none_or(|center| !in_area(center, pos)) {
+                        if old_chunk.is_none_or(|center| !in_area(center, pos, self.tick_radius)) {
                             self.insert_into_bucket(pos, index);
                         }
                     }
@@ -139,7 +149,7 @@ impl NearbyPlayers {
 
     /// Slow path: the player list changed, so rebuild every bucket and carry the decayed
     /// backoff over by player id.
-    fn rebuild_all(&mut self, players: &[PlayerFacts]) {
+    fn rebuild_all(&mut self, players: &[PlayerFacts], tick_radius: i32) {
         self.scratch_backoff.clear();
         for player in players {
             let mut value = self
@@ -151,15 +161,18 @@ impl NearbyPlayers {
             self.scratch_backoff.push(value);
         }
         std::mem::swap(&mut self.backoff, &mut self.scratch_backoff);
+        self.tick_radius = tick_radius;
         self.by_chunk.clear();
         self.player_chunks.clear();
         self.eligible_count = 0;
         for (index, player) in players.iter().enumerate() {
-            let chunk = eligible_chunk(player);
+            let chunk = Some(player_chunk(player));
             if let Some(chunk) = chunk {
                 self.eligible_count += 1;
-                for x in chunk.x - 8..=chunk.x + 8 {
-                    for z in chunk.z - 8..=chunk.z + 8 {
+                for x in chunk.x.saturating_sub(tick_radius)..=chunk.x.saturating_add(tick_radius) {
+                    for z in
+                        chunk.z.saturating_sub(tick_radius)..=chunk.z.saturating_add(tick_radius)
+                    {
                         self.by_chunk
                             .entry(ChunkPos::new(x, z))
                             .or_default()
@@ -315,7 +328,7 @@ mod tests {
     }
 
     /// The straightforward per-tick rebuild, kept as the oracle: every tick it builds fresh
-    /// buckets for the whole 17x17 area of every eligible player, with backoff carried by
+    /// buckets for the whole tick-radius area of every player, with backoff carried by
     /// player id and decayed once. The candidate under test must match it value for value.
     #[derive(Debug, Default)]
     struct ReferenceNearby {
@@ -326,7 +339,7 @@ mod tests {
     }
 
     impl ReferenceNearby {
-        fn rebuild(&mut self, players: &[PlayerFacts]) {
+        fn rebuild(&mut self, players: &[PlayerFacts], tick_radius: i32) {
             let old_backoff: BTreeMap<i32, [i32; 8]> = self
                 .player_ids
                 .iter()
@@ -335,19 +348,19 @@ mod tests {
                 .collect();
             let mut by_chunk: BTreeMap<ChunkPos, Vec<usize>> = BTreeMap::new();
             for (index, player) in players.iter().enumerate() {
-                if player.alive && !player.spectator {
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        reason = "world coordinates use the same saturating float-to-int cast"
-                    )]
-                    let chunk = ChunkPos::new(
-                        (player.feet.x.floor() as i32) >> 4,
-                        (player.feet.z.floor() as i32) >> 4,
-                    );
-                    for x in chunk.x - 8..=chunk.x + 8 {
-                        for z in chunk.z - 8..=chunk.z + 8 {
-                            by_chunk.entry(ChunkPos::new(x, z)).or_default().push(index);
-                        }
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "world coordinates use the same saturating float-to-int cast"
+                )]
+                let chunk = ChunkPos::new(
+                    (player.feet.x.floor() as i32) >> 4,
+                    (player.feet.z.floor() as i32) >> 4,
+                );
+                for x in chunk.x.saturating_sub(tick_radius)..=chunk.x.saturating_add(tick_radius) {
+                    for z in
+                        chunk.z.saturating_sub(tick_radius)..=chunk.z.saturating_add(tick_radius)
+                    {
+                        by_chunk.entry(ChunkPos::new(x, z)).or_default().push(index);
                     }
                 }
             }
@@ -667,8 +680,9 @@ mod tests {
         let mut reference = ReferenceNearby::default();
         for tick in 0..6000_u32 {
             mutate_players(&mut rng, &mut players);
-            candidate.rebuild(&players);
-            reference.rebuild(&players);
+            let tick_radius = i32::try_from(rng.below(4)).unwrap_or(0);
+            candidate.rebuild(&players, tick_radius);
+            reference.rebuild(&players, tick_radius);
             drive_records(
                 &mut rng,
                 &mut candidate,
@@ -682,24 +696,43 @@ mod tests {
     }
 
     #[test]
-    fn m11b_nearby_players_tick_view_includes_edges_and_excludes_ineligible_players() {
+    fn m11b_nearby_players_tick_view_follows_the_given_radius_for_every_player() {
         let mut spectator = player(2, 20);
         spectator.spectator = true;
         let mut dead = player(3, 30);
         dead.alive = false;
-        let nearby = NearbyPlayers::new(&[player(1, 0), spectator, dead]);
+        let nearby = NearbyPlayers::new(&[player(1, 0), spectator, dead], 2);
 
-        assert_eq!(nearby.owners(ChunkPos::new(-8, -8)), &[0]);
-        assert_eq!(nearby.owners(ChunkPos::new(8, 8)), &[0]);
-        assert!(nearby.owners(ChunkPos::new(9, 0)).is_empty());
-        assert!(nearby.owners(ChunkPos::new(20, 0)).is_empty());
-        assert!(nearby.owners(ChunkPos::new(30, 0)).is_empty());
+        assert_eq!(nearby.owners(ChunkPos::new(-2, -2)), &[0]);
+        assert_eq!(nearby.owners(ChunkPos::new(2, 2)), &[0]);
+        assert!(nearby.owners(ChunkPos::new(3, 0)).is_empty());
+        assert_eq!(nearby.owners(ChunkPos::new(20, 0)), &[1]);
+        assert_eq!(nearby.owners(ChunkPos::new(30, 0)), &[2]);
+    }
+
+    /// Paper's per-player cap map is the tick-view-distance map: at the defaults
+    /// (simulation and view distance 10) the square is 21 by 21 chunks, and every player
+    /// entity in the level fills it, spectators and dead bodies included.
+    #[test]
+    fn tick_view_radius_ten_includes_spectators_and_dead_players() {
+        let mut spectator = player(2, 20);
+        spectator.spectator = true;
+        let mut dead = player(3, 30);
+        dead.alive = false;
+        let nearby = NearbyPlayers::new(&[player(1, 0), spectator, dead], 10);
+
+        assert_eq!(nearby.owners(ChunkPos::new(-10, -10)), &[0]);
+        assert_eq!(nearby.owners(ChunkPos::new(10, 0)), &[0, 1]);
+        assert_eq!(nearby.owners(ChunkPos::new(20, 0)), &[1, 2]);
+        assert_eq!(nearby.owners(ChunkPos::new(40, 0)), &[2]);
+        assert!(nearby.owners(ChunkPos::new(41, 0)).is_empty());
+        assert!(nearby.owners(ChunkPos::new(-11, 0)).is_empty());
     }
 
     #[test]
     fn m11b_nearby_players_uses_minimum_allowance_and_updates_every_owner() {
         let players = [player(1, 0), player(2, 1)];
-        let mut nearby = NearbyPlayers::new(&players);
+        let mut nearby = NearbyPlayers::new(&players, 10);
         for _ in 0..68 {
             nearby.record_existing(0, MobCategory::Monster);
         }
@@ -722,7 +755,7 @@ mod tests {
     #[test]
     fn m11b_nearby_players_backoff_decays_once_on_rebuild() {
         let players = [player(1, 0)];
-        let mut nearby = NearbyPlayers::new(&players);
+        let mut nearby = NearbyPlayers::new(&players, 10);
         for _ in 0..69 {
             nearby.record_existing(0, MobCategory::Monster);
         }
@@ -733,7 +766,7 @@ mod tests {
             0
         );
 
-        nearby.rebuild(&players);
+        nearby.rebuild(&players, 10);
         for _ in 0..69 {
             nearby.record_existing(0, MobCategory::Monster);
         }

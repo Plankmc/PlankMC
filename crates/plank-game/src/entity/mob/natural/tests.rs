@@ -56,7 +56,18 @@ impl GameHooks for PreHooks {
 fn add(world: &mut MemoryWorld, name: &str, x: f64) -> i32 {
     let ty = type_id(&format!("minecraft:{name}")).unwrap();
     let entity = spawn::create(world, ty, Vec3::new(x, 64.0, 0.5));
-    crate::entity::add_fresh_entity(world, entity)
+    spawn::add_mob(world, entity, crate::hooks::SpawnReason::Natural).unwrap()
+}
+
+fn add_with_reason(
+    world: &mut MemoryWorld,
+    name: &str,
+    x: f64,
+    reason: crate::hooks::SpawnReason,
+) -> i32 {
+    let ty = type_id(&format!("minecraft:{name}")).unwrap();
+    let entity = spawn::create(world, ty, Vec3::new(x, 64.0, 0.5));
+    spawn::add_mob(world, entity, reason).unwrap()
 }
 
 #[test]
@@ -87,6 +98,119 @@ fn m11b_spawn_state_build_counts_the_store_once_and_seeds_every_owner() {
     );
 }
 
+/// Paper's `count-all-mobs-for-spawning` defaults to false: only natural and chunk-generation
+/// spawns fill the caps (and the spawn-cost potential); spawner, split, bred, egg and default
+/// spawns are invisible to them.
+#[test]
+fn spawn_state_counts_only_natural_and_chunk_generation_spawns() {
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    add_with_reason(&mut world, "zombie", 0.5, SpawnReason::Natural);
+    add_with_reason(&mut world, "zombie", 1.5, SpawnReason::Spawner);
+    add_with_reason(&mut world, "slime", 2.5, SpawnReason::SlimeSplit);
+    add_with_reason(&mut world, "pig", 16.5, SpawnReason::ChunkGen);
+    add_with_reason(&mut world, "cow", 17.5, SpawnReason::Breeding);
+    add_with_reason(&mut world, "chicken", 18.5, SpawnReason::Egg);
+    add_with_reason(&mut world, "zombie", 3.5, SpawnReason::Default);
+
+    let nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let state = SpawnState::build(
+        &mut world,
+        &[ChunkPos::new(0, 0), ChunkPos::new(1, 0)],
+        &nearby,
+    );
+
+    assert_eq!(
+        state.category_counts[0], 1,
+        "only the natural zombie counts"
+    );
+    assert_eq!(state.category_counts[1], 1, "only the chunk-gen pig counts");
+    assert_eq!(
+        *nearby.existing.borrow(),
+        vec![(0, MobCategory::Monster), (0, MobCategory::Creature)]
+    );
+}
+
+/// A naturally spawned pillager that has joined a raid counts nowhere (`Raider`'s
+/// `requiresCustomPersistence`); the same pillager without a raid counts.
+#[test]
+fn spawn_state_skips_a_raider_in_an_active_raid() {
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    let in_raid = add_with_reason(&mut world, "pillager", 0.5, SpawnReason::Natural);
+    let free = add_with_reason(&mut world, "pillager", 1.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(in_raid).unwrap().kind
+        && let Some(data) = mob.species.raider_mut()
+    {
+        data.raid = Some(1);
+    }
+    assert!(world.context_ref().entities.get(free).is_some());
+
+    let nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let state = SpawnState::build(&mut world, &[ChunkPos::new(0, 0)], &nearby);
+
+    assert_eq!(
+        state.category_counts[0], 1,
+        "only the raidless pillager counts"
+    );
+    assert_eq!(*nearby.existing.borrow(), vec![(0, MobCategory::Monster)]);
+}
+
+/// `requiresCustomPersistence` mobs do not count toward the caps even when naturally
+/// spawned: passengers, leashed mobs, bucket fish and block-carrying endermen.
+#[test]
+fn spawn_state_skips_custom_persistence_mobs() {
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    add_with_reason(&mut world, "zombie", 0.5, SpawnReason::Natural);
+    let rider = add_with_reason(&mut world, "zombie", 1.5, SpawnReason::Natural);
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(999);
+    let cow = add_with_reason(&mut world, "cow", 16.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(cow).unwrap().kind {
+        mob.mob.leash = Some(crate::entity::leash::LeashData::new(
+            crate::entity::leash::Holder::Entity(1000),
+        ));
+    }
+    let cod = add_with_reason(&mut world, "cod", 2.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(cod).unwrap().kind
+        && let crate::entity::mob::species::Species::Cod(data) = &mut mob.species
+    {
+        data.from_bucket = true;
+    }
+    let enderman = add_with_reason(&mut world, "enderman", 3.5, SpawnReason::Natural);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(enderman).unwrap().kind
+        && let crate::entity::mob::species::Species::Enderman(data) = &mut mob.species
+    {
+        data.carried = Some(1);
+    }
+
+    let nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let state = SpawnState::build(&mut world, &[ChunkPos::new(0, 0)], &nearby);
+
+    assert_eq!(state.category_counts[0], 1, "only the plain zombie counts");
+    assert_eq!(
+        state.category_counts[1], 0,
+        "the leashed cow does not count"
+    );
+    assert_eq!(state.category_counts[6], 0, "the bucket cod does not count");
+    assert_eq!(*nearby.existing.borrow(), vec![(0, MobCategory::Monster)]);
+}
+
 #[test]
 fn m11b_spawn_state_build_does_not_seed_caps_for_unowned_chunks() {
     let mut world = MemoryWorld::new();
@@ -96,6 +220,54 @@ fn m11b_spawn_state_build_does_not_seed_caps_for_unowned_chunks() {
     let state = SpawnState::build(&mut world, &[ChunkPos::new(0, 0)], &nearby);
     assert_eq!(state.category_counts[0], 1);
     assert!(nearby.existing.borrow().is_empty());
+}
+
+/// A pack candidate outside the start chunk must be in an entity-ticking chunk
+/// (`canSpawnEntitiesInChunk`); loaded but non-ticking neighbour chunks refuse the attempt
+/// before any selection draw, while the start chunk itself always qualifies.
+#[test]
+fn pack_candidates_stay_in_the_start_or_an_entity_ticking_chunk() {
+    let mut total_tested = 0_usize;
+    for seed in 0..20 {
+        let mut world = pack_world(PreSpawnDecision::Allow);
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                if (cx, cz) != (0, 0) {
+                    world.set_ticking(ChunkPos::new(cx, cz), false);
+                }
+            }
+        }
+        trace::TESTED.with(|tested| tested.borrow_mut().clear());
+        trace::SPAWNED.with(|spawned| spawned.borrow_mut().clear());
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby::default();
+        let mut random = LegacyRandom::new(seed);
+        spawn_packs_for_entries(
+            &mut world,
+            BlockPos::new(15, 0, 8),
+            MobCategory::Monster,
+            Some(&[one("zombie")]),
+            &mut state,
+            &mut nearby,
+            Some(BlockPos::new(1000, 0, 0)),
+            &mut random,
+        );
+        let tested: Vec<BlockPos> = trace::TESTED.with(|tested| {
+            tested
+                .borrow()
+                .iter()
+                .map(|(_, candidate)| *candidate)
+                .collect()
+        });
+        total_tested += tested.len();
+        assert!(
+            tested
+                .iter()
+                .all(|candidate| candidate.chunk() == ChunkPos::new(0, 0)),
+            "seed {seed}: candidates outside the start chunk passed: {tested:?}"
+        );
+    }
+    assert!(total_tested > 0, "some candidate passed the type checks");
 }
 
 fn pack_world(decision: PreSpawnDecision) -> MemoryWorld {
@@ -143,7 +315,7 @@ fn spawn_packs_for_entries(
     entries: Option<&[SpawnEntry]>,
     state: &mut SpawnState,
     nearby: &mut Nearby,
-    level_spawn: BlockPos,
+    level_spawn: Option<BlockPos>,
     random: &mut LegacyRandom,
 ) -> SpawnOutcome {
     spawn_category_for_position(
@@ -517,7 +689,7 @@ mod structures {
             None,
             &mut state,
             &mut nearby,
-            BlockPos::new(1_000, 0, 1_000),
+            Some(BlockPos::new(1_000, 0, 1_000)),
             &mut select,
         );
         assert_eq!(outcome.spawned, 0);
@@ -650,7 +822,7 @@ fn m11b_natural_abort_ends_the_position_and_records_backoff() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut actual,
     );
 
@@ -688,7 +860,7 @@ fn m11b_natural_unsupported_selection_consumes_selection_and_group_draws() {
         Some(&[one("drowned")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut actual,
     );
 
@@ -716,7 +888,7 @@ fn m11b_natural_pre_spawn_cancel_continues_each_pack_and_records_backoff() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut actual,
     );
 
@@ -744,7 +916,7 @@ fn m11b_natural_pre_spawn_allow_constructs_and_counts_supported_mobs() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         &mut random,
     );
 
@@ -754,6 +926,57 @@ fn m11b_natural_pre_spawn_allow_constructs_and_counts_supported_mobs() {
         world.context_ref().entities.len()
     );
     assert_eq!(state.category_counts[0], outcome.spawned);
+}
+
+/// The 24-block world-spawn exclusion applies only in the spawn point's own dimension:
+/// with the spawn in another dimension (`None` here) candidates beside its coordinates
+/// spawn, and in its dimension (`Some`) none within 24 blocks of its centre passes.
+#[test]
+fn the_spawn_exclusion_applies_only_in_the_spawn_dimension() {
+    fn run(level_spawn: Option<BlockPos>) -> (SpawnOutcome, Vec<BlockPos>) {
+        let mut world = pack_world(PreSpawnDecision::Allow);
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby::default();
+        let mut random = LegacyRandom::new(0);
+        trace::TESTED.with(|tested| tested.borrow_mut().clear());
+        let outcome = spawn_packs_for_entries(
+            &mut world,
+            BlockPos::new(8, 0, 8),
+            MobCategory::Monster,
+            Some(&[one("zombie")]),
+            &mut state,
+            &mut nearby,
+            level_spawn,
+            &mut random,
+        );
+        let tested: Vec<BlockPos> = trace::TESTED.with(|tested| {
+            tested
+                .borrow()
+                .iter()
+                .map(|(_, candidate)| *candidate)
+                .collect()
+        });
+        (outcome, tested)
+    }
+    let near_spawn = |candidate: BlockPos| {
+        let dx = f64::from(candidate.x - 8);
+        let dy = f64::from(candidate.y) - 0.5;
+        let dz = f64::from(candidate.z - 8);
+        dx * dx + dy * dy + dz * dz < 24.0 * 24.0
+    };
+
+    let (outcome, tested) = run(None);
+    assert!(outcome.spawned > 0, "{outcome:?}");
+    assert!(
+        tested.iter().any(|candidate| near_spawn(*candidate)),
+        "a candidate beside the other dimension's spawn point passes: {tested:?}"
+    );
+
+    let (outcome, tested) = run(Some(BlockPos::new(8, 0, 8)));
+    assert!(
+        tested.iter().all(|candidate| !near_spawn(*candidate)),
+        "no candidate near the spawn point passes in its dimension: {tested:?} ({outcome:?})"
+    );
 }
 
 /// M11b FI: a natural salmon pack spawns as schools (each group's first fish leads the rest)
@@ -800,7 +1023,7 @@ fn m11b_natural_fish_packs_school_and_stop_at_the_cluster_size() {
             Some(std::slice::from_ref(&salmon)),
             &mut state,
             &mut nearby,
-            BlockPos::new(1_000, 0, 1_000),
+            Some(BlockPos::new(1_000, 0, 1_000)),
             &mut random,
         );
         assert!(outcome.spawned <= 5, "seed {seed}: {outcome:?}");
@@ -850,7 +1073,7 @@ fn m11b_natural_paper_max_spawns_ends_the_position() {
         Some(&[one("zombie")]),
         &mut state,
         &mut nearby,
-        BlockPos::new(1_000, 0, 1_000),
+        Some(BlockPos::new(1_000, 0, 1_000)),
         1,
         &mut random,
     );
@@ -1072,7 +1295,7 @@ mod oracle {
             None,
             &mut state,
             &mut nearby,
-            BlockPos::new(0, -60, 0),
+            Some(BlockPos::new(0, -60, 0)),
             i32::MAX,
             &mut random,
         );

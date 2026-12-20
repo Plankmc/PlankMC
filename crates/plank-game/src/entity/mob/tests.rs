@@ -654,7 +654,19 @@ fn six_round_trip() {
                     list.retain(|tag| !speed(tag));
                 }
             }
-            assert_eq!(canon_compound(&first), canon_compound(&second), "{path}");
+            // The mob was finalized but never added, so its first save carries no spawn
+            // reason; Paper's load then assigns the default (animals `NATURAL`, the rest
+            // `DEFAULT`) and the second save writes it.
+            let mut expected = first.clone();
+            expected.insert(
+                "Paper.SpawnReason",
+                if matches!(path, "armadillo" | "chicken" | "cow") {
+                    "NATURAL"
+                } else {
+                    "DEFAULT"
+                },
+            );
+            assert_eq!(canon_compound(&expected), canon_compound(&second), "{path}");
             assert!(first.contains_key("Bukkit.Aware"), "{path}");
             assert!(first.contains_key("Brain"), "{path}");
         }
@@ -723,7 +735,11 @@ fn leash_loads_typed_and_round_trips() {
             plank_nbt::to_network_bytes(&tag).unwrap(),
             "{tag:?}"
         );
-        assert_eq!(canon_compound(&stored), canon_compound(&again));
+        // Paper's load assigns this chicken (a non-persistent animal) the `NATURAL` spawn
+        // reason, and its next save writes `Paper.SpawnReason`; everything else round-trips.
+        let mut expected = stored.clone();
+        expected.insert("Paper.SpawnReason", "NATURAL");
+        assert_eq!(canon_compound(&expected), canon_compound(&again));
     }
 }
 
