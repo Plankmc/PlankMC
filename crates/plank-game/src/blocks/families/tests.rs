@@ -1764,3 +1764,22 @@ fn mv_b2_lightning_rod_on_a_rod_keeps_the_clicked_face() {
     place(&mut world, &who, "end_rod", top(base));
     assert_eq!(get(world.state(above), "facing"), Some("down"));
 }
+
+/// A two-high item clears the cell above to water when it holds any water
+/// (`DoubleHighBlockItem.placeBlock`, `LevelReader.isWaterAt`), so a small dripleaf
+/// placed under flowing water has a waterlogged upper half.
+#[test]
+fn mv_b2_two_high_placement_over_flowing_water() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.put(p(0, -1, 0), s("clay"));
+    world.put(p(0, 1, 0), sw("water", &[("level", "1")]));
+    let who = placer(0.0, 0.0);
+    place(&mut world, &who, "small_dripleaf", top(p(0, -1, 0)));
+    assert_eq!(
+        super::state::name(world.state(p(0, 1, 0))),
+        "minecraft:small_dripleaf",
+        "the upper half"
+    );
+    assert!(get_bool(world.state(p(0, 1, 0)), "waterlogged"));
+}

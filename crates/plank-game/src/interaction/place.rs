@@ -316,7 +316,8 @@ fn place_flags(
     match family(state) {
         Family::Door | Family::DoublePlant | Family::SmallDripleaf => {
             let above = relative(pos, Direction::Up);
-            let cleared = if state::is_water_source(world.state(above)) {
+            // `LevelReader.isWaterAt`: any water fluid, flowing or waterlogged included.
+            let cleared = if state::is_water(world.state(above)) {
                 state::default_of("minecraft:water").unwrap_or(0)
             } else {
                 0
