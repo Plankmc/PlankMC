@@ -295,26 +295,31 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
 
 /// `Zoglin.hurtServer`'s part after the living one (see the module documentation).
 pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
-    if !outcome.hurt {
-        return;
-    }
-    let Some(attacker) = source.causing else {
+    let Some(attacker) = hurt_attacker(cx, source, outcome) else {
         return;
     };
-    let Some(facts) = cx.living(attacker) else {
-        return;
-    };
-    if !super::can_attack(cx, &facts) {
-        return;
-    }
     with_own(cx, |cx, own| {
         let body = cx.base().pos;
         let current = own.entity(cx, MemoryId::AttackTarget);
-        if other_target_much_further_away(cx, body, current, attacker, 4.0) {
-            return;
+        if !other_target_much_further_away(cx, body, current, attacker, 4.0) {
+            set_attack_target(cx, own, attacker);
         }
-        set_attack_target(cx, own, attacker);
     });
+}
+
+/// The attacker worth striking back at after a hurt: the hurt must have gone
+/// through, have a causing entity, and that entity must be attackable.
+fn hurt_attacker(
+    cx: &mut MobCtx<'_>,
+    source: &DamageSource,
+    outcome: &HurtOutcome,
+) -> Option<EntityRef> {
+    if !outcome.hurt {
+        return None;
+    }
+    let attacker = source.causing?;
+    let facts = cx.living(attacker)?;
+    super::can_attack(cx, &facts).then_some(attacker)
 }
 
 /// `Zoglin.setAttackTarget`.

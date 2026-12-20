@@ -420,7 +420,7 @@ fn apply_effects(
     let players: Vec<i32> = world
         .players()
         .iter()
-        .filter(|player| intersects(&player.bounding_box, &box_))
+        .filter(|player| !player.spectator && intersects(&player.bounding_box, &box_))
         .map(|player| player.entity_id)
         .collect();
     for player in &players {

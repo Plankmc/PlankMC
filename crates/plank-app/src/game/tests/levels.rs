@@ -29,6 +29,8 @@ pub(crate) fn three_levels() -> WorldInfo {
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
+            difficulty: world.difficulty,
+            difficulty_locked: world.difficulty_locked,
         });
     }
     world
@@ -63,7 +65,7 @@ pub(crate) fn state_with_levels(
         storage: storage.clone(),
         features: None,
     };
-    let GameInbox { tx, rx } = inbox;
+    let GameInbox { tx, rx, .. } = inbox;
     let state = ServerState::new(
         settings,
         Arc::new(SharedState::default()),

@@ -177,3 +177,35 @@ fn effects_reach_players_in_range() {
     assert_eq!(effect.amplifier, 0);
     assert!(effect.ambient && effect.visible);
 }
+
+/// The beacon asks with `Player`'s default predicate, which excludes spectators
+/// (`EntitySelector.NO_SPECTATORS`, both versions).
+#[test]
+fn spectators_get_no_beacon_effects() {
+    use plank_types::{GameMode, Vec3};
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 70, 8);
+    world.put(pos, state::default_of("minecraft:beacon").unwrap());
+    world.add_player(crate::world::PlayerFacts::standing(
+        1,
+        Vec3::new(8.5, 70.0, 8.5),
+    ));
+    let mut spectator = crate::world::PlayerFacts::standing(2, Vec3::new(8.5, 70.0, 8.5));
+    spectator.game_mode = GameMode::Spectator;
+    spectator.spectator = true;
+    world.add_player(spectator);
+    let speed = effect_id("minecraft:speed");
+    apply_effects(&mut world, pos, 1, Some(speed), None, None);
+    let targets: Vec<i32> = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            EntityEvent::PlayerEffect { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [1]);
+}

@@ -5154,3 +5154,171 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-19 - Bulk pregeneration margin rebuilds: retention candidates rejected
+
+Seed 1234567, server pinned to 4 CPUs on a 6-vCPU cloud VM, 4,225 chunks in bulk r32.
+A measurement-only counter on bulk w1 in 26.4 counted 4,831 asks: 4,489 fresh, 342
+top-level re-asks of margin chunks (none served from the 1,024-entry finished cache;
+first-to-re-ask distance 1,189-3,633 asks) and 201 decoration-window rebuilds. Two
+retention candidates were measured in one block each and neither was kept:
+
+- Dead-first eviction at the same 1,024-entry capacity (the oldest finished chunk
+  whose 5x5 neighbourhood is fully decorated leaves first): CPU ratios against the
+  base of 0.938 in bulk w1 26.4 (duplicate-base band 0.3 %), 0.986 in bulk w4, 1.008
+  in view and 0.951 in bulk w1 26.3. Peak RSS in bulk w1 rose from 399.0 to 404.6 MiB
+  (+1.4 %, past the 1 % allowance). Decompressed region payloads of region-border
+  chunks differed from the base, with changed block states in the saved payloads: a
+  kept copy is the chunk as first decorated through its neighbours' windows, a
+  rebuild is the chunk a fresh generator builds, and the two differ on border
+  chunks, so serving kept copies at the top level is not bit-identical. Dropped.
+- The same eviction with top-level re-asks always rebuilt (kept copies only answer
+  decoration windows), measured on the newer base: CPU ratios 0.996 in bulk w1 26.4
+  (band 0.3 %), 1.065 in bulk w4, 0.998 in view and 0.996 in bulk w1 26.3; peak RSS
+  in bulk w1 +1.2 %. No win beyond noise in w1 and a w4 regression. Dropped.
+
+Region files measured 40.4 MiB in every 26.4 arm and 36.3 MiB in 26.3 in both
+measurements. File sizes alone did not prove payload identity; the payloads above
+were compared decompressed, by chunk position.
+
+## 2026-12-19 â€” Nearby-player buckets updated only on change
+
+The natural-spawning player buckets (each eligible player's 17x17 chunk area, per-player
+category counts and cancellation backoff) were rebuilt from scratch every tick. They now
+persist between ticks: a tick updates only the buckets of players whose chunk or
+eligibility changed, carries backoff over by player id when the player list changes, and
+still decays backoff once per tick for every player. Equivalence is pinned by a test that
+drives both the old rebuild (kept in the test as the reference) and the new code through
+6,000 random ticks of joins, leaves, moves, spectator switches, deaths and record calls,
+comparing owners, allowance, counts and backoff after every tick.
+
+Arms BASE (the base head), BASE2 (BASE again, the noise band) and S (with the change), in
+rotated order over three blocks per cell, on a 6-vCPU cloud VM with the server pinned to
+4 CPUs; idle cells use 50 or 10 standing bots (70 s measured window after joining), the
+explore cell 10 walking bots over 600 ticks. Primary metric: main-thread CPU ms per
+50 ms tick over the measured window (thread CPU time between window markers); the band is
+the largest |BASE2/BASE-1| over the blocks.
+
+| cell | BASE main ms/tick (median) | band | S/BASE main (median [min-max]) | S/BASE total CPU | S/BASE MSPT mean |
+|---|---:|---:|---:|---:|---:|
+| idle50 (26.4) | 6.98 | 2.0 % | 0.926 [0.912-0.931] | 0.936 | 0.914 |
+| idle10 (26.4) | 3.71 | 3.3 % | 0.957 [0.906-0.970] | 0.955 | 0.939 |
+| explore10 (26.4) | 5.77 | 5.3 % | 0.953 [0.937-0.994] | 1.005 | 0.959 |
+| idle50 (26.3) | 7.68 | 4.1 % | 0.928 [0.885-0.934] | 0.948 (band 11.9 %) | 0.930 |
+
+- Idle50 saves about 0.5 ms of main-thread CPU per tick in both modes, beyond the band
+  and in the same direction in every block; idle10 saves about 0.16 ms/tick, also beyond
+  its band. In the explore cell the main-thread saving is inside the band (say so plainly:
+  no measurable main-thread win there, and no regression beyond noise in total CPU, MSPT
+  p95/p99 or peak RSS); mean MSPT there is lower (band 1.6 %).
+- Peak RSS (median over blocks): idle50 26.4 BASE 340 MiB, S 323 MiB (ratio 0.903, inside
+  a wide 16 % duplicate band at this cell); idle10 BASE 253 MiB, S 253 MiB (0.999);
+  explore10 BASE 409 MiB, S 411 MiB (1.007, within the 1 % allowance that applies with a
+  clear CPU win; per block 408/408/409 against 412/411/408 MiB); idle50 26.3 BASE
+  285 MiB, S 287 MiB (median paired ratio 0.972, band 4.5 %). No other cell shows an RSS
+  rise beyond its band.
+
+## 2026-12-19 - Biome section packing: one pass in `from_values`
+
+Base `63c5341d`, one step: `PalettedContainer::from_values` (crates/plank-world) now
+assigns each cell its palette index while building the first-occurrence palette in one
+pass, then packs the recorded indices word by word, instead of scanning the palette
+again per cell and writing every cell through the bit storage. Palette order, bits per
+entry, storage words and every serialized byte are unchanged (pinned by the randomized
+equivalence test against cell-by-cell writes and by the generated-section byte test).
+Arms BASE (base), BASE2 (base again, the noise band) and S (the change); seed 1234567,
+server pinned to 4 CPUs, three blocks on separate fresh VMs of the same type rotating
+the arm order. Primary metric: server user+sys CPU per unique chunk.
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 14.07 | 0.998 [0.992-0.999], band 0.8 % | 0.988 [0.988-0.994] |
+| bulk r32 w4 (26.4) | 19.99 | 1.001 [0.997-1.003], band 0.3 % | 0.996 [0.989-0.997] |
+| view r32 default (26.4) | 17.42 | 1.000 [0.994-1.010], band 1.0 % | 0.994 [0.994-0.996] |
+| bulk r32 w1 (26.3) | 14.35 | 1.000 [0.996-1.002], band 0.4 % | 0.991 [0.985-0.999] |
+
+The win is beyond the band in both 26.4 bulk cells (about 1.2 % in bulk w1, 0.4 % in
+bulk w4) and in 26.3 bulk w1 (0.9 %); the view cell moves the same way but sits inside
+its 1.0 % band. Every run sent the expected chunk set (bulk 4,225 FULL; view 3,725
+received, 4,489 FULL) with identical region file bytes per mode (40.4 MiB 26.4, 36.3
+MiB 26.3). Peak RSS stays within its bands (S/BASE 1.001 in bulk w1, 1.001 in bulk w4,
+1.004 in view; largest band 0.7 %).
+
+## 2026-12-19 - glibc arena cap and trim threshold: measured, not kept
+
+Base `8d329310`. glibc keeps up to 8 arena reservations per online CPU and trims a heap
+top only past 128 KiB, so pages a join or generation burst touched stay resident across
+many arenas. Arms BASE (base), BASE2 (base again, the noise band) and the arena/trim
+combinations (arena max 2 or 4 with a trim threshold of 64 KiB or 128 KiB, set through
+the environment for the grid), and then the best combination built into the server
+process (arena max 2, trim 128 KiB, set before any thread starts). 26.4 mode, seed
+1234567 (footprint and mobs fixtures keep their own seeds), server pinned to 4 CPUs,
+three blocks per cell with rotated arm order, on a 6-vCPU cloud VM. Every run sent the
+expected chunk set (bulk 4,225 in the square, view 3,725 received).
+
+Grid, footprint cell (0 and 50 idle bots), medians over three blocks: at 50 bots RSS
+BASE 306.7 MiB, BASE2 304.7 (band 15.9 % - one duplicate run read 336.8), arena 2/64 KiB
+281.9, arena 2/128 KiB 274.3, arena 4/64 KiB 282.1, arena 4/128 KiB 303.6; every
+combination read below BASE in every block except arena 4/128 KiB (above in one block).
+Fresh-boot RSS: BASE 97.4, arena 2 (either trim) about 73.7, arena 4/128 KiB 83.0, arena
+4/64 KiB 86.2, so the fresh saving is the arena count; the trim threshold made no
+consistent difference at 50 bots. All four combinations joined 50 bots 3.6-4.9 % slower
+than BASE (band 2.7 %) and spent 1.9-2.2 % more CPU reaching the first Done (band 0.2 %).
+
+The built-in candidate (arena 2, trim 128 KiB) against BASE/BASE2 in every cell. The
+setting took effect as the environment arms measured (fresh RSS 73.7 median, as the
+grid's arena-2 arms). RSS at the bots moment: 0 bots (fresh) 96.5 -> 73.7; 10 idle bots
+248.0 -> 231.0 (ratio 0.934, band 0.4 %); 50 idle bots 318.5 -> 274.1 (ratio 0.861
+[0.856-0.940], band 9.4 %) - beyond the band at every bot count. Chunk generation peak
+RSS also fell (bulk w1 399 -> 359 MiB, w4 541 -> 497, cold view 651 -> 626) and the
+mobs-2200 peak fell from about 570 to about 495 MiB (ratio 0.873, band 1.4 %). But the
+CPU cost is everywhere beyond its band: chunk generation CPU per chunk rose 12.4 % in
+bulk w1 (14.13 -> 15.93 ms, band 0.2 %), 11.7 % in bulk w4 (19.72 -> 22.03, band 0.3 %)
+and 14.1 % in cold view (17.25 -> 19.68, band 0.7 %); mobs CPU per tick rose 2.9 %
+(band 2.8 %) and mean tick time 3.0 % (band 2.9 %, p95 +6.4 %); in the footprint cell
+the 50-bot join took 3.2 % longer (band 1.4 %), the 10-bot join 6.4 % (band 1.5 %) and
+the fresh boot 2.0-2.4 % more CPU (bands 0.4-0.9 %), with the bots-window CPU share and
+mean tick time inside theirs. Fresh-start wall to Done (4.8 -> 5.0 s median, ratio
+1.052) stayed inside its 21 % band. With two arenas the generation workers, the join
+path and the tick contend on the same allocator locks; the resident-memory saving is
+real but the CPU cost is not noise, so the server keeps the glibc defaults and no
+setting was added. A trim-only variant (default arena count) was not measured.
+
+## 2026-12-19 - Version rewrite: precomputed mappings, then borrowed untouched packets
+
+Base `8d329310`, then two steps that remove the per-packet work around the payload
+codecs: the packet-id classification (target id, needs-payload-work) precomputed once
+per version pair and indexed by id instead of two linear scans by name, and then a
+no-copy path (a packet that needs no payload work and keeps its id is borrowed, an
+id-only change copies once, and the id translator is built only for a payload packet).
+Arms BASE (base), BASE2 (base again, the noise band), S2 (the mappings) and S23 (both
+steps); cells mobs in 26.3 mode, mobs in 26.4 mode and explore in 26.3 mode, server
+pinned to 4 CPUs, three blocks per cell with rotated arm order, on a 6-vCPU cloud VM.
+Primary metric: network IO-thread CPU in ms/tick. KiB/s stayed within its band in
+every cell (mobs 26.3: S23 0.994, band 2.9 %; mobs 26.4: 0.999, band 0.9 %; explore:
+1.002, band 0.1 % at the median), so the same bytes were sent.
+
+Network IO CPU ms/tick, medians over blocks:
+
+| cell | BASE | BASE2/BASE noise band | S2/BASE | S23/BASE | total CPU S23/BASE |
+|---|---:|---:|---:|---:|---:|
+| mobs (26.3) | 7.00 [6.71-7.02] | band 6.1 % | 0.736 [0.713-0.763] | 0.662 [0.634-0.689] | 0.947 [0.940-1.083], band 5.7 % |
+| mobs (26.4) | 4.68 [4.64-4.69] | band 0.9 % | 0.827 [0.796-0.841] | 0.769 [0.768-0.770] | 0.978 [0.956-0.985], band 1.6 % |
+| explore (26.3) | 4.01 [3.94-4.05] | band 2.5 % | 0.969 [0.953-0.996] | 0.960 [0.947-0.973] | 0.987 [0.975-0.992], band 2.2 % |
+
+Both steps are beyond their band on the IO threads in every cell and every block, so
+both stay. Total CPU follows in 26.4 mode; in 26.3 mode its median win sits inside
+its band because one of the three blocks shows a main-thread outlier in the later
+arms (IO fell there too), and in explore the total is within its band while the IO
+threads (about a seventh of the total there) fall. Absolute IO medians: mobs 26.3
+BASE 7.00, S2 4.99, S23 4.44 ms/tick; mobs 26.4 BASE 4.68, S2 3.84, S23 3.59; explore
+BASE 4.01, S2 3.88, S23 3.83. For orientation against the single-version build
+measured earlier (the multi-version head then stood at 2.573x its network CPU in the
+mobs cell), S23 leaves the 26.3 network threads at about 1.7x that level: the scans,
+the double copy and the per-packet translator are gone, and what remains is the
+payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
+(mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
+allowance that applies with a clear CPU win; the mappings are a few hundred entries
+per version pair, built once and shared.

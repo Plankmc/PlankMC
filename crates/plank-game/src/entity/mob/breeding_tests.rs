@@ -448,3 +448,79 @@ fn mv_b2_golden_dandelion_sound_in_26_4() {
         assert!(run(false), "a loud mob still hears it");
     });
 }
+
+#[test]
+fn forced_age_timer_starts_only_when_it_was_zero() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    edit(&mut h, id, |a| {
+        a.age = BABY_START_AGE;
+        a.forced_age_timer = 7;
+    });
+    h.mob(|mob| age_up(mob, 120, true));
+    let a = ageable(&h, id);
+    assert_eq!(
+        (a.age, a.forced_age, a.forced_age_timer),
+        (-21600, 2400, 7),
+        "a running timer is not restarted"
+    );
+    // The cap at 0 comes first, the gain of 100 joins the remembered age, and only then
+    // does the adult age become that remembered age.
+    edit(&mut h, id, |a| a.age = -100);
+    h.mob(|mob| age_up(mob, 10, true));
+    let a = ageable(&h, id);
+    assert_eq!((a.age, a.forced_age, a.forced_age_timer), (2500, 2500, 7));
+}
+
+#[test]
+fn mating_needs_the_same_breed_before_either_love_matters() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let pig = add_mob(&mut h, "pig", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, pig, |a| a.in_love = 600);
+    assert!(
+        !h.mob(|mob| can_mate(mob, pig)),
+        "both in love, but not the same breed"
+    );
+    let cow = add_mob(&mut h, "cow", Vec3::new(2.5, 64.0, 0.5));
+    edit(&mut h, cow, |a| a.in_love = 600);
+    assert!(h.mob(|mob| can_mate(mob, cow)));
+}
+
+#[test]
+fn feeding_prefers_love_for_an_adult_and_ageing_for_a_baby() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let id = h.id;
+    add_player(
+        &mut h,
+        100,
+        Vec3::new(2.5, 64.0, 0.5),
+        plank_items::ItemId::from_name("minecraft:wheat").unwrap(),
+    );
+    let result = h.mob(|cx| interact(cx, 100, crate::interaction::place_context::Hand::Main));
+    assert_eq!(
+        result,
+        crate::interaction::use_on::InteractionResult::Success(
+            crate::interaction::use_on::SwingSource::Server
+        ),
+        "an adult that can fall in love"
+    );
+    let a = ageable(&h, id);
+    assert_eq!((a.age, a.in_love), (0, LOVE_TICKS));
+
+    edit(&mut h, id, |a| {
+        a.age = BABY_START_AGE;
+        a.in_love = 0;
+    });
+    let result = h.mob(|cx| interact(cx, 100, crate::interaction::place_context::Hand::Main));
+    assert_eq!(
+        result,
+        crate::interaction::use_on::InteractionResult::Success(
+            crate::interaction::use_on::SwingSource::Client
+        ),
+        "a baby grows instead"
+    );
+    let a = ageable(&h, id);
+    assert_eq!((a.age, a.forced_age), (-21600, 2400));
+}

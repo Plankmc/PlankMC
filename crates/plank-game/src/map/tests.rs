@@ -547,6 +547,7 @@ fn an_out_of_range_banner_is_never_looked_up() {
         },
     );
     let mut map = flat_map();
+    map.mark_saved();
     let mut runtime = MapRuntime::new();
     assert!(!map.toggle_banner(&mut runtime, &world, pos));
     assert!(map.banners.is_empty());
