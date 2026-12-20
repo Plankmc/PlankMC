@@ -5363,3 +5363,60 @@ Peak RSS medians (whole process): bulk BASE 401 MiB, S 400; End outer w1 BASE 13
 S 133; outer w4 BASE 148, S 147; outer 26.3 BASE 126, S 125; main BASE 118, S 119
 MiB. Sporadic higher readings of the same size occur in every arm, BASE included.
 No state is retained between fills, so there is no new standing allocation.
+
+## 2026-12-20 - 26.4 biome upscale: neighbourhood cells resolved once per chunk
+
+Base `168b0ea73` (the foundation head plus the End once-per-fill sampling). The 26.4
+biomes step asked `stored_noise_biome` once per margin cell (3,528 per overworld chunk,
+2,376 per End chunk: lock, hash probe and Arc clone each time, plus a hash probe of the
+finished-neighbour map), and repeated the chunk's own fill on a cache miss. It now
+resolves the 3x3 neighbourhood once per upscale - own cells read from the chunk the
+biomes fill just filled, neighbours from the cell cache or one fill each, finished
+neighbours kept as chunk references - and fills the margin grid column by column
+directly from those arrays. The climate search, the fill order (neighbour fills run in
+the scan's first-encounter order, so the filled-cell predecessor chain is unchanged)
+and the section zoom arithmetic are untouched; the per-cell lookup stays as the oracle
+the new tests compare against.
+
+A measurement-only counter run sized the old path: bulk r32 w1 had 3,528 stored-cell
+calls per upscale (1,568 of them the chunk's own cells), 1.11 cache-miss fills per
+upscale, 9 own-chunk refills in the whole window and one clear-all (its refill burst is
+a few fills; the working set per centre is 9 chunks, so clear-all refills do not matter
+and the eviction policy is unchanged). The End outer cell had 2,376 calls per upscale,
+1.06 misses, 4 own refills, no clear-all. Concurrent duplicate fills under several
+workers are unchanged by this batching (the fill still runs outside the cache lock).
+
+Arms BASE (base), BASE2 (base again, the noise band) and S (the change); seed 1234567,
+server pinned to 4 CPUs, three blocks per cell with rotated arm order, on a 6-vCPU cloud
+VM. A first form (per-cell indexing of the resolved arrays through a closure) measured
+the same direction in every cell (bulk w1 S/BASE 0.993, view 0.996, End 0.990 on the
+tick window); the table is the kept column form. Primary metric: server user+sys CPU
+per unique chunk (End: the pregeneration window's exact process ticks). Every run
+produced the full square (bulk 4,225 FULL, view 3,725 received and 4,489 FULL, End
+1,089 FULL), and the decompressed chunk payload by position was identical to BASE in
+every single-worker cell and block (bulk 26.4, bulk 26.3 and End outer: 0 differing of
+4,225 / 1,089 per block).
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 14.03 | 0.997 [0.994-0.999], band 0.6 % | 0.995 [0.994-1.000] |
+| bulk r32 w4 (26.4) | 19.67 | 0.998 [0.988-1.000], band 1.2 % | 0.995 [0.992-0.997] |
+| view r32 default (26.4) | 17.21 | 0.997 [0.997-0.999], band 0.3 % | 0.995 [0.993-0.996] |
+| bulk r32 w1 (26.3, control) | 14.20 | 1.002 [0.999-1.005], band 0.5 % | 1.002 [1.001-1.007] |
+| End outer (100,100) r16 w1 (26.4) | 2.764 | 0.993 [0.987-1.007], band 1.3 % | 0.987 [0.980-0.990] |
+
+Absolute medians (CPU ms/chunk): bulk w1 BASE 14.03, S 13.95; bulk w4 BASE 19.67,
+S 19.60; view BASE 17.21, S 17.12; 26.3 bulk BASE 14.20, S 14.22; End outer BASE 2.764,
+S 2.718 (tick granularity 0.3 % at this window). The saving is past the band in the view
+cell and, on the tick window, in the End cell; in the bulk cells it is inside the band
+in this round (and was 0.7 % at w1 in the first round, band 0.8 %): plainly, a roughly
+half-percent saving measured with about that much noise in the bulk cells. Peak RSS
+medians are unchanged (bulk w1 400 MiB both arms, w4 565 to 566, view 672 to 672,
+26.3 bulk 372 to 373); the resolved arrays are the cache's own cell arrays plus the
+chunk's own cells, held only for the upscale. Exactness is pinned by a test comparing
+every block biome of whole generated chunks (overworld, nether, End main and outer,
+several seeds, negative coordinates, neighbours cached, uncached, generated in reverse
+order, and finished neighbours) against the unchanged per-cell lookup path, plus the
+official 26.4 hash tests and whole-chunk goldens.
