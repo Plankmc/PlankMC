@@ -80,8 +80,16 @@ pub fn kind(stack: &ItemStack) -> UseKind {
         "minecraft:spyglass" => return UseKind::Spyglass,
         "minecraft:goat_horn" => return UseKind::GoatHorn,
         "minecraft:brush" => return UseKind::Brush,
-        "minecraft:bundle" => return UseKind::Bundle,
         _ => {}
+    }
+    // Every bundle item has the bundle class, dyed ones included: its default
+    // `bundle_contents` component says so, not the item name.
+    if stack
+        .defaults()
+        .get(ComponentType::BUNDLE_CONTENTS)
+        .is_some()
+    {
+        return UseKind::Bundle;
     }
     if consume::consumable(stack).is_some() {
         UseKind::Consumable
@@ -235,6 +243,13 @@ mod tests {
             assert_eq!(kind(&item), expected, "{name}");
             assert_eq!(use_duration(&item), duration, "{name}");
         }
+        // A dyed bundle is a bundle item too: its default components say so, not its name.
+        let red = stack("minecraft:red_bundle");
+        assert_eq!(kind(&red), UseKind::Bundle);
+        assert_eq!(
+            use_duration(&red),
+            Some(crate::interaction::bundle::USE_DURATION)
+        );
         assert_eq!(kind(&ItemStack::EMPTY), UseKind::None);
         assert!(!is_charged(&stack("minecraft:crossbow")));
         assert!(UseKind::Crossbow.use_on_release());
