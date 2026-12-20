@@ -3,13 +3,12 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
-    LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
+    LoginAttempt, LoginDecision, Outbound, PacketLimiter, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{
@@ -28,6 +27,7 @@ use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
     DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
+use plank_types::text::{NamedColor, TextColor};
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -48,6 +48,60 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
+/// Packets one connection may have waiting between its reader and the game. When the queue
+/// is full the reader waits instead of reading more from the socket (backpressure), so one
+/// connection can never fill the game thread's inbox.
+const INBOUND_QUEUE_CAPACITY: usize = 512;
+/// How long the socket is still drained (and discarded) after the writer closed it: the
+/// reader has already stopped forwarding, but dropping the read half at once would close
+/// the socket while the client may still be writing its last replies, and the resulting
+/// reset can destroy the disconnect packet it has not read yet.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
+/// Tells a connection's reader that its writer closed (a kick reaches the writer as
+/// `Close`): the reader stops at once instead of delivering packets until EOF or its read
+/// timeout. The flag covers a reader that is not waiting; the notify wakes one that is.
+#[derive(Debug, Default)]
+struct ReaderStop {
+    stopped: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl ReaderStop {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn stop(&self) {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            // `notify_one` also stores a permit when nobody is waiting yet, so a reader
+            // that reaches its wait next still wakes at once.
+            self.notify.notify_one();
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+/// The kick reason for a connection over its packet rate (Paper's `packet-limiter`
+/// kick message).
+fn packet_rate_reason() -> TextComponent {
+    TextComponent::translatable("disconnect.exceeded_packet_rate", vec![])
+        .color(TextColor::Named(NamedColor::Red))
+}
+
+/// The kick reason for a packet whose id the protocol has no entry for: vanilla closes
+/// the connection on it, with this text inside `disconnect.genericReason`.
+fn unknown_packet_reason(id: i32) -> TextComponent {
+    TextComponent::translatable(
+        "disconnect.genericReason",
+        vec![TextComponent::text(format!(
+            "Internal Exception: Received unknown packet id {id}"
+        ))],
+    )
+}
 
 /// Why a connection ended.
 #[derive(Debug, thiserror::Error)]
@@ -317,6 +371,42 @@ fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
     }))
 }
 
+/// Whether a login handshake from `peer` is inside the connection-throttle window.
+fn login_throttled(shared: &Shared, peer: SocketAddr) -> bool {
+    shared.throttle.check(peer.ip(), Instant::now())
+}
+
+/// The refusal reason for a login whose protocol version differs from the server's, or
+/// `None` when it matches. Measured against Paper 26.3 and Paper 26.4 (build 67): a client
+/// below the server is "outdated", every other mismatch "outdated server" (SPIGOT-7546).
+/// Paper 26.3 reads both texts from its configuration as plain sentences; Paper 26.4 sends
+/// the vanilla translation keys. Plank has no configuration keys yet, so 26.3 sends Paper's
+/// defaults.
+fn protocol_mismatch(
+    protocol: i32,
+    game_version: plank_data::GameVersion,
+) -> Option<TextComponent> {
+    if protocol == game_version.protocol() {
+        return None;
+    }
+    let outdated = protocol < game_version.protocol();
+    Some(match game_version {
+        plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
+            format!("Outdated client! Please use {}", game_version.name())
+        } else {
+            format!("Outdated server! I'm still on {}", game_version.name())
+        }),
+        plank_data::GameVersion::V26_4 => TextComponent::translatable(
+            if outdated {
+                "multiplayer.disconnect.outdated_client"
+            } else {
+                "multiplayer.disconnect.outdated_server"
+            },
+            vec![TextComponent::text(game_version.name())],
+        ),
+    })
+}
+
 /// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
@@ -381,35 +471,24 @@ pub(crate) async fn handle(
     match intention.intent {
         Intent::Status => {
             conn.set_state(State::Status);
-            conn.set_deadline(None);
+            // The status exchange keeps the connection deadline from the accept: it is
+            // absolute, so bytes trickled in slowly cannot hold the connection open
+            // past it (a normal ping completes in milliseconds).
             conn.state = State::Status;
             status_phase(&mut conn, &shared).await
         }
         Intent::Login | Intent::Transfer => {
             conn.set_state(State::Login);
+            // Paper's connection throttle runs at the start of the login handshake, before
+            // the version check: a repeat login from one address inside the window is
+            // refused with the throttle message (its default text).
+            if login_throttled(&shared, peer) {
+                let reason =
+                    TextComponent::text("Connection throttled! Please wait before reconnecting.");
+                return login_disconnect(&mut conn, reason).await;
+            }
             let game_version = shared.settings.game_version;
-            if intention.protocol_version.0 != game_version.protocol() {
-                // Measured against Paper 26.3 and Paper 26.4 (build 67): a client below
-                // the server is "outdated", every other mismatch "outdated server"
-                // (SPIGOT-7546). Paper 26.3 reads both texts from its configuration as
-                // plain sentences; Paper 26.4 sends the vanilla translation keys. Plank
-                // has no configuration keys yet, so 26.3 sends Paper's defaults.
-                let outdated = intention.protocol_version.0 < game_version.protocol();
-                let reason = match game_version {
-                    plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
-                        format!("Outdated client! Please use {}", game_version.name())
-                    } else {
-                        format!("Outdated server! I'm still on {}", game_version.name())
-                    }),
-                    plank_data::GameVersion::V26_4 => TextComponent::translatable(
-                        if outdated {
-                            "multiplayer.disconnect.outdated_client"
-                        } else {
-                            "multiplayer.disconnect.outdated_server"
-                        },
-                        vec![TextComponent::text(game_version.name())],
-                    ),
-                };
+            if let Some(reason) = protocol_mismatch(intention.protocol_version.0, game_version) {
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
@@ -893,9 +972,12 @@ async fn authenticate_26_4(
 }
 
 fn profile_from_auth(authenticated: AuthenticatedProfile, name: &str) -> GameProfile {
+    // Vanilla and Paper use the `GameProfile` the session server returns (both versions);
+    // the client's `hello` name only stands in when the answer carried none.
+    let returned = authenticated.name.filter(|returned| !returned.is_empty());
     GameProfile {
         id: authenticated.id,
-        name: name.to_owned(),
+        name: returned.unwrap_or_else(|| name.to_owned()),
         properties: authenticated.properties,
     }
 }
@@ -1121,6 +1203,7 @@ async fn configuration_phase(
     result
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per configuration packet")]
 async fn configuration_loop(
     conn: &mut Conn,
     shared: &Shared,
@@ -1143,26 +1226,35 @@ async fn configuration_loop(
     );
     // The spawn preparation's answer, while the game prepares it.
     let mut gate: Option<flume::Receiver<SpawnGate>> = None;
+    // The same packet rate limit as in play, applied to every configuration packet before
+    // it is decoded, and the known-packs answer is accepted once (vanilla's registries
+    // task finishes on the first answer).
+    let mut limiter = PacketLimiter::all_packets();
+    let mut packs_answered = false;
 
     loop {
         // Drain every complete packet before waiting for more bytes.
         while let Some(packet) = conn.decoder.next_packet()? {
+            if !limiter.allow(Instant::now()) {
+                return config_disconnect(conn, packet_rate_reason()).await;
+            }
             let packet = conn.translate_serverbound(&packet)?;
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
+                cfg::Serverbound::SelectKnownPacks(_) if packs_answered => {
+                    trace!("ignoring a second select_known_packs answer");
+                }
                 cfg::Serverbound::SelectKnownPacks(response) => {
+                    packs_answered = true;
                     // Like vanilla's `SynchronizeRegistriesTask`: only an exact echo of the
-                    // offer lets us omit entry data; anything else gets full data.
+                    // offer lets us omit entry data; anything else gets full data. Only
+                    // the count is logged, never the received list.
                     let registries = if response.packs == plan.known_packs {
                         &plan.registries
                     } else {
-                        let packs: Vec<String> = response
-                            .packs
-                            .iter()
-                            .map(|p| format!("{}:{}:{}", p.namespace, p.id, p.version))
-                            .collect();
                         info!(
-                            "Client answered known packs {packs:?} instead of the core pack;                              sending full registry data"
+                            "Client answered {} known packs instead of the core pack; sending full registry data",
+                            response.packs.len()
                         );
                         &plan.registries_with_data
                     };
@@ -1261,6 +1353,10 @@ impl Drop for LeaveOnDrop {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "join, reader and writer in one sequence"
+)]
 async fn play_phase(
     id: ConnectionId,
     conn: Conn,
@@ -1287,9 +1383,10 @@ async fn play_phase(
     let writer_adapter = adapter.clone();
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
-    // The queue's bound is on messages: the sink counts what is unflushed or queued, the
-    // writer subtracts each batch it takes.
+    // The queue's bounds are on messages and packet bytes: the sink counts what is
+    // unflushed or queued, the writer subtracts each batch it takes.
     let pending = Arc::new(AtomicUsize::new(0));
+    let pending_bytes = Arc::new(AtomicUsize::new(0));
     let name = profile.name.clone();
     // Also on a panic: the quit path must run to save the player.
     let leave = LeaveOnDrop {
@@ -1301,9 +1398,16 @@ async fn play_phase(
         profile,
         client_info,
         address: Some(peer),
-        sink: Box::new(QueueSink::new(tx, Arc::clone(&pending))),
+        sink: Box::new(QueueSink::new(
+            tx,
+            Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
+        )),
     });
     let dropped = Arc::clone(&shared.dropped_packets);
+    // The writer tells the reader when the game closed the connection (a kick reaches the
+    // writer as `Close`): the reader then stops instead of reading on until EOF.
+    let stop = Arc::new(ReaderStop::new());
     let writer_task = tokio::spawn(write_loop(
         writer,
         encoder,
@@ -1311,20 +1415,101 @@ async fn play_phase(
         write_cipher,
         writer_adapter,
         pending,
+        pending_bytes,
         dropped,
+        Arc::clone(&stop),
     ));
 
+    // Decoded packets wait in this connection's own bounded queue; the forwarder hands
+    // them to the game. When the queue is full the reader waits in `send_async` below
+    // (backpressure), and after a stop it only drains and discards.
+    let (inbound_tx, inbound_rx) = flume::bounded(INBOUND_QUEUE_CAPACITY);
+    let forwarder_stop = Arc::clone(&stop);
+    let forwarder_game = Arc::clone(&shared.ports.game);
+    let forwarder = tokio::spawn(async move {
+        while let Ok(mut packet) = inbound_rx.recv_async().await {
+            // Queueing never blocks this task: when the game's network credits are all
+            // in use the packet comes back and the forwarder waits (asynchronously)
+            // for the loop to receive one and hand a credit back. The reader pauses
+            // behind its bounded queue meanwhile, not a runtime thread.
+            while !forwarder_stop.is_stopped() {
+                match forwarder_game.packet(id, packet) {
+                    Ok(()) => break,
+                    Err(returned) => {
+                        packet = returned;
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+            }
+        }
+    });
+
+    let session = adapter.session();
+    let serverbound_ids = version_ids::table(session.name(), "play", "serverbound");
+    let mut limiter = PacketLimiter::all_packets();
     let mut read_cipher = read_cipher;
     let result = async {
         loop {
+            if stop.is_stopped() {
+                return Err::<(), _>(ConnectionError::Disconnected(
+                    "the connection was closed".to_owned(),
+                ));
+            }
             while let Some(packet) = decoder.next_packet()? {
+                if stop.is_stopped() {
+                    return Err::<(), _>(ConnectionError::Disconnected(
+                        "the connection was closed".to_owned(),
+                    ));
+                }
+                // An id the protocol has no entry for closes the connection (vanilla
+                // refuses it in the codec): kick through the game, then stop reading.
+                let (raw_id, _) = split_packet_id(&packet)?;
+                let known = serverbound_ids.is_some_and(|table| table.name_of(raw_id).is_some());
+                if !known {
+                    let reason = unknown_packet_reason(raw_id);
+                    let text = reason.to_plain_string();
+                    shared.ports.game.kick(id, reason);
+                    stop.stop();
+                    return Err::<(), _>(ConnectionError::Disconnected(text));
+                }
+                // The packet rate limit runs here, before the packet is queued to the
+                // game: over the rate there is nothing left to forward.
+                if !limiter.allow(Instant::now()) {
+                    let reason = packet_rate_reason();
+                    let text = reason.to_plain_string();
+                    shared.ports.game.kick(id, reason);
+                    stop.stop();
+                    return Err::<(), _>(ConnectionError::Disconnected(text));
+                }
                 let packet = adapter.serverbound(state, &packet)?;
                 let decoded = play::Serverbound::decode_packet(&packet)?;
-                shared.ports.game.packet(id, decoded);
+                if let play::Serverbound::Unknown(unknown) = &decoded {
+                    // A real packet this server does not model yet: counted above, then
+                    // ignored here instead of forwarded as an opaque body.
+                    trace!(
+                        "ignoring unmodelled play packet {:#04x} ({} bytes)",
+                        unknown.id,
+                        unknown.body.len()
+                    );
+                    continue;
+                }
+                if inbound_tx.send_async(decoded).await.is_err() {
+                    return Err::<(), _>(ConnectionError::Disconnected(
+                        "the connection was closed".to_owned(),
+                    ));
+                }
             }
-            let n = tokio::time::timeout(READ_TIMEOUT, reader.read(&mut read_buf))
-                .await
-                .map_err(|_| ConnectionError::Timeout)??;
+            let read = tokio::select! {
+                read = tokio::time::timeout(READ_TIMEOUT, reader.read(&mut read_buf)) => {
+                    Some(read.map_err(|_| ConnectionError::Timeout)??)
+                }
+                () = stop.notify.notified() => None,
+            };
+            let Some(n) = read else {
+                return Err::<(), _>(ConnectionError::Disconnected(
+                    "the connection was closed".to_owned(),
+                ));
+            };
             if n == 0 {
                 return Err::<(), _>(ConnectionError::Closed);
             }
@@ -1338,13 +1523,37 @@ async fn play_phase(
     .await;
 
     debug!("{name} ({id}) reader finished: {result:?}");
+    // The forwarder ends when the queue's sender is gone; it has handed every queued
+    // packet to the game (or discarded them after a stop) before the leave below, so the
+    // game sees this connection's packets in order and its leave last.
+    drop(inbound_tx);
+    let _ = forwarder.await;
     // Tell the game now: it drops the sink when it removes the player, which ends the writer
     // waited for below. On a panic the guard still runs while unwinding.
     drop(leave);
     let _ = writer_task.await;
+    if stop.is_stopped() {
+        // Forwarding has stopped; drain the socket briefly (see `CLOSE_GRACE`) instead of
+        // dropping the read half onto whatever the client still sends.
+        let deadline = Instant::now() + CLOSE_GRACE;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, reader.read(&mut read_buf)).await {
+                Ok(Ok(0) | Err(_)) | Err(_) => break,
+                Ok(Ok(_)) => {}
+            }
+        }
+    }
     result
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one per writer input: halves, cipher, adapter, both queue counters, stop"
+)]
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
     encoder: FrameEncoder,
@@ -1352,13 +1561,29 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     mut cipher: Option<Cfb8>,
     adapter: VersionAdapter,
     pending: Arc<AtomicUsize>,
+    pending_bytes: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
+    stop: Arc<ReaderStop>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     'batches: while let Ok(batch) = rx.recv_async().await {
-        // The batch left the queue: its messages no longer count against the sink's bound.
+        // The batch left the queue: its messages and packet bytes no longer count against
+        // the sink's bounds.
         pending.fetch_sub(batch.len(), Ordering::Relaxed);
+        let bytes: usize = batch
+            .iter()
+            .map(|message| match message {
+                Outbound::Packet(packet) => packet.len(),
+                Outbound::Flush | Outbound::Close => 0,
+            })
+            .sum();
+        pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
         for message in batch {
+            // A kick reaches this writer as `Close`: stop the reader before the tail is
+            // even written, so nothing more it sends can be forwarded.
+            if matches!(message, Outbound::Close) {
+                stop.stop();
+            }
             if !write_message(
                 message,
                 &mut writer,
@@ -1370,10 +1595,13 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             )
             .await
             {
+                stop.stop();
                 break 'batches;
             }
         }
     }
+    // The sink is gone (the game removed the player): the reader has nothing to feed.
+    stop.stop();
     let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
 }
 
@@ -1401,9 +1629,13 @@ async fn write_message<W: AsyncWrite + Unpin>(
     // Every clientbound packet of the session passes through the adapter, which maps the
     // packet id and the ids inside the payload to the client's game version. A rejected
     // packet is dropped, without ending the batch.
-    let message = match message {
-        Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
-            Ok(packet) => Outbound::Packet(packet.into()),
+    let is_flush = message == Outbound::Flush;
+    let result = match message {
+        Outbound::Packet(packet) => match adapter.clientbound_cow(State::Play, &packet) {
+            Ok(packet) => {
+                tap::record(State::Play, &packet);
+                encode_into(encoder, &packet, buffer)
+            }
             Err(error) => {
                 let (id, name) = plank_protocol::frame::split_packet_id(&packet).map_or(
                     (-1, "unknown"),
@@ -1423,14 +1655,6 @@ async fn write_message<W: AsyncWrite + Unpin>(
                 return true;
             }
         },
-        other => other,
-    };
-    let is_flush = message == Outbound::Flush;
-    let result = match message {
-        Outbound::Packet(packet) => {
-            tap::record(State::Play, &packet);
-            encode_into(encoder, &packet, buffer)
-        }
         Outbound::Flush => Ok(()),
         Outbound::Close => {
             let _ = flush_writer(writer, buffer, cipher).await;
@@ -1476,7 +1700,7 @@ thread_local! {
 
 fn encode_into(
     encoder: &FrameEncoder,
-    packet: &Bytes,
+    packet: &[u8],
     buffer: &mut Vec<u8>,
 ) -> std::result::Result<(), FrameError> {
     FRAME_COMPRESSOR.with(|compressor| {
@@ -1490,6 +1714,25 @@ mod tests {
     use super::*;
     use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
+
+    /// An authenticated profile takes the name the session server returned; the `hello`
+    /// name is only the fallback when the answer carried none.
+    #[test]
+    fn an_authenticated_profile_uses_the_returned_name() {
+        let returned = AuthenticatedProfile {
+            id: uuid::Uuid::from_u128(7),
+            name: Some("Notch".to_owned()),
+            properties: Vec::new(),
+        };
+        assert_eq!(profile_from_auth(returned, "notch").name, "Notch");
+
+        let unnamed = AuthenticatedProfile {
+            id: uuid::Uuid::from_u128(7),
+            name: None,
+            properties: Vec::new(),
+        };
+        assert_eq!(profile_from_auth(unnamed, "Alex").name, "Alex");
+    }
 
     #[test]
     fn connection_ids_filter_the_handshake_host() {
@@ -1559,6 +1802,14 @@ mod tests {
         assert!(dropped_packet_line(1, "unknown", "x").starts_with(DROPPED_PACKET_LOG));
     }
 
+    #[test]
+    fn reader_stop_wakes_a_late_waiter() {
+        let stop = ReaderStop::new();
+        stop.stop();
+        stop.stop();
+        assert!(stop.is_stopped());
+    }
+
     /// A packet the adapter rejects is dropped, and the rest of its batch still goes out.
     #[tokio::test]
     async fn an_untranslatable_packet_does_not_end_the_batch() {
@@ -1596,7 +1847,13 @@ mod tests {
 
     impl GameGateway for LeaveRecorder {
         fn join(&self, _request: JoinRequest) {}
-        fn packet(&self, _connection: ConnectionId, _packet: play::Serverbound) {}
+        fn packet(
+            &self,
+            _connection: ConnectionId,
+            _packet: play::Serverbound,
+        ) -> std::result::Result<(), play::Serverbound> {
+            Ok(())
+        }
         fn leave(&self, connection: ConnectionId) {
             self.0.lock().unwrap().push(connection);
         }
@@ -1672,7 +1929,8 @@ mod tests {
     async fn a_client_that_stops_reading_is_bounded_then_released() {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = QueueSink::new(tx, Arc::clone(&pending));
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        let sink = QueueSink::new(tx, Arc::clone(&pending), Arc::clone(&pending_bytes));
         // A tiny pipe nobody reads: the writer blocks in its first flush once it is full.
         let (writer, mut reader): (DuplexStream, DuplexStream) = duplex(8 * 1024);
         let task = tokio::spawn(write_loop(
@@ -1682,7 +1940,9 @@ mod tests {
             None,
             VersionAdapter::new(plank_data::GameVersion::V26_3),
             Arc::clone(&pending),
+            Arc::clone(&pending_bytes),
             Arc::new(AtomicU64::new(0)),
+            Arc::new(ReaderStop::new()),
         ));
         // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
         // the writer run (and block) between sends, as it does on its own thread in play.

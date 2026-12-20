@@ -1731,53 +1731,53 @@ fn bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> 
 /// bucket with `bucket_entity_data` (the default keys, `age` and `age_locked`), the custom name
 /// and `sulfur_cube_content` (the body item); `None` for any other entity.
 pub fn bucket_stack(entity: &Entity) -> Option<ItemStack> {
-    let EntityKind::Mob(mob) = &entity.kind else {
+    let EntityKind::Mob(holder) = &entity.kind else {
         return None;
     };
-    let sulfur = data(mob)?;
-    let mut stack = ItemStack::of(ItemId::from_name("minecraft:sulfur_cube_bucket")?, 1);
-    let mut tag = Compound::new();
-    if mob.mob.no_ai {
-        tag.insert("NoAI", true);
+    let cube = data(holder)?;
+    let mut bucket = ItemStack::of(ItemId::from_name("minecraft:sulfur_cube_bucket")?, 1);
+    let mut saved_tag = Compound::new();
+    // The default flags in their fixed written order; a primed cube loses the
+    // invulnerability flag even while invulnerable.
+    let default_flags = [
+        ("NoAI", holder.mob.no_ai),
+        ("Silent", entity.base.silent),
+        ("NoGravity", entity.base.no_gravity),
+        ("Glowing", entity.base.glowing),
+        (
+            "Invulnerable",
+            entity.base.invulnerable && !cube.is_primed(),
+        ),
+        ("PersistenceRequired", holder.mob.persistence_required),
+    ];
+    for (key, present) in default_flags {
+        if present {
+            saved_tag.insert(key, true);
+        }
     }
-    if entity.base.silent {
-        tag.insert("Silent", true);
-    }
-    if entity.base.no_gravity {
-        tag.insert("NoGravity", true);
-    }
-    if entity.base.glowing {
-        tag.insert("Glowing", true);
-    }
-    if entity.base.invulnerable && !sulfur.is_primed() {
-        tag.insert("Invulnerable", true);
-    }
-    if mob.mob.persistence_required {
-        tag.insert("PersistenceRequired", true);
-    }
-    tag.insert("Health", mob.living.health);
-    let (age, locked) = mob
+    saved_tag.insert("Health", holder.living.health);
+    let (cube_age, age_is_locked) = holder
         .mob
         .ageable
         .map_or((0, false), |ageable| (ageable.age, ageable.age_locked));
-    tag.insert("age", age);
-    tag.insert("age_locked", locked);
-    stack.set(
+    saved_tag.insert("age", cube_age);
+    saved_tag.insert("age_locked", age_is_locked);
+    bucket.set(
         ComponentType::BUCKET_ENTITY_DATA,
-        ComponentValue::Nbt(Arc::new(CustomData(tag))),
+        ComponentValue::Nbt(Arc::new(CustomData(saved_tag))),
     );
-    let body = mob.mob.equipment.get(EquipmentSlot::Body);
-    if !body.is_empty() {
-        stack.set(
+    let filling = holder.mob.equipment.get(EquipmentSlot::Body);
+    if !filling.is_empty() {
+        bucket.set(
             ComponentType::SULFUR_CUBE_CONTENT,
             ComponentValue::SulfurCubeContent(Arc::new(ItemStackTemplate {
-                item: body.item(),
-                count: body.count(),
-                patch: body.patch().clone(),
+                item: filling.item(),
+                count: filling.count(),
+                patch: filling.patch().clone(),
             })),
         );
     }
-    Some(stack)
+    Some(bucket)
 }
 
 /// `loadFromBucketTag` and `setFromBucket(true)` on the new cube `entity` from the bucket

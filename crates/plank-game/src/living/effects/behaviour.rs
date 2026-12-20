@@ -49,6 +49,25 @@ pub mod names_of {
     pub const INFESTED: &str = "minecraft:infested";
     pub const FREEZING: &str = "minecraft:freezing";
     pub const WEAKNESS: &str = "minecraft:weakness";
+    pub const WATER_BREATHING: &str = "minecraft:water_breathing";
+    pub const CONDUIT_POWER: &str = "minecraft:conduit_power";
+    pub const BREATH_OF_THE_NAUTILUS: &str = "minecraft:breath_of_the_nautilus";
+}
+
+/// `MobEffectUtil.hasWaterBreathing`: water breathing, conduit power or breath of the
+/// nautilus lets the entity stay underwater without drowning.
+pub fn has_water_breathing(effects: &super::Effects) -> bool {
+    effects.has(effect_id(names_of::WATER_BREATHING))
+        || effects.has(effect_id(names_of::CONDUIT_POWER))
+        || effects.has(effect_id(names_of::BREATH_OF_THE_NAUTILUS))
+}
+
+/// `MobEffectUtil.shouldEffectsRefillAirsupply`: unless breath of the nautilus is the
+/// only one of the three, the effects refill the air while underwater.
+pub fn should_refill_air_supply(effects: &super::Effects) -> bool {
+    !effects.has(effect_id(names_of::BREATH_OF_THE_NAUTILUS))
+        || effects.has(effect_id(names_of::WATER_BREATHING))
+        || effects.has(effect_id(names_of::CONDUIT_POWER))
 }
 
 /// The `minecraft:mob_effect` registry id of `name`.
@@ -215,6 +234,7 @@ pub fn apply_tick(
     // 26.4: the freezing effect freezes its entity for one tick every tick.
     if effect_name(instance.effect) == names_of::FREEZING {
         if state.fire_ticks <= 0
+            && !ctx.is_spectator()
             && !immune_to_freezing(ctx.entity_type())
             && !wearing_freeze_immune(ctx)
         {
@@ -523,8 +543,13 @@ pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, bod
             let world = ctx.world();
             let radius = 3.0 + world.context().entity_random.next_float() * 2.0;
             let center = Vec3::new(body.feet.x, body.feet.y + body.height / 2.0, body.feet.z);
-            // Every living entity of M10 is a player.
-            let source = Some(EntityRef::Player(ctx.entity_id()));
+            // The body is the source: the player for a player's body, the stored
+            // record for a mob's.
+            let source = Some(if ctx.is_player() {
+                EntityRef::Player(ctx.entity_id())
+            } else {
+                EntityRef::Stored(ctx.entity_id())
+            });
             explosion::explode(
                 ctx.world(),
                 ExplosionParams {

@@ -11,6 +11,14 @@ use plank_ports::{ClientSink, Outbound, SinkClosed};
 /// own queue item.
 pub(crate) const QUEUE_CAPACITY: usize = 16_384;
 
+/// Maximum encoded packet bytes per connection that are unflushed or queued in the channel
+/// before the client is considered too slow and is removed. A healthy client drains the
+/// queue concurrently, so the budget never binds for it; it binds when the writer stops
+/// taking batches because the socket is not being read. 16 MiB holds a generous join
+/// burst (chunk sends are paced by the client's own batch acknowledgements) while
+/// keeping one stopped reader from holding hundreds of megabytes of queued packets.
+pub(crate) const QUEUE_BYTES_CAPACITY: usize = 16 * 1024 * 1024;
+
 /// The most messages one queue item carries without a flush: a burst is handed over as it
 /// grows, so a healthy client never hits [`QUEUE_CAPACITY`] within one tick and its encoding
 /// still starts during the tick. The writer writes only on a flush, a close or its own soft
@@ -30,19 +38,45 @@ pub(crate) struct QueueSink {
     /// connection's sink is used from one thread at a time (`ClientSink` is `Send`, not
     /// `Sync`).
     queued: RefCell<Vec<Outbound>>,
+    /// The encoded packet bytes in `queued` (Flush and Close carry none).
+    queued_bytes: RefCell<usize>,
     /// The messages unflushed (in `queued`) or handed to the channel, shared with the writer,
     /// which subtracts a batch when it takes it. The bound is on this sum, so a batch of any
     /// size still counts as its messages.
     pending: Arc<AtomicUsize>,
+    /// The packet bytes handed to the channel but not yet taken by the writer, subtracted
+    /// by the writer with each batch. Together with `queued_bytes` this is the byte bound.
+    pending_bytes: Arc<AtomicUsize>,
 }
 
 impl QueueSink {
-    pub(crate) fn new(tx: flume::Sender<Batch>, pending: Arc<AtomicUsize>) -> Self {
+    pub(crate) fn new(
+        tx: flume::Sender<Batch>,
+        pending: Arc<AtomicUsize>,
+        pending_bytes: Arc<AtomicUsize>,
+    ) -> Self {
         Self {
             tx,
             queued: RefCell::new(Vec::new()),
+            queued_bytes: RefCell::new(0),
             pending,
+            pending_bytes,
         }
+    }
+
+    /// Hands the locally queued messages to the channel, moving both counts with them.
+    fn hand_over(&self, queued: &mut Vec<Outbound>, queued_bytes: &mut usize) -> bool {
+        let batch = std::mem::take(queued);
+        let bytes = std::mem::take(queued_bytes);
+        self.pending.fetch_add(batch.len(), Ordering::Relaxed);
+        self.pending_bytes.fetch_add(bytes, Ordering::Relaxed);
+        if let Err(err) = self.tx.try_send(batch) {
+            let rejected = err.into_inner();
+            self.pending.fetch_sub(rejected.len(), Ordering::Relaxed);
+            self.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+            return false;
+        }
+        true
     }
 }
 
@@ -54,24 +88,33 @@ impl ClientSink for QueueSink {
             return Err(SinkClosed);
         }
         let mut queued = self.queued.borrow_mut();
+        let mut queued_bytes = self.queued_bytes.borrow_mut();
         // The shared count only moves when a batch is handed over or taken, so this is one
         // relaxed load per message and no atomic of its own.
         if self.pending.load(Ordering::Relaxed) + queued.len() >= QUEUE_CAPACITY {
+            return Err(SinkClosed);
+        }
+        // The byte bound counts encoded packets only; Flush and Close carry no bytes and
+        // must reach the writer (a kick at the bound still closes cleanly).
+        let message_bytes = match &message {
+            Outbound::Packet(bytes) => bytes.len(),
+            Outbound::Flush | Outbound::Close => 0,
+        };
+        if self.pending_bytes.load(Ordering::Relaxed) + *queued_bytes + message_bytes
+            > QUEUE_BYTES_CAPACITY
+        {
             return Err(SinkClosed);
         }
         // Flush and Close must reach the writer; a full batch goes early so one big tick
         // keeps the old backlog bound instead of filling it by itself.
         let boundary = matches!(message, Outbound::Flush | Outbound::Close);
         queued.push(message);
-        if boundary || queued.len() >= BATCH_MESSAGES {
-            let batch = std::mem::take(&mut *queued);
-            self.pending.fetch_add(batch.len(), Ordering::Relaxed);
-            if let Err(err) = self.tx.try_send(batch) {
-                // The writer is gone (the count cannot fill the channel, see above).
-                self.pending
-                    .fetch_sub(err.into_inner().len(), Ordering::Relaxed);
-                return Err(SinkClosed);
-            }
+        *queued_bytes += message_bytes;
+        if (boundary || queued.len() >= BATCH_MESSAGES)
+            && !self.hand_over(&mut queued, &mut queued_bytes)
+        {
+            // The writer is gone (the count cannot fill the channel, see above).
+            return Err(SinkClosed);
         }
         Ok(())
     }
@@ -81,13 +124,10 @@ impl Drop for QueueSink {
     fn drop(&mut self) {
         // What was queued but never flushed still goes, as it did when every packet was its
         // own queue item: the writer drains the queue after the sink is dropped.
-        let batch = std::mem::take(self.queued.get_mut());
-        if !batch.is_empty() {
-            self.pending.fetch_add(batch.len(), Ordering::Relaxed);
-            if let Err(err) = self.tx.try_send(batch) {
-                self.pending
-                    .fetch_sub(err.into_inner().len(), Ordering::Relaxed);
-            }
+        let mut queued = std::mem::take(self.queued.get_mut());
+        let mut queued_bytes = *self.queued_bytes.get_mut();
+        if !queued.is_empty() {
+            let _ = self.hand_over(&mut queued, &mut queued_bytes);
         }
     }
 }
@@ -105,10 +145,16 @@ mod tests {
     fn sink() -> (QueueSink, flume::Receiver<Batch>, Arc<AtomicUsize>) {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
         let pending = Arc::new(AtomicUsize::new(0));
-        (QueueSink::new(tx, Arc::clone(&pending)), rx, pending)
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        (
+            QueueSink::new(tx, Arc::clone(&pending), pending_bytes),
+            rx,
+            pending,
+        )
     }
 
-    /// What `write_loop` does with a batch: its messages leave the shared count.
+    /// What `write_loop` does with a batch: its messages and packet bytes leave the
+    /// shared counts.
     fn writer_takes(rx: &flume::Receiver<Batch>, pending: &AtomicUsize) -> Option<Batch> {
         let batch = rx.try_recv().ok()?;
         pending.fetch_sub(batch.len(), Ordering::Relaxed);
@@ -258,6 +304,22 @@ mod tests {
         assert_eq!(pending.load(Ordering::Relaxed), 5);
         while writer_takes(&rx, &pending).is_some() {}
         assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
+
+    /// The bound counts bytes as well as messages: a client that stops reading is
+    /// refused once the queued encoded packets pass the byte budget, however few
+    /// messages they are. Flush and Close carry no bytes and still go.
+    #[test]
+    fn a_slow_reader_is_bounded_by_bytes_not_only_by_messages() {
+        let (sink, _rx, _pending) = sink();
+        let mib = Bytes::from(vec![7u8; 1024 * 1024]);
+        let mut sent = 0;
+        while sink.send(Outbound::Packet(mib.clone())).is_ok() {
+            sent += 1;
+        }
+        assert_eq!(sent * 1024 * 1024, QUEUE_BYTES_CAPACITY);
+        assert!(sink.send(Outbound::Flush).is_ok());
+        assert!(sink.send(Outbound::Close).is_ok());
     }
 
     #[test]

@@ -21,6 +21,15 @@ fn path_to(x: i32, z: i32) -> Path {
     Path::new(vec![node], BlockPos::new(x, 64, z), true)
 }
 
+/// A stone column at block `x` between the mob and its quarry, so the sight ray
+/// to the quarry is blocked.
+fn wall_at(h: &mut Harness, x: i32) {
+    let stone = plank_data::blocks::default_state("minecraft:stone").expect("stone");
+    for y in 63..68 {
+        h.world.put(BlockPos::new(x, y, 0), stone);
+    }
+}
+
 fn with_target(name: &str, at: Vec3) -> (Harness, EntityRef) {
     let mut h = harness(name, Vec3::new(0.5, 64.0, 0.5));
     let villager = add_mob(&mut h, "villager", at);
@@ -412,6 +421,334 @@ fn gates_frostbite_melee_cooldown_is_thirty_ticks() {
             assert_eq!(goal.ticks_until_attack, expected, "{name}");
         }
     });
+}
+
+/// The body turn toward an eye level target off the diagonal: the pitch is measured
+/// against the ground span (3-4-5), the yaw step is capped by the first limit and the
+/// pitch step by the second.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the expected angles use the same (float) casts as the code under test"
+)]
+fn mob_look_at_pitch_uses_the_ground_span_and_the_limits_stay_put() {
+    let (mut h, target) = with_target("skeleton", Vec3::new(3.5, 66.0, 4.5));
+    let (rise, expected_yaw) = h.mob(|mob| {
+        let facts = mob.living(target).expect("a living target");
+        let rise = facts.eye_pos.y - mob.eye_pos().y;
+        let yaw = (crate::util::mth::atan2(4.0, 3.0) * 180.0 / f64::from(std::f32::consts::PI))
+            as f32
+            - 90.0;
+        (rise, yaw)
+    });
+    let expected_pitch =
+        (-(crate::util::mth::atan2(rise, 5.0) * 180.0 / f64::from(std::f32::consts::PI))) as f32;
+    // No yaw step allowed: the yaw stays, the pitch reaches its angle in one step.
+    h.mob(|mob| {
+        mob.base_mut().yaw = 0.0;
+        mob.base_mut().pitch = 0.0;
+        mob_look_at(mob, target, 0.0, 90.0);
+    });
+    assert_eq!(h.mob(|mob| mob.base().yaw), 0.0);
+    let pitch = h.mob(|mob| mob.base().pitch);
+    assert!(
+        (pitch - expected_pitch).abs() < 1e-4,
+        "pitch {pitch}, expected {expected_pitch} from a rise of {rise} over a span of 5"
+    );
+    // No pitch step allowed: the pitch stays, the yaw reaches its angle in one step.
+    let (mut h, target) = with_target("skeleton", Vec3::new(3.5, 66.0, 4.5));
+    h.mob(|mob| {
+        mob.base_mut().yaw = 0.0;
+        mob.base_mut().pitch = 0.0;
+        mob_look_at(mob, target, 90.0, 0.0);
+    });
+    assert_eq!(h.mob(|mob| mob.base().pitch), 0.0);
+    let yaw = h.mob(|mob| mob.base().yaw);
+    assert!(
+        (yaw - expected_yaw).abs() < 1e-4,
+        "yaw {yaw}, expected {expected_yaw}"
+    );
+}
+
+/// The check stamp is claimed before the target tests: a check that finds no target
+/// still rate-limits the next twenty ticks.
+#[test]
+fn melee_can_use_claims_its_stamp_before_the_target_tests() {
+    let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
+    let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+    h.world.set_game_time(100);
+    assert!(!h.run(|cx| goal.can_use(cx)), "no target");
+    assert_eq!(
+        goal.last_can_use_check, 100,
+        "the failed check still stamps"
+    );
+    let villager = add_mob(&mut h, "villager", Vec3::new(6.5, 64.0, 0.5));
+    set_target(&mut h, Some(EntityRef::Stored(villager)));
+    h.nav.path = Some(path_to(6, 0));
+    h.world.set_game_time(119);
+    assert!(
+        !h.run(|cx| goal.can_use(cx)),
+        "still inside the twenty ticks"
+    );
+    h.world.set_game_time(120);
+    assert!(h.run(|cx| goal.can_use(cx)));
+}
+
+/// The repath pause grows with the gap (more than 32 blocks, then more than 16), a
+/// moved quarry repaths with no chance draw, and an unseen quarry neither repaths
+/// nor draws.
+#[test]
+fn melee_repath_pause_tiers_and_the_drawfree_paths() {
+    for (blocks, bonus) in [(40_i32, 10), (20, 5), (6, 0)] {
+        let dx = f64::from(blocks);
+        let (mut h, _) = with_target("zombie", Vec3::new(dx + 0.5, 64.0, 0.5));
+        let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+        h.nav = RecordingNavigator::accepting();
+        h.nav.path = Some(path_to(blocks, 0));
+        seed_e(&mut h, 11);
+        h.run(|cx| goal.tick(cx));
+        let mut reference = JavaRandom::new(11);
+        let delay = 4 + reference.next_int(7) + bonus;
+        assert_eq!(goal.ticks_until_repath, delay, "{dx} blocks");
+        assert_eq!(
+            next_e(&mut h),
+            reference.next_int_unbounded(),
+            "{dx} blocks"
+        );
+    }
+    // The quarry moved a block or more: no chance draw before the interval draw.
+    let (mut h, _) = with_target("zombie", Vec3::new(6.5, 64.0, 0.5));
+    let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+    goal.pathed_target = Vec3::new(0.5, 64.0, 0.5);
+    h.nav = RecordingNavigator::accepting();
+    h.nav.path = Some(path_to(6, 0));
+    seed_e(&mut h, 11);
+    h.run(|cx| goal.tick(cx));
+    let mut reference = JavaRandom::new(11);
+    let delay = 4 + reference.next_int(7);
+    assert_eq!(goal.ticks_until_repath, delay);
+    assert_eq!(next_e(&mut h), reference.next_int_unbounded());
+    // Unseen and not followed unseen: nothing repaths and nothing is drawn.
+    let (mut h, _) = with_target("zombie", Vec3::new(6.5, 64.0, 0.5));
+    let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+    goal.pathed_target = Vec3::new(6.5, 64.0, 0.5);
+    h.nav = RecordingNavigator::accepting();
+    wall_at(&mut h, 3);
+    seed_e(&mut h, 11);
+    h.run(|cx| goal.tick(cx));
+    assert!(h.nav.requests.is_empty(), "{:?}", h.nav.requests);
+    assert_eq!(goal.ticks_until_repath, 0);
+    assert_eq!(next_e(&mut h), JavaRandom::new(11).next_int_unbounded());
+}
+
+/// The attack check needs all three: a due cooldown alone does not swing at an
+/// unseen quarry in reach, and a sighted quarry is not hit while the cooldown runs.
+#[test]
+fn melee_attack_check_needs_a_due_cooldown_and_sight() {
+    use crate::entity::events::EntityEvent;
+
+    let (mut h, target) = with_target("zombie", Vec3::new(1.5, 64.0, 0.5));
+    h.nav = RecordingNavigator::accepting();
+    let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+    goal.ticks_until_attack = 5;
+    h.run(|cx| goal.check_and_perform_attack(cx, target));
+    assert_eq!(goal.ticks_until_attack, 5, "the cooldown is not restarted");
+    assert!(
+        !h.world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| matches!(event, EntityEvent::SwingAnimation { .. })),
+        "no swing while the cooldown runs"
+    );
+
+    let (mut h, target) = with_target("zombie", Vec3::new(1.5, 64.0, 0.5));
+    h.nav = RecordingNavigator::accepting();
+    wall_at(&mut h, 1);
+    let mut goal = MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false);
+    goal.ticks_until_attack = 0;
+    h.run(|cx| goal.can_use(cx));
+    h.run(|cx| goal.check_and_perform_attack(cx, target));
+    assert_eq!(
+        goal.ticks_until_attack, 0,
+        "the cooldown is not restarted unseen"
+    );
+    assert!(
+        !h.world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| matches!(event, EntityEvent::SwingAnimation { .. })),
+        "no swing at an unseen quarry"
+    );
+}
+
+/// The polar bear's kind step runs in `stop` after the shared steps: the bear
+/// stands down, the aggression clears and the navigation stops.
+#[test]
+fn melee_stop_stands_the_polar_bear_down() {
+    let (mut h, _) = with_target("polar_bear", Vec3::new(6.5, 64.0, 0.5));
+    h.nav = RecordingNavigator::accepting();
+    let mut goal = MeleeAttackGoal::new(MeleeKind::PolarBear, 1.25, true);
+    let id = h.id;
+    h.mob(|mob| crate::entity::mob::kinds::polar_bear::set_standing(mob, true));
+    h.mob(|mob| mob.mob_mut().mob.aggressive = true);
+    h.run(|cx| goal.stop(cx));
+    let standing = matches!(
+        mob(&h, id).species,
+        crate::entity::mob::species::Species::PolarBear(ref data) if data.standing
+    );
+    assert!(!standing, "the bear stands down");
+    assert!(!mob(&h, id).mob.aggressive);
+    assert_eq!(h.nav.requests.last(), Some(&NavRequest::Stop));
+}
+
+/// The leap window is two to four blocks inclusive on the squared gap: both ends
+/// leap, outside draws nothing, and the quarry is stored before the window test.
+#[test]
+fn leap_window_bounds_are_inclusive_and_drawfree_outside() {
+    let hit_seed = (0..100_000_i64)
+        .find(|&seed| JavaRandom::new(seed).next_int(reduced_tick_delay(5)) == 0)
+        .unwrap();
+    for dx in [2.0, 4.0] {
+        let (mut h, target) = with_target("wolf", Vec3::new(dx + 0.5, 64.0, 0.5));
+        h.mob(|mob| mob.base_mut().on_ground = true);
+        let mut goal = LeapAtTargetGoal::new(0.4);
+        seed_e(&mut h, hit_seed);
+        assert!(
+            h.run(|cx| goal.can_use(cx)),
+            "{dx} blocks is inside the window"
+        );
+        assert_eq!(goal.target, Some(target));
+    }
+    for dx in [1.0, 5.0] {
+        let (mut h, target) = with_target("wolf", Vec3::new(dx + 0.5, 64.0, 0.5));
+        h.mob(|mob| mob.base_mut().on_ground = true);
+        let mut goal = LeapAtTargetGoal::new(0.4);
+        seed_e(&mut h, hit_seed);
+        assert!(!h.run(|cx| goal.can_use(cx)), "{dx} blocks is outside");
+        assert_eq!(goal.target, Some(target), "stored before the window test");
+        assert_eq!(
+            next_e(&mut h),
+            JavaRandom::new(hit_seed).next_int_unbounded(),
+            "no draw outside the window"
+        );
+    }
+    // Airborne: stored, no draw.
+    let (mut h, target) = with_target("wolf", Vec3::new(3.5, 64.0, 0.5));
+    h.mob(|mob| mob.base_mut().on_ground = false);
+    let mut goal = LeapAtTargetGoal::new(0.4);
+    seed_e(&mut h, hit_seed);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(target));
+    assert_eq!(
+        next_e(&mut h),
+        JavaRandom::new(hit_seed).next_int_unbounded()
+    );
+}
+
+/// Circling flips two chances in order (clockwise, then backwards) when the
+/// circling counter reaches twenty, and the sight counter restarts through zero
+/// when the quarry slips from sight.
+#[test]
+fn ranged_bow_flips_its_circling_chances_in_order_and_restarts_its_sight_count() {
+    let (mut h, _) = with_target("skeleton", Vec3::new(10.5, 64.0, 0.5));
+    let mut goal = RangedBowAttackGoal::new(1.0, 20, 15.0);
+    goal.see_time = 25;
+    goal.strafing_time = 19;
+    goal.attack_time = 50;
+    seed_e(&mut h, 7);
+    h.run(|cx| goal.tick(cx));
+    let mut reference = JavaRandom::new(7);
+    let flip_clockwise = reference.next_float() < 0.3;
+    let flip_backwards = reference.next_float() < 0.3;
+    assert_eq!(goal.strafing_clockwise, flip_clockwise, "the first draw");
+    assert_eq!(goal.strafing_backwards, flip_backwards, "the second draw");
+    assert_eq!(goal.strafing_time, 0);
+    assert_eq!(goal.see_time, 26);
+    assert_eq!(goal.attack_time, 49, "counted down while not drawing");
+    assert_eq!(next_e(&mut h), reference.next_int_unbounded());
+
+    let (mut h, _) = with_target("skeleton", Vec3::new(10.5, 64.0, 0.5));
+    let mut goal = RangedBowAttackGoal::new(1.0, 20, 15.0);
+    goal.see_time = 5;
+    goal.attack_time = 50;
+    wall_at(&mut h, 5);
+    seed_e(&mut h, 3);
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(
+        goal.see_time, -1,
+        "restarted through zero, then one unseen tick"
+    );
+    assert_eq!(goal.strafing_time, -1);
+    assert_eq!(next_e(&mut h), JavaRandom::new(3).next_int_unbounded());
+}
+
+/// The spear cycle: far away it repositions without engaging; inside the approach
+/// distance it lowers the spear; when the engage count runs out the spear is
+/// lowered and the fleeing count starts.
+#[test]
+fn spear_engages_inside_approach_and_lowers_the_spear_when_the_count_runs_out() {
+    let equip_spear = |h: &mut Harness| {
+        let id = h.id;
+        mob_mut(h, id).mob.equipment.set(
+            EquipmentSlot::Mainhand,
+            plank_items::ItemStack::of(item("iron_spear"), 1),
+        );
+    };
+    // Far: repositioning only.
+    let (mut h, target) = with_target("zombie", Vec3::new(20.5, 64.0, 0.5));
+    equip_spear(&mut h);
+    h.nav = RecordingNavigator::new();
+    let mut goal = SpearUseGoal::new(1.0, 1.0, 10.0, 2.0);
+    h.run(|cx| goal.start(cx));
+    h.run(|cx| goal.tick(cx));
+    let id = h.id;
+    assert_eq!(
+        h.nav.requests,
+        [NavRequest::MoveToEntity { target, speed: 1.0 }]
+    );
+    assert_eq!(goal.state.as_ref().expect("a state").engage_time, -1);
+    assert!(!mob(&h, id).living.use_state.is_using());
+
+    // Inside the approach distance: the spear is raised and the count starts
+    // (and already counts down this tick).
+    let (mut h, _) = with_target("zombie", Vec3::new(5.5, 64.0, 0.5));
+    equip_spear(&mut h);
+    h.nav = RecordingNavigator::new();
+    let mut goal = SpearUseGoal::new(1.0, 1.0, 10.0, 2.0);
+    h.run(|cx| goal.start(cx));
+    h.run(|cx| goal.tick(cx));
+    let id = h.id;
+    let state = goal.state.as_ref().expect("a state");
+    assert!(
+        state.engage_time > 0,
+        "engaged for {} ticks",
+        state.engage_time
+    );
+    assert!(
+        mob(&h, id).living.use_state.is_using(),
+        "the spear is raised"
+    );
+
+    // The count runs out: the spear lowers and fleeing starts at one, then ticks up.
+    let mut goal = SpearUseGoal::new(1.0, 1.0, 10.0, 2.0);
+    h.run(|cx| goal.start(cx));
+    if let Some(state) = goal.state.as_mut() {
+        state.engage_time = 1;
+    }
+    h.run(|cx| goal.tick(cx));
+    let state = goal.state.as_ref().expect("a state");
+    assert_eq!(state.engage_time, 0);
+    assert!(
+        !mob(&h, id).living.use_state.is_using(),
+        "the spear is lowered"
+    );
+    assert_eq!(state.fleeing_time, 2, "set to one, then ticked once");
 }
 
 /// Gates audit: 26.4 `RangedZombie.shouldDoRangedAttack` reads the mob's own target, so the

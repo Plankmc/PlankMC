@@ -9,8 +9,11 @@
 //! 2. the level and position (M12: `findRespawnPositionAndUseSpawnBlock`): in the level the
 //!    respawn configuration names, when it is loaded, [`find_respawn`] (a bed's stand-up
 //!    position where beds set the spawn, a forced point, an anchor's charge where anchors
-//!    work); otherwise the world spawn's level (the overworld) at the world spawn with the
-//!    `respawn_radius` fuzz ([`world_spawn_position`]) and the world spawn's angles. A
+//!    work); otherwise the world spawn's level (the overworld) at the world spawn — with
+//!    the `respawn_radius` fuzz ([`world_spawn_position`], its radius cut to the world
+//!    border) unless the default game mode skips the walk (adventure: the height fix-up;
+//!    spectator since 26.4: the spawn block's bottom centre) — and the world spawn's
+//!    angles. A
 //!    configured point that is missing or obstructed sends `game_event` 0 first and clears the
 //!    configuration (Paper, SPIGOT-5988). A respawn in another level leaves the old one first
 //!    (`removePlayerImmediately`, `game::player::dimension`). The respawn first waits, on the
@@ -45,7 +48,8 @@ use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
 use plank_game::living::LivingState;
 use plank_game::living::respawn::{
-    RespawnConfig, RespawnTarget, find_respawn_with, world_spawn_position,
+    RespawnConfig, RespawnTarget, find_respawn_with, fixup_spawn_height, spawn_radius_for_border,
+    world_spawn_position,
 };
 use plank_game::living::tick::{HealthSync, PlayerBody};
 use plank_game::loot::random::RandomSource;
@@ -57,8 +61,9 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
     self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
-    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetEntityData, SetExperience,
-    SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes, game_event,
+    GameEvent, GlobalPos, PlayerInfoUpdate, PostEffects, Respawn, SetChunkCacheCenter,
+    SetEntityData, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat,
+    UpdateAttributes, game_event, player_info_action,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
@@ -81,6 +86,21 @@ const REDUCED_DEBUG_INFO_OFF: i8 = 23;
 /// The inventory indices a respawn without `keep_inventory` empties (the 36 slots and the
 /// equipment).
 const INVENTORY_SLOTS: std::ops::RangeInclusive<usize> = 0..=42;
+
+/// How the world-spawn respawn finds its position (`PlayerSpawnFinder.findSpawn`): with an
+/// adventure default game type there is no walk, only the height fix-up at the spawn; with
+/// a spectator default game type there is none since 26.4 either — the spawn block's bottom
+/// centre itself. Otherwise the `respawn_radius` walk, its radius cut to the distance to
+/// the world border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpawnWalk {
+    /// The radius walk (`findSpawn`'s finder).
+    Walk,
+    /// `fixupSpawnHeight` at the spawn (adventure default).
+    Fixup,
+    /// The spawn block's bottom centre (spectator default, 26.4).
+    Centre,
+}
 
 /// What a respawn keeps of the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +218,16 @@ impl ServerState {
         );
         if !all && self.world.level_state.hardcore() && player.change_game_mode(GameMode::Spectator)
         {
+            // `ServerPlayerGameMode.changeGameModeForPlayer` broadcasts the tab list game
+            // mode to every player, the respawned one included.
+            let update = PlayerInfoUpdate {
+                actions: 1 << player_info_action::UPDATE_GAME_MODE,
+                entries: vec![player.info_entry()],
+            };
+            player.send(&update);
+            for other in self.players.values_mut() {
+                other.send(&update);
+            }
             player.finish_game_mode_change();
         }
         self.tracking.add_player(&mut player, &self.players);
@@ -235,8 +265,8 @@ impl ServerState {
     /// or loaded, so the first candidate always lands on the barrier floor or the grid above
     /// it. Elsewhere vanilla loads the candidate chunks before the player joins; Plank does
     /// not delay joins for chunk loads yet, so the player stays at the spawn block's bottom
-    /// centre (a known difference). The default game mode `adventure` skips the walk in
-    /// vanilla (`fixupSpawnHeight`): the player stays there too.
+    /// centre (a known difference). A default game mode that skips the walk (adventure in
+    /// both versions, spectator since 26.4) stays there too.
     pub(in crate::game) fn search_new_player_spawn(
         &mut self,
         spawn: &mut super::super::player_data::PlayerSpawn,
@@ -247,33 +277,23 @@ impl ServerState {
         let Some(blocks) = world.debug_blocks() else {
             return;
         };
-        if self.settings.game_mode == GameMode::Adventure {
+        if self.spawn_walk() != SpawnWalk::Walk {
             return;
         }
         let (min_y, height) = (world.dimension().min_y, world.dimension().height);
         let border = world.border();
         let suggestion = self.world.level_state.spawn().pos;
-        let mut radius = self
+        let raw_radius = self
             .world
             .level_state
             .rules()
             .get_int("respawn_radius")
-            .unwrap_or(10)
-            .max(0);
-        // `WorldBorder.getDistanceToBorder`, floored.
-        let (x, z) = (f64::from(suggestion.x), f64::from(suggestion.z));
-        let to_border = border.distance_to_border(x, z).floor();
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "Mth.floor saturates like the cast"
-        )]
-        let to_border = to_border as i32;
-        if to_border < radius {
-            radius = to_border;
-        }
-        if to_border <= 1 {
-            radius = 1;
-        }
+            .unwrap_or(10);
+        // The radius cut to the floored distance to the world border.
+        let radius = spawn_radius_for_border(
+            raw_radius,
+            border.distance_to_border(f64::from(suggestion.x), f64::from(suggestion.z)),
+        );
         let side = i64::from(radius) * 2 + 1;
         let area = i32::try_from(side * side).unwrap_or(i32::MAX);
         let offset = self.block_changes.context.random.next_int_bounded(area);
@@ -299,6 +319,21 @@ impl ServerState {
         self.players
             .get(&connection)
             .map_or(0, |player| self.op_level(player.uuid()))
+    }
+
+    /// How a world-spawn respawn finds its position here (`PlayerSpawnFinder.findSpawn` on
+    /// the default game type: adventure skips the walk in both versions, spectator since
+    /// 26.4).
+    pub(super) fn spawn_walk(&self) -> SpawnWalk {
+        match self.settings.game_mode {
+            GameMode::Adventure => SpawnWalk::Fixup,
+            GameMode::Spectator
+                if plank_data::game_data::current() == plank_data::GameVersion::V26_4 =>
+            {
+                SpawnWalk::Centre
+            }
+            _ => SpawnWalk::Walk,
+        }
     }
 
     /// The respawn level and position of `connection`'s player (consuming an anchor charge):
@@ -350,21 +385,42 @@ impl ServerState {
         // `MinecraftServer.findRespawnDimension`: the world spawn's level.
         let level = self.spawn_level();
         let spawn = self.world.level_state.spawn();
-        let side = radius.max(0).saturating_mul(2).saturating_add(1);
-        let count = side.saturating_mul(side).max(1);
-        let pos = self
-            .in_level(level, true, |state| {
-                // `RandomSource.create()`: a fresh, unseeded start.
-                let first = first
-                    .unwrap_or_else(|| state.block_changes.context.random.next_int_bounded(count));
-                let world = state.level_blocks();
-                world_spawn_position(&world, spawn.pos, radius, |_| first)
-            })
-            .unwrap_or(Vec3::new(
-                f64::from(spawn.pos.x) + 0.5,
-                f64::from(spawn.pos.y),
-                f64::from(spawn.pos.z) + 0.5,
-            ));
+        let bottom_centre = Vec3::new(
+            f64::from(spawn.pos.x) + 0.5,
+            f64::from(spawn.pos.y),
+            f64::from(spawn.pos.z) + 0.5,
+        );
+        let pos = match self.spawn_walk() {
+            // Spectator default (26.4): the spawn block's bottom centre, nothing read.
+            SpawnWalk::Centre => bottom_centre,
+            // Adventure default: the height fix-up at the spawn, no walk.
+            SpawnWalk::Fixup => self
+                .in_level(level, true, |state| {
+                    let world = state.level_blocks();
+                    fixup_spawn_height(&world, spawn.pos)
+                })
+                .unwrap_or(bottom_centre),
+            SpawnWalk::Walk => self
+                .in_level(level, true, |state| {
+                    // The radius cut to the floored distance to the world border.
+                    let radius = spawn_radius_for_border(
+                        radius,
+                        state
+                            .world
+                            .border()
+                            .distance_to_border(f64::from(spawn.pos.x), f64::from(spawn.pos.z)),
+                    );
+                    let side = radius.max(0).saturating_mul(2).saturating_add(1);
+                    let count = side.saturating_mul(side).max(1);
+                    // `RandomSource.create()`: a fresh, unseeded start.
+                    let first = first.unwrap_or_else(|| {
+                        state.block_changes.context.random.next_int_bounded(count)
+                    });
+                    let world = state.level_blocks();
+                    world_spawn_position(&world, spawn.pos, radius, |_| first)
+                })
+                .unwrap_or(bottom_centre),
+        };
         Destination {
             level,
             pos,

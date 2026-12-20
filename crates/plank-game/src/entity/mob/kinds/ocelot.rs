@@ -74,33 +74,33 @@ pub const fn is_ocelot(species: &Species) -> bool {
 
 /// `mobInteract`'s species part: feeding an untrusted ocelot within 3 blocks rolls trust
 /// (one in three, event 41 on success else 40); `Pass` hands over to the breeding core.
-pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    let Some(item) = super::cow::hand_item(cx, player, hand) else {
+pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, used_hand: Hand) -> InteractionResult {
+    let Some(offered_item) = super::cow::hand_item(cx, player_id, used_hand) else {
         return InteractionResult::Pass;
     };
-    let trusting = data(&cx.mob().species).is_some_and(|data| data.trusting);
-    if trusting || !is_food(item) {
+    let already_trusting = data(&cx.mob().species).is_some_and(|record| record.trusting);
+    if already_trusting || !is_food(offered_item) {
         return InteractionResult::Pass;
     }
-    let Some(facts) = cx
+    let Some(visitor_facts) = cx
         .world
         .players()
         .iter()
-        .find(|facts| facts.entity_id == player)
+        .find(|facts| facts.entity_id == player_id)
         .copied()
     else {
         return InteractionResult::Pass;
     };
-    let (pos, feet) = (cx.base().pos, facts.feet);
-    let (dx, dy, dz) = (pos.x - feet.x, pos.y - feet.y, pos.z - feet.z);
-    if dx * dx + dy * dy + dz * dz >= 9.0 {
+    if crate::entity::ai::goal::target::dist_sqr(cx.base().pos, visitor_facts.feet) >= 9.0 {
         return InteractionResult::Pass;
     }
-    let success = cx.e().next_int(3) == 0;
-    if success {
-        update(cx, |data| data.trusting = true);
+    // One roll in three, drawn only now that every guard passed: zero wins the trust.
+    let won_trust = cx.e().next_int(3) == 0;
+    if won_trust {
+        update(cx, |record| record.trusting = true);
     }
-    cx.entity_event(if success { 41 } else { 40 });
+    let trust_event = if won_trust { 41 } else { 40 };
+    cx.entity_event(trust_event);
     InteractionResult::Success(SwingSource::Server)
 }
 

@@ -341,6 +341,16 @@ pub fn broadcast_universal_anger(cx: &mut MobCtx<'_>, mem: &Mem<'_>) {
     }
 }
 
+/// How a retaliation spreads: a player attacker under universal anger raises every
+/// piglin, any other attacker is passed straight to the neighbours.
+enum RetaliationRoute {
+    /// The nearest targetable player becomes the anger target, then universal anger
+    /// is broadcast.
+    Universal,
+    /// The attacker itself becomes the anger target, then its target is broadcast.
+    Direct,
+}
+
 /// `maybeRetaliate(level, body, attacker)`: unless avoiding, an attacker it may attack (not
 /// much further than its attack target) becomes its anger target, told to the others (a player
 /// with `universal_anger`: the nearest targetable player, and universal anger for the others).
@@ -350,21 +360,39 @@ pub fn maybe_retaliate(
     attacker: EntityRef,
     avoiding: bool,
 ) {
-    if avoiding || !attackable_ignoring_sight(cx, mem, attacker) {
+    // The strike-back tests short-circuit in order: while avoiding, or against an
+    // attacker it may not attack, the distance test never runs; and no anger target
+    // is set for an attacker much further away than the current target.
+    let (body, current_target) = (cx.base().pos, mem.entity(MemoryId::AttackTarget));
+    let strike_back = !avoiding
+        && attackable_ignoring_sight(cx, mem, attacker)
+        && !other_target_much_further_away(cx, body, current_target, attacker, 4.0);
+    if !strike_back {
         return;
     }
-    let body = cx.base().pos;
-    let current = mem.entity(MemoryId::AttackTarget);
-    if other_target_much_further_away(cx, body, current, attacker, 4.0) {
-        return;
-    }
-    if matches!(attacker, EntityRef::Player(_)) && cx.rules().universal_anger {
-        set_anger_target_to_nearest_player(cx, mem, attacker);
-        broadcast_universal_anger(cx, mem);
+    let route = if matches!(attacker, EntityRef::Player(_)) && cx.rules().universal_anger {
+        RetaliationRoute::Universal
     } else {
-        set_anger_target(cx, mem, attacker);
-        broadcast_anger_target(cx, mem, attacker);
+        RetaliationRoute::Direct
+    };
+    match route {
+        RetaliationRoute::Universal => raise_universal_anger(cx, mem, attacker),
+        RetaliationRoute::Direct => raise_direct_anger(cx, mem, attacker),
     }
+}
+
+/// Universal retaliation: the nearest targetable player takes the anger, and that
+/// anger is then broadcast to every piglin.
+fn raise_universal_anger(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, attacker: EntityRef) {
+    set_anger_target_to_nearest_player(cx, mem, attacker);
+    broadcast_universal_anger(cx, mem);
+}
+
+/// Direct retaliation: the attacker itself takes the anger, and its anger target is
+/// then broadcast to the neighbouring piglins.
+fn raise_direct_anger(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, attacker: EntityRef) {
+    set_anger_target(cx, mem, attacker);
+    broadcast_anger_target(cx, mem, attacker);
 }
 
 // =============================================================================================

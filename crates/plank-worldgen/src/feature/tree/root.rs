@@ -71,36 +71,42 @@ impl RootPlacer {
         level: &mut FeatureLevel<'_>,
         sets: &mut TreeSets,
         random: &mut Random,
-        origin: BlockPos,
-        trunk_origin: BlockPos,
+        trunk_base: BlockPos,
+        trunk_centre: BlockPos,
     ) -> bool {
-        let mut column = origin;
-        while column.y < trunk_origin.y {
-            if !self.can_place_root(level, column) {
+        // The trunk column is checked upward before any root is collected.
+        let mut rising_cell = trunk_base;
+        while rising_cell.y < trunk_centre.y {
+            if !self.can_place_root(level, rising_cell) {
                 return false;
             }
-            column = off(column, 0, 1, 0);
+            rising_cell = off(rising_cell, 0, 1, 0);
         }
-        let mut positions = vec![off(trunk_origin, 0, -1, 0)];
-        for direction in HORIZONTAL {
-            let pos = rel(trunk_origin, direction, 1);
-            let mut in_direction = Vec::new();
-            if !self.simulate(
+        let mut collected_roots = vec![off(trunk_centre, 0, -1, 0)];
+        for growth_direction in HORIZONTAL {
+            let neighbour_cell = rel(trunk_centre, growth_direction, 1);
+            let mut direction_roots = Vec::new();
+            // A failed simulation aborts before any placement and before the
+            // later directions are simulated.
+            let simulated = self.simulate(
                 level,
                 random,
-                pos,
-                direction,
-                trunk_origin,
-                &mut in_direction,
+                neighbour_cell,
+                growth_direction,
+                trunk_centre,
+                &mut direction_roots,
                 0,
-            ) {
+            );
+            if !simulated {
                 return false;
             }
-            positions.extend(in_direction);
-            positions.push(rel(trunk_origin, direction, 1));
+            collected_roots.extend(direction_roots);
+            collected_roots.push(neighbour_cell);
         }
-        for pos in positions {
-            self.place_root(level, sets, random, pos);
+        // Placements (and their state draws) happen only after every
+        // direction has simulated, in collected order.
+        for root_cell in collected_roots {
+            self.place_root(level, sets, random, root_cell);
         }
         true
     }
@@ -131,31 +137,42 @@ impl RootPlacer {
         true
     }
 
-    /// `potentialRootPositions`.
+    /// `potentialRootPositions`: the next root cells from one cell, by width
+    /// band around the trunk.
     fn potential(
         &self,
-        pos: BlockPos,
-        direction: Direction,
+        root_cell: BlockPos,
+        growth_direction: Direction,
         random: &mut Random,
-        origin: BlockPos,
+        trunk_centre: BlockPos,
     ) -> Vec<BlockPos> {
-        let below = off(pos, 0, -1, 0);
-        let next_to = rel(pos, direction, 1);
-        let width = manhattan(pos, origin);
-        let max_width = self.max_root_width;
-        if width > max_width - 3 && width <= max_width {
-            if random.next_float() < self.random_skew_chance {
-                vec![below, off(next_to, 0, -1, 0)]
-            } else {
-                vec![below]
+        let cell_below = off(root_cell, 0, -1, 0);
+        let forward_cell = rel(root_cell, growth_direction, 1);
+        let distance_from_trunk = manhattan(root_cell, trunk_centre);
+        let width_limit = self.max_root_width;
+        // Draw consumption per band is pinned: the outer band draws one skew
+        // float; beyond the limit nothing is drawn; inside, the skew float
+        // comes first and the boolean only when the skew misses.
+        let mut candidates = vec![cell_below];
+        match (
+            distance_from_trunk > width_limit - 3 && distance_from_trunk <= width_limit,
+            distance_from_trunk > width_limit,
+        ) {
+            (true, false) => {
+                if random.next_float() < self.random_skew_chance {
+                    candidates.push(off(forward_cell, 0, -1, 0));
+                }
             }
-        } else if width > max_width || random.next_float() < self.random_skew_chance {
-            vec![below]
-        } else if random.next_boolean() {
-            vec![next_to]
-        } else {
-            vec![below]
+            (_, true) => {}
+            (false, false) => {
+                let skew_hit = random.next_float() < self.random_skew_chance;
+                if !skew_hit && random.next_boolean() {
+                    candidates.clear();
+                    candidates.push(forward_cell);
+                }
+            }
         }
+        candidates
     }
 
     /// `MangroveRootPlacer.placeRoot`.

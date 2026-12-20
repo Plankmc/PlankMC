@@ -60,6 +60,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
+use sha1::{Digest, Sha1};
 
 use crate::extract::read_json;
 use crate::util::{self, workspace_root};
@@ -191,8 +192,8 @@ fn run_java(
     output: &str,
     force: bool,
 ) -> Result<PathBuf> {
-    let source = workspace_root().join(source);
-    let source_hash = util::sha1_file(&source)?;
+    let source = stage_probe_source(&workspace_root().join(source), version)?;
+    let source_hash = probe_source_hash(source.parent().context("staged probe folder")?)?;
     let probe_dir = dir.join(name);
     let raw = probe_dir.join(output);
     let stamp = probe_dir.join(format!("{name}.sha1"));
@@ -206,6 +207,58 @@ fn run_java(
     Ok(raw)
 }
 
+/// Copies a probe program and the companions of `version` into `target/probe-src/<name>-<version>`
+/// and returns the probe's path there.
+///
+/// A probe class whose superclass constructor differs between the supported versions exists once
+/// per version under `xtask/probe/version/<version>/<probe>/`; staging only the matching one lets
+/// the Java source launcher compile a program that fits the server jar.
+fn stage_probe_source(source: &Path, version: &str) -> Result<PathBuf> {
+    let parent = source.parent().context("probe source folder")?;
+    let file_name = source.file_name().context("probe source file")?;
+    let name = source
+        .file_stem()
+        .context("probe source file stem")?
+        .to_string_lossy();
+    let staged = workspace_root()
+        .join("target")
+        .join("probe-src")
+        .join(format!("{name}-{version}"));
+    if staged.exists() {
+        fs::remove_dir_all(&staged)?;
+    }
+    fs::create_dir_all(&staged)?;
+    fs::copy(source, staged.join(file_name))?;
+    let version_dir = parent.join("version").join(version).join(&*name);
+    if version_dir.is_dir() {
+        for entry in fs::read_dir(&version_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                fs::copy(entry.path(), staged.join(entry.file_name()))?;
+            }
+        }
+    }
+    Ok(staged.join(file_name))
+}
+
+/// SHA-1 over a staged probe program: every file's name and bytes, in name order.
+fn probe_source_hash(dir: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            files.push(entry.file_name());
+        }
+    }
+    files.sort();
+    let mut hasher = Sha1::new();
+    for file in files {
+        hasher.update(file.to_string_lossy().as_bytes());
+        hasher.update(fs::read(dir.join(&file))?);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Runs one of Plank's probes against a cached server jar without the data probe or a cache
 /// stamp: the caller supplies the output folder.
 pub fn run_standalone(
@@ -216,7 +269,7 @@ pub fn run_standalone(
 ) -> Result<PathBuf> {
     let dir = crate::extract::ensure_server_jar(version)?;
     extract_libraries(&dir.join("server.jar"), &dir.join("libraries"))?;
-    let source = workspace_root().join(source);
+    let source = stage_probe_source(&workspace_root().join(source), version)?;
     let probe_dir = dir.join("standalone");
     if probe_dir.exists() {
         fs::remove_dir_all(&probe_dir)?;
@@ -2118,5 +2171,79 @@ mod tests {
         let raw = json!([[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]);
         // As a down face the box would have to span y 0..1.
         assert!(table.face_mask(&raw, 0).is_err());
+    }
+
+    /// The probe source must compile against both server jars: the block sound class exists
+    /// under a different name in each version (26.3 `SoundType`, 26.4 `BlockSoundSet`), so both
+    /// are reached by reflection and neither may be named as a type.
+    #[test]
+    fn probe_source_names_no_version_specific_block_sound_class() {
+        let source = fs::read_to_string(workspace_root().join(PROBE_SOURCE)).unwrap();
+        let code = strip_java_comments_and_literals(&source);
+        for class in ["BlockSoundSet", "SoundType"] {
+            assert!(
+                !names_word(&code, class),
+                "the probe names {class} as a type; reach it by reflection so it compiles \
+                 against both versions"
+            );
+        }
+    }
+
+    /// Whether `name` occurs as a whole identifier (not inside `collectSoundTypes`).
+    fn names_word(code: &str, name: &str) -> bool {
+        code.match_indices(name).any(|(at, _)| {
+            let before = code[..at].chars().next_back();
+            let after = code[at + name.len()..].chars().next();
+            let word = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            word(before) && word(after)
+        })
+    }
+
+    /// Java source with comments and string/char literals blanked out.
+    fn strip_java_comments_and_literals(source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut chars = source.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    for c in chars.by_ref() {
+                        if c == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    let mut prev = '\0';
+                    for c in chars.by_ref() {
+                        if prev == '*' && c == '/' {
+                            break;
+                        }
+                        prev = c;
+                    }
+                }
+                '"' => {
+                    while let Some(c) = chars.next() {
+                        if c == '\\' {
+                            chars.next();
+                        } else if c == '"' {
+                            break;
+                        }
+                    }
+                }
+                '\'' => {
+                    while let Some(c) = chars.next() {
+                        if c == '\\' {
+                            chars.next();
+                        } else if c == '\'' {
+                            break;
+                        }
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
     }
 }

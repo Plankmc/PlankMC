@@ -465,50 +465,62 @@ pub(crate) fn equip_stack(cx: &mut MobCtx<'_>, stack: ItemStack) -> ItemStack {
 
 /// `equipItemIfPossible(stack, item)` (see the module documentation): what was equipped,
 /// empty when nothing was. Without an item entity Paper asks no hook.
+/// The slot `stack` can take and the item it would displace: the item's own slot when the
+/// mob may wear it there and the wearer may swap, with armour that cannot replace the worn
+/// piece falling back to an empty main hand. `None` when no swap is allowed.
+fn slot_this_can_take(cx: &MobCtx<'_>, stack: &ItemStack) -> Option<(EquipmentSlot, ItemStack)> {
+    let kind = cx.type_id();
+    let mut wear_slot = slot_for(stack);
+    if !equippable_in(kind, stack, wear_slot) {
+        return None;
+    }
+    let mut displaced = cx.mob().mob.equipment.get(wear_slot).clone();
+    let mut may_swap = can_replace(cx, stack, &displaced, wear_slot);
+    if is_armor(wear_slot) && !may_swap {
+        wear_slot = EquipmentSlot::Mainhand;
+        displaced = cx.mob().mob.equipment.get(wear_slot).clone();
+        may_swap = displaced.is_empty();
+    }
+    may_swap.then_some((wear_slot, displaced))
+}
+
+/// Whether the pickup hook refuses `stack` from `item_entity`: no item entity asks nothing.
+fn pickup_refused_by_hook(cx: &MobCtx<'_>, item_entity: Option<i32>, stack: &ItemStack) -> bool {
+    let Some(item_entity) = item_entity else {
+        return false;
+    };
+    let event = EntityPickupItem {
+        entity: cx.id,
+        item_entity,
+        item: ItemRef::of(stack),
+        remaining: 0,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    matches!(
+        hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
+        Decision::Cancel
+    )
+}
+
 fn equip(cx: &mut MobCtx<'_>, item_entity: Option<i32>, mut stack: ItemStack) -> ItemStack {
-    let type_id = cx.type_id();
-    let mut slot = slot_for(&stack);
-    if !equippable_in(type_id, &stack, slot) {
+    let Some((wear_slot, displaced)) = slot_this_can_take(cx, &stack) else {
+        return ItemStack::EMPTY;
+    };
+    if pickup_refused_by_hook(cx, item_entity, &stack) {
         return ItemStack::EMPTY;
     }
-    let mut current = cx.mob().mob.equipment.get(slot).clone();
-    let mut replace = can_replace(cx, &stack, &current, slot);
-    if is_armor(slot) && !replace {
-        slot = EquipmentSlot::Mainhand;
-        current = cx.mob().mob.equipment.get(slot).clone();
-        replace = current.is_empty();
+    // The roll is drawn only for a displaced item, and before it drops.
+    let displaced_chance = cx.mob().mob.drop_chances.get(wear_slot);
+    if !displaced.is_empty() && (cx.e().next_float() - 0.1).max(0.0) < displaced_chance {
+        drop_at_mob(cx, displaced.clone());
     }
-    if !replace {
-        return ItemStack::EMPTY;
-    }
-    let me = cx.id;
-    let remaining = 0;
-    if let Some(item_entity) = item_entity {
-        let event = EntityPickupItem {
-            entity: me,
-            item_entity,
-            item: ItemRef::of(&stack),
-            remaining,
-        };
-        let hooks = cx.hooks();
-        let scope = cx.world.context_ref().hook_scope();
-        if matches!(
-            hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
-            Decision::Cancel
-        ) {
-            return ItemStack::EMPTY;
-        }
-    }
-    let chance = cx.mob().mob.drop_chances.get(slot);
-    if !current.is_empty() && (cx.e().next_float() - 0.1).max(0.0) < chance {
-        drop_at_mob(cx, current.clone());
-    }
-    let equipped = limit(slot, &mut stack);
-    set_item_slot(cx, slot, &current, equipped.clone());
+    let worn = limit(wear_slot, &mut stack);
+    set_item_slot(cx, wear_slot, &displaced, worn.clone());
     let mob = cx.mob_mut();
-    mob.mob.drop_chances.set(slot, 2.0);
+    mob.mob.drop_chances.set(wear_slot, 2.0);
     mob.mob.persistence_required = true;
-    equipped
+    worn
 }
 
 /// `setItemSlot(slot, stack)` from a pickup: the slot, then `onEquipItem` (the equip sound and
