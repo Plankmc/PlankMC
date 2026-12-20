@@ -173,10 +173,21 @@ impl AdminState {
         self.current.white_list()
     }
 
-    /// The profile of a typed name (`ProfileResolver`; Paper's offline policy keeps the name
-    /// as typed). Callers look at online players first, whose profiles are already known.
+    /// The profile of a typed name by the resolver's synchronous step (the user cache, or
+    /// the offline UUID in offline mode). Callers look at online players first, whose
+    /// profiles are already known.
     pub fn resolve_profile(&self, name: &str) -> Option<GameProfile> {
         self.profiles.resolve(name)
+    }
+
+    /// Whether the resolver's blocking profile-service step may find `name`.
+    pub fn profile_needs_network(&self, name: &str) -> bool {
+        self.profiles.needs_network(name)
+    }
+
+    /// The resolver itself, for the off-thread lookup a pending admin command starts.
+    pub fn profile_resolver(&self) -> Arc<dyn ProfileResolver> {
+        Arc::clone(&self.profiles)
     }
 
     /// Whether `enforce-whitelist` is on.

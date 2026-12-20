@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use plank_brigadier::{CommandSyntaxError, SuggestionProvider};
-use plank_ports::{ConnectionId, NameAndId};
+use plank_ports::{ConnectionId, IoCompletion, NameAndId, ResolvedProfile};
 use plank_types::TextComponent;
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ use crate::game::commands::arguments::{
     EntitySelector, GameProfileTarget, ParsedMessage, suggest_strings, unknown_player,
 };
 use crate::game::commands::world_impl::StateWorld;
-use crate::game::commands::{CommandSource, Context, Exec};
+use crate::game::commands::{CommandOutcome, CommandResult, CommandSource, Context, Exec};
 use crate::game::entities::EntityTargetView;
 
 /// What custom suggestion providers may read: the online players (name and UUID, in join
@@ -259,40 +259,110 @@ pub(super) fn refresh_permissions(state: &mut ServerState, id: Uuid) {
     }
 }
 
-/// The profiles of `game_profile` argument `name` (`GameProfileArgument.getGameProfiles`):
-/// a selector's online players, or one typed name. A name is looked up among the online
-/// players first (ignoring case, like the user cache that holds every player who joined),
-/// then through the profile resolver (offline mode: the name as typed);
-/// `argument.player.unknown` when it does not resolve.
-pub(super) fn game_profiles(
+/// Runs `body` with the profiles of `game_profile` argument `name`
+/// (`GameProfileArgument.getGameProfiles`): a selector's online players, or one typed
+/// name. A name is looked up among the online players first (ignoring case), then through
+/// the resolver's synchronous step (the user cache, or the offline UUID in offline mode).
+/// When only the profile-service step can answer, the command suspends: the lookup runs on
+/// its own thread, never the game thread, and `body` finishes the command when the answer
+/// arrives through the io sink, as the official async path does; an unanswered name fails
+/// with `argument.player.unknown`, like one no step resolves.
+pub(super) fn with_game_profiles(
     context: &Context,
     exec: &mut Exec<'_>,
     name: &str,
-) -> Result<Vec<NameAndId>, CommandSyntaxError> {
+    body: impl FnOnce(&mut Exec<'_>, Vec<NameAndId>) -> CommandOutcome + Send + 'static,
+) -> CommandOutcome {
     let target = context.argument::<GameProfileTarget>(name)?.clone();
     let source = exec.source().clone();
-    let state = exec.state();
-    let world = StateWorld::new(state);
-    if let Some(selected) = target.selected_players(&source, &world) {
-        return Ok(selected?
-            .into_iter()
-            .map(|(name, id)| NameAndId { id, name })
-            .collect());
+    let (immediate, typed) = {
+        let state = exec.state();
+        let world = StateWorld::new(state);
+        if let Some(selected) = target.selected_players(&source, &world) {
+            (
+                Some(
+                    selected?
+                        .into_iter()
+                        .map(|(name, id)| NameAndId { id, name })
+                        .collect::<Vec<NameAndId>>(),
+                ),
+                None,
+            )
+        } else {
+            let GameProfileTarget::Name(typed) = target else {
+                return Err(unknown_player());
+            };
+            if let Some(player) = world.player_by_name(&typed) {
+                (
+                    Some(vec![NameAndId {
+                        id: player.uuid,
+                        name: player.name,
+                    }]),
+                    None,
+                )
+            } else if let Some(profile) = state.admin.resolve_profile(&typed) {
+                (Some(vec![NameAndId::of(&profile)]), None)
+            } else {
+                (None, Some(typed))
+            }
+        }
+    };
+    if let Some(profiles) = immediate {
+        return body(exec, profiles);
     }
-    let GameProfileTarget::Name(typed) = target else {
+    let Some(typed) = typed else {
         return Err(unknown_player());
     };
-    if let Some(player) = world.player_by_name(&typed) {
-        return Ok(vec![NameAndId {
-            id: player.uuid,
-            name: player.name,
-        }]);
+    let (resolver, sink) = {
+        let state = exec.state();
+        if !state.admin.profile_needs_network(&typed) {
+            return Err(unknown_player());
+        }
+        let Some(sink) = state.io_sink.clone() else {
+            return Err(unknown_player());
+        };
+        (state.admin.profile_resolver(), sink)
+    };
+    let result = exec.pending(move |exec, completion| {
+        let found = completion
+            .downcast::<Option<ResolvedProfile>>()
+            .map_or(None, |boxed| *boxed);
+        match found {
+            Some(found) => body(
+                exec,
+                vec![NameAndId {
+                    id: found.id,
+                    name: found.name,
+                }],
+            ),
+            None => Err(unknown_player()),
+        }
+    });
+    if let CommandResult::Pending(token) = result {
+        let err_sink = Arc::clone(&sink);
+        let spawned = std::thread::Builder::new()
+            .name("plank-admin-profile".to_owned())
+            .spawn(move || {
+                let found = resolver
+                    .lookup_network(&typed)
+                    .map(|profile| ResolvedProfile {
+                        id: profile.id,
+                        name: profile.name,
+                        properties: profile.properties,
+                    });
+                sink.complete(IoCompletion::ProfileFetched {
+                    token: token.0,
+                    result: found,
+                });
+            });
+        if spawned.is_err() {
+            err_sink.complete(IoCompletion::ProfileFetched {
+                token: token.0,
+                result: None,
+            });
+        }
     }
-    state
-        .admin
-        .resolve_profile(&typed)
-        .map(|profile| vec![NameAndId::of(&profile)])
-        .ok_or_else(unknown_player)
+    Ok(result)
 }
 
 /// The resolved `message` argument `name` (`MessageArgument.getMessage`): selectors expanded

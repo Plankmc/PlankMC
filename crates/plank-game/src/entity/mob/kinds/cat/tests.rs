@@ -542,6 +542,21 @@ fn m11d_ct_cat_pose_and_sprint_follow_the_move_speed() {
 }
 
 #[test]
+fn m11d_ct_cat_without_a_wanted_position_stands_and_stops_sprinting() {
+    let mut h = harness();
+    h.moves.set_wanted_position(0.0, 0.0, 0.0, 1.33);
+    h.run(custom_server_ai_step);
+    assert!(sprinting(&mut h), "the sprint case first");
+    h.moves.set_wait();
+    h.run(custom_server_ai_step);
+    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    assert!(
+        !sprinting(&mut h),
+        "no wanted position: the standing default"
+    );
+}
+
+#[test]
 fn m11d_ct_cat_and_ocelot_despawn_after_2400_ticks() {
     use crate::entity::mob::kinds;
     use crate::entity::types::type_id;

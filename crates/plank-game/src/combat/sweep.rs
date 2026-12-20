@@ -9,9 +9,7 @@
 //! player's team, a tamed animal's owner and its owner's team), and only marker armor stands
 //! are skipped: a normal stand in the box is a victim like any living entity.
 //!
-//! Known differences: a stored mob's own scoreboard team (a mob is a member by its UUID
-//! string, which the level's team rules do not index here) is not modelled; a tamed animal
-//! whose owner is not loaded has no team either.
+//! Known differences: a tamed animal whose owner is not loaded has no team.
 
 use plank_data::shapes::Aabb;
 
@@ -43,16 +41,24 @@ fn intersects(a: &Aabb, b: &Aabb) -> bool {
 }
 
 /// The team of an entry as `Entity.getTeam` reads it: a player's team id from its facts; a
-/// tamed animal's root owner's team (`TamableAnimal.getTeam`). A stored mob that is not
-/// tamed has no team here (see the module documentation).
+/// stored entity's own scoreboard team (its `stringUUID` is the member name) when it has
+/// one; else a tamed animal's root owner's team (`TamableAnimal.getTeam`).
 fn team_of(world: &dyn BlockWorld, entry: IndexEntry) -> Option<u16> {
     match entry {
         IndexEntry::Player(id) => player_team(world, id),
-        IndexEntry::Entity(_) => match root_owner(world, entry)? {
-            IndexEntry::Player(id) => player_team(world, id),
-            // A root owner that is itself a mob has no team modelled either.
-            IndexEntry::Entity(_) => None,
-        },
+        IndexEntry::Entity(id) => {
+            let own = world.context_ref().entities.get(id).and_then(|entity| {
+                world
+                    .context_ref()
+                    .teams
+                    .member_id(&crate::lockstep::java_uuid(entity.base.uuid))
+            });
+            own.or_else(|| match root_owner(world, entry)? {
+                IndexEntry::Player(id) => player_team(world, id),
+                // A root owner that is itself a mob has no team modelled either.
+                IndexEntry::Entity(_) => None,
+            })
+        }
     }
 }
 
@@ -137,6 +143,20 @@ fn considers_bounded(
 /// tests both directions).
 pub fn is_allied_to(world: &dyn BlockWorld, first: IndexEntry, second: IndexEntry) -> bool {
     first == second || considers(world, first, second) || considers(world, second, first)
+}
+
+/// `Entity.isAlliedTo` between two entity references (`MobEffectUtil.
+/// addEffectToPlayersAround`'s source against a player).
+pub fn is_allied_ref(
+    world: &dyn BlockWorld,
+    first: crate::entity::EntityRef,
+    second: crate::entity::EntityRef,
+) -> bool {
+    let entry = |reference: crate::entity::EntityRef| match reference {
+        crate::entity::EntityRef::Player(id) => IndexEntry::Player(id),
+        crate::entity::EntityRef::Stored(id) => IndexEntry::Entity(id),
+    };
+    is_allied_to(world, entry(first), entry(second))
 }
 
 /// The sweep victims around a target with box `target_box`, for the attacker `attacker`.

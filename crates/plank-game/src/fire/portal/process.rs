@@ -10,7 +10,8 @@
 //! changing level, vanilla's `ServerPlayer.processPortalCooldown`: from the cross-level
 //! `respawn` until the client confirms the teleport), then a process marked
 //! this tick clears the mark and fires when the entity may travel and its time, counted up
-//! after the comparison, had reached the portal's transition time; firing restarts the cooldown
+//! after the comparison while allowed (`allowed && portalTime++`), had reached the portal's
+//! transition time; firing restarts the cooldown
 //! at the entity's delay ([`dimension_changing_delay`]). An unmarked process loses 4 ticks of
 //! time (never below 0) and is dropped once it is at 0. A fired process stays, so standing in
 //! a nether portal after arriving keeps restarting the cooldown.
@@ -74,9 +75,14 @@ impl PortalProcess {
             return false;
         }
         self.inside_this_tick = false;
+        // `allowed && this.portalTime++ >= transitionTime`: the short-circuit leaves the
+        // time alone while the entity may not travel.
+        if !allowed {
+            return false;
+        }
         let reached = self.time >= transition_time;
         self.time = self.time.wrapping_add(1);
-        allowed && reached
+        reached
     }
 
     /// `hasExpired`.
@@ -239,11 +245,27 @@ mod tests {
         assert_eq!(transition_time(PortalKind::Nether, None, 0, 80), 0);
         assert_eq!(transition_time(PortalKind::End, Some(false), 0, 80), 0);
 
-        // An entity that may not travel keeps counting but never fires.
+        // An entity that may not travel neither counts nor fires (`allowed && time++`):
+        // standing in the portal as a passenger leaves the time where the wait starts.
         let (mut cooldown, mut process) = (0, None);
         set_as_inside_portal(&mut cooldown, &mut process, PortalKind::Gateway, POS, 300);
         assert!(handle_portal(&mut cooldown, &mut process, false, 0, 300).is_none());
-        assert_eq!(process.map(|p| p.time), Some(1));
+        // Still at zero, so the process expires and is dropped.
+        assert_eq!(process, None);
+        // A long disallowed stay builds nothing: once allowed, the full delay remains.
+        for _ in 0..100 {
+            set_as_inside_portal(&mut cooldown, &mut process, PortalKind::Nether, POS, 10);
+            assert!(handle_portal(&mut cooldown, &mut process, false, 80, PLAYER_DELAY).is_none());
+        }
+        let mut fired_at = None;
+        for tick in 0..100 {
+            set_as_inside_portal(&mut cooldown, &mut process, PortalKind::Nether, POS, 10);
+            if handle_portal(&mut cooldown, &mut process, true, 80, PLAYER_DELAY).is_some() {
+                fired_at = Some(tick);
+                break;
+            }
+        }
+        assert_eq!(fired_at, Some(80));
     }
 
     /// Another portal type replaces the process; a second block of the same portal in the

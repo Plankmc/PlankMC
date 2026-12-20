@@ -34,7 +34,6 @@ use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
 use super::commands::throttle::TickThrottler;
 use super::inventory::InventoryState;
-use super::packet_limiter::PacketLimiter;
 use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
 use super::secure_chat::PlayerChatState;
 use super::world::World;
@@ -166,12 +165,13 @@ pub(crate) struct Player {
     address: Option<SocketAddr>,
     /// Displayed skin parts from client information (bit 0x40 is the hat layer).
     skin_parts: u8,
+    /// The client's "Allow Server Listings" choice from its client information; without
+    /// client information it is vanilla's `ClientInformation.createDefault` value (off).
+    allows_listing: bool,
     /// Chat visibility and the per-receiver chat index (`game::chat`).
     chat: ChatState,
     /// Vanilla's chat spam counter (`chatSpamThrottler`).
     chat_spam: TickThrottler,
-    /// Paper's default packet limiter (`packet-limiter.all-packets`).
-    packet_limiter: PacketLimiter,
     /// Signed chat: profile-key session, decoder, last-seen window and signature cache.
     signed_chat: PlayerChatState,
     chunks: ChunkTracker,
@@ -231,6 +231,10 @@ impl Player {
             .client_info
             .as_ref()
             .map_or(0, |info| info.skin_parts);
+        let allows_listing = request
+            .client_info
+            .as_ref()
+            .is_some_and(|info| info.allows_listing);
         let chat = ChatState::new(
             request
                 .client_info
@@ -325,9 +329,9 @@ impl Player {
             latency_ms: 0,
             address: request.address,
             skin_parts,
+            allows_listing,
             chat,
             chat_spam: TickThrottler::chat(chat_spam_threshold_seconds),
-            packet_limiter: PacketLimiter::default(),
             signed_chat: PlayerChatState::default(),
             // Replaced in `send_join_sequence` once the server view distance is known.
             chunks: ChunkTracker::new(ViewArea {
@@ -621,11 +625,6 @@ impl Player {
     /// Vanilla's chat spam throttler.
     pub fn chat_spam_mut(&mut self) -> &mut TickThrottler {
         &mut self.chat_spam
-    }
-
-    /// Paper's default packet limiter.
-    pub fn packet_limiter_mut(&mut self) -> &mut PacketLimiter {
-        &mut self.packet_limiter
     }
 
     /// Signed chat state (session, decoder, acknowledgements, cache).
@@ -1003,6 +1002,12 @@ impl Player {
         self.skin_parts
     }
 
+    /// Whether this client's "Allow Server Listings" choice shows its name in the
+    /// server-list sample.
+    pub fn allows_listing(&self) -> bool {
+        self.allows_listing
+    }
+
     pub fn main_hand(&self) -> i32 {
         self.main_hand
     }
@@ -1326,6 +1331,7 @@ impl Player {
                     u8::try_from(p.0.view_distance).unwrap_or(MIN_VIEW_DISTANCE);
                 // The hat change is broadcast by the caller (`ServerState::handle_packet`).
                 self.skin_parts = p.0.skin_parts;
+                self.allows_listing = p.0.allows_listing;
                 self.chat
                     .set_visibility(ChatVisibility::from_id(p.0.chat_visibility.0));
                 self.main_hand = p.0.main_hand.0; // synched data 15 (M4 W1-A)
@@ -1333,8 +1339,12 @@ impl Player {
                 self.apply_view(view);
             }
             // M9 D30 and ADR 0022: debug subscriptions and plugin messages are handled by the
-            // game state before the player.
-            S::CustomPayload(_) | S::DebugSubscriptionRequest(_) => {}
+            // game state before the player; so are the refused configuration acknowledgement
+            // and cookie response.
+            S::CustomPayload(_)
+            | S::DebugSubscriptionRequest(_)
+            | S::ConfigurationAcknowledged(_)
+            | S::CookieResponse(_) => {}
             // Chat, commands and suggestions are dispatched by the game loop, which owns the
             // player map and ports. Never `Debug`-print the signed packets: they carry
             // signatures and session keys.

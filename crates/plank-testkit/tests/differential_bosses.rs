@@ -27,6 +27,14 @@
 //!   the dragon's health loss.
 //! * [`player_crystal_hurts_dragon`]: a crystal destroyed by Alpha's hit beside the dragon it
 //!   heals: the hurt and the damage source naming Alpha.
+//! * [`strafe_needs_sight`]: a strafing dragon whose player is sealed in stone never
+//!   charges its fireball.
+//! * [`ritual_crystal_explosions`]: the respawn ritual's final explosions, one per crystal.
+//! * [`shield_blocks_crystal_explosion`]: a raised shield facing a breaking crystal blocks
+//!   its explosion.
+//! * [`tnt_crystal_hurts_dragon`]: a crystal destroyed by a TNT blast beside the dragon it
+//!   heals: the same total health loss on both servers.
+//! * [`dragon_fight_start_26_4`]: the dragon fight's start on Paper 26.4.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -982,5 +990,349 @@ async fn player_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         None
     });
+    Ok(())
+}
+
+// =============================================================================================
+// End fight review rows
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn strafe_needs_sight() {
+    differential_with(&end_setup(), "bosses_strafe_needs_sight", |lab| {
+        Box::pin(strafe_sight_body(lab))
+    });
+}
+
+/// The fight's dragon (in its spawn holding pattern) links a crystal beside it; Alpha
+/// seals himself in a stone box (his eye can never be seen from outside it — the dragon's
+/// eye rides 6.8 above its feet, above the pocket) and the crystal is killed, which turns
+/// the dragon to strafing Alpha. Officially the fireball charge only rises with line of
+/// sight, so no dragon fireball is ever shot at the sealed player.
+async fn strafe_sight_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
+        "gamemode survival Alpha",
+    ])
+    .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 30.5 80 10.5",
+        "execute in minecraft:the_end run fill 8 86 8 13 92 13 minecraft:stone",
+        "execute in minecraft:the_end run fill 10 88 10 11 89 11 minecraft:air",
+        "execute in minecraft:the_end run tp Alpha 10.5 88 10.5 0 0",
+    ])
+    .await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:end_crystal 31.5 80 10.5 {Tags:[\"c\"]}",
+    )
+    .await?;
+    lab.cmd("execute in minecraft:the_end run tag @e[type=ender_dragon,limit=1] add d")
+        .await?;
+    // The dragon stays in its spawn holding pattern; keep teleporting it beside the
+    // crystal so the healing link forms and stays (a /data merge would reset it), then
+    // the crystal breaks: the dragon strafes at Alpha.
+    for _ in 0..30 {
+        lab.cmd("execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 30.5 80 10.5")
+            .await?;
+        lab.s.run_ticks("wait", 10).await?;
+    }
+    let before = health(lab, "d").await?;
+    let from = lab.s.records().len();
+    lab.s
+        .command_step("kill", "execute in minecraft:the_end run kill @e[tag=c]")
+        .await?;
+    lab.steps("hurt", 10).await?;
+    let after = health(lab, "d").await?;
+    ensure!(
+        (before - after - 10.0).abs() < 0.001,
+        "the crystal's head hit: {before} -> {after}"
+    );
+    lab.require_lines(from, "the dragon was hurt by the crystal", |l| {
+        l.starts_with("sound ") && l.contains("ender_dragon.hurt")
+    })?;
+    let from = lab.s.records().len();
+    lab.steps("strafe", 300).await?;
+    let fireballs = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.starts_with("add_entity ") && l.contains("dragon_fireball"))
+        .count();
+    ensure!(
+        fireballs == 0,
+        "{fireballs} dragon fireballs shot at a player with no line of sight"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ritual_crystal_explosions() {
+    differential_with(&end_setup(), "bosses_ritual_crystal_explosions", |lab| {
+        Box::pin(ritual_body(lab))
+    });
+}
+
+/// The dragon is killed, Alpha places a crystal by hand on the bedrock at each side of
+/// the portal (the flat world's rim block), and the respawn ritual runs: its final step
+/// explodes every ritual crystal at its own position.
+async fn ritual_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
+        "give Alpha minecraft:end_crystal 64",
+    ])
+    .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmd("execute in minecraft:the_end run kill @e[type=ender_dragon,limit=1]")
+        .await?;
+    lab.steps("death", 260).await?;
+    lab.cmd("execute in minecraft:the_end run forceload add -1 -1 1 1")
+        .await?;
+    lab.steps("loaded", 20).await?;
+    let from = lab.s.records().len();
+    // Alpha stands beside each bedrock (the item refuses a placement whose box contains
+    // an entity, Alpha included). The flat end's surface block is at y 3 (the end
+    // dimension builds from y 0), so the rim bedrock sits there; y 2 is tried first and
+    // refused (its top face is covered), y 3 places.
+    let mut placed = 0;
+    for (dx, dz, ax, az) in [(3, 0, 5, 0), (0, 3, 0, 5), (-3, 0, -5, 0), (0, -3, 0, -5)] {
+        for y in [2, 3] {
+            lab.cmd(&format!(
+                "execute in minecraft:the_end run setblock {dx} {y} {dz} minecraft:bedrock"
+            ))
+            .await?;
+            lab.cmd(&format!(
+                "execute in minecraft:the_end run tp Alpha {}.5 {} {}.5 0 0",
+                ax,
+                y + 1,
+                az
+            ))
+            .await?;
+            lab.s
+                .use_on_step(
+                    &format!("crystal {dx} {y} {dz}"),
+                    ALPHA,
+                    BlockPos::new(dx, y, dz),
+                    1,
+                )
+                .await?;
+            placed += 1;
+        }
+    }
+    ensure!(placed == 8, "placed {placed}");
+    let count_explosions = |lab: &Lab<'_>| {
+        (from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            .filter(|l| l.starts_with("explode ") && l.contains(" r 6 "))
+            .count()
+    };
+    let mut explosions = 0;
+    for chunk in 0..16 {
+        lab.steps(&format!("ritual {chunk}"), 50).await?;
+        explosions = count_explosions(lab);
+        if explosions >= 4 {
+            break;
+        }
+    }
+    ensure!(
+        explosions >= 4,
+        "{explosions} ritual explosions, expected at least one per side"
+    );
+    lab.window("the ritual explosions", from, Style::QUIET, &|l| {
+        (l.starts_with("explode ") && l.contains(" r 6 "))
+            .then(|| explosion_shape(l))
+            .flatten()
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn shield_blocks_crystal_explosion() {
+    differential_with(&end_setup(), "bosses_shield_blocks_crystal", |lab| {
+        Box::pin(shield_crystal_body(lab))
+    });
+}
+
+/// Alpha raises a shield facing a crystal two blocks east and the crystal is broken by a
+/// `/damage` naming Alpha: the explosion's damage event carries the crystal as its source
+/// position (the direct entity, removed), which is what the shield's blocking angle reads,
+/// and Alpha's health lines show the blocked blast. Alpha stays creative until the last
+/// moment (a survival player idling through the settles would be kicked for floating).
+async fn shield_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run fill 90 77 0 110 77 10 minecraft:stone",
+        "execute in minecraft:the_end run fill 90 78 0 110 81 10 minecraft:air",
+        "execute in minecraft:the_end run tp Alpha 100.5 78 5.5 -90 0",
+        "execute in minecraft:the_end run item replace entity Alpha weapon.offhand \
+         with minecraft:shield",
+        "execute in minecraft:the_end run effect give Alpha minecraft:resistance 60 4 true",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    summon_in(
+        lab,
+        "crystal",
+        "minecraft:the_end",
+        "end_crystal",
+        [102.5, 78.0, 5.5],
+        "{Tags:[\"c\"]}",
+    )
+    .await?;
+    lab.steps("crystal settle", 3).await?;
+    lab.cmd("gamemode survival Alpha").await?;
+    lab.s
+        .session(ALPHA)?
+        .use_item(InteractionHand::OffHand, -90.0, 0.0)
+        .await?;
+    lab.steps("raised", 10).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .command_step(
+            "damage",
+            "execute in minecraft:the_end run damage @e[tag=c,limit=1] 1 \
+             minecraft:player_attack by Alpha",
+        )
+        .await?;
+    lab.steps("blast", 10).await?;
+    lab.require_lines(from, "the crystal exploded", |l| l.starts_with("explode "))?;
+    lab.window(
+        "crystal blast on a raised shield",
+        from,
+        Style::QUIET,
+        &|l| {
+            if let Some(rest) = l.strip_prefix("damage_event ") {
+                let mut tokens = rest.splitn(4, ' ');
+                let _victim = tokens.next()?;
+                let kind = tokens.next()?;
+                let _cause_word = tokens.next()?;
+                let tail = tokens.next()?;
+                return Some(format!("damage_event <victim> {kind} cause {tail}"));
+            }
+            if l.starts_with("set_health ") {
+                return Some(mask(l, "set_health ", " "));
+            }
+            None
+        },
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn tnt_crystal_hurts_dragon() {
+    differential_with(&end_setup(), "bosses_tnt_crystal_hurts_dragon", |lab| {
+        Box::pin(tnt_crystal_dragon_body(lab))
+    });
+}
+
+/// The fight's hovering dragon heals from a crystal behind it; primed TNT beyond the
+/// crystal destroys it in the blast. The dragon is hurt by the blast (body) and by the
+/// crystal's head hit, told inside the crystal's hurt as officially: on both servers the
+/// loss exceeds the crystal's 10 alone.
+async fn tnt_crystal_dragon_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run tp Alpha 20.5 80.0 20.5 0 0",
+        "execute in minecraft:the_end run fill 8 79 0 14 79 12 minecraft:stone",
+        "execute in minecraft:the_end run fill 18 79 18 22 79 22 minecraft:stone",
+        "gamemode survival Alpha",
+    ])
+    .await?;
+    lab.steps("arrival", 20).await?;
+    // The dragon faces +z (yaw 180) with its head away from the crystal end, so the TNT
+    // blast reaches its body but not its head: the head takes only the crystal's hit.
+    lab.cmds(&[
+        "execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 10.5 80 5.5 180 0",
+        "execute in minecraft:the_end run data merge entity @e[type=ender_dragon,limit=1] \
+         {DragonPhase:10}",
+        "execute in minecraft:the_end run tag @e[type=ender_dragon,limit=1] add d",
+    ])
+    .await?;
+    lab.steps("settle", 20).await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:end_crystal 10.5 80 3.5 {Tags:[\"c\"]}",
+    )
+    .await?;
+    lab.s.run_ticks("wait", 200).await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:tnt 10.5 80 1.5 \
+         {fuse:8s,Motion:[0.0d,0.0d,0.0d]}",
+    )
+    .await?;
+    let before = health(lab, "d").await?;
+    let from = lab.s.records().len();
+    lab.steps("fuse", 30).await?;
+    let after = health(lab, "d").await?;
+    lab.require_lines(from, "the dragon was hurt", |l| {
+        l.starts_with("sound ") && l.contains("ender_dragon.hurt")
+    })?;
+    ensure!(
+        after < before,
+        "the dragon took no damage: {before} -> {after}"
+    );
+    // The blast reaches the body (a few health through the body rule) but not the head,
+    // so losing more than the crystal's 10 head damage proves the head hit landed on top
+    // of the blast damage, on both servers.
+    lab.out.push("## TNT crystal blast".to_owned());
+    lab.out.push(format!(
+        "  dragon lost over 10 health: {}",
+        before - after > 10.0
+    ));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn dragon_fight_start_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_dragon_fight_start_26_4", |lab| {
+        Box::pin(dragon_body_26_4(lab))
+    });
+}
+
+/// The 26.4 lane of [`dragon_body`]: bulk ticks (`tick step n` until the game time
+/// advances) instead of per-tick steps, whose `ticking_step` delimiter the 26.4 client
+/// session does not surface after the dimension change.
+async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_drops false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run gamerule respawn_radius 0",
+    ])
+    .await?;
+    let from = lab.s.records().len();
+    lab.s
+        .commands(&[
+            "execute in minecraft:the_end run forceload add -8 -8 8 8",
+            "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
+        ])
+        .await?;
+    lab.s
+        .settle_chunks(std::time::Duration::from_secs(1))
+        .await?;
+    lab.s.wait(std::time::Duration::from_secs(10)).await?;
+    lab.s.run_ticks("arrival", 80).await?;
+    lab.window("dragon fight start", from, Style::QUIET, &dragon_line);
     Ok(())
 }

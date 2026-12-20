@@ -1227,6 +1227,68 @@ fn the_mob_mut(entity: &mut Entity) -> &mut Mob {
     }
 }
 
+/// `LivingEntity.remove` runs every effect's `onMobRemoved` for a killed body: weaving
+/// places cobwebs around a mob's corpse (with `mob_griefing` on) and wind charged bursts.
+#[test]
+fn weaving_and_wind_charged_act_on_mob_death() {
+    use crate::living::effects::MobEffectInstance;
+
+    fn effect(name: &str) -> u32 {
+        u32::from(plank_data::effects::mob_effect_id(name).unwrap())
+    }
+    fn world_with_effect(name: &str, seed: i64) -> (MemoryWorld, i32) {
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        world.seed_randoms(seed, 5, 5);
+        let id = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob")
+        };
+        mob.living
+            .effects
+            .add(MobEffectInstance::new(effect(name), 600, 0));
+        (world, id)
+    }
+
+    // Weaving: some seed puts at least two cobwebs around the body.
+    let cobweb = plank_data::blocks::default_state("minecraft:cobweb").unwrap();
+    let mut webbed = false;
+    for seed in 0..100_i64 {
+        let (mut world, id) = world_with_effect("minecraft:weaving", seed);
+        super::remove_mob(&mut world, id, RemovalReason::Killed);
+        let webs = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |z| (x, z)))
+            .flat_map(|(x, z)| (63..=65).map(move |y| BlockPos::new(x, y, z)))
+            .filter(|pos| world.state(*pos) == cobweb)
+            .count();
+        if webs >= 2 {
+            webbed = true;
+            break;
+        }
+    }
+    assert!(webbed, "a killed weaving mob drops cobwebs");
+
+    // Wind charged: the breeze burst goes off at the body.
+    let (mut world, id) = world_with_effect("minecraft:wind_charged", 7);
+    super::remove_mob(&mut world, id, RemovalReason::Killed);
+    let burst = world
+        .context()
+        .events
+        .entities
+        .events()
+        .iter()
+        .any(|event| {
+            matches!(event, EntityEvent::Explode(outcome) if outcome.visuals == crate::world::explosion::ExplosionVisuals::BREEZE)
+        });
+    assert!(burst, "a killed wind-charged mob bursts");
+}
+
 /// MV-B2: 26.4 gives a new mob a yaw in degrees (`nextFloat × 360`); 26.3 stores a radians
 /// number in the degrees field (`nextFloat × 2π`).
 #[test]

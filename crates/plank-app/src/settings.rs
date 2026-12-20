@@ -117,6 +117,9 @@ pub struct ServerSettings {
     /// `status-contact-details`: contact text in the status answer; empty or absent leaves
     /// the `contact` field out.
     pub status_contact_details: Option<String>,
+    /// `hide-online-players` (vanilla `server.properties`, default false): the server-list
+    /// sample lists nobody.
+    pub hide_online_players: bool,
 }
 
 impl Default for ServerSettings {
@@ -160,6 +163,7 @@ impl Default for ServerSettings {
             lockstep: None,
             game_version: GameVersion::default(),
             status_contact_details: None,
+            hide_online_players: false,
         }
     }
 }

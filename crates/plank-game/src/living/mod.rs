@@ -89,6 +89,10 @@ pub trait LivingCtx {
     fn is_player(&self) -> bool {
         true
     }
+    /// Whether the living entity is a spectator (`LivingEntity.canFreeze` refuse them).
+    fn is_spectator(&self) -> bool {
+        false
+    }
     /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
     /// food consume sounds are skipped for a silent entity.
     fn is_silent(&self) -> bool {

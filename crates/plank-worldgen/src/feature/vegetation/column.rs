@@ -57,32 +57,43 @@ impl Placer for BlockColumn {
         &self,
         context: &mut FeatureContext<'_, '_>,
         random: &mut Random,
-        origin: BlockPos,
+        column_base: BlockPos,
     ) -> bool {
-        let level = &mut *context.level;
-        let mut heights: Vec<i32> = self
+        let feature_level = &mut *context.level;
+        // Every layer height is sampled first, before any placement draw.
+        let mut layer_heights: Vec<i32> = self
             .layers
             .iter()
-            .map(|(height, _)| height.sample(random))
+            .map(|(height_provider, _)| height_provider.sample(random))
             .collect();
-        let total: i32 = heights.iter().fold(0, |sum, h| sum.wrapping_add(*h));
-        if total == 0 {
+        let stack_total: i32 = layer_heights.iter().fold(0, |accumulator, layer_height| {
+            accumulator.wrapping_add(*layer_height)
+        });
+        if stack_total == 0 {
             return false;
         }
-        let mut next = step(origin, self.direction);
-        for y in 0..total {
-            if !self.allowed_placement.test(level, next) {
-                truncate(&mut heights, total, y, self.prioritize_tip);
+        let mut scan_pos = step(column_base, self.direction);
+        for scanned_depth in 0..stack_total {
+            if self.allowed_placement.test(feature_level, scan_pos) {
+                scan_pos = step(scan_pos, self.direction);
+            } else {
+                truncate(
+                    &mut layer_heights,
+                    stack_total,
+                    scanned_depth,
+                    self.prioritize_tip,
+                );
                 break;
             }
-            next = step(next, self.direction);
         }
-        let mut place = origin;
-        for (index, (_, provider)) in self.layers.iter().enumerate() {
-            for _ in 0..heights[index] {
-                let state = provider.state(level, random, place);
-                level.set_block(place, state, UPDATE_CLIENTS);
-                place = step(place, self.direction);
+        let mut build_pos = column_base;
+        for (layer_height, (_, layer_provider)) in
+            layer_heights.iter().copied().zip(self.layers.iter())
+        {
+            for _ in 0..layer_height {
+                let state = layer_provider.state(feature_level, random, build_pos);
+                feature_level.set_block(build_pos, state, UPDATE_CLIENTS);
+                build_pos = step(build_pos, self.direction);
             }
         }
         true

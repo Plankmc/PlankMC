@@ -785,6 +785,28 @@ mod hooks {
         state.player_died_from(1, &DamageSource::of("minecraft:generic"), true);
         assert_eq!(state.item_count(), 1);
     }
+
+    /// `Inventory.dropAll` drops the whole equipment, body (41) and saddle (42)
+    /// included, not only the 36 slots, armor and off hand.
+    #[test]
+    fn death_drops_the_body_and_saddle_slots() {
+        let (mut state, _recorder, _hooks) = hooked();
+        give(&mut state, 0, stone(5));
+        give(&mut state, 41, stone(2));
+        give(&mut state, 42, stone(3));
+        state.player_died_from(1, &DamageSource::of("minecraft:generic"), true);
+        assert_eq!(state.item_count(), 3, "every occupied slot drops");
+        for index in [0, 41, 42] {
+            assert!(
+                state.players[&1]
+                    .inventory()
+                    .items
+                    .stack(index)
+                    .is_some_and(|stack| stack.is_empty()),
+                "slot {index} was dropped, not wiped silently"
+            );
+        }
+    }
 }
 
 /// M11d MH: a command block minecart's queued command runs in the entity drain with

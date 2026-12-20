@@ -649,21 +649,25 @@ pub const POSE_CROUCHING: i32 = 5;
     reason = "vanilla compares the speed modifier exactly"
 )]
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>) {
-    let wanted = cx.moves.has_wanted();
-    let speed = cx.moves.speed_modifier;
-    let (pose, sprinting) = if wanted {
-        if speed == 0.6 {
-            (POSE_CROUCHING, false)
-        } else if speed == 1.33 {
-            (POSE_STANDING, true)
-        } else {
-            (POSE_STANDING, false)
+    let travelling_to_target = cx.moves.has_wanted();
+    let move_speed = cx.moves.speed_modifier;
+    // The standing default covers not travelling and every unmatched speed;
+    // travelling at an exact speed picks its case below, in order.
+    let mut chosen_pose = POSE_STANDING;
+    let mut sprint_flag = false;
+    if travelling_to_target {
+        match move_speed {
+            0.6 => {
+                chosen_pose = POSE_CROUCHING;
+            }
+            1.33 => {
+                sprint_flag = true;
+            }
+            _ => {}
         }
-    } else {
-        (POSE_STANDING, false)
-    };
-    set_pose(cx.mob, pose);
-    set_sprinting(cx.mob, sprinting);
+    }
+    set_pose(cx.mob, chosen_pose);
+    set_sprinting(cx.mob, sprint_flag);
 }
 
 /// `setPose(pose)`: the pose metadata, sent on change.

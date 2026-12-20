@@ -1122,6 +1122,16 @@ pub fn apply_darkness(
         .collect();
     let affected: Vec<i32> = candidates
         .into_iter()
+        // `addEffectToPlayersAround`: a source never darkens its allies.
+        .filter(|&player| {
+            source.is_none_or(|source| {
+                !crate::combat::sweep::is_allied_ref(
+                    world,
+                    source,
+                    crate::entity::EntityRef::Player(player),
+                )
+            })
+        })
         .filter(|&player| {
             let current = players.living(player).and_then(|living| {
                 living

@@ -63,12 +63,11 @@ use plank_net::{
 };
 use plank_ports::{
     AdminListStore, AdminLists, Authenticator, ChunkGenerator, IoCompletionSink, LevelId,
-    LevelSave, NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver,
-    ProfileKeyAuthority, ProfileLookup, ProfileResolver, ProxyForwarding, RconGateway,
-    ServerPropertiesStore, SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo,
-    WorldStorage,
+    LevelSave, NullAdminListStore, NullServerPropertiesStore, ProfileKeyAuthority, ProfileLookup,
+    ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore, SpawnPoint,
+    StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
-use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
@@ -261,19 +260,11 @@ impl LaunchConfig {
             game_version: plank.world.game_version,
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
+            hide_online_players: props.hide_online_players,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
-        let net = NetSettings {
-            bind: SocketAddr::new(ip, props.server_port),
-            compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
-            prevent_proxy_connections: props.prevent_proxy_connections,
-            accepts_transfers: props.accepts_transfers,
-            proxy_protocol: plank.proxies.proxy_protocol,
-            login_timeout: DEFAULT_LOGIN_TIMEOUT,
-            game_version: plank.world.game_version,
-            allowed_connection_ids: props.allowed_connection_ids.clone(),
-        };
+        let net = net_settings(props, ip, &plank);
         // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
         // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
         // password is refused when the listener starts.
@@ -558,6 +549,27 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config
 }
 
+/// The network settings from `server.properties` and `plank.toml`: the compression
+/// threshold, the connection caps, and the login throttle in milliseconds (Paper's
+/// `bukkit.yml` semantics: zero or negative disables it).
+fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> NetSettings {
+    NetSettings {
+        bind: SocketAddr::new(ip, props.server_port),
+        compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
+        prevent_proxy_connections: props.prevent_proxy_connections,
+        accepts_transfers: props.accepts_transfers,
+        proxy_protocol: plank.proxies.proxy_protocol,
+        login_timeout: DEFAULT_LOGIN_TIMEOUT,
+        connection_throttle: Duration::from_millis(
+            u64::try_from(plank.network.connection_throttle).unwrap_or(0),
+        ),
+        max_connections: usize::try_from(props.max_connections).unwrap_or(usize::MAX),
+        max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
+        game_version: plank.world.game_version,
+        allowed_connection_ids: props.allowed_connection_ids.clone(),
+    }
+}
+
 /// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).
 fn tick_cap(cap: std::num::NonZeroU32) -> usize {
     usize::try_from(cap.get()).unwrap_or(usize::MAX)
@@ -679,10 +691,8 @@ pub fn launch_cancellable(
             return Err(e);
         }
     };
-    let admin = admin_setup(&config, lists, Arc::clone(&admin_store));
-    warn_velocity_with_online_mode(&config);
-
     // The M5 driven adapters: Mojang session checks, the services key set and the name cache.
+    // The admin name resolution needs the cache and the profile client, so both come first.
     let profile_keys: Arc<dyn ProfileKeyAuthority> =
         ServicesKeys::start(auth_settings(&config.plank));
     let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
@@ -690,6 +700,15 @@ pub fn launch_cancellable(
         AuthClient::new(auth_settings(&config.plank))
             .with_offline_fallback(!config.settings.online_mode),
     );
+    let admin = admin_setup(
+        &config,
+        lists,
+        Arc::clone(&admin_store),
+        Arc::clone(&user_cache),
+        Arc::clone(&auth_client),
+    );
+    warn_velocity_with_online_mode(&config);
+
     let authenticator: Arc<dyn Authenticator> = auth_client.clone();
     let profile_resolver: Arc<dyn ProfileLookup> = auth_client;
     let forwarding: Arc<dyn ProxyForwarding> =
@@ -759,28 +778,23 @@ pub fn launch_cancellable(
     }))
 }
 
-/// Name resolution in online mode until the profile API lookup exists (M5 integration): only
-/// online players resolve (the admin commands look at them first); other names are unknown.
-struct NoProfileLookup;
-
-impl ProfileResolver for NoProfileLookup {
-    fn resolve(&self, _name: &str) -> Option<GameProfile> {
-        None
-    }
-}
-
-/// The admin lists' runtime setup: name resolution (offline profiles in offline mode, online
-/// players only in online mode until profile lookups exist) and the `server.properties` writer.
+/// The admin lists' runtime setup: name resolution through the user cache and the profile
+/// lookup (`CachedUserNameToIdResolver` with Paper's policy) and the `server.properties`
+/// writer. Proxy online mode is online mode or an authenticating proxy, as the login
+/// pipeline computes it.
 fn admin_setup(
     config: &LaunchConfig,
     lists: AdminLists,
     store: Arc<dyn AdminListStore>,
+    user_cache: Arc<dyn UserCache>,
+    auth_client: Arc<AuthClient>,
 ) -> AdminSetup {
-    let profiles: Arc<dyn ProfileResolver> = if config.settings.online_mode {
-        Arc::new(NoProfileLookup)
-    } else {
-        Arc::new(OfflineProfileResolver)
-    };
+    let proxy_online = config.settings.online_mode || config.settings.proxy_online_mode;
+    let profiles: Arc<dyn ProfileResolver> = Arc::new(plank_auth::CachedProfileResolver::new(
+        user_cache,
+        auth_client,
+        proxy_online,
+    ));
     let properties: Arc<dyn ServerPropertiesStore> = match &config.admin_dir {
         Some(dir) => Arc::new(PropertiesWriter::new(dir.join("server.properties"))),
         None => Arc::new(NullServerPropertiesStore),
@@ -1362,6 +1376,9 @@ mod tests {
                 accepts_transfers: false,
                 proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
+                connection_throttle: Duration::ZERO,
+                max_connections: plank_net::DEFAULT_MAX_CONNECTIONS,
+                max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
             },
@@ -1680,6 +1697,8 @@ mod tests {
         let mut props = Properties::default();
         props.set("prevent-proxy-connections", "true");
         props.set("accepts-transfers", "TRUE");
+        props.set("plank-max-connections", "7");
+        props.set("plank-max-connections-per-ip", "3");
         let parsed = ServerProperties::from_properties(&props).unwrap();
         let plank = plank_config((true, false, "secret"), (true, false));
         let config = LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone());
@@ -1688,6 +1707,18 @@ mod tests {
         assert!(config.net.accepts_transfers);
         assert_eq!(config.net.login_timeout, Duration::from_secs(30));
         assert_eq!(config.net.login_timeout, DEFAULT_LOGIN_TIMEOUT);
+        assert_eq!(config.net.max_connections, 7);
+        assert_eq!(config.net.max_connections_per_ip, 3);
+        let defaults = ServerProperties::from_properties(&Properties::default()).unwrap();
+        let config = LaunchConfig::from_parts(&defaults, None, Path::new("srv"), plank);
+        assert_eq!(
+            config.net.max_connections,
+            plank_net::DEFAULT_MAX_CONNECTIONS
+        );
+        assert_eq!(
+            config.net.max_connections_per_ip,
+            plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP
+        );
         assert_eq!(config.settings.online_mode, parsed.online_mode);
         assert!(config.settings.proxy_online_mode);
     }

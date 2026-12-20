@@ -266,16 +266,20 @@ pub fn parse_error_component(error: &CommandSyntaxError, command: &str) -> TextC
 /// `ContextChain.executeAll` with game executors: redirect stages run their Brigadier
 /// modifiers; the executable runs its game executor (or the plain Brigadier command). Once a
 /// forking stage was passed, failures are swallowed and the result counts successes.
+///
+/// The counts are vanilla's `ExecutionContext`: `max(1, max_command_sequence_length)` is the
+/// quota of one command execution and `max_command_forks` caps the sources one stage may
+/// produce. The quota is checked between queued entries, so the redirect stages of a chain
+/// that started all run (each one with a redirect modifier costs one) and only the commands
+/// stop once it is used up; one command costs one when it runs.
 fn run_chain(
     chain: &ContextChain<CommandSource>,
     exec: &mut Exec<'_>,
 ) -> Result<i32, CommandSyntaxError> {
     let ignore = |_: &Context, _: bool, _: i32| {};
-    // `Commands.executeCommandInContext`: one `ExecutionContext` per command, whose quota is
-    // `max(1, max_command_sequence_length)` and whose fork limit is `max_command_forks`.
-    // Every redirect stage and every executed command costs one; a stage that forks past the
-    // limit fails with `command.forkLimit`.
-    let mut quota = exec
+    // `Commands.executeCommandInContext`: one execution per command, with the source
+    // level's rules.
+    let command_limit = exec
         .state
         .game_rule_int("max_command_sequence_length")
         .unwrap_or(65536)
@@ -284,60 +288,91 @@ fn run_chain(
         .state
         .game_rule_int("max_command_forks")
         .unwrap_or(65536);
+    let original_source = exec.source.clone();
+    let mut quota = command_limit;
     let mut forked = false;
     let mut sources = vec![exec.source.clone()];
     let mut stage = chain.clone();
-    while stage.stage() == Stage::Modify {
-        let modifier = stage.top_context();
-        forked |= modifier.is_forked();
-        let mut next = Vec::new();
-        let registry = Arc::clone(&exec.registry);
-        let game_modifier = modifier
-            .redirect_modifier()
-            .and_then(|marker| registry.game_modifier(marker));
-        if modifier.redirect_modifier().is_some() {
-            if quota <= 0 {
-                return Ok(0);
+    let outcome = (|| -> Result<i32, CommandSyntaxError> {
+        // One chain is one queued entry: all its redirect stages are built before the next
+        // entry runs, so a used-up quota does not stop a later stage.
+        while stage.stage() == Stage::Modify {
+            let modifier = stage.top_context();
+            forked |= modifier.is_forked();
+            let has_modifier = modifier.redirect_modifier().is_some();
+            if has_modifier {
+                quota -= 1;
             }
-            quota -= 1;
-        }
-        for source in sources {
-            let added = match game_modifier {
-                Some(game_modifier) => {
-                    // The modifier reads the game through the stage's source.
-                    exec.source = source.clone();
-                    match game_modifier(&modifier.copy_for(source), exec) {
-                        Ok(more) => more,
-                        // A forked stage drops the source it failed for.
-                        Err(error) if !forked => return Err(error),
-                        Err(_) => Vec::new(),
+            let mut next = Vec::new();
+            let registry = Arc::clone(&exec.registry);
+            let game_modifier = modifier
+                .redirect_modifier()
+                .and_then(|marker| registry.game_modifier(marker));
+            for source in sources {
+                let added = match game_modifier {
+                    Some(game_modifier) => {
+                        // The modifier reads the game through the stage's source.
+                        exec.source = source.clone();
+                        match game_modifier(&modifier.copy_for(source), exec) {
+                            Ok(more) => more,
+                            // A forked stage drops the source it failed for.
+                            Err(error) if !forked => return Err(error),
+                            Err(_) => Vec::new(),
+                        }
+                    }
+                    None => ContextChain::run_modifier(modifier, source, &ignore, forked)?,
+                };
+                if has_modifier {
+                    // `BuildContexts` checks after each source, before adding its results:
+                    // reaching the limit is already an error.
+                    let produced = i64::try_from(next.len()).unwrap_or(i64::MAX)
+                        + i64::try_from(added.len()).unwrap_or(i64::MAX);
+                    if produced >= i64::from(fork_limit) {
+                        // The error goes to the original source, and a stage that forked
+                        // swallows it (`handleError` shows it only when not forked).
+                        exec.source = original_source.clone();
+                        if forked {
+                            return Ok(0);
+                        }
+                        return Err(command_error_key_with(
+                            "command.forkLimit",
+                            vec![TranslationArg::Int(fork_limit)],
+                        ));
                     }
                 }
-                None => ContextChain::run_modifier(modifier, source, &ignore, forked)?,
-            };
-            next.extend(added);
-            if i64::try_from(next.len()).unwrap_or(i64::MAX) >= i64::from(fork_limit) {
-                return Err(command_error_key_with(
-                    "command.forkLimit",
-                    vec![TranslationArg::Int(fork_limit)],
-                ));
+                next.extend(added);
             }
+            sources = next;
+            let Some(following) = stage.next_stage() else {
+                break;
+            };
+            stage = following;
         }
-        if next.is_empty() {
-            return Ok(0);
-        }
-        sources = next;
-        let Some(following) = stage.next_stage() else {
-            break;
-        };
-        stage = following;
+        run_executables(&stage, sources, forked, exec, &mut quota)
+    })();
+    // The queue loop stops (and says so) when it finds the quota used up, also when the
+    // last command used exactly the rest of it.
+    if quota <= 0 {
+        info!("command execution stopped: sequence length {command_limit} reached");
     }
+    outcome
+}
+
+/// The execute stage (one queued entry per source): the quota is checked before each, so at
+/// most the remaining quota of them run, in order; a command costs one when it runs.
+fn run_executables(
+    stage: &ContextChain<CommandSource>,
+    sources: Vec<CommandSource>,
+    forked: bool,
+    exec: &mut Exec<'_>,
+    quota: &mut i32,
+) -> Result<i32, CommandSyntaxError> {
     let mut result = 0i32;
     for source in sources {
-        if quota <= 0 {
-            return Ok(result);
+        if *quota <= 0 {
+            break;
         }
-        quota -= 1;
+        *quota -= 1;
         let context = stage.executable().copy_for(source.clone());
         exec.source = source;
         let registry = Arc::clone(&exec.registry);

@@ -119,13 +119,16 @@ pub enum DigReply {
 }
 
 /// What a digging packet or tick did beyond the outbox.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DigOutcome {
     /// Packets for the digger, in order.
     pub replies: Vec<DigReply>,
     /// Durability the main-hand tool lost (`ItemStack.mineBlock`: the `tool` component's
     /// `damage_per_block` when the block is not instant); the inventory applies it.
     pub tool_damage: i32,
+    /// Food exhaustion the break cost the digger (`Block.playerDestroy`'s 0.005, only on
+    /// the correct-tool non-creative path); the application applies it.
+    pub exhaustion: f32,
     /// Whether a block was broken.
     pub broke: bool,
     /// The break was refused as Paper refuses a cancelled `BlockBreakEvent` (the block and
@@ -543,6 +546,9 @@ pub fn destroy_block(
     let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
     out.tool_damage += mine_block_damage(&tool, adjusted);
     if changed && can_destroy {
+        // `Block.playerDestroy`: 0.005 of food exhaustion on this path (the correct tool,
+        // drops not prevented), reported to the application.
+        out.exhaustion += 0.005;
         let digger = Digger {
             block_drops,
             ..*digger
@@ -638,9 +644,9 @@ fn mine_block_damage(tool: &ItemStack, state: u16) -> i32 {
     }
 }
 
-/// `Block.playerDestroy`: the drops with the breaker's tool (stats and exhaustion are not
-/// modelled), plus ice's melt into water when not mined with Silk Touch over something that
-/// melts it.
+/// `Block.playerDestroy`: the drops with the breaker's tool (the exhaustion is reported
+/// by the caller), plus ice's melt into water when not mined with Silk Touch over
+/// something that melts it.
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per fact of the break"
