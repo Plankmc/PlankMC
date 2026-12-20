@@ -509,6 +509,7 @@ impl Tracking {
         players: &mut FxHashMap<ConnectionId, Player>,
         chunks: &crate::game::chunks::ChunkManager,
         mobs: &[MobWaypointView],
+        vehicle_passengers: &FxHashMap<i32, Vec<i32>>,
     ) {
         let mut order: Vec<(i32, ConnectionId)> = self
             .tracked
@@ -520,7 +521,7 @@ impl Tracking {
 
         for &(_, connection) in &order {
             self.sync_client_options(connection, players);
-            self.update_viewers(connection, &order, players);
+            self.update_viewers(connection, &order, players, vehicle_passengers);
             self.end_spin_pose(connection, players, chunks);
             self.send_changes(connection, players);
         }

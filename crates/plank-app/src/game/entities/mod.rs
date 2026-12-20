@@ -866,6 +866,13 @@ impl ServerState {
             )
             .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
+        // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
+        // built from the vehicle, so it names every passenger, not only the rider).
+        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = store
+            .iter()
+            .filter(|entity| !entity.base.passenger_ids.is_empty())
+            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
+            .collect();
         for id in ids {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
@@ -878,6 +885,11 @@ impl ServerState {
             let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if let Some(vehicle) = view.pairing.vehicle
+                && let Some(list) = passenger_lists.get(&vehicle)
+            {
+                view.pairing.vehicle_passengers.clone_from(list);
+            }
             if range > view.range {
                 view.range = range;
             }

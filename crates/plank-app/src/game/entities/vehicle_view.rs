@@ -60,21 +60,14 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
     // M11d MC/BT: the passenger diff (a mounted player or mob) is sent like a mob's.
     view.pairing.passengers.clone_from(&base.passenger_ids);
     view.pairing.vehicle = base.vehicle;
-    // Tracking review 2: the pairing also carries `set_passengers`, of the vehicle itself
-    // and of the vehicle it rides (a viewer that starts tracking it now must see the links
-    // inside the bundle, before any diff runs).
+    // Tracking review 2: the pairing also carries `set_passengers` of the vehicle itself
+    // (a viewer that starts tracking it now must see the links inside the bundle, before
+    // any diff runs). The packet of the vehicle it rides, with that vehicle's full
+    // passenger list, is added by the tracker at pairing time.
     if !base.passenger_ids.is_empty()
         && let Some(packet) = encode(&SetPassengers {
             vehicle: VarInt(base.id),
             passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
-        })
-    {
-        view.pairing.packets.push(packet);
-    }
-    if let Some(vehicle) = base.vehicle
-        && let Some(packet) = encode(&SetPassengers {
-            vehicle: VarInt(vehicle),
-            passengers: vec![VarInt(base.id)],
         })
     {
         view.pairing.packets.push(packet);
