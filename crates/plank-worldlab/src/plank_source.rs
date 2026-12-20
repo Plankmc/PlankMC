@@ -102,6 +102,9 @@ pub fn plank_server_gen(
         world.display()
     );
     std::fs::create_dir_all(&world).with_context(|| format!("creating {}", world.display()))?;
+    // The server folder must accept the EULA, as for any real start.
+    std::fs::write(out.join("eula.txt"), "eula=true\n")
+        .with_context(|| format!("writing eula.txt in {}", out.display()))?;
     let config = plank_server::LaunchConfig {
         settings: plank_app::ServerSettings {
             online_mode: false,
