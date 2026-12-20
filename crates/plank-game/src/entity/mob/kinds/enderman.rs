@@ -472,17 +472,27 @@ pub fn teleport_towards(
     nav: Option<&mut dyn Navigator>,
     target: &LivingFacts,
 ) -> bool {
-    let pos = cx.base().pos;
-    let half = f64::from(cx.base().height) * 0.5;
-    let dir = normalize(Vec3::new(
-        pos.x - target.pos.x,
-        pos.y + half - target.eye_pos.y,
-        pos.z - target.pos.z,
-    ));
-    let x = pos.x + (cx.e().next_double() - 0.5) * 8.0 - dir.x * 16.0;
-    let y = pos.y + f64::from(cx.e().next_int(16) - 8) - dir.y * 16.0;
-    let z = pos.z + (cx.e().next_double() - 0.5) * 8.0 - dir.z * 16.0;
-    teleport_to(cx, nav, x, y, z)
+    let from = cx.base().pos;
+    let separation = Vec3::new(
+        from.x - target.pos.x,
+        from.y + f64::from(cx.base().height) * 0.5 - target.eye_pos.y,
+        from.z - target.pos.z,
+    );
+    let dir = normalize(separation);
+    // Draw order matters: the direction is normalised first, then the x jitter,
+    // the y step and the z jitter come off the random in that order.
+    let jitter_span = 8.0;
+    let reach = 16.0;
+    let jitter_x = (cx.e().next_double() - 0.5) * jitter_span;
+    let step_y = f64::from(cx.e().next_int(16) - 8);
+    let jitter_z = (cx.e().next_double() - 0.5) * jitter_span;
+    teleport_to(
+        cx,
+        nav,
+        from.x + jitter_x - dir.x * reach,
+        from.y + step_y - dir.y * reach,
+        from.z + jitter_z - dir.z * reach,
+    )
 }
 
 /// `repeatedlyTryToTeleport`: up to 64 random teleports until one works (not as a passenger).
