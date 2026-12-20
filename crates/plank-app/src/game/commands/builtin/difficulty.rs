@@ -2,9 +2,10 @@
 //!
 //! * `difficulty`: `commands.difficulty.query` with the difficulty's display name, to the
 //!   source only; the result is the difficulty id.
-//! * `difficulty <d>`: the same difficulty fails with `commands.difficulty.failure`;
-//!   otherwise the difficulty is set ignoring the lock (`setDifficulty(d, true)`; hardcore
-//!   worlds stay hard) and `commands.difficulty.success` is broadcast. The result is 0.
+//! * `difficulty <d>`: the same difficulty (of the source's level, Paper's per-level
+//!   difficulty) fails with `commands.difficulty.failure`; otherwise that level's
+//!   difficulty is set ignoring the lock (`setDifficulty(level, d, true)`; hardcore worlds
+//!   stay hard) and `commands.difficulty.success` is broadcast. The result is 0.
 
 use plank_brigadier::{Requirement, literal};
 use plank_types::{Difficulty, TextComponent};

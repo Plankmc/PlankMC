@@ -420,17 +420,30 @@ impl StriderGoToLava {
     /// `start`: walks to the block above the lava, the give-up bookkeeping
     /// (`E.nextInt(E.nextInt(1200) + 1200) + 1200`).
     fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let target = self.block_pos;
+        let lava_block = self.block_pos;
+        // The destination is the centre of the block above the lava; the walk there
+        // starts before any of the give-up bookkeeping below.
+        let destination = (
+            f64::from(lava_block.x) + 0.5,
+            f64::from(lava_block.y + 1),
+            f64::from(lava_block.z) + 0.5,
+        );
         cx.nav.move_to_pos(
             cx.mob,
-            f64::from(target.x) + 0.5,
-            f64::from(target.y + 1),
-            f64::from(target.z) + 0.5,
+            destination.0,
+            destination.1,
+            destination.2,
             GO_TO_LAVA_SPEED,
         );
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200) + 1200;
-        self.max_stay_ticks = cx.mob.e().next_int(inner) + 1200;
+        self.max_stay_ticks = Self::draw_stay_limit(cx);
+    }
+
+    /// Draws the stay limit for the lava goal: the first draw widens the bound of
+    /// the second, and the second result is raised again.
+    fn draw_stay_limit(cx: &mut AiCx<'_, '_>) -> i32 {
+        let widened_bound = cx.mob.e().next_int(1200) + 1200;
+        cx.mob.e().next_int(widened_bound) + 1200
     }
 
     /// `MoveToBlockGoal.tick` with the lava block itself as the target

@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use crate::density::DensityVolume;
-use crate::random::{Random, RandomSource};
+use crate::random::{PositionalRandomFactory, Random, RandomSource};
 
 /// `Mth.floor(double)`: Java's saturating `(int)` narrowing, then one down for a negative
 /// fraction.
@@ -648,24 +648,17 @@ impl NormalNoise {
     /// `create(random)`: the two perlin stacks (each octave sampled twice, the second at
     /// `frequency × INPUT_FACTOR`) that this noise samples.
     pub fn create(&self, random: &mut Random) -> NoiseStack {
-        let first = random.fork_positional();
-        let second = random.fork_positional();
+        // Draw order matters: the plain fork is drawn before the stretched fork, and
+        // both are drawn before any octave is built.
+        let plain_fork = random.fork_positional();
+        let stretched_fork = random.fork_positional();
         let mut layers = Vec::with_capacity(self.octaves.len() * 2);
         for octave in &self.octaves {
-            let seed = octave.seed();
-            let first_noise = PerlinNoise::new(&mut first.from_hash_of(&seed));
-            let second_noise = PerlinNoise::new(&mut second.from_hash_of(&seed));
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let value_factor = (self.normalization_factor * octave.amplitude) as f32;
-            layers.push((
-                Box::new(first_noise) as Box<dyn Noise>,
-                octave.frequency,
-                value_factor,
-            ));
-            layers.push((
-                Box::new(second_noise) as Box<dyn Noise>,
-                octave.frequency * INPUT_FACTOR,
-                value_factor,
+            layers.extend(octave_layer_pair(
+                self.normalization_factor,
+                &plain_fork,
+                &stretched_fork,
+                octave,
             ));
         }
         NoiseStack::new(layers)
@@ -699,6 +692,34 @@ impl NormalNoise {
         }
         NoiseStack::new(layers)
     }
+}
+
+/// The two layers one octave contributes: a plain perlin built first, then its partner
+/// at the stretched frequency, both from the same seed hash and sharing the single
+/// narrowed value factor of the octave. The plain layer always precedes its partner.
+fn octave_layer_pair(
+    normalization_factor: f64,
+    plain_fork: &PositionalRandomFactory,
+    stretched_fork: &PositionalRandomFactory,
+    octave: &OctaveInfo,
+) -> [(Box<dyn Noise>, f64, f32); 2] {
+    let seed = octave.seed();
+    let plain_noise = PerlinNoise::new(&mut plain_fork.from_hash_of(&seed));
+    let stretched_noise = PerlinNoise::new(&mut stretched_fork.from_hash_of(&seed));
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+    let shared_factor = (normalization_factor * octave.amplitude) as f32;
+    [
+        (
+            Box::new(plain_noise) as Box<dyn Noise>,
+            octave.frequency,
+            shared_factor,
+        ),
+        (
+            Box::new(stretched_noise) as Box<dyn Noise>,
+            octave.frequency * INPUT_FACTOR,
+            shared_factor,
+        ),
+    ]
 }
 
 /// The perlin draws of one legacy nether fbm (`LegacyFbmInitializer`): the octave of
@@ -751,25 +772,65 @@ fn build_octaves(
     normalize: bool,
     amplitude_modifiers: &[f64],
 ) -> Vec<OctaveInfo> {
-    let mut frequency = 2.0f64.powi(base_octave);
-    let mut amplitude = base_amplitude;
-    if normalize {
-        amplitude *= 0.5f64.powi(1 - octave_count) / (0.5f64.powi(-octave_count) - 1.0);
-    }
+    let mut progression =
+        OctaveProgression::new(base_octave, base_amplitude, octave_count, normalize);
     let mut octaves = Vec::with_capacity(usize::try_from(octave_count).unwrap_or_default());
-    for i in 0..octave_count {
-        let modifier = get_amplitude_modifier(amplitude_modifiers, i);
-        if modifier != 0.0 {
-            octaves.push(OctaveInfo {
-                octave_index: base_octave + i,
-                frequency,
-                amplitude: amplitude * modifier,
-            });
-        }
-        frequency *= 2.0;
-        amplitude *= PERSISTENCE;
+    while let Some(entry) = progression.next_counted(amplitude_modifiers) {
+        octaves.push(entry);
     }
     octaves
+}
+
+/// The two progressions an octave list walks: spacing doubles each step and weight
+/// persists, whether or not the step is counted.
+struct OctaveProgression {
+    steps_left: i32,
+    step: i32,
+    base_octave: i32,
+    spacing: f64,
+    weight: f64,
+}
+
+impl OctaveProgression {
+    fn new(base_octave: i32, base_amplitude: f64, octave_count: i32, normalize: bool) -> Self {
+        // The first weight is the plain base amplitude, or, when normalizing, the base
+        // times the single quotient that spreads it over the octave count.
+        let weight = if normalize {
+            base_amplitude * (0.5f64.powi(1 - octave_count) / (0.5f64.powi(-octave_count) - 1.0))
+        } else {
+            base_amplitude
+        };
+        Self {
+            steps_left: octave_count,
+            step: 0,
+            base_octave,
+            spacing: 2.0f64.powi(base_octave),
+            weight,
+        }
+    }
+
+    /// The next counted octave: steps with a zero modifier leave no entry, but both
+    /// progressions still advance past them before the following step.
+    fn next_counted(&mut self, amplitude_modifiers: &[f64]) -> Option<OctaveInfo> {
+        loop {
+            if self.steps_left <= 0 {
+                return None;
+            }
+            let scale = get_amplitude_modifier(amplitude_modifiers, self.step);
+            let (step_spacing, step_weight, step_index) = (self.spacing, self.weight, self.step);
+            self.spacing *= 2.0;
+            self.weight *= PERSISTENCE;
+            self.steps_left -= 1;
+            self.step += 1;
+            if scale != 0.0 {
+                return Some(OctaveInfo {
+                    octave_index: self.base_octave + step_index,
+                    frequency: step_spacing,
+                    amplitude: step_weight * scale,
+                });
+            }
+        }
+    }
 }
 
 /// `getAmplitudeModifier`: 1.0 for an empty modifier list.
@@ -829,16 +890,27 @@ fn compute_parity_normalization_factor(
     octave_count: i32,
     amplitude_modifiers: &[f64],
 ) -> f64 {
-    let mut min_octave = i32::MAX;
-    let mut max_octave = i32::MIN;
-    for i in 0..octave_count {
-        let modifier = get_amplitude_modifier(amplitude_modifiers, i);
-        if modifier != 0.0 {
-            min_octave = min_octave.min(i);
-            max_octave = max_octave.max(i);
-        }
-    }
-    base_amplitude * 0.5 * TARGET_DEVIATION / parity_expected_deviation(max_octave - min_octave)
+    let span = span_of_active_octaves(octave_count, amplitude_modifiers);
+    // The product and quotient keep their original order: halved, scaled to the target
+    // deviation, then divided by the expected deviation of that span.
+    let halved = base_amplitude * 0.5;
+    let scaled = halved * TARGET_DEVIATION;
+    scaled / parity_expected_deviation(span)
+}
+
+/// The distance between the first and last octave whose modifier is not zero. The scan
+/// only matters through its ends, so each end is searched for directly; with no active
+/// octave the sentinels keep the span the accumulating scan used to produce.
+fn span_of_active_octaves(octave_count: i32, amplitude_modifiers: &[f64]) -> i32 {
+    let active = |step: i32| get_amplitude_modifier(amplitude_modifiers, step) != 0.0;
+    let first = (0..octave_count)
+        .find(|&step| active(step))
+        .unwrap_or(i32::MAX);
+    let last = (0..octave_count)
+        .rev()
+        .find(|&step| active(step))
+        .unwrap_or(i32::MIN);
+    last - first
 }
 
 /// `parityExpectedDeviation`.
@@ -897,27 +969,29 @@ impl BlendedNoise {
 
     /// `createFbmSet(random)`: the three smeared perlin stacks (min limit, max limit, main).
     pub fn create_fbm_set(&self, random: &mut Random) -> FbmSet {
-        let limit_smear_scale_y = self.y_multiplier() * self.smear_scale_multiplier;
-        let main_smear_scale_y = limit_smear_scale_y / self.y_factor;
+        // The limit scale is multiplied out first; the main scale derives from it by
+        // dividing out the y factor.
+        let limit_y = self.y_multiplier() * self.smear_scale_multiplier;
+        let main_y = limit_y / self.y_factor;
+        // Stacks are built minimum limit, maximum limit, then main, so their random
+        // draws happen in that order.
+        let low_limit = Arc::new(create_fbm(
+            random,
+            LIMIT_FIRST_OCTAVE,
+            limit_y,
+            LIMIT_FACTOR,
+        ));
+        let high_limit = Arc::new(create_fbm(
+            random,
+            LIMIT_FIRST_OCTAVE,
+            limit_y,
+            LIMIT_FACTOR,
+        ));
+        let main_stack = Arc::new(create_fbm(random, MAIN_FIRST_OCTAVE, main_y, MAIN_FACTOR));
         FbmSet {
-            min_limit: Arc::new(create_fbm(
-                random,
-                LIMIT_FIRST_OCTAVE,
-                limit_smear_scale_y,
-                LIMIT_FACTOR,
-            )),
-            max_limit: Arc::new(create_fbm(
-                random,
-                LIMIT_FIRST_OCTAVE,
-                limit_smear_scale_y,
-                LIMIT_FACTOR,
-            )),
-            main: Arc::new(create_fbm(
-                random,
-                MAIN_FIRST_OCTAVE,
-                main_smear_scale_y,
-                MAIN_FACTOR,
-            )),
+            min_limit: low_limit,
+            max_limit: high_limit,
+            main: main_stack,
         }
     }
 
@@ -1113,5 +1187,52 @@ mod tests {
         let mut random = Random::xoroshiro(1_234_567);
         let sampler = blended.compile(&mut random);
         let _ = sampler.sample(0, 0, 0);
+    }
+
+    #[test]
+    fn parity_normalization_uses_the_span_between_active_octaves() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let three_active = compute_parity_normalization_factor(1.0, 3, &[1.0, 1.0, 1.0]);
+        let ends_only = compute_parity_normalization_factor(1.0, 5, &[0.0, 1.0, 0.0, 1.0, 0.0]);
+        let one_active = compute_parity_normalization_factor(1.0, 3, &[0.0, 0.0, 1.0]);
+        // Only the first and last active octaves set the span: both lists span two steps.
+        assert_eq!(three_active.to_bits(), ends_only.to_bits());
+        assert_ne!(three_active.to_bits(), one_active.to_bits());
+        // Doubling the base amplitude doubles the factor exactly (a power-of-two scale).
+        let doubled = compute_parity_normalization_factor(2.0, 3, &[1.0, 1.0, 1.0]);
+        assert_eq!(doubled.to_bits(), (three_active * 2.0).to_bits());
+    }
+
+    #[test]
+    fn octave_building_advances_both_progressions_past_skipped_octaves() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let octaves = build_octaves(-1, 1.0, 4, false, &[1.0, 0.0, 2.0]);
+        let shape: Vec<(i32, f64, f64)> = octaves
+            .iter()
+            .map(|o| (o.octave_index, o.frequency, o.amplitude))
+            .collect();
+        // The zero modifier at step 1 leaves no entry, but frequency and amplitude still
+        // advance, and a missing modifier past the list counts as one.
+        assert_eq!(shape, [(-1, 0.5, 1.0), (1, 2.0, 0.5), (2, 4.0, 0.125)]);
+    }
+
+    #[test]
+    fn parity_base_amplitude_guards_zero_before_the_old_factor() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // No active octave: the fitted factor is zero and the guard answers 1.0 without
+        // ever asking for the old factor (whose span would be meaningless here).
+        assert_eq!(
+            compute_parity_base_amplitude(-7, &[0.0, 0.0]).to_bits(),
+            1.0f64.to_bits()
+        );
+        let amplitudes = [1.0, 1.0, 1.0];
+        let octaves = build_octaves(-7, 1.0, 3, true, &amplitudes);
+        let target: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
+        let fitted = compute_normalization_factor(target, &octaves);
+        let legacy = compute_parity_normalization_factor(1.0, 3, &amplitudes);
+        assert_eq!(
+            compute_parity_base_amplitude(-7, &amplitudes).to_bits(),
+            (legacy / fitted).to_bits()
+        );
     }
 }

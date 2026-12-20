@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use plank_ports::UserCache;
+use plank_types::GameProfile;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -112,6 +113,20 @@ impl UserCacheFile {
 impl UserCache for UserCacheFile {
     fn previous_name(&self, uuid: Uuid) -> Option<String> {
         self.names.lock().get(&uuid).map(|entry| entry.name.clone())
+    }
+
+    fn by_name(&self, name: &str) -> Option<GameProfile> {
+        let wanted = name.to_lowercase();
+        let now = unix_now();
+        self.names
+            .lock()
+            .iter()
+            .find(|(_, entry)| entry.expires_on >= now && entry.name.to_lowercase() == wanted)
+            .map(|(uuid, entry)| GameProfile {
+                id: *uuid,
+                name: entry.name.clone(),
+                properties: Vec::new(),
+            })
     }
 
     fn record(&self, name: &str, uuid: Uuid) {
@@ -891,6 +906,35 @@ mod tests {
             Some("Alex".to_owned())
         );
         assert!(!missing.join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn by_name_matches_ignoring_case_and_skips_expired_entries() {
+        let dir = TempDir::new("by-name");
+        let past = format_timestamp(now() - 60);
+        let future = format_timestamp(now() + 3_600);
+        write_cache(
+            dir.path(),
+            &format!(
+                r#"[
+                    {{"name":"Expired","uuid":"00000000-0000-0000-0000-000000000007",
+                      "expiresOn":"{past}"}},
+                    {{"name":"Steve","uuid":"00000000-0000-0000-0000-000000000008",
+                      "expiresOn":"{future}"}}
+                ]"#
+            ),
+        );
+        let cache = UserCacheFile::open_handle(dir.path());
+        assert_eq!(cache.by_name("expired"), None);
+        assert_eq!(
+            cache.by_name("sTeVe"),
+            Some(GameProfile {
+                id: Uuid::from_u128(8),
+                name: "Steve".to_owned(),
+                properties: Vec::new(),
+            })
+        );
+        assert_eq!(cache.by_name("nobody"), None);
     }
 
     #[test]

@@ -101,9 +101,11 @@ fn delimited(stack: &DelimitedStack) -> DelimitedParts<'_> {
     }
 }
 
-/// `handleSetCreativeModeSlot` (D20): the stack is decoded and validated first (a failure
-/// is a protocol error, like vanilla's decoder); then, in creative mode only, a valid slot
-/// takes the stack (no echo) and a negative slot drops it, throttled.
+/// `handleSetCreativeModeSlot` (D20): outside creative mode the packet is skipped before
+/// the stack codec ever runs (vanilla's `HAS_INFINITE_MATERIALS` modifier), so its stack
+/// is not decoded at all. In creative mode the stack is decoded and validated (a failure
+/// is a protocol error, like vanilla's decoder); a valid slot then takes the stack (no
+/// echo) and a negative slot drops it, throttled.
 fn set_creative_mode_slot(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -112,6 +114,9 @@ fn set_creative_mode_slot(
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };
+    if player.game_mode() != GameMode::Creative {
+        return;
+    }
     let (count, item, added, removed) = delimited(&packet.stack);
     let decoded = validate_creative_stack(&DelimitedStackRef {
         count,
@@ -130,7 +135,7 @@ fn set_creative_mode_slot(
             return;
         }
     };
-    if player.game_mode() != GameMode::Creative || !is_item_enabled(stack.item()) {
+    if !is_item_enabled(stack.item()) {
         return;
     }
     let slot = packet.slot;

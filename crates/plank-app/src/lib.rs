@@ -115,8 +115,9 @@ pub struct AppPorts {
 /// Shared, read-mostly state visible outside the game thread (status pings, login checks).
 #[derive(Debug, Default)]
 pub struct SharedState {
-    /// Online players as `(name, uuid)`, in join order.
-    pub players: Mutex<Vec<(String, uuid::Uuid)>>,
+    /// Online players as `(name, uuid, allows_listing)`, in join order; the flag is the
+    /// client's "Allow Server Listings" choice from its client information.
+    pub players: Mutex<Vec<(String, uuid::Uuid, bool)>>,
     /// Set once the server starts stopping: logins are rejected and late joins kicked, so no
     /// player enters the game after the shutdown sequence started (G12).
     pub stopping: AtomicBool,
@@ -207,6 +208,8 @@ pub struct Server {
     settings: Arc<ServerSettings>,
     shared: Arc<SharedState>,
     inbox: flume::Sender<Inbound>,
+    /// Network credits handed to each frontend (see [`GameInbox`]).
+    credit_rx: flume::Receiver<()>,
     ports: AppPorts,
 }
 
@@ -239,13 +242,19 @@ impl Server {
         let shared = Arc::new(SharedState::default());
         let admin = admin::AdminState::new(&settings, Arc::clone(&shared), admin);
         let io_sink = inbox.io_sink();
-        let GameInbox { tx, rx } = inbox;
+        let GameInbox {
+            tx,
+            rx,
+            credit_rx,
+            credit_tx,
+        } = inbox;
         let game = GameLoop::new(
             Arc::clone(&settings),
             Arc::clone(&shared),
             world,
             admin,
             rx,
+            credit_tx,
             &io_sink,
             ports.clone(),
         );
@@ -254,6 +263,7 @@ impl Server {
                 settings,
                 shared,
                 inbox: tx,
+                credit_rx,
                 ports,
             },
             game,
@@ -266,6 +276,7 @@ impl Server {
             Arc::clone(&self.settings),
             Arc::clone(&self.shared),
             self.inbox.clone(),
+            self.credit_rx.clone(),
             self.ports.clone(),
         )
     }

@@ -123,7 +123,7 @@ impl World {
             generator,
             chunks,
             uuid: info.world_uuid_of(level),
-            level_state: LevelState::new(info),
+            level_state: LevelState::for_level(info, level),
             debug: None,
             ticking: TickingView::default(),
             end_fight: (level == LevelId::END).then(|| {
