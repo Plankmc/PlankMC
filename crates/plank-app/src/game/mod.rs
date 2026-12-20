@@ -50,6 +50,7 @@ mod spawn_prep;
 mod spawning;
 mod stats;
 mod stopwatches;
+mod structure_blocks;
 mod tick_history;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
@@ -462,6 +463,9 @@ pub(crate) struct ServerState {
     lockstep: Option<lockstep::Mode>,
     /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
     map_index: plank_game::map::MapIndex,
+    /// The structure template manager's cache (`StructureTemplateManager`): templates by
+    /// id, `None` for an id no source has (cached, as vanilla caches the miss).
+    structure_templates: FxHashMap<String, Option<structure_blocks::TemplateData>>,
 }
 
 impl ServerState {
@@ -576,6 +580,7 @@ impl ServerState {
             custom_bossbars,
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
+            structure_templates: FxHashMap::default(),
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -815,6 +820,9 @@ impl ServerState {
             S::BlockEntityTagQuery(query) => self.block_entity_tag_query(connection, &query),
             S::EntityTagQuery(query) => self.entity_tag_query(connection, query),
             S::SetGameRule(packet) => self.set_game_rule_packet(connection, &packet),
+            S::SetStructureBlock(packet) => {
+                structure_blocks::set_structure_block(self, connection, &packet);
+            }
             // M9 R8: the crafter menu's slot toggles.
             S::ContainerSlotStateChanged(p) => containers::slot_state_changed(
                 self,

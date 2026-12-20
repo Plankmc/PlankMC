@@ -522,8 +522,9 @@ impl BlockBehaviour for Recorder {
         state: u16,
         pos: BlockPos,
         placer: Option<&Placer>,
+        item: Option<&plank_items::ItemStack>,
     ) {
-        vanilla().set_placed_by(world, state, pos, placer);
+        vanilla().set_placed_by(world, state, pos, placer, item);
     }
 
     fn is_signal_source(&self, state: u16) -> bool {

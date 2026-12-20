@@ -149,6 +149,132 @@ pub(super) fn decode(value: &Value) -> Result<Template, FeatureError> {
     Ok(Template::new(size, palettes, entities))
 }
 
+/// One file block before palette sorting: its position, palette index and block entity
+/// NBT.
+type RawBlock = ((i32, i32, i32), i32, Option<Compound>);
+
+/// Decodes a structure template file's NBT (`StructureTemplate.load`): the size list, one
+/// palette per `palettes` entry (or the single `palette`), the block list against each
+/// palette, and the entity infos. A block whose state index is past its palette is air; a
+/// palette state whose block is unknown is air.
+pub(super) fn decode_nbt(tag: &Compound) -> Template {
+    let triple = |key: &str| -> (i32, i32, i32) {
+        let ints = |index: usize| {
+            tag.list(key)
+                .and_then(|list| list.get(index))
+                .and_then(Tag::to_int)
+                .unwrap_or(0)
+        };
+        (ints(0), ints(1), ints(2))
+    };
+    let size = triple("size");
+    let blocks = tag.list("blocks").unwrap_or(&[]);
+    let palette_states = |states: &[Tag]| -> Vec<u16> {
+        states
+            .iter()
+            .map(|state| match state {
+                Tag::Compound(state) => read_block_state(state),
+                _ => 0,
+            })
+            .collect()
+    };
+    let palettes: Vec<Vec<u16>> = match tag.list("palettes") {
+        Some(lists) => lists
+            .iter()
+            .map(|palette| match palette {
+                Tag::List(states) => palette_states(states),
+                _ => Vec::new(),
+            })
+            .collect(),
+        None => vec![palette_states(tag.list("palette").unwrap_or(&[]))],
+    };
+    let infos: Vec<RawBlock> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Tag::Compound(block) => {
+                let pos = |index: usize| {
+                    block
+                        .list("pos")
+                        .and_then(|list| list.get(index))
+                        .and_then(Tag::to_int)
+                        .unwrap_or(0)
+                };
+                Some((
+                    (pos(0), pos(1), pos(2)),
+                    block.int("state").unwrap_or(0),
+                    block.compound("nbt").cloned(),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let palettes = palettes
+        .iter()
+        .map(|palette| {
+            sorted(infos.iter().map(|&(pos, index, ref nbt)| {
+                BlockInfo {
+                    pos: BlockPos::new(pos.0, pos.1, pos.2),
+                    state: usize::try_from(index)
+                        .ok()
+                        .and_then(|index| palette.get(index).copied())
+                        .unwrap_or(0),
+                    nbt: nbt.clone(),
+                }
+            }))
+        })
+        .collect();
+    let entities = tag
+        .list("entities")
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|entity| match entity {
+            Tag::Compound(entity) => {
+                let nbt = entity.compound("nbt")?.clone();
+                let doubles = |index: usize| {
+                    entity
+                        .list("pos")
+                        .and_then(|list| list.get(index))
+                        .and_then(Tag::to_double)
+                        .unwrap_or(0.0)
+                };
+                let ints = |index: usize| {
+                    entity
+                        .list("blockPos")
+                        .and_then(|list| list.get(index))
+                        .and_then(Tag::to_int)
+                        .unwrap_or(0)
+                };
+                Some(EntityInfo {
+                    pos: (doubles(0), doubles(1), doubles(2)),
+                    block_pos: BlockPos::new(ints(0), ints(1), ints(2)),
+                    nbt,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    Template::new(size, palettes, entities)
+}
+
+/// `NbtUtils.readBlockState`: the block the `id` names (air when it is missing or unknown),
+/// with its `properties` applied where they name a real property value.
+fn read_block_state(tag: &Compound) -> u16 {
+    let Some(id) = tag.string("id") else {
+        return 0;
+    };
+    let Some(mut state) = plank_data::blocks::default_state(id) else {
+        return 0;
+    };
+    if let Some(properties) = tag.compound("properties") {
+        for (key, value) in properties.iter() {
+            if let Some(value) = value.as_str() {
+                state = crate::feature::provider::with_property(state, key, value);
+            }
+        }
+    }
+    state
+}
+
 /// `buildInfoList`: full blocks, then the other blocks, then the blocks with NBT; each sorted
 /// by y, x, z.
 fn sorted(blocks: impl Iterator<Item = BlockInfo>) -> Vec<BlockInfo> {
@@ -297,6 +423,93 @@ pub(crate) fn typed(value: &Value) -> Result<Tag, FeatureError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structure::template::BlockInfo;
+
+    fn ints(values: [i32; 3]) -> Tag {
+        Tag::List(values.iter().map(|v| Tag::Int(*v)).collect())
+    }
+
+    #[test]
+    fn decode_nbt_reads_a_template_file() {
+        // The file format: size, one palette, blocks against it, entities. The placement
+        // order is full blocks, then the others, then the ones with NBT (each y, x, z);
+        // a state index past the palette is air.
+        let stairs = Compound::new().with("id", "minecraft:oak_stairs").with(
+            "properties",
+            Compound::new()
+                .with("facing", "east")
+                .with("half", "bottom")
+                .with("shape", "straight")
+                .with("waterlogged", "false"),
+        );
+        let chest = Compound::new().with("id", "minecraft:chest");
+        let tag = Compound::new()
+            .with("size", ints([3, 1, 1]))
+            .with(
+                "palette",
+                Tag::List(vec![
+                    Tag::Compound(Compound::new().with("id", "minecraft:stone")),
+                    Tag::Compound(stairs),
+                    Tag::Compound(chest),
+                ]),
+            )
+            .with(
+                "blocks",
+                Tag::List(vec![
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([2, 0, 0]))
+                            .with("state", 2)
+                            .with("nbt", Compound::new().with("id", "minecraft:chest")),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([0, 0, 0]))
+                            .with("state", 0),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([1, 0, 0]))
+                            .with("state", 1),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("pos", ints([9, 9, 9]))
+                            .with("state", 9),
+                    ),
+                ]),
+            )
+            .with(
+                "entities",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with(
+                            "pos",
+                            Tag::List(vec![Tag::Double(0.5), Tag::Double(0.0), Tag::Double(0.5)]),
+                        )
+                        .with("blockPos", ints([0, 0, 0]))
+                        .with("nbt", Compound::new().with("id", "minecraft:armor_stand")),
+                )]),
+            )
+            .with("DataVersion", 5023);
+        let template = decode_nbt(&tag);
+        assert_eq!(template.raw_size(), (3, 1, 1));
+        assert_eq!(template.palette_count(), 1);
+        let blocks: Vec<BlockInfo> = template.palettes[0].clone();
+        assert_eq!(blocks.len(), 4);
+        let positions: Vec<(i32, i32, i32)> =
+            blocks.iter().map(|b| (b.pos.x, b.pos.y, b.pos.z)).collect();
+        // Stone (full) first, then stairs and the out-of-range air by position, chest
+        // (with NBT) last.
+        assert_eq!(positions, [(0, 0, 0), (1, 0, 0), (9, 9, 9), (2, 0, 0)]);
+        assert_eq!(
+            blocks[3].nbt.as_ref().unwrap().string("id"),
+            Some("minecraft:chest")
+        );
+        assert_eq!(blocks[2].state, 0, "an out-of-range index is air");
+        assert_eq!(template.entities.len(), 1);
+        assert_eq!(template.entities[0].pos, (0.5, 0.0, 0.5));
+    }
 
     #[test]
     fn typed_nbt_keeps_the_wrapped_types() {

@@ -107,4 +107,9 @@ fn searge_writes_its_output_without_a_command() {
         Some(Tag::String("#itzlipofutzli".into()))
     );
     assert_eq!(success_count(&world, id), 1);
+    assert_eq!(
+        last_execution(&world, id),
+        NO_LAST_EXECUTION,
+        "Searge returns before the last-execution update"
+    );
 }

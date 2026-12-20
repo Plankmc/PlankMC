@@ -48,10 +48,15 @@ pub(crate) fn update_tag(kind: u32, state: u16, saved: &Compound) -> Option<Comp
         "minecraft:beacon" => beacon(saved, &mut tag),
         "minecraft:skull" => skull(saved, &mut tag),
         "minecraft:banner" => banner(saved, &mut tag),
-        "minecraft:structure_block"
-        | "minecraft:jigsaw"
-        | "minecraft:test_block"
-        | "minecraft:test_instance_block" => custom_data(saved, &mut tag),
+        // Structure blocks (`getUpdateTag` is `saveCustomOnly`): every field, with the
+        // load defaults for what the saved compound lacks, so the client screen reads a
+        // complete block entity when the structure screen opens.
+        "minecraft:structure_block" => {
+            plank_game::blocks::structure_block::Fields::decode(saved).encode(&mut tag);
+        }
+        "minecraft:jigsaw" | "minecraft:test_block" | "minecraft:test_instance_block" => {
+            custom_data(saved, &mut tag);
+        }
         "minecraft:end_gateway" => end_gateway(saved, &mut tag),
         "minecraft:conduit" => copy_uuid(saved, &mut tag, "Target"),
         "minecraft:campfire" => {
@@ -446,7 +451,6 @@ mod tests {
             ("minecraft:brushable_block", "minecraft:suspicious_sand"),
             ("minecraft:decorated_pot", "minecraft:decorated_pot"),
             ("minecraft:trial_spawner", "minecraft:trial_spawner"),
-            ("minecraft:structure_block", "minecraft:structure_block"),
         ] {
             assert_eq!(
                 tag_of(kind_name, block_name, Compound::new()),
@@ -663,7 +667,6 @@ mod tests {
             .with("mode", "SAVE")
             .with("posY", 1);
         for (kind_name, block_name) in [
-            ("minecraft:structure_block", "minecraft:structure_block"),
             ("minecraft:jigsaw", "minecraft:jigsaw"),
             ("minecraft:test_block", "minecraft:test_block"),
             (
@@ -674,6 +677,29 @@ mod tests {
             let tag = tag_of(kind_name, block_name, custom.clone());
             assert_eq!(tag.as_ref(), Some(&custom), "{kind_name}");
         }
+    }
+
+    #[test]
+    fn structure_block_tag_is_the_full_field_set() {
+        // `getUpdateTag` is `saveCustomOnly` over the loaded entity: every field is sent,
+        // with the load defaults for the keys the saved compound lacks.
+        let custom = Compound::new()
+            .with("name", "minecraft:test")
+            .with("mode", "SAVE")
+            .with("posY", 1);
+        let tag = tag_of(
+            "minecraft:structure_block",
+            "minecraft:structure_block",
+            custom.clone(),
+        )
+        .unwrap();
+        let mut want = Compound::new();
+        plank_game::blocks::structure_block::Fields::decode(&custom).encode(&mut want);
+        assert_eq!(tag, want);
+        assert_eq!(tag.string("author"), Some(""));
+        assert_eq!(tag.int("posX"), Some(0));
+        assert_eq!(tag.get("showboundingbox"), Some(&Tag::Byte(1)));
+        assert_eq!(tag.float("integrity"), Some(1.0));
     }
 
     #[test]

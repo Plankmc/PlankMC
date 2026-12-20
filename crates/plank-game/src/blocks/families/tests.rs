@@ -1712,3 +1712,41 @@ fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
             .is_none_or(plank_nbt::Compound::is_empty)
     );
 }
+
+/// A fresh command block entity saves every `BaseCommandBlock` and `CommandBlockEntity`
+/// key with its vanilla default (`CommandBlockEntity.saveAdditional` over
+/// `BaseCommandBlock.save`): the repeating block starts automatic, the impulse and chain
+/// blocks do not; `LastOutput`, `CustomName` and `LastExecution` are absent.
+#[test]
+fn a_fresh_command_block_saves_its_vanilla_defaults() {
+    use plank_nbt::Tag;
+
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|r| r.id_of("minecraft:command_block"))
+        .unwrap();
+    for (block_name, auto) in [
+        ("command_block", 0),
+        ("repeating_command_block", 1),
+        ("chain_command_block", 0),
+    ] {
+        let entity =
+            super::block_entity::new_for_block(kind, s(block_name), BlockPos::new(1, 64, 2))
+                .unwrap();
+        let nbt = &entity.nbt;
+        assert_eq!(nbt.string("Command"), Some(""), "{block_name}");
+        assert_eq!(nbt.int("SuccessCount"), Some(0), "{block_name}");
+        assert_eq!(nbt.byte("TrackOutput"), Some(1), "{block_name}");
+        assert_eq!(nbt.byte("UpdateLastExecution"), Some(1), "{block_name}");
+        assert_eq!(nbt.byte("powered"), Some(0), "{block_name}");
+        assert_eq!(nbt.byte("conditionMet"), Some(0), "{block_name}");
+        assert_eq!(nbt.byte("auto"), Some(auto), "{block_name}");
+        for absent in ["CustomName", "LastOutput", "LastExecution"] {
+            assert!(nbt.get(absent).is_none(), "{block_name}: {absent} saved");
+        }
+        assert_eq!(
+            nbt.get("components"),
+            Some(&Tag::Compound(plank_nbt::Compound::new())),
+            "{block_name}"
+        );
+    }
+}

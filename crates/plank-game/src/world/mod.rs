@@ -189,6 +189,10 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The plain-text name of the player placing a block in progress, as a structure block
+    /// reads it for its `author` (`StructureBlock.setPlacedBy`'s `createdBy`): lent by the
+    /// application for one use, `None` otherwise.
+    pub placer_name: Option<String>,
     /// The crossbow's charging sound flags (M10b B34, X1 S10): fields of vanilla's shared
     /// `CrossbowItem` instance, so one pair per server, not per player.
     pub crossbow_sounds: CrossbowSoundFlags,
@@ -387,6 +391,7 @@ impl WorldContext {
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            placer_name: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),
             gateway_cooldowns: std::collections::HashMap::new(),
@@ -518,6 +523,9 @@ pub struct Rules {
     pub spawn_wardens: bool,
     /// `show_advancement_messages` (default on): completing an advancement is announced in chat.
     pub show_advancement_messages: bool,
+    /// `send_command_feedback` (default on): a command block placed without block-entity
+    /// data takes it as its `TrackOutput` (`CommandBlock.setPlacedBy`).
+    pub send_command_feedback: bool,
     /// `global_sound_events` (default on): a global level event reaches every player
     /// (`ServerLevel.globalLevelEvent`).
     pub global_sound_events: bool,
@@ -564,6 +572,7 @@ impl Default for Rules {
             raids: true,
             spawn_wardens: true,
             show_advancement_messages: true,
+            send_command_feedback: true,
             global_sound_events: true,
         }
     }

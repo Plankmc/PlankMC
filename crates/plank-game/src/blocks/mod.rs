@@ -27,6 +27,7 @@ pub mod brittle_ice;
 pub mod cake;
 pub mod cauldron;
 pub mod classes;
+pub mod command_block;
 pub mod composter;
 pub mod contact;
 pub mod coral;
@@ -47,6 +48,7 @@ pub mod sculk;
 pub mod shape_update;
 pub mod shelf;
 pub mod sign;
+pub mod structure_block;
 pub mod support;
 pub mod tnt;
 pub mod weathering;
@@ -195,15 +197,17 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
         let _ = (world, state, pos, kind);
     }
 
-    /// `setPlacedBy`: `state` was just placed at `pos` by `placer` (`None`: a dispenser).
+    /// `setPlacedBy`: `state` was just placed at `pos` by `placer` (`None`: a dispenser)
+    /// with `item` (the stack placed, when the placer carries one).
     fn set_placed_by(
         &self,
         world: &mut dyn BlockWorld,
         state: u16,
         pos: BlockPos,
         placer: Option<&Placer>,
+        item: Option<&plank_items::ItemStack>,
     ) {
-        let _ = (world, state, pos, placer);
+        let _ = (world, state, pos, placer, item);
     }
 
     /// `attack`: the player with entity id `player` started digging `state` at `pos`.

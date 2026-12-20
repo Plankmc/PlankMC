@@ -136,7 +136,7 @@ impl PlayerActionKind {
     /// The 26.3 ordinal (the list before 26.4 inserted [`Self::CancelUseItem`]).
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // at most 8
     pub fn ordinal(self) -> i32 {
-        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
     }
 
     /// The wire ordinal of `version`, `None` for an action that version does not have
@@ -316,6 +316,330 @@ impl Decode for SignUpdate {
             pos,
             lines,
             side: SignSide::decode(input)?,
+        })
+    }
+}
+
+/// `StructureBlockEntity.UpdateType`, written with `writeEnum` (a `VarInt` ordinal; an
+/// ordinal out of range is a decode error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StructureUpdateType {
+    /// 0: only the fields change.
+    #[default]
+    UpdateData,
+    /// 1: save the area.
+    SaveArea,
+    /// 2: load the area.
+    LoadArea,
+    /// 3: detect the area's size from corner blocks.
+    ScanArea,
+}
+
+impl StructureUpdateType {
+    const ALL: [Self; 4] = [
+        Self::UpdateData,
+        Self::SaveArea,
+        Self::LoadArea,
+        Self::ScanArea,
+    ];
+
+    /// The wire ordinal.
+    pub fn ordinal(self) -> i32 {
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
+    }
+
+    fn from_ordinal(ordinal: i32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(ordinal).ok()?).copied()
+    }
+}
+
+impl Encode for StructureUpdateType {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.ordinal()).encode(out)
+    }
+}
+
+impl Decode for StructureUpdateType {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let ordinal = VarInt::decode(input)?.0;
+        Self::from_ordinal(ordinal).ok_or(DecodeError::InvalidValue {
+            what: "structure block update type",
+            value: ordinal.into(),
+        })
+    }
+}
+
+/// `StructureMode`, by its packet ordinal (the declaration order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StructureModeKind {
+    /// 0: `save`.
+    Save,
+    /// 1: `load`.
+    #[default]
+    Load,
+    /// 2: `corner`.
+    Corner,
+    /// 3: `data`.
+    Data,
+}
+
+impl StructureModeKind {
+    const ALL: [Self; 4] = [Self::Save, Self::Load, Self::Corner, Self::Data];
+
+    /// The wire ordinal.
+    pub fn ordinal(self) -> i32 {
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
+    }
+
+    fn from_ordinal(ordinal: i32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(ordinal).ok()?).copied()
+    }
+}
+
+impl Encode for StructureModeKind {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.ordinal()).encode(out)
+    }
+}
+
+impl Decode for StructureModeKind {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let ordinal = VarInt::decode(input)?.0;
+        Self::from_ordinal(ordinal).ok_or(DecodeError::InvalidValue {
+            what: "structure mode",
+            value: ordinal.into(),
+        })
+    }
+}
+
+/// `Mirror`, by its packet ordinal (the declaration order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StructureMirror {
+    /// 0: `none`.
+    #[default]
+    None,
+    /// 1: `left_right`.
+    LeftRight,
+    /// 2: `front_back`.
+    FrontBack,
+}
+
+impl StructureMirror {
+    const ALL: [Self; 3] = [Self::None, Self::LeftRight, Self::FrontBack];
+
+    /// The wire ordinal.
+    pub fn ordinal(self) -> i32 {
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
+    }
+
+    fn from_ordinal(ordinal: i32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(ordinal).ok()?).copied()
+    }
+}
+
+impl Encode for StructureMirror {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.ordinal()).encode(out)
+    }
+}
+
+impl Decode for StructureMirror {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let ordinal = VarInt::decode(input)?.0;
+        Self::from_ordinal(ordinal).ok_or(DecodeError::InvalidValue {
+            what: "structure mirror",
+            value: ordinal.into(),
+        })
+    }
+}
+
+/// `Rotation`, by its stream id (`ByteBufCodecs.idMapper` with the wrapping
+/// `ByIdMap.OutOfBoundsStrategy.WRAP`: an id out of range wraps modulo 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StructureRotation {
+    /// Id 0: `none`.
+    #[default]
+    None,
+    /// Id 1: `clockwise_90`.
+    Clockwise90,
+    /// Id 2: `180` (clockwise 180).
+    Clockwise180,
+    /// Id 3: `counterclockwise_90`.
+    Counterclockwise90,
+}
+
+impl StructureRotation {
+    const ALL: [Self; 4] = [
+        Self::None,
+        Self::Clockwise90,
+        Self::Clockwise180,
+        Self::Counterclockwise90,
+    ];
+
+    /// The wire id.
+    pub fn ordinal(self) -> i32 {
+        i32::try_from(Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0)).unwrap_or(0)
+    }
+
+    fn from_id(id: i32) -> Self {
+        Self::ALL[id.rem_euclid(4) as usize]
+    }
+}
+
+impl Encode for StructureRotation {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.ordinal()).encode(out)
+    }
+}
+
+impl Decode for StructureRotation {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self::from_id(VarInt::decode(input)?.0))
+    }
+}
+
+/// The largest per-axis offset a structure block area may start at (the packet clamps the
+/// offset bytes to this range).
+pub const MAX_STRUCTURE_OFFSET: i32 = 48;
+
+/// The largest per-axis size of a structure block area (the packet clamps the size bytes
+/// to `0..=MAX_STRUCTURE_SIZE`).
+pub const MAX_STRUCTURE_SIZE: i32 = 48;
+
+/// `minecraft:set_structure_block`: the structure screen's fields for the block at `pos`,
+/// and the update to perform. The offset and size travel as bytes and are clamped on
+/// decode (-48..=48 and 0..=48 per axis), as is the integrity (0..=1); the four switches
+/// travel as one flags byte (ignore entities 1, show air 2, show bounding box 4, strict 8).
+#[derive(Debug, Clone, PartialEq, Packet)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the packet carries four independent switches in one flags byte"
+)]
+#[packet(id = sb::SET_STRUCTURE_BLOCK)]
+pub struct SetStructureBlock {
+    /// The block.
+    pub pos: BlockPos,
+    /// What to do after applying the fields.
+    pub update_type: StructureUpdateType,
+    /// The mode to set.
+    pub mode: StructureModeKind,
+    /// The structure name.
+    pub name: String,
+    /// The area offset from the block.
+    pub offset: (i32, i32, i32),
+    /// The area size.
+    pub size: (i32, i32, i32),
+    /// The mirror.
+    pub mirror: StructureMirror,
+    /// The rotation.
+    pub rotation: StructureRotation,
+    /// The metadata ("custom data tag name").
+    pub data: String,
+    /// The integrity (0..=1 after decode).
+    pub integrity: f32,
+    /// The seed.
+    pub seed: i64,
+    /// Whether entities are ignored when loading.
+    pub ignore_entities: bool,
+    /// Whether invisible blocks are shown in save mode.
+    pub show_air: bool,
+    /// Whether the bounding box is shown.
+    pub show_bounding_box: bool,
+    /// Whether placement is strict (the shape is known).
+    pub strict: bool,
+}
+
+fn clamp_axis(value: i32, min: i32, max: i32) -> i32 {
+    value.clamp(min, max)
+}
+
+fn write_axis_byte(value: i32, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    u8::try_from(value.rem_euclid(256)).unwrap_or(0).encode(out)
+}
+
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "the wire byte is a signed axis value"
+)]
+fn read_axis_byte(input: &mut &[u8], min: i32, max: i32) -> Result<i32, DecodeError> {
+    let byte = u8::decode(input)?;
+    #[allow(clippy::cast_sign_loss)]
+    let signed = i32::from(byte as i8);
+    Ok(clamp_axis(signed, min, max))
+}
+
+impl Encode for SetStructureBlock {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.pos.encode(out)?;
+        self.update_type.encode(out)?;
+        self.mode.encode(out)?;
+        crate::types::write_string(&self.name, 32767, out)?;
+        for value in [self.offset.0, self.offset.1, self.offset.2] {
+            write_axis_byte(value, out)?;
+        }
+        for value in [self.size.0, self.size.1, self.size.2] {
+            write_axis_byte(value, out)?;
+        }
+        self.mirror.encode(out)?;
+        self.rotation.encode(out)?;
+        crate::types::write_string(&self.data, 128, out)?;
+        self.integrity.encode(out)?;
+        VarLong(self.seed).encode(out)?;
+        let mut flags = 0u8;
+        if self.ignore_entities {
+            flags |= 1;
+        }
+        if self.show_air {
+            flags |= 2;
+        }
+        if self.show_bounding_box {
+            flags |= 4;
+        }
+        if self.strict {
+            flags |= 8;
+        }
+        flags.encode(out)
+    }
+}
+
+impl Decode for SetStructureBlock {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let pos = BlockPos::decode(input)?;
+        let update_type = StructureUpdateType::decode(input)?;
+        let mode = StructureModeKind::decode(input)?;
+        let name = BoundedString::<32767>::decode(input)?.0;
+        let offset = (
+            read_axis_byte(input, -MAX_STRUCTURE_OFFSET, MAX_STRUCTURE_OFFSET)?,
+            read_axis_byte(input, -MAX_STRUCTURE_OFFSET, MAX_STRUCTURE_OFFSET)?,
+            read_axis_byte(input, -MAX_STRUCTURE_OFFSET, MAX_STRUCTURE_OFFSET)?,
+        );
+        let size = (
+            read_axis_byte(input, 0, MAX_STRUCTURE_SIZE)?,
+            read_axis_byte(input, 0, MAX_STRUCTURE_SIZE)?,
+            read_axis_byte(input, 0, MAX_STRUCTURE_SIZE)?,
+        );
+        let mirror = StructureMirror::decode(input)?;
+        let rotation = StructureRotation::decode(input)?;
+        let data = BoundedString::<128>::decode(input)?.0;
+        let integrity = f32::decode(input)?.clamp(0.0, 1.0);
+        let seed = VarLong::decode(input)?.0;
+        let flags = u8::decode(input)?;
+        Ok(Self {
+            pos,
+            update_type,
+            mode,
+            name,
+            offset,
+            size,
+            mirror,
+            rotation,
+            data,
+            integrity,
+            seed,
+            ignore_entities: flags & 1 != 0,
+            show_air: flags & 2 != 0,
+            show_bounding_box: flags & 4 != 0,
+            strict: flags & 8 != 0,
         })
     }
 }
@@ -1090,6 +1414,75 @@ mod tests {
                 sequence: VarInt(sequence),
             };
             prop_assert_eq!(decode_exact::<UseItemOn>(&enc(&use_on)).unwrap(), use_on);
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_sign_loss,
+        reason = "the raw bytes are signed axis values on purpose"
+    )]
+    fn set_structure_block_round_trip_and_clamps() {
+        let packet = SetStructureBlock {
+            pos: BlockPos::new(1, 64, -2),
+            update_type: StructureUpdateType::SaveArea,
+            mode: StructureModeKind::Save,
+            name: "minecraft:example".to_owned(),
+            offset: (-48, 1, 48),
+            size: (0, 48, 3),
+            mirror: StructureMirror::LeftRight,
+            rotation: StructureRotation::Clockwise90,
+            data: "meta".to_owned(),
+            integrity: 0.5,
+            seed: -7,
+            ignore_entities: true,
+            show_air: false,
+            show_bounding_box: true,
+            strict: true,
+        };
+        round_trip(&packet);
+        assert_eq!(
+            encode_packet(&packet).unwrap()[0],
+            u8::try_from(sb::SET_STRUCTURE_BLOCK).unwrap()
+        );
+        assert_eq!(
+            serverbound(&packet),
+            Serverbound::SetStructureBlock(packet.clone())
+        );
+
+        // The decode clamps the offset bytes to -48..=48, the size bytes to 0..=48 and
+        // the integrity to 0..=1, and the rotation id wraps (ByIdMap WRAP).
+        //
+        // Body layout: pos (8 bytes), update type (1), mode (1), name (length byte +
+        // 17 chars), six offset/size bytes, mirror (1), rotation (1), data (length
+        // byte + "meta"), integrity (4 BE), seed, flags.
+        let mut raw = enc(&packet);
+        let offset_at = 8 + 1 + 1 + 1 + 17;
+        raw[offset_at] = 100u8; // offset x byte -> 48
+        raw[offset_at + 1] = (-100i8) as u8; // offset y byte -> -48
+        raw[offset_at + 3] = (-5i8) as u8; // size x byte -> 0
+        raw[offset_at + 4] = 99; // size y byte -> 48
+        let decoded = decode_exact::<SetStructureBlock>(&raw).unwrap();
+        assert_eq!(decoded.offset, (48, -48, 48));
+        assert_eq!(decoded.size, (0, 48, 3));
+
+        // An integrity past 1 clamps, and a rotation id past 3 wraps modulo 4.
+        let mirror_at = offset_at + 6;
+        raw[mirror_at + 1] = 5;
+        let integrity_at = mirror_at + 2 + 1 + 4;
+        raw[integrity_at..integrity_at + 4].copy_from_slice(&2.0f32.to_be_bytes());
+        let decoded = decode_exact::<SetStructureBlock>(&raw).unwrap();
+        assert_eq!(decoded.integrity, 1.0);
+        assert_eq!(decoded.rotation, StructureRotation::Clockwise90);
+
+        // An enum ordinal out of range is a decode error (update type, mode, mirror).
+        for at in [8, 9, mirror_at] {
+            let mut bad = enc(&packet);
+            bad[at] = 9;
+            assert!(
+                decode_exact::<SetStructureBlock>(&bad).is_err(),
+                "ordinal 9 at byte {at} must not decode"
+            );
         }
     }
 }

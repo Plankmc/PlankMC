@@ -613,6 +613,13 @@ fn custom_stat_objective_adds_and_reads() {
                 state.scoreboard.board.objective("blockedstat").is_some(),
                 "{version}: {answer}"
             );
+            // Unset: vanilla errors (`commands.scoreboard.players.get.null`).
+            let answer = console(&mut state, "scoreboard players get Alex blockedstat");
+            assert!(
+                answer.contains("Can't get value of blockedstat for Alex; none is set"),
+                "{version}: {answer}"
+            );
+            console(&mut state, "scoreboard players set Alex blockedstat 0");
             let answer = console(&mut state, "scoreboard players get Alex blockedstat");
             assert!(
                 answer.contains('0') && answer.contains("[blockedstat]"),

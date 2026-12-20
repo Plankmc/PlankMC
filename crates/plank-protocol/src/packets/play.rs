@@ -49,8 +49,9 @@ pub use advancement::{
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
     ChunksBiomes, InteractionHand, LevelEvent, OpenBook, OpenSignEditor, PlayerAction,
-    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SignSide, SignUpdate, Sound,
-    SoundEventRef, StopSound, UseItem, UseItemOn,
+    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetStructureBlock, SignSide,
+    SignUpdate, Sound, SoundEventRef, StopSound, StructureMirror, StructureModeKind,
+    StructureRotation, StructureUpdateType, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -1202,6 +1203,7 @@ serverbound_enum! {
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SetGameRule(SetGameRule),
+        SetStructureBlock(SetStructureBlock),
         SignUpdate(SignUpdate),
         SpectatorAction(SpectatorAction),
         UseItem(UseItem),
