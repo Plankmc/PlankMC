@@ -112,6 +112,9 @@ impl ServerState {
         environment.nether_portal_spawns_piglin = nether_portal_spawns_piglin;
         environment.nether_ceiling_void_damage_height =
             self.settings.nether_ceiling_void_damage_height;
+        environment.enable_zombie_pigmen_portal_spawns =
+            self.settings.enable_zombie_pigmen_portal_spawns;
+        environment.nerf_pigmen_from_nether_portals = self.settings.nerf_pigmen_from_nether_portals;
         // M11a (design D6): the entity loot sequences, seeded once with the world seed.
         if !self.entities.loot_sequences_seeded {
             self.entities.loot_sequences_seeded = true;

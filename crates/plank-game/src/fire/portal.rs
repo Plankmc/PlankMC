@@ -22,7 +22,8 @@
 //! removes the whole portal in the same action, block by block through the shape updates. Its
 //! random tick spawns zombified piglins when monsters may spawn, the difficulty is not
 //! peaceful, `gameplay/nether_portal_spawns_piglin` holds, `nextInt(2000)` is under the
-//! difficulty id and a non-spectator player is within 128 blocks of the chunk ([`random_tick`]).
+//! difficulty id and a non-spectator player is within 128 blocks of the chunk ([`random_tick`]);
+//! Paper's portal piglin switches can turn the spawns off or leave them unaware.
 //!
 //! **Travel** (M12, package Q2): [`process`] times an entity's stay in a portal, [`forcer`]
 //! finds or builds the nether portal at the other end, [`end`] builds the end's arrival
@@ -306,7 +307,11 @@ pub fn random_tick(
     let _ = state;
     let difficulty = world.context_ref().environment.difficulty;
     let rules = world.context_ref().rules;
-    if !(rules.spawn_mobs && rules.spawn_monsters)
+    if !world
+        .context_ref()
+        .environment
+        .enable_zombie_pigmen_portal_spawns
+        || !(rules.spawn_mobs && rules.spawn_monsters)
         || difficulty <= 0
         || !world.context_ref().environment.nether_portal_spawns_piglin
     {
@@ -354,6 +359,15 @@ pub fn random_tick(
         crate::hooks::SpawnReason::Structure,
         &mut group,
     );
+    // Paper's nerf switch: the portal piglin is spawned, but unaware (`Mob.aware`).
+    if world
+        .context_ref()
+        .environment
+        .nerf_pigmen_from_nether_portals
+        && let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
+    {
+        mob.mob.aware = false;
+    }
     // `entity.setPortalCooldown()`: a mob's dimension changing delay.
     entity.base.portal_cooldown = process::dimension_changing_delay(false);
     crate::entity::mob::spawn::add_mob(world, entity, crate::hooks::SpawnReason::Structure);

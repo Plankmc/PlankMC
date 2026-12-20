@@ -273,6 +273,8 @@ impl LaunchConfig {
                     Some(i32::try_from(height).unwrap_or(i32::MAX))
                 }
             },
+            enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
+            nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

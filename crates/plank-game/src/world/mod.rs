@@ -670,6 +670,12 @@ pub struct Environment {
     /// Paper's `environment.nether-ceiling-void-damage-height` (disabled, `None`, by
     /// default): refreshed from the server settings by the application.
     pub nether_ceiling_void_damage_height: Option<i32>,
+    /// Spigot's `enable-zombie-pigmen-portal-spawns` (default true): nether portals
+    /// spawn zombified piglins on their random tick. Refreshed from the settings.
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    /// Paper's `entities.behavior.nerf-pigmen-from-nether-portals` (default false):
+    /// portal-spawned piglins are unaware. Refreshed from the settings.
+    pub nerf_pigmen_from_nether_portals: bool,
 }
 
 impl Environment {
@@ -710,6 +716,8 @@ impl Default for Environment {
             creaking_active: false,
             nether_portal_spawns_piglin: false,
             nether_ceiling_void_damage_height: None,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
         }
     }
 }

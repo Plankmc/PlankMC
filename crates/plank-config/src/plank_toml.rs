@@ -179,6 +179,12 @@ pub struct PortalsConfig {
     /// default): the Y at or above which the nether's void hurt falls, portals stop
     /// linking, and no portal is built.
     pub nether_ceiling_void_damage_height: NetherCeilingHeight,
+    /// `enable-zombie-pigmen-portal-spawns` (Spigot's per-world switch, default true):
+    /// whether nether portals spawn zombified piglins on their random tick at all.
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    /// `nerf-pigmen-from-nether-portals` (Paper's `entities.behavior` switch, default
+    /// false): portal-spawned piglins are spawned unaware (no AI).
+    pub nerf_pigmen_from_nether_portals: bool,
 }
 
 /// Paper's `IntOr.Disabled` ceiling height: a Y level, or `"disabled"`.
@@ -219,6 +225,8 @@ impl Default for PortalsConfig {
             portal_create_radius: 16,
             portal_search_vanilla_dimension_scaling: true,
             nether_ceiling_void_damage_height: NetherCeilingHeight::Disabled,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
         }
     }
 }
@@ -649,6 +657,15 @@ mod tests {
         );
         assert!(load_text("[portals]\nnether-ceiling-void-damage-height = -1\n").is_err());
         assert!(load_text("[portals]\nnether-ceiling-void-damage-height = \"off\"\n").is_err());
+        // The portal piglin switches: Spigot's spawn switch (on by default) and Paper's
+        // AI switch (off by default).
+        assert!(config.enable_zombie_pigmen_portal_spawns);
+        assert!(!config.nerf_pigmen_from_nether_portals);
+        let piglins = load_text("[portals]\nnerf-pigmen-from-nether-portals = true\n").unwrap();
+        assert!(piglins.portals.nerf_pigmen_from_nether_portals);
+        assert!(piglins.portals.enable_zombie_pigmen_portal_spawns);
+        let off = load_text("[portals]\nenable-zombie-pigmen-portal-spawns = false\n").unwrap();
+        assert!(!off.portals.enable_zombie_pigmen_portal_spawns);
     }
 
     /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.
