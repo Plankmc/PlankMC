@@ -363,39 +363,31 @@ fn can_replace(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 fn can_host_frame(
     world: &dyn BlockWorld,
     origin: BlockPos,
-    (along, side): ((i32, i32), (i32, i32)),
-    shift: i32,
+    (direction, clockwise): ((i32, i32), (i32, i32)),
+    offset: i32,
     loaded: &mut HashSet<ChunkPos>,
 ) -> bool {
-    // Width by height, up to the first failing cell; each cell records its chunk before
-    // it is read (reading it would load the chunk).
-    for across in -1..3 {
-        for up in -1..4 {
-            let cell = BlockPos::new(
-                origin.x + along.0 * across + side.0 * shift,
-                origin.y + up,
-                origin.z + along.1 * across + side.1 * shift,
+    for width in -1..3 {
+        for height in -1..4 {
+            let pos = BlockPos::new(
+                origin.x + direction.0 * width + clockwise.0 * offset,
+                origin.y + height,
+                origin.z + direction.1 * width + clockwise.1 * offset,
             );
-            loaded.insert(cell.chunk());
-            if !frame_cell_accepts(world, cell, up) {
+            loaded.insert(pos.chunk());
+            let state = world.state(pos);
+            if !is_destroyable(state) {
+                return false;
+            }
+            if height < 0 && !is_solid(state) {
+                return false;
+            }
+            if height >= 0 && !can_replace(world, pos) {
                 return false;
             }
         }
     }
     true
-}
-
-/// Whether one frame cell may be filled: destroyable first, then solid below the frame or replaceable from it up.
-fn frame_cell_accepts(world: &dyn BlockWorld, pos: BlockPos, height: i32) -> bool {
-    let state = world.state(pos);
-    if !is_destroyable(state) {
-        return false;
-    }
-    if height < 0 {
-        is_solid(state)
-    } else {
-        can_replace(world, pos)
-    }
 }
 
 /// Paper's `BlockStateListPopulator`: writes kept in order, a position written again moving
