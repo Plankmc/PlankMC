@@ -458,22 +458,42 @@ impl FleeSunGoal {
     /// `getHidePos`: ten tries of `E` offsets (x and z −10..9, y −3..2) for a position
     /// without sky whose walk target value is negative.
     fn hide_pos(mob: &mut MobCtx<'_>) -> Option<Vec3> {
-        let origin = mob.base().block_pos();
-        for _ in 0..10 {
-            let random = mob.e();
-            let dx = random.next_int(20) - 10;
-            let dy = random.next_int(6) - 3;
-            let dz = random.next_int(20) - 10;
-            let pos = BlockPos::new(origin.x + dx, origin.y + dy, origin.z + dz);
-            if !can_see_sky(&*mob.world, pos) && walk_target_value(mob, pos) < 0.0 {
-                return Some(Vec3::new(
-                    f64::from(pos.x) + 0.5,
-                    f64::from(pos.y),
-                    f64::from(pos.z) + 0.5,
-                ));
+        let feet_block = mob.base().block_pos();
+        let mut tries_left = 10;
+        while tries_left > 0 {
+            tries_left -= 1;
+            if let Some(shelter) = Self::shelter_try(mob, feet_block) {
+                return Some(shelter);
             }
         }
         None
+    }
+
+    /// One shelter try around `feet_block`: three draws (sideways, vertical, sideways),
+    /// accepted when the spot sees no sky and its walk value is negative; the result is
+    /// the bottom centre of the accepted block.
+    fn shelter_try(mob: &mut MobCtx<'_>, feet_block: BlockPos) -> Option<Vec3> {
+        let random = mob.e();
+        // Draw order matters: sideways, vertical, sideways.
+        let (east_offset, vertical_offset, south_offset) = (
+            random.next_int(20) - 10,
+            random.next_int(6) - 3,
+            random.next_int(20) - 10,
+        );
+        let candidate = BlockPos::new(
+            feet_block.x + east_offset,
+            feet_block.y + vertical_offset,
+            feet_block.z + south_offset,
+        );
+        // Sky first: an open candidate never reaches the walk-value test.
+        if can_see_sky(&*mob.world, candidate) || walk_target_value(mob, candidate) >= 0.0 {
+            return None;
+        }
+        Some(Vec3::new(
+            f64::from(candidate.x) + 0.5,
+            f64::from(candidate.y),
+            f64::from(candidate.z) + 0.5,
+        ))
     }
 
     /// `canContinueToUse`: the navigation is not done.
