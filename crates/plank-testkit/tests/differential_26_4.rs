@@ -1442,6 +1442,13 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
             "Bukkit.Aware",
             "Plank stores Paper's activation state; it is session metadata, not entity content",
         ),
+        (
+            "Paper.SpawnReason",
+            "Paper's Entity.load assigns the load-default spawn reason (SPAWNER for a \
+             mob-spawner mob, NATURAL for a non-persistent animal or fish, else DEFAULT) \
+             and its save stamps it back; the official server writes no such key, so an \
+             entity loaded from a vanilla world gains it in Plank's save",
+        ),
     ],
     ..AllowedDifferences::NONE
 };
