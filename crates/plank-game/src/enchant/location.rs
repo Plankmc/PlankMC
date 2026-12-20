@@ -609,6 +609,17 @@ fn fluid_id(fluid: plank_data::physics::Fluid) -> Option<u32> {
     plank_items::registry::id_of("minecraft:fluid", name)
 }
 
+/// Whether `stack` is the ominous banner, by its full item details (the same item with the
+/// same components as the instance a raid hands its leaders).
+fn is_ominous_banner(stack: &ItemStack) -> bool {
+    static BANNER: std::sync::OnceLock<ItemStack> = std::sync::OnceLock::new();
+    if stack.is_empty() {
+        return false;
+    }
+    let banner = BANNER.get_or_init(crate::entity::mob::kinds::illager::ominous_banner);
+    stack.is_same_item_same_components(banner)
+}
+
 /// The facts of `entity` the world knows: a player from [`BlockWorld::players`] (position,
 /// ground, sneaking, creative flight, game mode), a stored entity from the entity store.
 pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<EntityFacts> {
@@ -635,6 +646,9 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 saturation: 5.0,
                 experience_level: 0,
             });
+            if let Some(vehicle) = player.vehicle {
+                facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);
+            }
             Some(facts)
         }
         EntityRef::Stored(id) => {
@@ -660,11 +674,30 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                     facts.sheep = Some((sheep.color, sheep.sheared));
                 }
                 facts.cube_size = mob.species.cube().map(|cube| cube.size);
+                if let Some(raider) = mob.species.raider() {
+                    // `Raider.isCaptain`: a patrol leader wearing the ominous banner.
+                    // `Raider.hasRaid`: a current raid, or one near its position.
+                    let head = mob.mob.equipment.get(EquipmentSlot::Head);
+                    let captain = raider.patrol_leader && is_ominous_banner(head);
+                    let nearby = world.raid_store().is_some_and(|store| {
+                        store
+                            .get_nearby_raid(
+                                block_containing(base.pos),
+                                crate::village::raid::VALID_RAID_RADIUS_SQR,
+                            )
+                            .is_some()
+                    });
+                    facts.raider = Some((raider.raid.is_some() || nearby, captain));
+                }
                 facts.equipment = super::EQUIPMENT_ORDER
                     .iter()
                     .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
                     .filter(|(_, stack)| !stack.is_empty())
                     .collect();
+            }
+            // `Entity.getVehicle`: the stored record it rides, facts and all.
+            if let Some(vehicle) = base.vehicle {
+                facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);
             }
             Some(facts)
         }
