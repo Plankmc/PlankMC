@@ -118,7 +118,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use plank_config::PlankConfig;
 use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
@@ -2268,7 +2268,8 @@ pub struct TickScript<'a> {
     server: &'a TickServer,
     /// The version the players speak.
     version: plank_data::GameVersion,
-    rcon: Rcon,
+    /// Taken out while a command runs on the helper thread (see `rcon_command`).
+    rcon: Option<Rcon>,
     players: Vec<TickPlayer>,
     options: RenderOptions,
     extras: RenderExtras,
@@ -2322,7 +2323,7 @@ impl<'a> TickScript<'a> {
         let mut script = Self {
             server,
             version: server.version,
-            rcon,
+            rcon: Some(rcon),
             players: joined,
             options: RenderOptions::default(),
             extras: RenderExtras::default(),
@@ -2444,7 +2445,7 @@ impl<'a> TickScript<'a> {
 
     /// Runs `command` through RCON between ticks and settles; nothing is recorded (set-up).
     pub async fn command(&mut self, command: &str) -> Result<String> {
-        let answer = self.rcon.command(command)?;
+        let answer = self.rcon_command(command).await?;
         self.settle().await?;
         Ok(answer)
     }
@@ -2454,10 +2455,56 @@ impl<'a> TickScript<'a> {
     pub async fn commands(&mut self, commands: &[&str]) -> Result<Vec<String>> {
         let mut answers = Vec::new();
         for command in commands {
-            answers.push(self.rcon.command(command)?);
+            answers.push(self.rcon_command(command).await?);
         }
         self.settle().await?;
         Ok(answers)
+    }
+
+    /// The RCON connection, for the synchronous queries that cannot read the players while
+    /// they wait ([`TickScript::query`], [`TickScript::game_time`]).
+    fn rcon(&mut self) -> Result<&mut Rcon> {
+        self.rcon.as_mut().context("RCON is busy")
+    }
+
+    /// Runs one command on the RCON connection while reading every player: a real client
+    /// answers keep-alives from its network thread even while the test waits for a command, so
+    /// a long command (a tick batch or a save on a loaded machine) must not leave them
+    /// unanswered (the server kicks a client whose keep-alive stays unanswered).
+    async fn rcon_command(&mut self, command: &str) -> Result<String> {
+        let mut rcon = self.rcon.take().context("RCON is busy")?;
+        let sent = command.to_owned();
+        let handle = std::thread::spawn(move || {
+            let reply = rcon.command(&sent);
+            (rcon, reply)
+        });
+        // A short first window keeps fast commands fast; the window grows so a long one is
+        // checked only now and then.
+        let mut window = Duration::from_millis(2);
+        let mut read_error = None;
+        while !handle.is_finished() {
+            // A script without players has nothing to read; wait instead of spinning.
+            let read = if self.players.is_empty() {
+                tokio::time::sleep(window).await;
+                Ok(())
+            } else {
+                self.read_all(Some(window)).await
+            };
+            if let Err(e) = read {
+                read_error = Some(e);
+                break;
+            }
+            window = (window * 2).min(Duration::from_millis(50));
+        }
+        // Still join after a read error: the command owns the connection until it returns.
+        let (rcon, reply) = handle
+            .join()
+            .map_err(|_| anyhow!("the RCON command thread panicked"))?;
+        self.rcon = Some(rcon);
+        if let Some(e) = read_error {
+            return Err(e);
+        }
+        reply
     }
 
     /// Adds a row of the script's own, reported after the records (labels used before get a
@@ -2494,7 +2541,7 @@ impl<'a> TickScript<'a> {
     /// until quiet as an action labelled `label`.
     pub async fn command_step(&mut self, label: &str, command: &str) -> Result<String> {
         let marks = self.begin();
-        let answer = self.rcon.command(command)?;
+        let answer = self.rcon_command(command).await?;
         self.end(label, &marks).await?;
         Ok(answer)
     }
@@ -2546,9 +2593,9 @@ impl<'a> TickScript<'a> {
     /// Runs one game tick (`tick step 1`) and records what every player received after its
     /// `ticking_step` until quiet.
     pub async fn step(&mut self, label: &str) -> Result<&StepRecord> {
-        let start_time = self.game_time()?;
+        let start_time = self.game_time_pumped().await?;
         let marks = self.begin();
-        let answer = self.rcon.command("tick step 1")?;
+        let answer = self.rcon_command("tick step 1").await?;
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step 1 answered {answer:?}");
         }
@@ -2578,7 +2625,7 @@ impl<'a> TickScript<'a> {
         // for the tick's game time to advance, reading every client so a slow tick is not cut
         // off by the quiet window before its packets arrive.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.game_time()? < start_time + 1 {
+        while self.game_time_pumped().await? < start_time + 1 {
             if Instant::now() >= deadline {
                 bail!("tick step 1: the game time did not advance past {start_time}");
             }
@@ -2629,12 +2676,15 @@ impl<'a> TickScript<'a> {
 
     /// The game time (`time query gametime`, the last number of the answer).
     pub fn game_time(&mut self) -> Result<i64> {
-        let answer = self.rcon.command("time query gametime")?;
-        answer
-            .split(|c: char| !c.is_ascii_digit() && c != '-')
-            .rfind(|t| !t.is_empty())
-            .and_then(|t| t.parse().ok())
-            .with_context(|| format!("time query gametime answered {answer:?}"))
+        let answer = self.rcon()?.command("time query gametime")?;
+        parse_game_time(&answer)
+    }
+
+    /// The game time, read through [`TickScript::rcon_command`] so the players are read while
+    /// the query waits.
+    async fn game_time_pumped(&mut self) -> Result<i64> {
+        let answer = self.rcon_command("time query gametime").await?;
+        parse_game_time(&answer)
     }
 
     /// Runs `n` game ticks at once (`tick step n`, at the normal rate), waits until the game
@@ -2643,9 +2693,9 @@ impl<'a> TickScript<'a> {
     /// stretches of a timeline that no one compares tick by tick; [`TickScript::steps_run`]
     /// counts the `n` ticks.
     pub async fn run_ticks(&mut self, label: &str, n: u32) -> Result<&StepRecord> {
-        let start = self.game_time()?;
+        let start = self.game_time_pumped().await?;
         let marks = self.begin();
-        let answer = self.rcon.command(&format!("tick step {n}"))?;
+        let answer = self.rcon_command(&format!("tick step {n}")).await?;
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step {n} answered {answer:?}");
         }
@@ -2653,7 +2703,7 @@ impl<'a> TickScript<'a> {
             std::time::Instant::now() + Duration::from_millis(u64::from(n) * 50) + RUN_TICKS_MARGIN;
         loop {
             self.read_all(Some(Duration::from_millis(100))).await?;
-            let now = self.game_time()?;
+            let now = self.game_time_pumped().await?;
             if now >= start + i64::from(n) {
                 break;
             }
@@ -2719,9 +2769,10 @@ impl<'a> TickScript<'a> {
             "tellraw {player} [{{text:\"{marker}\"}},{{nbt:\"{{}}\",block:\"{} {} {}\"}}]",
             pos.x, pos.y, pos.z
         );
-        let answer = self.rcon.command(&command)?;
+        // The mark comes first: the pump during the command may already read the answer.
+        let mark = self.session(&player)?.mark();
+        let answer = self.rcon_command(&command).await?;
         let session = self.session(&player)?;
-        let mark = session.mark();
         let mut text = None;
         session
             .pump_until(DELIMITER_TIMEOUT, &mut |t| {
@@ -2750,7 +2801,7 @@ impl<'a> TickScript<'a> {
     /// Runs `command` through RCON between ticks without settling; nothing is recorded. For
     /// queries whose answer is the point (`execute if`, `time query`).
     pub fn query(&mut self, command: &str) -> Result<String> {
-        self.rcon.command(command)
+        self.rcon()?.command(command)
     }
 
     /// `save-all flush` between ticks; fails unless the server says it saved. A slow server
@@ -3051,9 +3102,10 @@ impl TickScript<'_> {
         let command = format!(
             "tellraw {player} [{{text:\"{marker}\"}},{{nbt:\"{{}}\",entity:\"{quoted}\",separator:{{text:\"{SEPARATOR}\"}}}}]"
         );
-        let answer = self.rcon.command(&command)?;
+        // The mark comes first: the pump during the command may already read the answer.
+        let mark = self.session(&player)?.mark();
+        let answer = self.rcon_command(&command).await?;
         let session = self.session(&player)?;
-        let mark = session.mark();
         let mut text = None;
         session
             .pump_until(DELIMITER_TIMEOUT, &mut |t| {
@@ -3340,6 +3392,15 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
     })
     .await;
     outputs.into_iter().flatten().collect()
+}
+
+/// The game time in a `time query gametime` answer (its last number).
+fn parse_game_time(answer: &str) -> Result<i64> {
+    answer
+        .split(|c: char| !c.is_ascii_digit() && c != '-')
+        .rfind(|t| !t.is_empty())
+        .and_then(|t| t.parse().ok())
+        .with_context(|| format!("time query gametime answered {answer:?}"))
 }
 
 #[cfg(test)]
