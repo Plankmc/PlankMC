@@ -196,17 +196,41 @@ pub fn farmland_fall_on(
         return;
     };
     if griefs(world.as_dyn(), entity, &body, pos) && body.width * body.width * body.height > 0.512 {
-        turn_to_dirt(world, state, pos);
+        let flags = crate::world::game_event::SourceFlags {
+            spectator: false,
+            stepping_carefully: body.sneaking,
+            dampens_vibrations: false,
+        };
+        turn_to_dirt(world, state, pos, Some((entity, flags)));
     }
 }
 
-/// `FarmlandBlock.turnToDirt`: dirt (the entities lifted), flags 3.
-pub fn turn_to_dirt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+/// `FarmlandBlock.turnToBaseBlock`: dirt (the entities lifted), flags 3, then a BLOCK_CHANGE
+/// game event with the new state (the source entity of a trampling, none of a random tick).
+pub fn turn_to_dirt(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    source: Option<(EntityRef, crate::world::game_event::SourceFlags)>,
+) {
     let Some(dirt) = default_of("minecraft:dirt") else {
         return;
     };
     let dirt = push_entities_up(world, state, dirt, pos);
     world.set_block_default(pos, dirt, UpdateFlags::ALL);
+    let context = source.map_or_else(
+        || crate::world::game_event::GameEventContext::of_state(dirt),
+        |(entity, flags)| {
+            crate::world::game_event::GameEventContext::of_entity_and_state(entity, dirt)
+                .with_flags(flags)
+        },
+    );
+    crate::world::game_event::post_game_event(
+        world,
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &context,
+    );
 }
 
 /// `TurtleEggBlock.stepOn`: one time in 100, unless the entity steps carefully or is a
@@ -414,6 +438,27 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, EntityEvent::PlayerTeleportRelative { target: 9, .. }))
         );
+    }
+
+    /// `FarmlandBlock.turnToBaseBlock` posts BLOCK_CHANGE with the dirt state and the falling
+    /// entity as its source.
+    #[test]
+    fn farmland_trample_posts_the_block_change_vibration() {
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 64, 0);
+        world.put(pos, s("farmland"));
+        world.add_player(PlayerFacts::standing(9, Vec3::new(0.5, 64.9375, 0.5)));
+        world.listen(pos, 16);
+        farmland_fall_on(&mut world, s("farmland"), pos, EntityRef::Player(9), 1.5);
+        assert_eq!(world.state(pos), s("dirt"));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(pos));
+        assert_eq!(posts[0].context.affected_state, Some(s("dirt")));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(9)));
     }
 
     /// `FarmlandBlock.fallOn` asks `mayInteract` for a player: inside the spawn protection

@@ -64,7 +64,10 @@ pub fn random_tick(
         && random.next_float() < float_chance(GROWTH_ODDS)
         && raw_brightness(world.as_dyn(), relative(pos, Direction::Up), 0) >= GROWTH_LIGHT
     {
-        world.set_block_default(pos, with_int(state, "age", age + 1), UpdateFlags::CLIENTS);
+        let grown = with_int(state, "age", age + 1);
+        world.set_block_default(pos, grown, UpdateFlags::CLIENTS);
+        // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`.
+        post_block_event(world, pos, grown, None);
     }
 }
 
@@ -123,14 +126,33 @@ pub fn use_without_item(
             except: None,
         });
     }
-    world.set_block_default(
+    let picked = with_int(state, "age", HARVESTED_AGE);
+    world.set_block_default(pos, picked, UpdateFlags::CLIENTS);
+    // `gameEvent(BLOCK_CHANGE, pos, Context.of(player, newState))`.
+    post_block_event(
+        world,
         pos,
-        with_int(state, "age", HARVESTED_AGE),
-        UpdateFlags::CLIENTS,
+        picked,
+        Some(crate::entity::EntityRef::Player(context.placer.entity_id)),
     );
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))
+}
+
+/// `level.gameEvent(BLOCK_CHANGE, pos, Context.of(source, state))` at the block's centre.
+fn post_block_event(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    source: Option<crate::entity::EntityRef>,
+) {
+    use crate::world::game_event::{GameEvent, GameEventContext, block_center, post_game_event};
+    let context = source.map_or_else(
+        || GameEventContext::of_state(state),
+        |entity| GameEventContext::of_entity_and_state(entity, state),
+    );
+    post_game_event(world, GameEvent::BLOCK_CHANGE, block_center(pos), &context);
 }
 
 /// `isValidBonemealTarget` (M9b design D34; package BM): a bush below age 3 (bone meal
@@ -290,6 +312,40 @@ mod tests {
         world.put(B, bush(3));
         random_tick(&mut world, bush(3), B, &mut random);
         assert_eq!(random, before);
+    }
+
+    /// `SweetBerryBushBlock.randomTick` posts BLOCK_CHANGE with the new state after growing,
+    /// and `useWithoutItem` posts it with the player and the harvested state (vanilla 26.3
+    /// and 26.4).
+    #[test]
+    fn sweet_berry_posts_block_change_vibrations() {
+        use crate::world::game_event::GameEvent;
+
+        let mut world = MemoryWorld::new();
+        world.put(relative(B, Direction::Down), s("grass_block"));
+        world.listen(B, 16);
+        world.put(B, bush(0));
+        let mut random = SimpleRandom::new(5);
+        while world.state(B) == bush(0) {
+            random_tick(&mut world, bush(0), B, &mut random);
+        }
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.affected_state, Some(bush(1)));
+
+        // The harvest: the player source with the new age.
+        world.put(B, bush(3));
+        let mut stack = ItemStack::EMPTY;
+        let _ = click(&mut world, GameMode::Survival, &mut stack, 1);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.affected_state, Some(bush(1)));
+        assert_eq!(
+            posts[0].context.source,
+            Some(crate::entity::EntityRef::Player(7))
+        );
     }
 
     /// The harvest: at age 2 one stack of one or two berries, at age 3 one berry and a

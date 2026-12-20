@@ -27,6 +27,7 @@ use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, Use
 use crate::loot::drops::pop_resource;
 use crate::loot::random::RandomSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center, post_game_event};
 use crate::world::random::SimpleRandom;
 use crate::world::{BlockWorld, Direction, relative};
 
@@ -128,11 +129,14 @@ pub fn use_without_item(
         .random
         .next_float_between(PICK_PITCH.0, PICK_PITCH.1);
     super::eggs::play_sound(world, pos, PICK_SOUND, 1.0, pitch);
-    world.set_block_default(
-        pos,
-        with_bool(state, "berries", false),
-        UpdateFlags::CLIENTS,
+    let picked = with_bool(state, "berries", false);
+    world.set_block_default(pos, picked, UpdateFlags::CLIENTS);
+    // `gameEvent(BLOCK_CHANGE, pos, Context.of(sourceEntity, newState))`.
+    let context = GameEventContext::of_entity_and_state(
+        crate::entity::EntityRef::Player(context.placer.entity_id),
+        picked,
     );
+    post_game_event(world, GameEvent::BLOCK_CHANGE, block_center(pos), &context);
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))
@@ -540,5 +544,29 @@ mod tests {
         let outcome = use_empty_hand(&mut world, pos, &mut LegacyRandom::new(5));
         assert_eq!(outcome.result, InteractionResult::Pass);
         assert!(world.context_ref().events.events().is_empty());
+    }
+
+    /// `CaveVines.use` posts BLOCK_CHANGE with the player and the berryless state.
+    #[test]
+    fn cave_vine_harvest_posts_the_block_change_vibration() {
+        use crate::world::game_event::GameEvent;
+
+        let mut world = MemoryWorld::new();
+        let pos = p(8, 64, 8);
+        world.put(p(8, 65, 8), s("stone"));
+        world.put(pos, sw("cave_vines_plant", &[("berries", "true")]));
+        world.listen(pos, 16);
+        use_empty_hand(&mut world, pos, &mut LegacyRandom::new(5));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(
+            posts[0].context.affected_state,
+            Some(sw("cave_vines_plant", &[("berries", "false")]))
+        );
+        assert_eq!(
+            posts[0].context.source,
+            Some(crate::entity::EntityRef::Player(7))
+        );
     }
 }

@@ -56,6 +56,13 @@ pub fn random_tick(
     {
         let dirt = crate::entity::push_up::push_entities_up(world, state, dirt, pos);
         world.set_block_default(pos, dirt, UpdateFlags::ALL);
+        // `turnToBaseBlock(null, ...)`: BLOCK_CHANGE with the dirt state, no source.
+        crate::world::game_event::post_game_event(
+            world,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            crate::world::game_event::block_center(pos),
+            &crate::world::game_event::GameEventContext::of_state(dirt),
+        );
     }
 }
 
@@ -178,6 +185,24 @@ mod tests {
         assert!(!is_near_water(&world, edge));
         random_tick(&mut world, farmland(3), edge, &mut SimpleRandom::new(0));
         assert_eq!(world.state(edge), farmland(2));
+    }
+
+    /// `FarmlandBlock.turnToBaseBlock` posts BLOCK_CHANGE with the dirt state (the random
+    /// tick has no source entity).
+    #[test]
+    fn farmland_to_dirt_posts_the_block_change_vibration() {
+        use crate::world::game_event::GameEvent;
+
+        let mut world = MemoryWorld::new();
+        world.put(F, farmland(0));
+        world.listen(F, 16);
+        tick(&mut world);
+        assert_eq!(world.state(F), s("dirt"));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.affected_state, Some(s("dirt")));
+        assert!(posts[0].context.source.is_none());
     }
 
     /// Dry farmland loses one moisture level a tick (flags 2); at 0 it turns into dirt
