@@ -589,6 +589,11 @@ pub trait PlaceLevel {
     fn seed(&self) -> i64;
     /// The level random's next long (the decoration draws).
     fn next_random(&mut self) -> i64;
+    /// The live level random's state, for a generation that draws from it as it stands
+    /// (a jigsaw generation's placement, like vanilla's `generateJigsaw`).
+    fn level_random_state(&mut self) -> LevelRandomState;
+    /// Stores the level random back advanced (see [`PlaceLevel::level_random_state`]).
+    fn set_level_random_state(&mut self, state: LevelRandomState);
 }
 
 /// The live level random's state (the legacy generator's 48-bit state and its

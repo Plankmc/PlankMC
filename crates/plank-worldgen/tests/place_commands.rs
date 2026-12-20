@@ -108,6 +108,22 @@ impl PlaceLevel for TestPlace {
     fn next_random(&mut self) -> i64 {
         self.random.next_long()
     }
+
+    fn level_random_state(&mut self) -> LevelRandomState {
+        LevelRandomState {
+            state: self.random.state(),
+            float_double: self.random.float_double(),
+        }
+    }
+
+    fn set_level_random_state(&mut self, state: LevelRandomState) {
+        let random = LegacyRandom::from_state(state.state);
+        self.random = if state.float_double {
+            random.with_float_double()
+        } else {
+            random
+        };
+    }
 }
 
 fn generator() -> NoiseChunkGenerator {
@@ -354,6 +370,93 @@ fn generate_reaches_the_bottom_layer() {
 }
 
 #[test]
+fn place_jigsaw_draws_from_the_live_stream() {
+    // `/place jigsaw` is vanilla's `generateJigsaw` with keep-jigsaws off: its
+    // placement draws come from the level random as it stands (no reseeded stream),
+    // so from the same stream state it ends in the same state with the same blocks
+    // as a jigsaw block's generate button.
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let generator = generator();
+    let pos = BlockPos::new(0, 64, 0);
+
+    let mut via_command = TestPlace::new();
+    via_command.random = LegacyRandom::new(424_242);
+    assert_eq!(
+        generator.place_jigsaw_at(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            &mut via_command,
+        ),
+        PlaceOutcome::Placed
+    );
+
+    let mut via_block = TestPlace::new();
+    let mut state = random_state(424_242);
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut state,
+            &mut via_block,
+        ),
+        PlaceOutcome::Placed
+    );
+
+    assert_eq!(via_command.random.state(), state.state);
+    assert!(!state.float_double);
+    for x in -40..=40 {
+        for y in 40..=90 {
+            for z in -40..=40 {
+                let at = BlockPos::new(x, y, z);
+                assert_eq!(
+                    via_command.world.state(at),
+                    via_block.world.state(at),
+                    "block differs at {at}"
+                );
+            }
+        }
+    }
+
+    // A second command generation continues the same stream (no reseed): it ends
+    // where the block path ends from the first run's state.
+    let after_first = via_command.random.state();
+    assert_ne!(after_first, random_state(424_242).state);
+    assert_eq!(
+        generator.place_jigsaw_at(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            &mut via_command,
+        ),
+        PlaceOutcome::Placed
+    );
+    let mut via_block = TestPlace::new();
+    let mut state2 = LevelRandomState {
+        state: after_first,
+        float_double: false,
+    };
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut state2,
+            &mut via_block,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert_eq!(via_command.random.state(), state2.state);
+}
+
+#[test]
 fn places_a_structure_found_by_locate() {
     plank_mojang::testing::install_templates().expect("official server jar");
     let generator = generator();
@@ -429,6 +532,14 @@ impl PlaceLevel for Flooded {
 
     fn next_random(&mut self) -> i64 {
         self.inner.next_random()
+    }
+
+    fn level_random_state(&mut self) -> LevelRandomState {
+        self.inner.level_random_state()
+    }
+
+    fn set_level_random_state(&mut self, state: LevelRandomState) {
+        self.inner.set_level_random_state(state);
     }
 }
 

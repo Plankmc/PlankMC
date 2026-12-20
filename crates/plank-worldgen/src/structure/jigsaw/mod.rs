@@ -285,8 +285,9 @@ impl StructureGenerator for JigsawGenerator {
 
 /// `/place jigsaw`: grows a jigsaw structure from `pool_id` anchored on the jigsaw named
 /// `target` at `pos` (up to `max_depth` expansions) and places its pieces into `level`, like
-/// vanilla's `JigsawPlacement.generateJigsaw` (max distance 128, no aliases, waterlogging),
-/// drawing from a legacy random seeded with the level random's next long.
+/// vanilla's `JigsawPlacement.generateJigsaw` (max distance 128, no aliases, waterlogging):
+/// the placement draws from the live level random as it stands (and leaves it advanced),
+/// exactly as a jigsaw block's generate button with jigsaws not kept.
 pub(crate) fn place_jigsaw(
     env: &StructureEnv<'_>,
     level: &mut dyn PlaceLevel,
@@ -295,8 +296,9 @@ pub(crate) fn place_jigsaw(
     max_depth: i32,
     pos: BlockPos,
 ) -> PlaceOutcome {
-    let mut random = Random::legacy(level.next_random());
-    generate_jigsaw(
+    let mut state = level.level_random_state();
+    let mut random = level_random(&state);
+    let outcome = generate_jigsaw(
         env,
         level,
         pool_id,
@@ -305,7 +307,10 @@ pub(crate) fn place_jigsaw(
         pos,
         false,
         &mut random,
-    )
+    );
+    store_level_random(random, &mut state);
+    level.set_level_random_state(state);
+    outcome
 }
 
 /// The worldgen random continuing a handed-over live level random state.
