@@ -149,32 +149,37 @@ fn date_comment() -> String {
 }
 
 /// Whether Java's `Properties.load` would reject `text`: a `\u` escape needs four hex
-/// digits. Logical lines are joined first, as `load` does, and comment lines are skipped
-/// (their escapes are not read).
+/// digits. Comments are decided per natural line first: a comment line is skipped whole
+/// and never continued by a trailing backslash, while other lines join on an odd number
+/// of trailing backslashes before their escapes are read.
 fn has_malformed_escape(text: &str) -> bool {
     let mut logical = String::new();
+    let mut continuing = false;
     for raw in text.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = if logical.is_empty() {
-            line
-        } else {
-            line.trim_start()
-        };
+        if !continuing {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            logical.clear();
+        }
+        let line = if continuing { line.trim_start() } else { line };
         // An odd number of trailing backslashes continues the line.
         let trailing = line.chars().rev().take_while(|&c| c == '\\').count();
         if trailing % 2 == 1 {
             logical.push_str(&line[..line.len() - 1]);
+            continuing = true;
             continue;
         }
         logical.push_str(line);
-        let trimmed = logical.trim_start();
-        let is_comment = trimmed.starts_with('#') || trimmed.starts_with('!');
-        if !trimmed.is_empty() && !is_comment && malformed_in(&logical) {
+        if malformed_in(&logical) {
             return true;
         }
         logical.clear();
+        continuing = false;
     }
-    !logical.is_empty() && malformed_in(&logical)
+    continuing && malformed_in(&logical)
 }
 
 /// Whether one logical line has a `\u` escape that is not four hex digits.
@@ -347,6 +352,18 @@ mod tests {
         let load_at = text.find("Failed to load").unwrap();
         let save_at = text.find("Failed to save").unwrap();
         assert!(load_at < save_at, "{text}");
+    }
+
+    /// A comment line is never continued, even by a trailing backslash (`Properties.load`
+    /// natural lines): the malformed escape on the next line is a load failure, so the
+    /// file is replaced with the defaults like any other malformed file.
+    #[test]
+    fn a_comment_backslash_does_not_hide_a_malformed_property() {
+        let dir1 = dir();
+        let path = dir1.path().join(EULA_FILE);
+        fs::write(&path, "# note\\\neula=\\uZZZZ\n").unwrap();
+        assert!(!check_with(dir1.path(), false));
+        assert_defaults(&path);
     }
 
     #[test]
