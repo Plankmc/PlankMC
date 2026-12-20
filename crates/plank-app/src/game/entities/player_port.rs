@@ -669,7 +669,7 @@ impl GamePlayers<'_> {
             .living()
             .attributes
             .value(plank_game::attribute::definitions::names::KNOCKBACK_RESISTANCE);
-        let (motion, on_ground) = (p.vitals().body.motion, p.on_ground());
+        let (motion, on_ground) = (p.vitals().body.motion, p.facts_on_ground());
         let random = &mut world.context().entity_random;
         let pushed = plank_game::living::knockback::knockback(
             motion, on_ground, strength, x, z, resistance, random,

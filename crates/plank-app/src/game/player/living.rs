@@ -333,7 +333,9 @@ impl<'a> PlayerCtx<'a> {
             abilities: player.living_abilities(),
             position: player.pos(),
             yaw: player.yaw(),
-            on_ground: player.on_ground(),
+            // Vanilla's one `onGround` field: the travel's landing between
+            // packets, else the client flag (see `Player::facts_on_ground`).
+            on_ground: player.facts_on_ground(),
             in_water: vitals.body.was_touching_water,
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,

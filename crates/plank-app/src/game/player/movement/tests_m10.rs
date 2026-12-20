@@ -1685,6 +1685,35 @@ fn travel_landing_sets_the_ground_state() {
     );
 }
 
+/// A hurt's knockback reads the server ground state (the travel's landing), not
+/// the client flag the teleport echo left false: on the floor the vertical
+/// motion becomes `min(0.4, y / 2 + strength)` (vanilla's `LivingEntity.knockback`,
+/// whose `onGround` is the entity's one field).
+#[test]
+fn knockback_after_a_teleport_echo_uses_the_travel_ground_state() {
+    let mut rig = Rig::new();
+    assert!(
+        !rig.player().on_ground(),
+        "the echo left the client flag false"
+    );
+    assert!(
+        rig.player().facts_on_ground(),
+        "the server travel landed the player"
+    );
+    rig.player().movement.vitals.body.motion = Vec3::ZERO;
+    let (sx, sy, sz) = (rig.spawn.x - 1.0, rig.spawn.y, rig.spawn.z);
+    rig.state.console_command(&format!(
+        "damage Alex 1 minecraft:mob_attack at {sx} {sy} {sz}"
+    ));
+    let motion = rig.player().movement.vitals.body.motion;
+    assert_eq!(
+        rig.player().living.health,
+        19.0,
+        "the hurt went through: {motion:?}"
+    );
+    assert_eq!(motion.y, 0.4, "on-ground knockback vertical: {motion:?}");
+}
+
 /// After a teleport echo (validated not on the ground), standing on magma hurts
 /// promptly and then on the vanilla 10-tick hurt cadence (cooldown gate `> 10`).
 #[test]

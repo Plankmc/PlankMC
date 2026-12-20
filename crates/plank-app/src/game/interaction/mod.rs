@@ -619,7 +619,7 @@ impl ServerState {
             conditions: DigConditions {
                 attributes: MiningAttributes::with_tool_enchantments(main_hand),
                 eyes_in_water: in_water,
-                on_ground: player.on_ground(),
+                on_ground: player.facts_on_ground(),
                 effect_factors: plank_game::living::effects::behaviour::dig_speed_factors(
                     &player.living().effects,
                 ),
