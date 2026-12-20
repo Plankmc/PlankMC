@@ -37,21 +37,6 @@ pub struct StrafePhase {
     pub clockwise: bool,
 }
 
-/// The slot nearest the player and the endpoint on the player's block: the endpoint's
-/// height offset is measured in double precision from the floored player block (the
-/// float and double operations stay in this order so the result is bit-identical).
-fn player_endpoint(cx: &PhaseCx<'_>, prey_feet: Vec3, dragon_feet: Vec3) -> (usize, DragonNode) {
-    let player_slot = cx.find_closest_node_at(prey_feet.x, prey_feet.y, prey_feet.z);
-    let end_x = mth_floor_double(prey_feet.x);
-    let end_z = mth_floor_double(prey_feet.z);
-    let offset_x = f64::from(end_x) - dragon_feet.x;
-    let offset_z = f64::from(end_z) - dragon_feet.z;
-    let horizontal = (offset_x * offset_x + offset_z * offset_z).sqrt();
-    let rise = (f64::from(0.4_f32) + horizontal / 80.0 - 1.0).min(10.0);
-    let endpoint = DragonNode::new(end_x, mth_floor_double(prey_feet.y + rise), end_z);
-    (player_slot, endpoint)
-}
-
 /// The next slot on the strafe circle: from the current slot, half a circle further
 /// when the flip draw hit, one slot on in the circling direction, then wrapped into
 /// the ring the fight still allows (all twelve slots while crystals live, else the
@@ -159,18 +144,27 @@ impl StrafePhase {
 
     /// `setTarget(target)`: the path from the closest node to the player's node, ending on
     /// the player's block (its height offset above the player's feet).
-    pub fn set_target(&mut self, cx: &mut PhaseCx<'_>, target: EntityRef) {
-        let Some(prey_feet) = living_position(cx, target) else {
+    pub fn set_target(&mut self, cx: &mut PhaseCx<'_>, prey: EntityRef) {
+        let Some(prey_feet) = living_position(cx, prey) else {
             return;
         };
         let dragon_feet = cx.body.pos;
         let origin_slot = cx.find_closest_node();
-        let (player_slot, endpoint) = player_endpoint(cx, prey_feet, dragon_feet);
+        let player_slot = cx.find_closest_node_at(prey_feet.x, prey_feet.y, prey_feet.z);
+        let end_x = mth_floor_double(prey_feet.x);
+        let end_z = mth_floor_double(prey_feet.z);
+        let offset_x = f64::from(end_x) - dragon_feet.x;
+        let offset_z = f64::from(end_z) - dragon_feet.z;
+        let horizontal = (offset_x * offset_x + offset_z * offset_z).sqrt();
+        // Height offset in double precision, evaluated in this order.
+        let rise = (f64::from(0.4_f32) + horizontal / 80.0 - 1.0).min(10.0);
+        let endpoint = DragonNode::new(end_x, mth_floor_double(prey_feet.y + rise), end_z);
         self.path = cx.find_path(origin_slot, player_slot, Some(endpoint));
-        if let Some(flown) = &mut self.path {
-            flown.advance();
-            self.navigate(cx);
-        }
+        let Some(flown) = &mut self.path else {
+            return;
+        };
+        flown.advance();
+        self.navigate(cx);
     }
 
     /// `findNewTarget`.
