@@ -214,7 +214,6 @@ pub fn on_use_tick(
         return;
     }
     match kind(stack) {
-        UseKind::Consumable => {}
         UseKind::Crossbow => shoot::crossbow_use_tick(state, ctx, stack, remaining),
         UseKind::Brush => crate::block_entity::brushable::on_use_tick(state, ctx, stack, remaining),
         UseKind::Bundle => bundle::on_use_tick(state, ctx, stack, remaining),
