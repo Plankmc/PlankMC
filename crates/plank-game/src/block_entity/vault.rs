@@ -140,7 +140,7 @@ impl VaultState {
                 config.deactivation_range,
             ),
             Self::Unlocking => {
-                server.pause_state_updating_until(world.game_time() + 20);
+                server.pause_state_updating_for_twenty_ticks(world.game_time());
                 Self::Ejecting
             }
             Self::Ejecting => {
@@ -159,7 +159,7 @@ impl VaultState {
                     let item = server.pop_next_item_to_eject();
                     eject_result_item(world, pos, item, progress);
                     shared.set_display_item(server.next_item_to_eject());
-                    server.pause_state_updating_until(world.game_time() + 20);
+                    server.pause_state_updating_for_twenty_ticks(world.game_time());
                     Self::Ejecting
                 }
             }
@@ -169,19 +169,26 @@ impl VaultState {
     /// `updateStateForConnectedPlayers`.
     fn update_for_connected_players(
         world: &mut dyn BlockWorld,
-        pos: BlockPos,
-        config: &VaultConfig,
-        server: &mut VaultServerData,
-        shared: &mut VaultSharedData,
-        limit: f64,
+        vault_pos: BlockPos,
+        vault_config: &VaultConfig,
+        reward_record: &mut VaultServerData,
+        visible_record: &mut VaultSharedData,
+        reach: f64,
     ) -> Self {
-        shared.update_connected_players_within_range(world.as_dyn(), pos, server, config, limit);
-        server.pause_state_updating_until(world.game_time() + 20);
-        if shared.has_connected_players() {
-            Self::Active
-        } else {
-            Self::Inactive
+        // The detection runs first; the connected check below reads its result.
+        visible_record.update_connected_players_within_range(
+            world.as_dyn(),
+            vault_pos,
+            reward_record,
+            vault_config,
+            reach,
+        );
+        // The pause is counted from the current game time: twenty ticks ahead.
+        reward_record.pause_state_updating_for_twenty_ticks(world.game_time());
+        if visible_record.has_connected_players() {
+            return Self::Active;
         }
+        Self::Inactive
     }
 
     /// `onTransition`: the exit action of the old state, then the enter action of the new one.
@@ -470,6 +477,11 @@ impl VaultServerData {
             self.rewarded_players.remove(0);
         }
         self.dirty = true;
+    }
+
+    /// Pauses state updating for twenty ticks from `now`.
+    pub fn pause_state_updating_for_twenty_ticks(&mut self, now: i64) {
+        self.pause_state_updating_until(now + 20);
     }
 
     /// `pauseStateUpdatingUntil`.
