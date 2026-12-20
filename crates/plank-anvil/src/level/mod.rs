@@ -961,6 +961,7 @@ impl OtherLevelDocuments {
         paths: &WorldPaths,
         level: LevelId,
         fallback_difficulty: DifficultySettings,
+        fallback_game_time: i64,
     ) -> Result<(Self, LevelData), OpenError> {
         let scope = DataScope::Dimension(level);
         let metadata_path = saved_data::data_file(paths, scope, METADATA)?;
@@ -997,6 +998,12 @@ impl OtherLevelDocuments {
             .data()
             .and_then(DifficultySettings::read)
             .unwrap_or(fallback_difficulty);
+        // Paper's per-level game time: this level's overrides, else the overworld's
+        // (a level Paper created from the live level data starts at the root time).
+        let stored_game_time = overrides
+            .data()
+            .and_then(|data| data.long("game_time"))
+            .unwrap_or(fallback_game_time);
         let (end_fight, stored_fight) = if level == LevelId::END {
             let path = saved_data::data_file(paths, scope, ENDER_DRAGON_FIGHT)?;
             let found = SavedDoc::read(&path, ENDER_DRAGON_FIGHT);
@@ -1042,6 +1049,7 @@ impl OtherLevelDocuments {
                 maps: stored_maps,
                 weather: stored_weather,
                 clocks: stored_clocks,
+                game_time: stored_game_time,
                 difficulty: settings.difficulty,
                 difficulty_locked: settings.locked,
             },
@@ -1263,9 +1271,16 @@ pub(crate) fn read_level(
     let mut levels = Vec::new();
     // The overworld's difficulty settings: a level without its own overrides keeps them.
     let fallback_difficulty = difficulty(overrides.data(), level_data);
+    // The overworld's game time likewise (its overrides', else `level.dat`'s `Time`).
+    let fallback_game_time = overrides
+        .data()
+        .and_then(|data| data.long("game_time"))
+        .or_else(|| level_data.long("Time"))
+        .unwrap_or(0);
     for &(level, _) in &dimensions {
         if level != LevelId::OVERWORLD {
-            let (documents, data) = OtherLevelDocuments::read(paths, level, fallback_difficulty)?;
+            let (documents, data) =
+                OtherLevelDocuments::read(paths, level, fallback_difficulty, fallback_game_time)?;
             others.push(documents);
             levels.push(data);
         }

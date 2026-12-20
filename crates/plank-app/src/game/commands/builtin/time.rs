@@ -146,7 +146,9 @@ fn add_clock_nodes(
         }))
         .then(timeline);
     if with_game_time {
-        query = query.then(literal("gametime").runs(registry, |_, exec| Ok(query_game_time(exec))));
+        query = query.then(literal("gametime").runs(registry, |context, exec| {
+            Ok(query_game_time(exec, context.source().level))
+        }));
     }
     node.then(set)
         .then(add)
@@ -212,8 +214,8 @@ fn total_ticks(exec: &mut Exec<'_>, level: LevelId, clock: &str) -> i64 {
         .unwrap_or_default()
 }
 
-fn query_game_time(exec: &mut Exec<'_>) -> CommandResult {
-    let game_time = exec.state().current_game_time();
+fn query_game_time(exec: &mut Exec<'_>, level: LevelId) -> CommandResult {
+    let game_time = exec.state().game_time_in(level);
     exec.success(
         TextComponent::translatable_with("commands.time.query.gametime", vec![game_time.into()]),
         false,

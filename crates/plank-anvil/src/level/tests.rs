@@ -1767,6 +1767,21 @@ fn a_nether_clock_save_writes_only_the_nether_clock_document() {
     );
 }
 
+/// Paper keeps the game time per level in `paper/level_overrides`: the nether's stored
+/// counter reads back as the nether's game time, the overworld's as its own.
+#[test]
+fn a_levels_game_time_comes_from_its_own_level_overrides() {
+    let world = World::copy_of("flat");
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES),
+        &saved_data::wrap(Compound::new().with("game_time", 555_000i64)),
+    );
+    let (_, info) = world.read();
+    assert_eq!(info.game_time_of(LevelId::NETHER), 555_000);
+    assert_eq!(info.game_time_of(LevelId::OVERWORLD), info.game_time);
+    assert_ne!(info.game_time_of(LevelId::NETHER), info.game_time);
+}
+
 #[test]
 fn a_world_spawn_in_the_nether_is_stored_in_that_level() {
     let world = World::copy_of("flat");

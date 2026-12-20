@@ -92,9 +92,10 @@ impl World {
         }
         // The world border starts from its stored saved data (vanilla's
         // `applyInitialSettings` at the stored game time).
-        chunks
-            .world_border
-            .apply_initial(&stored_border(&info.border_of(level)), info.game_time);
+        chunks.world_border.apply_initial(
+            &stored_border(&info.border_of(level)),
+            info.game_time_of(level),
+        );
         // The stored `forced` chunk tickets keep their chunks loaded and ticking again.
         let forced: &[plank_types::ChunkPos] = if level == LevelId::OVERWORLD {
             &info.forced_chunks

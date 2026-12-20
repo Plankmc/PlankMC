@@ -452,6 +452,59 @@ fn named_clocks_are_per_level_and_time_acts_on_the_source_level() {
     );
 }
 
+/// Paper ticks every level's own game time (`createLevel` passes `tickTime` for all
+/// levels, and `tickTime` increments the level's own saved counter): a nether stored at
+/// game time 5000 past the overworld keeps that distance while both tick, and each level
+/// saves its own counter.
+#[test]
+fn each_level_keeps_its_own_game_time() {
+    use super::levels::{state_with_levels, three_levels};
+
+    let (mut state, storage, _rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    let times = |state: &ServerState| {
+        (
+            state
+                .level_world(LevelId::OVERWORLD)
+                .unwrap()
+                .level_state
+                .game_time(),
+            state
+                .level_world(LevelId::NETHER)
+                .unwrap()
+                .level_state
+                .game_time(),
+            state
+                .level_world(LevelId::END)
+                .unwrap()
+                .level_state
+                .game_time(),
+        )
+    };
+    let (ow, ne, en) = times(&state);
+    assert_eq!(ne - ow, 5_000, "the nether starts at its stored game time");
+    assert_eq!(en - ow, 9_000, "the end starts at its stored game time");
+    for _ in 0..7 {
+        state.tick(Instant::now());
+    }
+    let (ow2, ne2, en2) = times(&state);
+    assert_eq!((ow2 - ow, ne2 - ne, en2 - en), (7, 7, 7));
+    assert_eq!(ne2 - ow2, 5_000);
+
+    storage.clear_requests();
+    state.save_level();
+    storage.complete_all();
+    let saved: Vec<i64> = storage
+        .requests()
+        .iter()
+        .filter_map(|request| match request {
+            plank_ports::testing::Request::SaveLevel(game_time) => Some(*game_time),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, [ow2, ne2, en2], "each level saves its own game time");
+}
+
 #[test]
 fn time_operations_follow_the_clock_manager() {
     let (mut state, storage, rx) = state(2);
@@ -588,7 +641,10 @@ fn the_game_time_is_sent_every_20_server_ticks() {
             run(state, &storage, &rx, 1);
         }
         assert_eq!(synced_times(&alex), expected);
-        assert_eq!(synced_times(&bea), expected);
+        // Bea is in the nether, whose stored game time is the overworld's plus 5000
+        // (`three_levels`); both counters tick together, so hers keep the distance.
+        let bea_expected: Vec<i64> = expected.iter().map(|time| time + 5_000).collect();
+        assert_eq!(synced_times(&bea), bea_expected);
         expected.clone()
     };
 

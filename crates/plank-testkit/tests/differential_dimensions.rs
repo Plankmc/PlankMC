@@ -22,6 +22,8 @@
 //!   levels while the game runs, is frozen and sprints.
 //! * [`named_clock_from_the_nether_stays_in_the_nether`]: `/time of <clock>` and the
 //!   default form act on the source level's clock manager only.
+//! * [`dimension_game_time_after_a_nether_stay`]: each level's game time comes from its
+//!   own saved counter and ticks there.
 //! * [`level_types_differential`]: the level types of `server.properties`: login flags, world
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
 //! * [`flat_generator_settings_differential`]: a custom flat world from `generator-settings`:
@@ -1073,6 +1075,96 @@ fn named_clock_from_the_nether_stays_in_the_nether() {
         value("overworld end query"),
         Some("Clock minecraft:the_end is at 7 tick(s)")
     );
+}
+
+/// Paper ticks every level's own game time and saves it in that level's
+/// `paper/level_overrides`: a world whose nether counter was stored 444000 ticks ahead of
+/// the overworld's reads back with that distance in both dimensions, after a stay in the
+/// nether too. Each server creates the world, the counters are edited in the saved files,
+/// and the server restarts on them frozen; the distance is what is compared, so the ticks
+/// between the restart and the freeze do not matter.
+#[test]
+fn dimension_game_time_after_a_nether_stay() {
+    use plank_anvil::nbt_file::{encode_gzip_nbt, read_gzip_nbt};
+    use plank_testkit::tick_cases::{TickScript, TickServer, TickSetup};
+
+    let run = |kind: Kind| {
+        let tick_kind = match kind {
+            Kind::Paper => plank_testkit::tick_cases::Kind::Paper,
+            Kind::Plank => plank_testkit::tick_cases::Kind::Plank,
+        };
+        let setup = TickSetup::default().with_dimensions(FLAT_ALL);
+        // Phase 1: create the world and let the server save it.
+        let server = TickServer::start(tick_kind, &setup).unwrap();
+        runtime().block_on(async {
+            let mut script = TickScript::start(&server, &["Alpha"]).await.unwrap();
+            script.steps("settle", 2).await.unwrap();
+            script.finish().await.unwrap();
+        });
+        let world = server.stop().unwrap();
+        // Store a nether counter 444000 ahead of the overworld's, in the saved files.
+        for (level, value) in [("overworld", 111_000i64), ("the_nether", 555_000i64)] {
+            let path = world
+                .path()
+                .join("dimensions/minecraft")
+                .join(level)
+                .join("data/paper/level_overrides.dat");
+            let mut root = read_gzip_nbt(&path)
+                .unwrap()
+                .expect("level_overrides exists");
+            root.compound_entry("data").insert("game_time", value);
+            std::fs::write(&path, encode_gzip_nbt(&root).unwrap()).unwrap();
+        }
+        // Phase 2: restart on the edited world, frozen, and query both dimensions.
+        let setup = setup.clone().with_world(world.path());
+        let server = TickServer::start(tick_kind, &setup).unwrap();
+        let rows = runtime().block_on(async {
+            let mut script = TickScript::start(&server, &["Alpha"]).await.unwrap();
+            let gametime = |answer: &str| -> i64 {
+                answer
+                    .split_whitespace()
+                    .filter_map(|word| word.parse::<i64>().ok())
+                    .next()
+                    .unwrap_or_else(|| panic!("no number in gametime answer {answer:?}"))
+            };
+            let overworld = gametime(
+                &script
+                    .command("execute in minecraft:overworld run time query gametime")
+                    .await
+                    .unwrap(),
+            );
+            let nether = gametime(
+                &script
+                    .command("execute in minecraft:the_nether run time query gametime")
+                    .await
+                    .unwrap(),
+            );
+            script.finish().await.unwrap();
+            vec![
+                (
+                    "nether minus overworld gametime".to_owned(),
+                    (nether - overworld).to_string(),
+                ),
+                (
+                    "nether gametime at its saved value or past".to_owned(),
+                    (nether >= 555_000).to_string(),
+                ),
+                (
+                    "overworld gametime at its saved value or past".to_owned(),
+                    (overworld >= 111_000).to_string(),
+                ),
+            ]
+        });
+        let _ = server.stop().unwrap();
+        rows
+    };
+    let (paper, plank) = on_both(run);
+    assert_same(&paper, &plank);
+    let row = paper
+        .iter()
+        .find(|(label, _)| label == "nether minus overworld gametime")
+        .map(|(_, value)| value.as_str());
+    assert_eq!(row, Some("444000"));
 }
 
 // ---------------------------------------------------------------------------------------------

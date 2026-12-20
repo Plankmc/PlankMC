@@ -32,6 +32,11 @@ pub(crate) fn three_levels() -> WorldInfo {
             maps: Vec::new(),
             weather: plank_ports::WeatherSnapshot::default(),
             clocks: Vec::new(),
+            game_time: if level == LevelId::NETHER {
+                5_000
+            } else {
+                9_000
+            },
             difficulty: world.difficulty,
             difficulty_locked: world.difficulty_locked,
         });
@@ -237,8 +242,8 @@ fn players_of_different_levels_do_not_see_each_other() {
     assert!(!state.players_parked());
 }
 
-/// Every loaded level is saved, the overworld first with the server's values; the other
-/// levels share its game time.
+/// Every loaded level is saved, the overworld first with the server's values; each level
+/// saves its own game time (the stored counters of `three_levels` differ per level).
 #[test]
 fn every_level_is_saved_in_order() {
     let (mut state, storage, _rx) =
@@ -251,8 +256,8 @@ fn every_level_is_saved_in_order() {
         storage.requests(),
         [
             Request::SaveLevel(game_time),
-            Request::SaveLevel(game_time),
-            Request::SaveLevel(game_time)
+            Request::SaveLevel(game_time + 5_000),
+            Request::SaveLevel(game_time + 9_000)
         ]
     );
     storage.complete_all();

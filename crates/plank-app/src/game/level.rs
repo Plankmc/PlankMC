@@ -209,13 +209,14 @@ impl LevelState {
         Self::with_values(info, info.game_time, &info.clocks, info.weather)
     }
 
-    /// The state of `level` in `info`: the shared values from the overworld's, the clocks
-    /// and weather from the level's own stored values (`clocks_of`, `weather_of`), and
-    /// the level's own difficulty settings (Paper's per-level difficulty).
+    /// The state of `level` in `info`: the shared values from the overworld's, the game
+    /// time, clocks and weather from the level's own stored values (`game_time_of`,
+    /// `clocks_of`, `weather_of`), and the level's own difficulty settings (Paper's
+    /// per-level state).
     pub fn for_level(info: &WorldInfo, level: LevelId) -> Self {
         let mut state = Self::with_values(
             info,
-            info.game_time,
+            info.game_time_of(level),
             info.clocks_of(level),
             info.weather_of(level),
         );
@@ -904,6 +905,7 @@ mod tests {
                 ..WeatherSnapshot::default()
             },
             clocks: Vec::new(),
+            game_time: 777,
             difficulty: world.difficulty,
             difficulty_locked: world.difficulty_locked,
         });
@@ -914,7 +916,7 @@ mod tests {
         // clocks and the game time go on (`advanceWeatherCycle` is gated on the dimension).
         assert!(state.tick(false).is_empty());
         assert_eq!(state.weather().snapshot().rain_time, 500);
-        assert_eq!(state.game_time(), 101);
+        assert_eq!(state.game_time(), 778, "its stored 777 plus this tick");
         assert_eq!(find(&state, "minecraft:overworld").total_ticks, 1);
         // Taking the shared values of another level keeps this level's weather.
         let overworld = LevelState::new(&info(vec![], true));

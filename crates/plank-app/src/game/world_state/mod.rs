@@ -314,6 +314,14 @@ impl ServerState {
         self.world.level_state.game_time()
     }
 
+    /// The game time of `level` (`/time query gametime` from a source in that level).
+    pub(crate) fn game_time_in(&self, level: LevelId) -> i64 {
+        self.level_state(level).map_or_else(
+            || self.current_game_time(),
+            super::level::LevelState::game_time,
+        )
+    }
+
     /// `/time set <ticks>` in `level` (`setTotalTicks`); that level's players get the
     /// clock's `set_time` (Paper broadcasts a level manager's updates to its own players).
     /// Returns false for an unknown clock or level.
@@ -505,15 +513,19 @@ impl ServerState {
     /// `MinecraftServer.forceGameTimeSynchronization`: every [`TIME_SYNC_INTERVAL`] server
     /// ticks every player gets the game time, without clocks. It follows the server's ticks,
     /// not the game's, so it goes on while `/tick freeze` holds the game time and through a
-    /// sprint. Paper sends each level's own game time to the players in it; Plank's levels
-    /// share one, so one packet, encoded once, serves them all.
+    /// sprint. As Paper has it, each level's players get that level's own game time.
     pub(super) fn sync_game_time(&mut self) {
         if self.tick_count.is_multiple_of(TIME_SYNC_INTERVAL) {
-            let packet = play::SetTime {
-                game_time: self.world.level_state.game_time(),
-                clocks: Vec::new(),
-            };
-            broadcast(&mut self.players, &packet);
+            for level in self.level_ids() {
+                let Some(state) = self.level_state(level) else {
+                    continue;
+                };
+                let packet = play::SetTime {
+                    game_time: state.game_time(),
+                    clocks: Vec::new(),
+                };
+                self.send_to_level(level, &packet);
+            }
         }
     }
 

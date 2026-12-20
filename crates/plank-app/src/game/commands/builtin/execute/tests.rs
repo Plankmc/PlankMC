@@ -141,6 +141,7 @@ fn levels() -> Levels {
             maps: Vec::new(),
             weather: plank_ports::WeatherSnapshot::default(),
             clocks: Vec::new(),
+            game_time: 0,
             difficulty: world.difficulty,
             difficulty_locked: world.difficulty_locked,
         });

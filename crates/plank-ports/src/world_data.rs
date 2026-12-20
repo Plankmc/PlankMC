@@ -205,6 +205,19 @@ impl WorldInfo {
         }
     }
 
+    /// The game time of `level`: [`Self::game_time`] for the overworld, the level's own
+    /// otherwise, and the overworld's for a level the world does not list.
+    pub fn game_time_of(&self, level: LevelId) -> i64 {
+        if level == LevelId::OVERWORLD {
+            self.game_time
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(self.game_time, |data| data.game_time)
+        }
+    }
+
     /// The saved maps of `level` (id and `data` compound, in id order): [`Self::maps`] for the
     /// overworld, the level's own otherwise.
     pub fn maps_of(&self, level: LevelId) -> &[(i32, plank_nbt::Compound)] {
@@ -355,6 +368,9 @@ pub struct LevelData {
     /// The level's stored world clocks (its own `world_clocks` saved data, as Paper keeps
     /// one clock manager per level by default).
     pub clocks: Vec<ClockSnapshot>,
+    /// The level's game time (its `paper/level_overrides` `game_time`: Paper ticks every
+    /// level's own counter).
+    pub game_time: i64,
     /// The level's own difficulty (Paper's per-level difficulty, from the level's
     /// `difficulty_settings` overrides; the overworld's when the level has none).
     pub difficulty: Difficulty,
@@ -824,6 +840,7 @@ mod tests {
                 total_ticks: 42,
                 ..ClockSnapshot::new("minecraft:overworld")
             }],
+            game_time: 1234,
             difficulty: Difficulty::Hard,
             difficulty_locked: true,
         });
@@ -841,6 +858,8 @@ mod tests {
         assert_eq!(info.border_of(LevelId::END).warning_time, 15);
         assert_eq!(info.border_of(LevelId::NETHER).warning_time, 300);
         assert_eq!(info.weather_of(LevelId::END).rain_time, 9);
+        assert_eq!(info.game_time_of(LevelId::END), 1234);
+        assert_eq!(info.game_time_of(LevelId::NETHER), info.game_time);
         assert_eq!(info.clocks_of(LevelId::END)[0].total_ticks, 42);
         assert_eq!(info.clocks_of(LevelId::NETHER), info.clocks.as_slice());
         assert_eq!(
