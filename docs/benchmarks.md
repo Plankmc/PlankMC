@@ -5322,3 +5322,38 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
+
+## 2026-12-20 - Kept: beardifier sampling skips its exact-zero terms (commits `068d6b356`, `85823c793`)
+
+Base `8ba1edd5d`. Two steps, each measured on its own first (single-cell probes,
+bulk r32 w1 in 26.4 mode, BASE/BASE2/S on one 4-CPU-pinned VM): skipping terms that
+are provably exactly +0.0 before the kernel/cone work gave S/BASE 0.985 against a
+0.3 % noise band, and preparing each (x, z) column once for the density volume
+(cumulative) gave 0.978 against 0.2 %. The kept form is both steps: the point
+sampler tests the zero ranges first (none adaptation always; beard kinds outside
+the kernel range; bury outside its cone on any single axis; encapsulate likewise
+with halved distances; junctions outside the kernel range), and the volume sampler
+prepares each column once, keeping only the pieces that can reach it, in their
+original order. The running sum starts at +0.0 and is never -0.0, so adding a
+skipped +0.0 term could not change it; kept terms keep the original operations,
+precision and order, with no reassociation or fused multiply-add. The original
+loop stays in the tests as an oracle and is compared by float bits over the
+jar-oracle cases, randomized layouts, prepared columns, and every point of the
+affected boxes of real seed-0 village, ancient city and trial chambers starts.
+
+Final A/B (3 blocks, arms rotated, BASE2 is the noise band), CPU ms/chunk medians
+over blocks, ratios paired per block:
+
+| cell | BASE | S/BASE | noise band | RSS S/BASE |
+|---|---:|---:|---:|---:|
+| bulk r32 w1 26.4 | 13.93 [13.90-14.05] | 0.980 [0.980-0.983] | 0.9 % | 1.002 |
+| bulk r32 w4 26.4 | 19.56 [19.50-19.75] | 0.975 [0.968-0.985] | 0.9 % | 1.001 |
+| view r32 26.4 | 17.01 [16.91-17.28] | 0.981 [0.981-0.982] | 0.5 % | 1.003 |
+| bulk r32 w1 26.3 | 14.21 [14.10-14.30] | 0.973 [0.973-0.983] | 0.6 % | 1.002 |
+
+Every cell beats its band in the same direction in every block (about -0.26 ms/chunk
+in bulk w1 26.4), wall follows, and peak RSS stays within 0.3 %. Decompressed chunk
+payloads by position are identical to BASE in the single-worker cells (4,225 chunks,
+both versions, every block); the four-worker cell differs between the duplicate
+base runs themselves, and live view chunks carry per-run state either way. FULL
+counts are 4,225 (bulk) and 4,489 on disk / 3,725 received (view) in every arm.
