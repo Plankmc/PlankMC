@@ -150,35 +150,22 @@ impl FaceSet {
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    reason = "the penalty is worked out in floats and truncated"
+    reason = "vanilla works in floats and truncates the penalty"
 )]
 pub fn decay_penalty(
-    spread: &SculkSpreader,
-    at: BlockPos,
-    catalyst: BlockPos,
-    held_charge: i32,
+    spreader: &SculkSpreader,
+    pos: BlockPos,
+    origin: BlockPos,
+    charge: i32,
 ) -> i32 {
-    // The float order matters: the root is narrowed to f32 before the calm radius comes
-    // off, both spans are squared as f32, the share is capped at one, the charge is
-    // scaled by it and the result truncates toward zero, never below one.
-    let calm_edge = spread.no_growth_radius;
-    let travelled_squared = dist_sqr(at, catalyst);
-    let travelled = f64::from(travelled_squared).sqrt() as f32;
-    let beyond_calm = travelled - calm_edge as f32;
-    let outer_span = (MAX_GROWTH_RATE_RADIUS - calm_edge) as f32;
-    let beyond_squared = beyond_calm * beyond_calm;
-    let span_squared = outer_span * outer_span;
-    let squared_ratio = beyond_squared / span_squared;
-    // Capped at one; a NaN ratio (a zero outer span) lands on the cap too.
-    let capped_share = if squared_ratio <= 1.0 {
-        squared_ratio
-    } else {
-        1.0
-    };
-    let scaled_charge = held_charge as f32 * capped_share * MAX_DECAY_FACTOR;
-    let truncated = scaled_charge as i32;
-    // Truncated toward zero, but never below one.
-    if truncated >= 1 { truncated } else { 1 }
+    let no_growth_radius = spreader.no_growth_radius;
+    let outer = f64::from(dist_sqr(pos, origin)).sqrt() as f32 - no_growth_radius as f32;
+    let outer_distance_squared = outer * outer;
+    let max_reach = (MAX_GROWTH_RATE_RADIUS - no_growth_radius) as f32;
+    let max_reach_squared = max_reach * max_reach;
+    let distance_factor = (outer_distance_squared / max_reach_squared).min(1.0);
+    let penalty = (charge as f32 * distance_factor * MAX_DECAY_FACTOR) as i32;
+    penalty.max(1)
 }
 
 /// `SculkSpreader`.
