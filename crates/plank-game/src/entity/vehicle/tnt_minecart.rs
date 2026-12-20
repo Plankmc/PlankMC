@@ -244,18 +244,29 @@ pub fn explode_with(
 /// `MinecartTNT.destroy(level, source)`: with a non-igniting source and almost no speed the
 /// cart is destroyed normally; otherwise a fuse is lit from the entity random (when none is
 /// running yet).
-pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
-    let speed_sqr = horizontal_distance_sqr(motion(world, id));
-    if !ignites(world.as_dyn(), source) && speed_sqr < f64::from(0.01_f32) {
+pub fn destroy(world: &mut dyn BlockWorld, id: i32, hit_source: &DamageSource) {
+    if would_destroy_normally(world, id, hit_source) {
         crate::entity::vehicle::tick::destroy(world, id);
         return;
     }
-    if fuse(world, id) < 0 {
-        prime_with(world, id, Some(source));
-        let fuse =
-            world.context().entity_random.next_int(20) + world.context().entity_random.next_int(20);
-        set_fuse(world, id, fuse);
+    let running_fuse = fuse(world, id);
+    if running_fuse >= 0 {
+        return;
     }
+    // Priming comes before either draw; the two twenty-bound draws are then summed taken
+    // in the order they were drawn.
+    prime_with(world, id, Some(hit_source));
+    let first_draw = world.context().entity_random.next_int(20);
+    let second_draw = world.context().entity_random.next_int(20);
+    set_fuse(world, id, first_draw + second_draw);
+}
+
+/// Whether a hit from `source` destroys the cart normally: the source does not ignite it
+/// and the cart's horizontal speed is below the threshold. The horizontal speed is read
+/// first, and the igniting test runs before the threshold comparison.
+fn would_destroy_normally(world: &dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
+    !ignites(world, source) && flat_speed_sqr < f64::from(0.01_f32)
 }
 
 /// `MinecartTNT.damageSourceIgnitesTnt`: a flaming projectile as the direct entity, or a
