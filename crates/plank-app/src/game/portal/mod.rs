@@ -295,6 +295,12 @@ impl ServerState {
                 return;
             }
             if in_end && kind == PortalKind::End && !player.seen_credits() {
+                if self.settings.disable_end_credits {
+                    // Paper: `seenCredits = true` and return — no portal mark this tick,
+                    // so the next contact starts the travel like any later exit.
+                    player.mark_credits_seen();
+                    continue;
+                }
                 self.show_end_credits(connection);
                 continue;
             }

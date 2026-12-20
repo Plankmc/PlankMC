@@ -281,6 +281,7 @@ portal-search-vanilla-dimension-scaling = true  # into the nether: radius / 8
 #nether-ceiling-void-damage-height = 128         # or "disabled" (the default): void hurt, no linking or building at/above it in the nether
 enable-zombie-pigmen-portal-spawns = true       # Spigot's switch: portals spawn piglins at all
 nerf-pigmen-from-nether-portals = false         # Paper's switch: portal piglins spawn unaware
+#disable-end-credits = true                     # Paper's switch: skip the first-exit credits screen
 ```
 
 A disabled level is not listed at login, its portals do nothing, a player saved in it joins the

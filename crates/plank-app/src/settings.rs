@@ -129,6 +129,9 @@ pub struct ServerSettings {
     /// `plank.toml [portals] nerf-pigmen-from-nether-portals` (Paper's switch, default
     /// false): portal-spawned piglins come out unaware.
     pub nerf_pigmen_from_nether_portals: bool,
+    /// `plank.toml [portals] disable-end-credits` (Paper's `misc` switch, default
+    /// false): leaving the End marks the credits seen instead of showing them.
+    pub disable_end_credits: bool,
 }
 
 impl Default for ServerSettings {
@@ -177,6 +180,7 @@ impl Default for ServerSettings {
             nether_ceiling_void_damage_height: None,
             enable_zombie_pigmen_portal_spawns: true,
             nerf_pigmen_from_nether_portals: false,
+            disable_end_credits: false,
         }
     }
 }

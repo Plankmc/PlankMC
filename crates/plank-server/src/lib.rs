@@ -275,6 +275,7 @@ impl LaunchConfig {
             },
             enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
             nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
+            disable_end_credits: plank.portals.disable_end_credits,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

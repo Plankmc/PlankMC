@@ -185,6 +185,9 @@ pub struct PortalsConfig {
     /// `nerf-pigmen-from-nether-portals` (Paper's `entities.behavior` switch, default
     /// false): portal-spawned piglins are spawned unaware (no AI).
     pub nerf_pigmen_from_nether_portals: bool,
+    /// `disable-end-credits` (Paper's `misc` switch, default false): leaving the End
+    /// marks the credits seen instead of showing them.
+    pub disable_end_credits: bool,
 }
 
 /// Paper's `IntOr.Disabled` ceiling height: a Y level, or `"disabled"`.
@@ -227,6 +230,7 @@ impl Default for PortalsConfig {
             nether_ceiling_void_damage_height: NetherCeilingHeight::Disabled,
             enable_zombie_pigmen_portal_spawns: true,
             nerf_pigmen_from_nether_portals: false,
+            disable_end_credits: false,
         }
     }
 }
@@ -666,6 +670,10 @@ mod tests {
         assert!(piglins.portals.enable_zombie_pigmen_portal_spawns);
         let off = load_text("[portals]\nenable-zombie-pigmen-portal-spawns = false\n").unwrap();
         assert!(!off.portals.enable_zombie_pigmen_portal_spawns);
+        // Paper's `misc.disable-end-credits`, off by default.
+        assert!(!config.disable_end_credits);
+        let credits = load_text("[portals]\ndisable-end-credits = true\n").unwrap();
+        assert!(credits.portals.disable_end_credits);
     }
 
     /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.

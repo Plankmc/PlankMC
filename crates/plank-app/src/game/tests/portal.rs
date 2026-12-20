@@ -643,6 +643,74 @@ fn the_first_end_exit_shows_the_credits() {
     assert_eq!(saved.boolean("seenCredits"), Some(true));
 }
 
+/// Paper's `misc.disable-end-credits`: the first exit from the End marks the credits seen
+/// and travels at once — no credits screen (`game_event` 4), no waiting for the client's
+/// respawn request.
+#[test]
+fn disabled_end_credits_skip_the_credits_screen() {
+    use plank_protocol::packets::play::GameEvent;
+
+    let (mut state, storage, rx, alex) = alex_recorded(&[LevelId::NETHER, LevelId::END]);
+    Arc::make_mut(&mut state.settings).disable_end_credits = true;
+    let end_portal = block("minecraft:end_portal");
+    let set = |state: &mut ServerState, level, pos, block| {
+        state.in_level(level, false, |state| {
+            state
+                .level_blocks()
+                .set_block_default(pos, block, UpdateFlags(18));
+        });
+    };
+    set(
+        &mut state,
+        LevelId::OVERWORLD,
+        BlockPos::new(0, -60, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::END) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    set(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0), 0);
+    assert!(!state.players[&1].seen_credits());
+    // Confirm the arrival (the portal cooldown then runs out before the exit).
+    confirm_last_teleport(&mut state, &alex);
+    run(&mut state, &storage, &rx, 12);
+    super::dimension::clear(&alex);
+    // The end portal under Alex's feet on the platform.
+    set(
+        &mut state,
+        LevelId::END,
+        BlockPos::new(100, 49, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::OVERWORLD) {
+            break;
+        }
+    }
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::OVERWORLD),
+        "travelled out at once"
+    );
+    let player = &state.players[&1];
+    assert!(
+        player.seen_credits(),
+        "marked seen, as Paper sets seenCredits"
+    );
+    assert!(!player.won_game(), "no credits screen");
+    assert!(
+        super::dimension::all::<GameEvent>(&alex)
+            .iter()
+            .all(|e| e.event != 4),
+        "no WIN_GAME game event"
+    );
+}
+
 /// A gateway with an exact exit sends the player there in the same level.
 #[test]
 fn an_end_gateway_with_an_exact_exit() {
