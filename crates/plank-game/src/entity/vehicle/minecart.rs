@@ -504,7 +504,9 @@ pub fn spawn(
         hurt_dir: 1,
         data: super::record::VehicleData::Minecart(data),
         leash: None,
-        raw: plank_nbt::Compound::new(),
+        // The baseline compound carries the type id (as a boat spawn stamps it):
+        // the vehicle codec writes the common keys back over this baseline.
+        raw: plank_nbt::Compound::new().with("id", name),
     };
     Some(crate::entity::add_fresh_entity(
         world,

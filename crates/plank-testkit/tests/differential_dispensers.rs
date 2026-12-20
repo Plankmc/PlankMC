@@ -683,6 +683,211 @@ fn script(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 
     })
 }
 
+// =============================================================================================
+// The dispensers-3 lanes: flint failures and sulfur priming, the 26.4 exhausted-chain
+// order, the 26.3 stale brush flag, minecart placement and dispensed TNT.
+// =============================================================================================
+
+/// A dispensers-3 lane: its name, its z, the dispenser item, the blocks below and in front
+/// (`""` leaves the flat air), and an optional summon in the front block (kind, NBT).
+struct Lane3 {
+    name: &'static str,
+    z: i32,
+    item: &'static str,
+    front: &'static str,
+    below: &'static str,
+    summon: Option<(&'static str, &'static str)>,
+}
+
+const LANES3: &[Lane3] = &[
+    Lane3 {
+        name: "brush fail",
+        z: 0,
+        item: "brush",
+        front: "",
+        below: "",
+        summon: None,
+    },
+    Lane3 {
+        name: "brush success after fail",
+        z: 3,
+        item: "brush",
+        front: "",
+        below: "",
+        summon: Some(("armadillo", "{Tags:[\"arm0\"],Silent:1b,NoAI:1b}")),
+    },
+    Lane3 {
+        name: "flint nothing",
+        z: 6,
+        item: "flint_and_steel",
+        front: "stone",
+        below: "",
+        summon: None,
+    },
+    Lane3 {
+        name: "flint fire",
+        z: 9,
+        item: "flint_and_steel",
+        front: "",
+        below: "stone",
+        summon: None,
+    },
+    Lane3 {
+        name: "bone meal nothing",
+        z: 12,
+        item: "bone_meal",
+        front: "stone",
+        below: "",
+        summon: None,
+    },
+    Lane3 {
+        name: "shulker blocked",
+        z: 15,
+        item: "red_shulker_box",
+        front: "stone",
+        below: "",
+        summon: None,
+    },
+    Lane3 {
+        name: "minecart on rail",
+        z: 18,
+        item: "minecart",
+        front: "rail",
+        below: "",
+        summon: None,
+    },
+    Lane3 {
+        name: "flint sulfur cube",
+        z: 21,
+        item: "flint_and_steel",
+        front: "",
+        below: "stone",
+        summon: Some((
+            "sulfur_cube",
+            "{Tags:[\"sq0\"],Silent:1b,NoAI:1b,equipment:{body:{id:\"minecraft:tnt\",count:1}}}",
+        )),
+    },
+    Lane3 {
+        name: "tnt item",
+        z: 24,
+        item: "tnt",
+        front: "",
+        below: "",
+        summon: None,
+    },
+];
+
+fn script3(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(async move {
+        let mut s = start(server).await?;
+        let mut scene = Vec::new();
+        for lane in LANES3 {
+            scene.push(setb(
+                p(0, -60, lane.z),
+                &format!(
+                    "dispenser[facing=east]{{Items:[{{Slot:0b,id:\"minecraft:{}\",count:1}}]}}",
+                    lane.item
+                ),
+            ));
+            if !lane.front.is_empty() {
+                scene.push(setb(p(1, -60, lane.z), lane.front));
+            }
+            if !lane.below.is_empty() {
+                scene.push(setb(p(1, -61, lane.z), lane.below));
+            }
+        }
+        build(&mut s, &scene).await?;
+        for lane in LANES3 {
+            if let Some((kind, nbt)) = lane.summon {
+                s.summon(
+                    &format!("summon {}", lane.name),
+                    kind,
+                    [1.5, -60.0, f64::from(lane.z)],
+                    nbt,
+                )
+                .await?;
+            }
+        }
+        s.run_ticks("settle", 2).await?;
+        for lane in LANES3 {
+            s.command_step(
+                &format!("power {}", lane.name),
+                &setb(p(-1, -60, lane.z), "redstone_block"),
+            )
+            .await?;
+            s.run_ticks(&format!("fire {}", lane.name), 6).await?;
+        }
+        let trace_from = s
+            .records()
+            .iter()
+            .find(|record| record.label.starts_with("fire brush fail"))
+            .and_then(|record| record.player("Alpha"))
+            .map_or(0, |step| step.start);
+        let version = s.server().version;
+        let trace_rows: Vec<String> = {
+            let session = s.session("Alpha")?;
+            let packets = &session.trace().packets[trace_from..];
+            LANES3
+                .iter()
+                .map(|lane| {
+                    let lines = lane_trace_lines(packets, version, lane.z);
+                    if lines.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        lines.join(" | ")
+                    }
+                })
+                .collect()
+        };
+        for (lane, row) in LANES3.iter().zip(trace_rows) {
+            s.put(format!("{}: trace", lane.name), row);
+        }
+        let chunks = chunks_between(p(-2, -62, -2), p(2, -60, 26));
+        let entities = s.saved_entity_list(&chunks).await?;
+        let count_of = |id: &str| {
+            entities
+                .iter()
+                .filter(|e| e.string("id") == Some(id))
+                .count()
+                .to_string()
+        };
+        s.put("saved primed tnts", count_of("minecraft:tnt"));
+        s.put("saved minecarts", count_of("minecraft:minecart"));
+        s.put("saved armadillos", count_of("minecraft:armadillo"));
+        let sulfur_front = p(1, -60, 21);
+        let states = s.saved_states(&[sulfur_front]).await?;
+        let front_text = states.get(&sulfur_front).cloned().unwrap_or_default();
+        s.put("saved sulfur front".to_owned(), front_text.clone());
+        s.put(
+            "check: sulfur front has no fire".to_owned(),
+            (!front_text.contains("fire")).to_string(),
+        );
+        let records = s.saved(&chunks).await?;
+        for lane in LANES3 {
+            let left: Vec<String> = saved_block_entity(&records, p(0, -60, lane.z))
+                .and_then(|be| be.list("Items"))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(plank_nbt::Tag::as_compound)
+                .map(|item| {
+                    let id = item.string("id").unwrap_or("?");
+                    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+                    format!("{}x{}", id, item.int("count").unwrap_or(1))
+                })
+                .collect();
+            s.put(
+                format!("{}: dispenser left", lane.name),
+                if left.is_empty() {
+                    "-".to_owned()
+                } else {
+                    left.join(", ")
+                },
+            );
+        }
+        s.finish_with(|_| Vec::new()).await
+    })
+}
+
 /// Dispenser equipment behaviours on Paper 26.3.
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -701,4 +906,23 @@ fn dispensers_equip_26_4() {
     };
     ensure_paper_26_4().expect("Paper 26.4 reference server");
     differential("dispensers_equip_26_4", &setup, script);
+}
+
+/// The dispensers-3 lanes on Paper 26.3.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn dispensers3() {
+    differential("dispensers3", &TickSetup::default(), script3);
+}
+
+/// The dispensers-3 lanes on Paper 26.4.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper 26.4)"]
+fn dispensers3_26_4() {
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default()
+    };
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential("dispensers3_26_4", &setup, script3);
 }

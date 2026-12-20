@@ -1514,6 +1514,10 @@ impl Player {
                 .living
                 .attributes
                 .value("minecraft:explosion_knockback_resistance"),
+            block_interaction_range: self
+                .living
+                .attributes
+                .value("minecraft:block_interaction_range"),
             team: None,
             entity_id: self.entity_id(),
             feet: pos,

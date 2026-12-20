@@ -187,6 +187,30 @@ pub fn prime(world: &mut dyn BlockWorld, pos: BlockPos, source: Option<EntityRef
 
 /// [`prime`] with the owner's UUID (a player's use: the saved `owner`).
 pub fn prime_owned(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<Owner>) -> Option<i32> {
+    let source = owner.map(|owner| owner.entity);
+    let id = spawn_primed(world, pos, owner)?;
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::PRIME_FUSE, block_center(pos), &context);
+    Some(id)
+}
+
+/// `SpawnTNTDispenseBehavior` (and 26.3's TNT dispense behaviour): a primed TNT at the
+/// bottom centre of `pos` with no owner and the primed sound, posting `ENTITY_PLACE` at
+/// `pos` instead of block priming's `PRIME_FUSE`. `None` unless `tnt_explodes` is on and
+/// the chunk is loaded.
+pub fn spawn_dispensed(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<i32> {
+    let id = spawn_primed(world, pos, None)?;
+    world.post_game_event(
+        GameEvent::ENTITY_PLACE,
+        block_center(pos),
+        &GameEventContext::default(),
+    );
+    Some(id)
+}
+
+/// The shared spawn of [`prime_owned`] and [`spawn_dispensed`]: the entity, its addition
+/// and the primed sound, without either's game event.
+fn spawn_primed(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<Owner>) -> Option<i32> {
     if !world.context_ref().rules.tnt_explodes {
         return None;
     }
@@ -194,12 +218,9 @@ pub fn prime_owned(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<Owne
     if !can_spawn(world.as_dyn(), at) {
         return None;
     }
-    let source = owner.map(|owner| owner.entity);
     let entity = new_entity(world, at, owner);
     let id = add_fresh_entity(world, entity);
     play_primed_sound(world, at);
-    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
-    world.post_game_event(GameEvent::PRIME_FUSE, block_center(pos), &context);
     Some(id)
 }
 

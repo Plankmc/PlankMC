@@ -831,6 +831,30 @@ pub fn prime_time(cx: &mut MobCtx<'_>, imminent: bool) -> bool {
     true
 }
 
+/// `canExplode` of the cube `id` (`SulfurCube.canExplode`: explosion data, alive, not primed),
+/// for callers outside the mob tick that pick the first cube they may prime.
+pub fn can_explode_at(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let mut players = crate::entity::players::NoPlayers;
+    let cx = MobCtx {
+        world: &mut *world,
+        players: &mut players,
+        id,
+    };
+    can_explode(&cx)
+}
+
+/// [`prime_time`] of the cube `id` for a caller outside the mob tick (a dispenser priming the
+/// cube in front of it, `primeTime(false)`).
+pub fn prime_time_at(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let mut players = crate::entity::players::NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    prime_time(&mut cx, false)
+}
+
 /// `setFuse` (and `MAX_FUSE` when `synched`).
 fn set_fuse(cx: &mut MobCtx<'_>, fuse: i32, synched: bool) {
     if let Some(sulfur) = data_mut(cx.mob_mut()) {

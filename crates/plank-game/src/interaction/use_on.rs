@@ -381,13 +381,23 @@ fn m9b_item_use_on(
         // `BrushItem.useOn`: always consumes; the held use starts only when the
         // view ray finds a block (the application's `start_brushing`).
         "minecraft:brush" => {
-            let range = if context.placer.infinite_materials() {
-                5.0
-            } else {
-                4.5
-            };
-            let (from, to) = clip::hand_ray(context.placer, range);
-            let found = clip::clip(world.as_dyn(), from, to, ClipFluid::None).is_some();
+            // `BrushItem.useOn` starts the use only when the view ray (over the player's
+            // `block_interaction_range`, with pickable entities stopping it) finds a block.
+            let range = world
+                .players()
+                .iter()
+                .find(|player| player.entity_id == context.placer.entity_id)
+                .map_or(
+                    if context.placer.infinite_materials() {
+                        5.0
+                    } else {
+                        4.5
+                    },
+                    |player| player.block_interaction_range,
+                );
+            let found =
+                crate::block_entity::brushable::brush_hit(world.as_dyn(), context.placer, range)
+                    .is_some();
             Some(UseOutcome {
                 result: InteractionResult::Consume,
                 replies: if found {
