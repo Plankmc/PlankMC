@@ -844,15 +844,16 @@ impl ServerState {
                 super::super::containers::open_entity_container(self, connection, id);
                 self.swing_for_server(connection, hand);
             }
-            // The command block cart opens its editor for game masters; the editor is not
-            // implemented (like command block blocks), so the click is only consumed.
+            // The command block cart's editor is the client's, opened from the cart's
+            // synched command and last output; the server only consumes the click for a
+            // player with the command-block right.
             Use::CommandBlock => {
                 let facts = self
                     .players
                     .get(&connection)
                     .map(|player| (player.game_mode(), player.uuid()));
                 if let Some((mode, uuid)) = facts
-                    && plank_game::interaction::rules::can_use_game_master_blocks(
+                    && plank_game::interaction::rules::can_use_command_blocks(
                         mode,
                         self.op_level(uuid),
                     )

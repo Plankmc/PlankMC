@@ -1074,6 +1074,28 @@ mod corpus {
                 data,
             })?;
         }
+        // The packet that opens a command block's editor: its `saveCustomOnly` tag (the
+        // block's fields, a tracked last output and a custom name).
+        let command_kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|registry| registry.id_of("minecraft:command_block"))
+            .unwrap_or(0);
+        corpus.push(&BlockEntityData {
+            pos,
+            kind: VarInt(i32::try_from(command_kind).unwrap_or(i32::MAX)),
+            data: Nbt(Some(plank_nbt::Tag::Compound(
+                plank_nbt::Compound::new()
+                    .with("Command", "scoreboard players set #a clk 1")
+                    .with("SuccessCount", 3)
+                    .with("CustomName", "{\"text\":\"Box\"}")
+                    .with("TrackOutput", true)
+                    .with("LastOutput", "[12:00:00] done")
+                    .with("UpdateLastExecution", true)
+                    .with("LastExecution", 1234i64)
+                    .with("powered", false)
+                    .with("conditionMet", true)
+                    .with("auto", true),
+            ))),
+        })?;
         corpus.push(&BlockEvent {
             pos,
             b0: 1,

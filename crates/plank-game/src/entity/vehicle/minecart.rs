@@ -497,6 +497,13 @@ pub fn spawn(
     if kind.container_size().is_some() {
         data.container = Some(super::record::ContainerData::default());
     }
+    // A command cart starts with its `BaseCommandBlock` defaults in its compound (the
+    // keys its save always writes).
+    let raw = if kind == MinecartKind::CommandBlock {
+        super::command_minecart::fresh_raw()
+    } else {
+        plank_nbt::Compound::new()
+    };
     let vehicle = super::record::Vehicle {
         kind: super::record::VehicleKind::Minecart(kind),
         damage: 0.0,
@@ -505,8 +512,9 @@ pub fn spawn(
         data: super::record::VehicleData::Minecart(data),
         leash: None,
         // The baseline compound carries the type id (as a boat spawn stamps it):
-        // the vehicle codec writes the common keys back over this baseline.
-        raw: plank_nbt::Compound::new().with("id", name),
+        // the vehicle codec writes the common keys back over this baseline. A command
+        // cart's baseline also holds its `BaseCommandBlock` defaults.
+        raw: raw.with("id", name),
     };
     Some(crate::entity::add_fresh_entity(
         world,

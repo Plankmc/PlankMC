@@ -370,6 +370,7 @@ fn rules(rules: &GameRules) -> Rules {
         // Paper's per-world setting, not a game rule: Paper's default (on) until a
         // configuration surface exposes it.
         cooldown_failed_beehive_releases: defaults.cooldown_failed_beehive_releases,
+        send_command_feedback: rules.get_bool("send_command_feedback"),
         global_sound_events: rules.get_bool("global_sound_events"),
     }
 }

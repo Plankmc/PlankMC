@@ -26,6 +26,7 @@ mod differential_blocks_items;
 mod differential_books;
 mod differential_bosses;
 mod differential_combat;
+mod differential_command_blocks;
 mod differential_commands;
 mod differential_dimensions;
 mod differential_dispensers;

@@ -1266,6 +1266,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::PlayerFall { .. }
             | EntityEvent::CommandBlock { .. }
+            | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::MerchantPrices { .. } => {}
         }
     }
@@ -1311,9 +1312,10 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }
         | EntityEvent::PlayerFall { .. }
-        // The main drain runs the command (it needs the dispatcher).
+        // The main drain runs the command (it needs the dispatcher) and refreshes the
+        // merchant's prices (it needs the game state).
         | EntityEvent::CommandBlock { .. }
-        // The main drain refreshes the merchant's prices (it needs the game state).
+        | EntityEvent::CommandBlockRun { .. }
         | EntityEvent::MerchantPrices { .. } => false,
     }
 }

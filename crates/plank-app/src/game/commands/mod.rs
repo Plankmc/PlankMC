@@ -82,7 +82,7 @@ use plank_brigadier::{
 };
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::text::TranslationArg;
-use plank_types::{Identifier, TextComponent, Vec3};
+use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
@@ -110,6 +110,25 @@ pub enum Sender {
     Rcon(RconId),
     /// Receives nothing (vanilla's `CommandSource.NULL`).
     Null,
+    /// A command block (Paper's `CloseableCommandBlockSource`, always present): its
+    /// messages are captured into its `LastOutput` while the output is tracked, success
+    /// is accepted while `send_command_feedback` is on, and admins are informed while
+    /// `command_block_output` is on.
+    CommandBlock {
+        /// Where the captured output goes.
+        target: CommandBlockTarget,
+        /// Whether the output is tracked (`TrackOutput` when the run started).
+        track_output: bool,
+    },
+}
+
+/// Where a [`Sender::CommandBlock`]'s captured output is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommandBlockTarget {
+    /// A command block at a position.
+    Block(BlockPos),
+    /// A command block minecart, by entity id.
+    Entity(i32),
 }
 
 /// The origin of local (`^`) coordinates (vanilla's `EntityAnchorArgument.Anchor`).

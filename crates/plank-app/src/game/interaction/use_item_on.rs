@@ -36,11 +36,12 @@
 //! Opening the menu leaves the world events of the opening (the lid's block event, the
 //! barrel's state) to the next broadcast, like vanilla's block events.
 //!
-//! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: anvils, the
-//! work tables, beacons, and the game-master screens of command, structure, jigsaw and test
-//! blocks) still consume the click with vanilla's result, so a held block is not placed
-//! against them; nothing opens. The rules skip block use for a sneaking player with something
-//! in a hand, like for every block.
+//! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: the
+//! game-master screens of structure, jigsaw and test blocks) still consume the click with
+//! vanilla's result, so a held block is not placed against them; nothing opens. Command
+//! blocks send their block entity data instead ([`BlockMenu::CommandBlock`], the packet
+//! the client opens its editor from). The rules skip block use for a sneaking player with
+//! something in a hand, like for every block.
 
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
@@ -48,8 +49,9 @@ use plank_game::hooks::InteractAction;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection, can_use_game_master_blocks,
-    is_game_master_block, within_block_interaction_range, within_world_border,
+    DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection, can_use_command_blocks,
+    can_use_game_master_blocks, is_game_master_block, within_block_interaction_range,
+    within_world_border,
 };
 use plank_game::interaction::use_on::{
     self, GiveItem, InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
@@ -61,9 +63,9 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::entity::{hand, swing_type};
 use plank_protocol::packets::play::{
-    BlockUpdate, OpenSignEditor, SignSide, SwingAnimation, SystemChat, UseItemOn,
+    BlockEntityData, BlockUpdate, OpenSignEditor, SignSide, SwingAnimation, SystemChat, UseItemOn,
 };
-use plank_protocol::types::VarInt;
+use plank_protocol::types::{Nbt, VarInt};
 use plank_types::text::{NamedColor, TextColor, TranslationArg};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
@@ -99,6 +101,8 @@ pub(crate) enum BlockMenu {
     Lectern(BlockPos),
     /// A workstation (v1 menus) at this position.
     Station(BlockPos, workstations::StationKind),
+    /// A command block at this position: its block entity data opens the client editor.
+    CommandBlock(BlockPos),
     /// A block whose menu is not implemented ([`menu_outside_m7`]): the click is consumed
     /// with this result and nothing opens.
     Unimplemented(InteractionResult),
@@ -108,9 +112,11 @@ impl BlockMenu {
     /// The result the block's use returns to the rules.
     const fn result(&self) -> InteractionResult {
         match self {
-            Self::Container(_) | Self::CraftingTable(_) | Self::Lectern(_) | Self::Station(..) => {
-                InteractionResult::Success(SwingSource::Client)
-            }
+            Self::Container(_)
+            | Self::CraftingTable(_)
+            | Self::Lectern(_)
+            | Self::Station(..)
+            | Self::CommandBlock(_) => InteractionResult::Success(SwingSource::Client),
             Self::Unimplemented(result) => *result,
         }
     }
@@ -441,8 +447,35 @@ impl ServerState {
             BlockMenu::CraftingTable(pos) => recipes::open_crafting_table(self, connection, pos),
             BlockMenu::Lectern(pos) => containers::open_lectern(self, connection, pos),
             BlockMenu::Station(pos, kind) => workstations::open(self, connection, pos, kind),
+            BlockMenu::CommandBlock(pos) => self.open_command_block(connection, pos),
             BlockMenu::Unimplemented(_) => {}
         }
+    }
+
+    /// `ServerPlayer.openCommandBlock`: the block entity's custom data (`saveCustomOnly`:
+    /// the command block's saved fields, no metadata) goes to the player as
+    /// `block_entity_data`; the client opens its editor from that packet.
+    pub(super) fn open_command_block(&mut self, connection: ConnectionId, pos: BlockPos) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let Some(chunk) = self.world.chunks.get(pos.chunk()) else {
+            return;
+        };
+        let Some(entity) = chunk
+            .block_entities()
+            .get(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
+        else {
+            return;
+        };
+        let fields = plank_game::blocks::command_block::Fields::decode(&entity.nbt);
+        let mut tag = plank_nbt::Compound::new();
+        fields.encode(&mut tag);
+        player.send(&BlockEntityData {
+            pos,
+            kind: VarInt(i32::try_from(entity.kind).unwrap_or(i32::MAX)),
+            data: Nbt(Some(plank_nbt::Tag::Compound(tag))),
+        });
     }
 
     /// Sends the direct replies of a use (the sign editor, a tool's break event).
@@ -916,6 +949,14 @@ fn block_menu(
             (false, true) => None,
         };
     }
+    // `CommandBlock.useWithoutItem`: a player with the command-block right gets the
+    // block entity data of the block (its editor is the client's).
+    if plank_game::blocks::command_block::is_command_block(state)
+        && can_use_command_blocks(placer.mode, placer.op_level)
+        && world.block_entity(pos).is_some()
+    {
+        return Some(BlockMenu::CommandBlock(pos));
+    }
     match containers.decide(world, pos, spectator, main_hand, game_time) {
         UseBlock::Pass => menu_outside_m7(world, placer, pos, state).map(BlockMenu::Unimplemented),
         decision => Some(BlockMenu::Container(Box::new(decision))),
@@ -936,9 +977,9 @@ const LECTERN_CLASS: &str = "LecternBlock";
 /// block), or `None` when vanilla passes.
 ///
 /// * The classes of [`MENU_CLASSES_OUTSIDE_M7`]: `SUCCESS`.
-/// * Game-master blocks (command, structure, jigsaw and test blocks): `SUCCESS` for a player
+/// * The other game-master blocks (structure, jigsaw and test blocks): `SUCCESS` for a player
 ///   who may use them (creative, op level 2) when the block entity is there; their screens are
-///   client-side, opened from block entity data Plank does not send.
+///   client-side. Command blocks are not here: [`block_menu`] sends their data itself.
 pub(crate) fn menu_outside_m7(
     world: &dyn BlockWorld,
     placer: &Placer,
@@ -950,6 +991,7 @@ pub(crate) fn menu_outside_m7(
         return Some(InteractionResult::Success(SwingSource::Client));
     }
     (is_game_master_block(state)
+        && !plank_game::blocks::command_block::is_command_block(state)
         && can_use_game_master_blocks(placer.mode, placer.op_level)
         && world.block_entity(pos).is_some())
     .then_some(InteractionResult::Success(SwingSource::Client))

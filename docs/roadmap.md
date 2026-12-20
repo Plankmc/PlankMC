@@ -116,7 +116,12 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` is not there yet, and predicate registry
   ids need data packs); `data`, `clone`, `locate`, `item` and
-  `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not); data packs are not
+  `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
+  command blocks run (impulse, repeating and chain, with their saved fields, output capture
+  and comparator signal, gated by the `command_blocks_work` rule at gamemaster level;
+  opening one sends its saved fields for the client editor, the editor packets save its
+  mode, conditional, automatic, command and track switch, and the command block
+  minecart runs on activator rails and takes the same editor packet); data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
 - Ignored serverbound play packets: the gamemaster block editors (command, jigsaw,

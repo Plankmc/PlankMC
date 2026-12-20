@@ -89,7 +89,7 @@ fn send(exec: &mut Exec<'_>, targets: &[PlayerView], message: &CommandMessage) {
                         send_command_chat(player, message, &outgoing);
                     }
                 }
-                Sender::Console | Sender::Rcon(_) => {
+                Sender::Console | Sender::Rcon(_) | Sender::CommandBlock { .. } => {
                     // `chatType.decorate(content)`: the outgoing type's text and style.
                     let mut decorated = TextComponent::translatable(
                         "commands.message.display.outgoing",

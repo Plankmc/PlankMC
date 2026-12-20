@@ -66,15 +66,19 @@ use std::collections::BTreeSet;
 
 use bytes::Bytes;
 use plank_data::entities::{EntityType, TrackingClass, entity_type};
+use plank_game::blocks::command_block;
+use plank_game::blocks::families::state::to_y_rot;
 use plank_game::entity::data::DataValue;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::item::PickupTarget;
 use plank_game::entity::physics::movement::MoverType;
 use plank_game::entity::store::{EntityStore, RecordsStamp, Visibility};
 use plank_game::entity::{Entity, EntityKind, nbt};
+use plank_game::redstone::signal::update_neighbour_for_output_signal;
 use plank_game::util::uuid::insecure_uuid;
 use plank_game::world::events::SoundSource;
 use plank_game::world::level;
+use plank_game::world::{BlockWorld, Direction, block_id, relative};
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::LevelId;
@@ -97,7 +101,7 @@ pub(crate) use summon::{SummonError, spawn_egg_type};
 use super::ServerState;
 use super::advancements::TriggerEvent;
 use super::commands::arguments::PlayerView;
-use super::commands::{Anchor, CommandSource, PermissionSet, Sender};
+use super::commands::{Anchor, CommandSource, PermissionSet, Sender, render_english};
 use super::player::Player;
 use super::tracking::{EntityExtras, EntityView, Pairing};
 
@@ -1355,6 +1359,9 @@ impl ServerState {
                 EntityEvent::CommandBlock { id, command } => {
                     self.run_command_block(id, &command);
                 }
+                EntityEvent::CommandBlockRun { pos } => {
+                    self.execute_command_block_run(pos);
+                }
                 EntityEvent::PlayerEffect { target, effect } => {
                     if let Some(connection) = self.connection_of(target) {
                         let _ = self.with_living(connection, |state, ctx| {
@@ -1395,10 +1402,10 @@ impl ServerState {
     }
 
     /// Runs a command block entity's command (M11d MH): a command block minecart queued it
-    /// from its activator rail. The source is at the cart, with gamemaster permissions and a
-    /// null sender (the cart's `LastOutput` is not captured yet, a known difference); the
-    /// `command_blocks_work` rule gates it. The source level is the spawn level (the tick does
-    /// not carry the level id).
+    /// from its activator rail. The source is at the cart, with gamemaster permissions, its
+    /// output captured into the cart's `LastOutput` while tracked and each success counted
+    /// back; the `command_blocks_work` rule gates it. The source level is the spawn level
+    /// (the tick does not carry the level id).
     fn run_command_block(&mut self, id: i32, command: &str) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
@@ -1408,14 +1415,40 @@ impl ServerState {
         };
         let pos = entity.base.pos;
         let rot = (entity.base.pitch, entity.base.yaw);
+        // The source name is the cart's display name (`FOR_ENTITY`): its custom name,
+        // else the translatable type description.
+        let type_name = type_info(entity.base.type_id).map_or("", |info| info.name);
+        let display_name = entity
+            .base
+            .custom_name
+            .as_ref()
+            .and_then(|tag| {
+                plank_items::components::text::decode_component(&plank_items::ops::NbtOps, tag, 0)
+                    .ok()
+            })
+            .unwrap_or_else(|| TextComponent::translatable(description(entity, type_name), vec![]));
+        let text_name = render_english(&display_name);
+        let track_output = {
+            let world = self.level_blocks();
+            plank_game::entity::vehicle::command_minecart::track_output(&world, id)
+        };
+        // `BaseCommandBlock.performCommand` clears the captured output before running,
+        // so a command that says nothing leaves none behind.
+        if !command.is_empty() {
+            let mut world = self.level_blocks();
+            plank_game::entity::vehicle::command_minecart::set_last_output(&mut world, id, None);
+        }
         let source = CommandSource {
-            sender: Sender::Null,
+            sender: Sender::CommandBlock {
+                target: super::commands::CommandBlockTarget::Entity(id),
+                track_output,
+            },
             pos,
             rot,
             level: self.spawn_level(),
             permissions: PermissionSet::level_based(2),
-            display_name: TextComponent::text("@"),
-            text_name: "@".to_owned(),
+            display_name,
+            text_name,
             entity: None,
             store_entity: Some(id),
             silent: false,
@@ -1423,7 +1456,201 @@ impl ServerState {
             signed_command: false,
             callback: crate::game::commands::ResultCallback::default(),
         };
+        let source = source.with_callback(move |state, success, _result| {
+            if success {
+                state.bump_minecart_success(id);
+            }
+        });
         self.dispatch_command(source, command, None);
+    }
+
+    /// One more success on the command cart `id` (the `performCommand` callback).
+    fn bump_minecart_success(&mut self, id: i32) {
+        let mut world = self.level_blocks();
+        let count = plank_game::entity::vehicle::command_minecart::success_count(&world, id);
+        plank_game::entity::vehicle::command_minecart::set_success_count(
+            &mut world,
+            id,
+            count.wrapping_add(1),
+        );
+    }
+
+    /// A command block's scheduled tick decided to execute it (`CommandBlock.execute`):
+    /// its own command runs (or its success count is zeroed when it has none), then the
+    /// chain behind its facing runs in this same drain, and only then does its output
+    /// signal update for the comparators around it.
+    fn execute_command_block_run(&mut self, start: BlockPos) {
+        let (command_set, facing) = {
+            let world = self.level_blocks();
+            match command_block::fields(&world, start) {
+                Some(fields) => {
+                    let state = world.state(start);
+                    (!fields.command.is_empty(), command_block::facing_of(state))
+                }
+                None => return,
+            }
+        };
+        if command_set {
+            self.perform_command_block(start);
+        } else {
+            let mut world = self.level_blocks();
+            command_block::with_fields(&mut world, start, |fields| {
+                fields.success_count = 0;
+            });
+        }
+        self.execute_command_block_chain(start, facing);
+        let mut world = self.level_blocks();
+        let state = world.state(start);
+        update_neighbour_for_output_signal(&mut world, start, block_id(state));
+    }
+
+    /// `BaseCommandBlock.performCommand` for the block at `pos`: the last-execution gate,
+    /// the "Searge" output, the count reset, the run itself (gated by the
+    /// `command_blocks_work` rule, at gamemaster permissions from the block's centre,
+    /// facing its `facing`, each success counted back), and the last-execution update.
+    /// `false` only when the gate refuses (the same game time as the last run).
+    fn perform_command_block(&mut self, pos: BlockPos) -> bool {
+        let fields = {
+            let world = self.level_blocks();
+            let Some(fields) = command_block::fields(&world, pos) else {
+                return false;
+            };
+            fields
+        };
+        if fields.last_execution == self.game_time() {
+            return false;
+        }
+        if fields.command.eq_ignore_ascii_case("Searge") {
+            let output = plank_items::components::text::encode_component(
+                &plank_items::ops::NbtOps,
+                &TextComponent::text("#itzlipofutzli"),
+            )
+            .ok();
+            let mut world = self.level_blocks();
+            command_block::with_fields(&mut world, pos, |fields| {
+                fields.last_output = output;
+                fields.success_count = 1;
+            });
+            return true;
+        }
+        {
+            let mut world = self.level_blocks();
+            command_block::with_fields(&mut world, pos, |fields| {
+                fields.success_count = 0;
+            });
+        }
+        if self.game_rule_bool("command_blocks_work") && !fields.command.is_empty() {
+            {
+                let mut world = self.level_blocks();
+                command_block::with_fields(&mut world, pos, |fields| {
+                    fields.last_output = None;
+                });
+            }
+            let facing = {
+                let world = self.level_blocks();
+                command_block::facing_of(world.state(pos))
+            };
+            let name = fields.name();
+            let source = CommandSource {
+                sender: Sender::CommandBlock {
+                    target: super::commands::CommandBlockTarget::Block(pos),
+                    track_output: fields.track_output,
+                },
+                pos: Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ),
+                rot: (0.0, to_y_rot(facing)),
+                level: self.spawn_level(),
+                permissions: PermissionSet::level_based(2),
+                text_name: render_english(&name),
+                display_name: name,
+                entity: None,
+                store_entity: None,
+                silent: false,
+                anchor: Anchor::Feet,
+                signed_command: false,
+                callback: crate::game::commands::ResultCallback::default(),
+            };
+            let source = source.with_callback(move |state, success, _result| {
+                if success {
+                    state.bump_command_block_success(pos);
+                }
+            });
+            self.dispatch_command(source, &fields.command, None);
+        }
+        let time = self.game_time();
+        let stored = if fields.update_last_execution {
+            time
+        } else {
+            command_block::NO_LAST_EXECUTION
+        };
+        let mut world = self.level_blocks();
+        command_block::with_fields(&mut world, pos, |fields| {
+            fields.last_execution = stored;
+        });
+        true
+    }
+
+    /// One more success on the command block at `pos` (the `performCommand` callback).
+    fn bump_command_block_success(&mut self, pos: BlockPos) {
+        let mut world = self.level_blocks();
+        command_block::with_fields(&mut world, pos, |fields| {
+            fields.success_count = fields.success_count.wrapping_add(1);
+        });
+    }
+
+    /// `CommandBlock.executeChain`: walk the chain blocks behind `start` in its facing
+    /// direction, each powered or automatic one marking its condition and running in
+    /// this same drain, at most `max_command_sequence_length` steps.
+    fn execute_command_block_chain(&mut self, start: BlockPos, mut direction: Direction) {
+        let rule = self
+            .game_rule_int("max_command_sequence_length")
+            .unwrap_or(65536);
+        let mut remaining = rule;
+        let mut pos = start;
+        while remaining > 0 {
+            remaining -= 1;
+            pos = relative(pos, direction);
+            let (state, step) = {
+                let world = self.level_blocks();
+                let state = world.state(pos);
+                let step = command_block::fields(&world, pos)
+                    .filter(|_| command_block::mode_of(state) == command_block::Mode::Sequence);
+                (state, step)
+            };
+            let Some(step) = step else {
+                break;
+            };
+            let next = command_block::facing_of(state);
+            if step.powered || step.auto {
+                let met = {
+                    let mut world = self.level_blocks();
+                    command_block::mark_condition_met(&mut world, pos)
+                };
+                if met {
+                    if !self.perform_command_block(pos) {
+                        break;
+                    }
+                    let mut world = self.level_blocks();
+                    let now = world.state(pos);
+                    update_neighbour_for_output_signal(&mut world, pos, block_id(now));
+                } else if command_block::conditional_of(state) {
+                    let mut world = self.level_blocks();
+                    command_block::with_fields(&mut world, pos, |fields| {
+                        fields.success_count = 0;
+                    });
+                }
+            }
+            direction = next;
+        }
+        if remaining <= 0 {
+            warn!(
+                "Command Block chain tried to execute more than {} steps!",
+                rule.max(0)
+            );
+        }
     }
 
     /// The server-side motion of the player with entity id `id`.
@@ -1651,6 +1878,7 @@ impl ServerState {
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }
+            | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::PlayerEffect { .. }
             // The drain refreshes the merchant's prices before this tracker pass.
             | EntityEvent::MerchantPrices { .. }

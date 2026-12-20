@@ -552,6 +552,9 @@ pub struct Rules {
     /// leave. Not a game rule (the official game-rule table has no such entry); the
     /// level setting carries Paper's default until a configuration surface exposes it.
     pub cooldown_failed_beehive_releases: bool,
+    /// `send_command_feedback` (default on): a command block placed without block-entity
+    /// data takes it as its `TrackOutput` (`CommandBlock.setPlacedBy`).
+    pub send_command_feedback: bool,
     /// `global_sound_events` (default on): a global level event reaches every player
     /// (`ServerLevel.globalLevelEvent`).
     pub global_sound_events: bool,
@@ -599,6 +602,7 @@ impl Default for Rules {
             spawn_wardens: true,
             show_advancement_messages: true,
             cooldown_failed_beehive_releases: true,
+            send_command_feedback: true,
             global_sound_events: true,
         }
     }
