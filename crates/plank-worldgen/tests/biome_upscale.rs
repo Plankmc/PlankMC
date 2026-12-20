@@ -481,3 +481,209 @@ fn generated_chunks_keep_the_section_bytes_of_the_cell_by_cell_writes() {
         }
     });
 }
+
+/// The block biomes of a generated chunk, section by section in container index order.
+fn generated_block_biomes(chunk: &Chunk) -> Vec<Vec<u32>> {
+    chunk
+        .sections()
+        .iter()
+        .map(|section| (0..4096).map(|at| section.biomes().get(at)).collect())
+        .collect()
+}
+
+/// The old per-cell lookup path, kept as the oracle for the batched resolution: every
+/// margin cell asked of `stored_noise_biome` one at a time (which fills and caches whole
+/// chunk cell arrays on first ask), in the upscale scan's own order.
+fn oracle_block_biomes(
+    generator: &NoiseChunkGenerator,
+    seed: i64,
+    pos: ChunkPos,
+    sections: &std::ops::Range<i32>,
+) -> Vec<Vec<u32>> {
+    let kind = generator.dimension();
+    upscale_biomes(
+        |x, y, z| generator.stored_noise_biome(x, clamp_cell(y, sections), z, kind),
+        seed,
+        pos,
+        sections.clone(),
+    )
+}
+
+/// The batched upscale agrees with the unchanged per-cell lookup path on every block
+/// biome of whole chunks: overworld, nether and the end (main island and outer islands),
+/// several seeds, negative coordinates, neighbours cached, uncached, or generated first
+/// in the reverse order, and readable neighbours answered from their blocks.
+#[test]
+fn batched_upscale_matches_the_unchanged_lookup_path() {
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().unwrap();
+        let cases: [(i64, &str, ChunkPos, bool); 8] = [
+            (1_234_567_890, "overworld", ChunkPos::new(10, -20), false),
+            (-77, "overworld", ChunkPos::new(-12, -20), true),
+            (7, "overworld", ChunkPos::new(-1, -1), false),
+            (42, "nether", ChunkPos::new(13, -15), false),
+            (99, "nether", ChunkPos::new(-4, -4), true),
+            (42, "end", ChunkPos::new(0, 0), false),
+            (42, "end", ChunkPos::new(100, 100), true),
+            (42, "end", ChunkPos::new(-43, -48), false),
+        ];
+        for (seed, dimension, pos, neighbours_first) in cases {
+            let spec = match dimension {
+                "nether" => GeneratorSpec::nether(),
+                "end" => GeneratorSpec::end(),
+                _ => GeneratorSpec::overworld(),
+            }
+            .unwrap();
+
+            // The pipeline chunk, generated centre-first or neighbours-first.
+            let generator = NoiseChunkGenerator::new(seed, spec.clone()).unwrap();
+            let kind = generator.dimension();
+            let sections = section_range(kind);
+            if neighbours_first {
+                for dz in (-1..=1).rev() {
+                    for dx in (-1..=1).rev() {
+                        let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                        if at != pos {
+                            generator.terrain_chunk(at, kind);
+                        }
+                    }
+                }
+            }
+            let actual = generated_block_biomes(&generator.terrain_chunk(pos, kind));
+
+            // Oracle, nothing cached: the scan fills each chunk on first ask.
+            let oracle = NoiseChunkGenerator::new(seed, spec.clone()).unwrap();
+            assert_eq!(
+                actual,
+                oracle_block_biomes(&oracle, seed, pos, &sections),
+                "uncached {dimension} seed {seed} {pos:?}"
+            );
+
+            // Oracle, every neighbour chunk already cached, filled in reverse order.
+            let oracle = NoiseChunkGenerator::new(seed, spec.clone()).unwrap();
+            for dz in (-1..=1).rev() {
+                for dx in (-1..=1).rev() {
+                    let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                    oracle.stored_noise_biome(at.x * 4, sections.start * 4, at.z * 4, kind);
+                }
+            }
+            assert_eq!(
+                actual,
+                oracle_block_biomes(&oracle, seed, pos, &sections),
+                "cached {dimension} seed {seed} {pos:?}"
+            );
+        }
+
+        // Finished neighbours: the pipeline answers their cells from their blocks; the
+        // oracle closure does the same one cell at a time.
+        let seed = 42;
+        let pos = ChunkPos::new(52, 48);
+        let spec = GeneratorSpec::end().unwrap();
+        let oracle = NoiseChunkGenerator::new(seed, spec.clone()).unwrap();
+        let kind = oracle.dimension();
+        let sections = section_range(kind);
+        let finished: HashMap<ChunkPos, Vec<Vec<u32>>> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(pos.x + dx, pos.z + dz)))
+            .filter(|neighbour| *neighbour != pos)
+            .map(|at| (at, oracle_block_biomes(&oracle, seed, at, &sections)))
+            .collect();
+        let expected = upscale_biomes(
+            |x, y, z| {
+                let at = ChunkPos::new(x >> 2, z >> 2);
+                match finished.get(&at) {
+                    Some(neighbour) => {
+                        let block = cell_block((x, y, z), &sections);
+                        let section = usize::try_from((block.y >> 4) - sections.start).unwrap();
+                        neighbour[section][ContainerKind::BlockStates.index(
+                            usize::try_from(block.x & 15).unwrap(),
+                            usize::try_from(block.y & 15).unwrap(),
+                            usize::try_from(block.z & 15).unwrap(),
+                        )]
+                    }
+                    None => oracle.stored_noise_biome(x, clamp_cell(y, &sections), z, kind),
+                }
+            },
+            seed,
+            pos,
+            sections.clone(),
+        );
+        let protos = finished
+            .iter()
+            .map(|(at, values)| block_proto(*at, kind, values))
+            .collect::<Vec<_>>();
+        let generator = NoiseChunkGenerator::new(seed, spec)
+            .unwrap()
+            .with_finished_chunks(protos);
+        assert_eq!(
+            generated_block_biomes(&generator.terrain_chunk(pos, kind)),
+            expected,
+            "finished end neighbours seed {seed} {pos:?}"
+        );
+    });
+}
+
+/// In 26.3 the upscale does not run; the stored noise cells of a generated chunk are the
+/// oracle's filled cells, cached or not.
+#[test]
+fn stored_cells_match_the_unchanged_lookup_path_in_26_3() {
+    game_data::with_version(GameVersion::V26_3, || {
+        plank_mojang::testing::install_templates().unwrap();
+        let cases: [(i64, &str, ChunkPos); 3] = [
+            (-77, "overworld", ChunkPos::new(-3, 7)),
+            (42, "nether", ChunkPos::new(2, -9)),
+            (42, "end", ChunkPos::new(100, 100)),
+        ];
+        for (seed, dimension, pos) in cases {
+            let spec = match dimension {
+                "nether" => GeneratorSpec::nether(),
+                "end" => GeneratorSpec::end(),
+                _ => GeneratorSpec::overworld(),
+            }
+            .unwrap();
+            let generator = NoiseChunkGenerator::new(seed, spec.clone()).unwrap();
+            let kind = generator.dimension();
+            let chunk = generator.terrain_chunk(pos, kind);
+            let oracle = NoiseChunkGenerator::new(seed, spec).unwrap();
+            // Cache the chunk under test first on the oracle, in reverse cell order.
+            for section_y in (chunk.min_section_y()
+                ..chunk.min_section_y() + i32::try_from(chunk.sections().len()).unwrap())
+                .rev()
+            {
+                for x in (0..4).rev() {
+                    for z in (0..4).rev() {
+                        oracle.stored_noise_biome(
+                            pos.x * 4 + x,
+                            section_y * 4,
+                            pos.z * 4 + z,
+                            kind,
+                        );
+                    }
+                }
+            }
+            for (section_index, section) in chunk.sections().iter().enumerate() {
+                let quart_y = (chunk.min_section_y() + i32::try_from(section_index).unwrap()) * 4;
+                for x in 0..4 {
+                    for y in 0..4 {
+                        for z in 0..4 {
+                            let at = ContainerKind::Biomes.index(
+                                usize::try_from(x).unwrap(),
+                                usize::try_from(y).unwrap(),
+                                usize::try_from(z).unwrap(),
+                            );
+                            assert_eq!(
+                                section.biomes().get(at),
+                                oracle.stored_noise_biome(
+                                    pos.x * 4 + x,
+                                    quart_y + y,
+                                    pos.z * 4 + z,
+                                    kind,
+                                ),
+                                "{dimension} seed {seed} section {section_index} cell {x},{y},{z}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
