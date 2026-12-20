@@ -1177,14 +1177,16 @@ impl<'a> Script<'a> {
 
     /// `setup` runs quietly (RCON), then `name` uses its main hand on the
     /// entity with `uuid` (one synthetic interact packet, optionally with the
-    /// secondary-action key held) at once; records what everyone received
-    /// since the setup, like a command row. The setup goes first so the
-    /// interact lands within the same tick or two, with no settle between
-    /// (a boarding cooldown is tick-counted, not wall-counted).
+    /// secondary-action key held); records what everyone received from the
+    /// interact on, like a command row. The setup's packets are settled
+    /// before the marks: the interact is one step after the setup, never in
+    /// its tick (the servers would otherwise bundle the two, and a boarding
+    /// cooldown is tick-counted, not wall-counted).
     async fn interact_after(&mut self, name: &str, setup: &str, uuid: uuid::Uuid, secondary: bool) {
         let entity_id = self.entity_id_by_uuid(name, uuid);
-        let marks = self.marks();
         self.quietly(setup);
+        self.settle().await;
+        let marks = self.marks();
         self.session(name)
             .send(&Interact {
                 entity_id: VarInt(entity_id),
@@ -2356,14 +2358,30 @@ async fn commands_1_script(server: &Server) -> Report {
         "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
     )
     .await;
+    //
+    // The locator bar is off for these rows: the waypoint link's Track-or-Update
+    // depends on the last position it sent, which is history the rows do not test.
+    s.quietly("gamerule locator_bar false");
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 8 -60 8");
+    s.settle().await;
     s.run("Alpha", "ride @s mount @e[type=minecraft:oak_boat,limit=1]")
         .await;
     // Boarding again at once, by hand (unlike the forced `/ride`): the
-    // setup dismounts Alpha and the interact follows within a tick or two.
+    // setup dismounts Alpha and the interact follows a settled step later.
     // A player boards again at once (Paper clears a player's boarding
     // cooldown on dismount; vanilla makes them wait 60 ticks). Remounted by
     // the setup, the sneaking interact refuses instead (the mounted rider
     // climbs off: holding shift dismounts, on both servers).
+    //
+    // The interact gets a boat of its own, freshly placed beside the
+    // players: what a passenger update reaches depends on how far its
+    // vehicle is tracked, which is not what these rows test, and no
+    // wandering mob may share the boat.
+    s.quietly("kill @e[type=minecraft:oak_boat,limit=1]");
+    s.quietly("summon minecraft:oak_boat 8 -60 8 {UUID:[I;143,154,165,176]}");
+    s.quietly("tp Alpha 8 -60 8");
+    s.quietly("execute as Alpha run ride @s mount @e[type=minecraft:oak_boat,limit=1]");
+    s.settle().await;
     let boat = uuid::Uuid::from_u128((0x8f_u128 << 96) | (0x9a << 64) | (0xa5 << 32) | 0xb0);
     s.interact_after(
         "Alpha",
@@ -2380,6 +2398,9 @@ async fn commands_1_script(server: &Server) -> Report {
     )
     .await;
     s.run("Alpha", "ride @s dismount").await;
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
+    s.quietly("gamerule locator_bar true");
+    s.settle().await;
 
     // `/tag`.
     for command in [
@@ -2554,39 +2575,6 @@ async fn commands_1_script(server: &Server) -> Report {
 
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
-    Known {
-        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
-        paper: Expect::Has("set_passengers other [self]"),
-        plank: Expect::Has("player_position 30.5 -60.4125 30.5"),
-        why: "the row bundles the setup dismount (RCON) and the interact back to back: \
-              both servers dismount and board again at once (Paper clears a player's \
-              boarding cooldown on dismount), but the packets interleave in \
-              queue order, which differs",
-    },
-    Known {
-        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Is("-"),
-        why: "dismount and reboard within a tick net to no passenger change for \
-              Bravo in Plank's tracker diff; Paper sends the intermediate \
-              set_passengers and waypoint steps",
-    },
-    Known {
-        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::Has("set_passengers other []"),
-        why: "both end with the sneaking rider dismounted (the setup mount finds \
-              Alpha already riding from the row above); the packet interleave \
-              of setup and dismount differs",
-    },
-    Known {
-        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::Is("-"),
-        why: "Plank sends no signal packet to Bravo for the sneak dismount in \
-              this row's window; Paper sends the passenger update and a \
-              waypoint track",
-    },
     Known {
         label: "rcon: op Alpha @Alpha",
         paper: Expect::Has("entity_event 28 | system "),
@@ -2949,7 +2937,6 @@ async fn commands_2_script(server: &Server) -> Report {
     }
     s.run("Bravo", "dialog show @s minecraft:quick_actions")
         .await;
-
     // `/stopwatch` (queries masked: the elapsed time differs).
     s.run("Alpha", "stopwatch create test:main").await;
     for command in [

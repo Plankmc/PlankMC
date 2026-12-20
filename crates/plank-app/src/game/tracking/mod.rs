@@ -420,6 +420,21 @@ impl Tracking {
         self.remove_player(connection, players);
     }
 
+    /// `Entity.setPosRaw`'s waypoint updates of a player that moved without a move packet (a
+    /// teleport): the source's transmitted waypoint to every receiver, then its own
+    /// connections as a receiver.
+    pub(in crate::game) fn player_position_changed(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.update_waypoint(&views, connection, &mut out);
+        self.waypoints.update_player(&views, connection, &mut out);
+        send_waypoints(players, out);
+    }
+
     /// Reacts to a handled serverbound packet: sneaking and sprinting change synched data,
     /// a punch swings the arm for the viewers, and position changes update the locator bar.
     /// `before` is the sender's position before the packet was handled.

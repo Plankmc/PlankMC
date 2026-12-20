@@ -163,6 +163,9 @@ pub enum PlayerChange {
         pos: Vec3,
         /// Keep the yaw and pitch.
         keep_rotation: bool,
+        /// Keep the motion and rotation delta (`Relative.DELTA`): `ServerPlayer.teleportTo`'s
+        /// set, which `dismountTo` reaches.
+        keep_delta: bool,
     },
     /// `clearFire` / `extinguishFire` (a water splash, B24).
     Extinguish,
@@ -288,6 +291,12 @@ pub trait PlayerPort {
     /// nothing by default.
     fn teleport_rider(&mut self, player: i32) {
         let _ = player;
+    }
+    /// `ServerPlayer.startRiding`'s and `removeVehicle`'s own
+    /// `ClientboundSetPassengersPacket` to the rider's client: `vehicle`'s passenger list
+    /// as it now is (`passengers`). Does nothing by default.
+    fn send_passengers(&mut self, player: i32, vehicle: i32, passengers: &[i32]) {
+        let _ = (player, vehicle, passengers);
     }
     /// `AbstractBoat.positionRider`'s turn of the player rider `player` on a boat (M11d BT):
     /// the yaw turns with the boat's `delta_rotation`, then the body yaw clamps it to 105
@@ -457,6 +466,7 @@ mod tests {
             PlayerChange::Teleport {
                 pos: Vec3::new(3.5, 70.0, 0.5),
                 keep_rotation: true,
+                keep_delta: false,
             },
         );
         let living = players.living(5).unwrap();
