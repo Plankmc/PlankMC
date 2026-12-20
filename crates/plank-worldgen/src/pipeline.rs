@@ -1963,7 +1963,8 @@ pub(crate) fn place_structure_in(
     if structure.generator.is_none() {
         return PlaceOutcome::Failed;
     }
-    let mut start = structure.generate(&env, pos.chunk(), 0);
+    // The command generates with a predicate that allows every biome.
+    let mut start = structure.generate_with(&env, pos.chunk(), 0, true);
     if !start.is_valid() {
         return PlaceOutcome::Failed;
     }

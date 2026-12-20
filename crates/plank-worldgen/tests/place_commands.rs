@@ -745,6 +745,36 @@ fn place_structure_draws_from_the_live_stream() {
     );
 }
 
+/// `/place structure` allows any biome: a desert pyramid places on a plains flat
+/// world, where natural generation would refuse it for its biome.
+#[test]
+fn place_structure_allows_any_biome() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    // The classic flat preset is a plains world.
+    let flat = plank_worldgen::FlatGenerator::classic();
+    let mut level = TestPlace::new();
+    let outcome = ChunkGenerator::place_structure(
+        &flat,
+        "minecraft:desert_pyramid",
+        BlockPos::new(8, -60, 8),
+        &mut level,
+    );
+    assert_eq!(outcome, PlaceOutcome::Placed);
+    assert!(level.writes > 0, "the pyramid placed nothing");
+    let sandstone = plank_data::blocks::default_state("minecraft:sandstone").unwrap();
+    let mut found = 0;
+    for y in -62..-40 {
+        for x in -5..25 {
+            for z in -5..25 {
+                if level.world.state(BlockPos::new(x, y, z)) == sandstone {
+                    found += 1;
+                }
+            }
+        }
+    }
+    assert!(found > 0, "no sandstone of the pyramid was placed");
+}
+
 /// A level filled with water of `level` (0 is a source) around the origin.
 struct Flooded {
     inner: TestPlace,

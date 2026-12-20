@@ -726,6 +726,71 @@ fn place_template_extended_26_4() {
     );
 }
 
+/// `/place structure` allows any biome: a desert pyramid places on the plains flat
+/// world, where natural generation would refuse it for its biome.
+async fn place_structure_desert_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    // Restart both level randoms: the pyramid's height offset and its chest loot seeds
+    // draw from the live stream, so the placements line up draw for draw.
+    lab.cmd("lockstep seed 424242").await?;
+    let state = lab.cmd("lockstep levelstate").await?;
+    lab.out.push(format!("before place: {}", state.trim()));
+    let from = lab.s.records().len();
+    lab.cmd("place structure minecraft:desert_pyramid 24 -60 24")
+        .await?;
+    lab.steps("placed", 1).await?;
+    lab.window("desert pyramid on plains", from, Style::QUIET, &sb_line);
+    let mut found = 0;
+    for (holder, x, y, z) in [
+        ("#c0", 24, -62, 24),
+        ("#c1", 24, -61, 24),
+        ("#c2", 24, -60, 24),
+        ("#c3", 24, -59, 24),
+        ("#c4", 24, -58, 24),
+    ] {
+        lab.cmd(&format!("scoreboard players set {holder} sbx 0"))
+            .await?;
+        lab.cmd(&format!(
+            "execute if block {x} {y} {z} minecraft:sandstone run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        found += (get_score(lab, holder).await? == 1) as i32;
+    }
+    ensure!(found > 0, "no sandstone of the pyramid was placed");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_structure_desert() {
+    let setup = TickSetup {
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(&setup, "structure_blocks_place_structure_desert", |lab| {
+        Box::pin(place_structure_desert_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_structure_desert_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(
+        &setup,
+        "structure_blocks_place_structure_desert_26_4",
+        |lab| Box::pin(place_structure_desert_body(lab)),
+    );
+}
+
 #[test]
 #[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
 fn save_load_detect_26_4() {
