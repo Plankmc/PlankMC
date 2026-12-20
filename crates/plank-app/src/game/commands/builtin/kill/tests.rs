@@ -596,14 +596,12 @@ fn a_killed_frame_drops_its_map_marker() {
     let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
     server
         .state
-        .world
         .maps
         .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
     server.state.map_ticked_in_frame(1, &map, block, 0, frame);
     assert!(
         server
             .state
-            .world
             .maps
             .get(7)
             .unwrap()
@@ -612,17 +610,7 @@ fn a_killed_frame_drops_its_map_marker() {
             .contains_key(&frame_key(block))
     );
     server.run("kill @e[type=minecraft:item_frame]");
-    assert!(
-        server
-            .state
-            .world
-            .maps
-            .get(7)
-            .unwrap()
-            .data
-            .frames
-            .is_empty()
-    );
+    assert!(server.state.maps.get(7).unwrap().data.frames.is_empty());
 }
 
 /// Several targets at once: the multiple feedback and every target dead.

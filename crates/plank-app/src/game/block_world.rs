@@ -645,12 +645,8 @@ impl ServerState {
         let inputs = self.level_inputs();
         let generator = Arc::clone(&self.world.generator);
         let dimension = super::map::dimension_name(self.world.level);
-        let maps = super::map::MapSeam::new(
-            generator,
-            &mut self.world.maps,
-            &mut self.map_index,
-            dimension,
-        );
+        let maps =
+            super::map::MapSeam::new(generator, &mut self.maps, &mut self.map_index, dimension);
         LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,
@@ -676,12 +672,8 @@ impl ServerState {
         let inputs = self.level_inputs();
         let generator = Arc::clone(&self.world.generator);
         let dimension = super::map::dimension_name(self.world.level);
-        let maps = super::map::MapSeam::new(
-            generator,
-            &mut self.world.maps,
-            &mut self.map_index,
-            dimension,
-        );
+        let maps =
+            super::map::MapSeam::new(generator, &mut self.maps, &mut self.map_index, dimension);
         let world = LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,

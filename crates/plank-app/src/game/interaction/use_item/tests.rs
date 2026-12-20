@@ -164,7 +164,7 @@ fn an_empty_map_becomes_a_filled_map() {
     let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) else {
         panic!("no map id");
     };
-    let entry = state.world.maps.get(*id).unwrap();
+    let entry = state.maps.get(*id).unwrap();
     assert_eq!(entry.data.scale, 0);
     assert!(entry.data.tracking_position);
     assert!(!entry.data.unlimited_tracking);

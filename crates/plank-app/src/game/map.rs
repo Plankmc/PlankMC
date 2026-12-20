@@ -1,10 +1,11 @@
-//! Maps in the game loop: the per-level map saved data, the colour scan over loaded chunks,
+//! Maps in the game loop: the server-wide map saved data, the colour scan over loaded chunks,
 //! the update packets, creating a map from an empty map, and the cartography table's clone,
 //! lock and scale operations.
 //!
-//! The saved data lives in [`World::maps`](super::world::World::maps) (one store per level, as
-//! vanilla's per-level `SavedDataStorage`), and the id counter is server-wide
-//! ([`ServerState::map_index`], the overworld's `maps/last_id` document).
+//! The saved data lives in one server-wide store ([`ServerState::maps`], like vanilla's
+//! server-wide `SavedDataStorage` behind `getMapData`/`setMapData`), so a map made in one
+//! level is found in every other; the id counter is server-wide too
+//! ([`ServerState::map_index`], the `maps/last_id` document).
 //!
 //! Locking, cloning and scaling are `MapItemSavedData.locked` / `scaled` and the
 //! `map_post_processing` component's `LOCK` / `SCALE`: [`ServerState::clone_map_result`],
@@ -415,8 +416,7 @@ impl ServerState {
         };
         // No saved data for the id: vanilla still reports success.
         Some(
-            self.world
-                .maps
+            self.maps
                 .get_mut(*id)
                 .is_none_or(|entry| entry.data.toggle_banner(&mut entry.runtime, &world, pos)),
         )
@@ -454,7 +454,7 @@ impl ServerState {
                 game_time,
             };
             for (_, id, in_hand) in stacks {
-                let Some(entry) = self.world.maps.get_mut(id) else {
+                let Some(entry) = self.maps.get_mut(id) else {
                     continue;
                 };
                 entry.data.tick_carried_by(
@@ -509,7 +509,7 @@ impl ServerState {
             .unwrap_or_else(|_| unreachable!("a valid dimension name"));
         #[allow(clippy::cast_possible_truncation)]
         let (block_x, block_z) = (pos.x.floor() as i32, pos.z.floor() as i32);
-        let id = self.world.maps.create(
+        let id = self.maps.create(
             &mut self.map_index,
             f64::from(block_x),
             f64::from(block_z),
@@ -614,7 +614,7 @@ impl ServerState {
         let Some(id) = Self::stack_map(stack) else {
             return false;
         };
-        let Some(entry) = self.world.maps.get(id) else {
+        let Some(entry) = self.maps.get(id) else {
             return false;
         };
         if entry.data.locked {
@@ -622,7 +622,7 @@ impl ServerState {
         }
         let data = entry.data.locked();
         let new_id = self.next_map_id();
-        self.world.maps.insert(new_id, data);
+        self.maps.insert(new_id, data);
         stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
         true
     }
@@ -634,7 +634,7 @@ impl ServerState {
         let Some(id) = Self::stack_map(stack) else {
             return false;
         };
-        let Some(entry) = self.world.maps.get(id) else {
+        let Some(entry) = self.maps.get(id) else {
             return false;
         };
         if entry.data.locked || entry.data.scale >= plank_game::map::MAX_SCALE {
@@ -642,7 +642,7 @@ impl ServerState {
         }
         let data = entry.data.scaled();
         let new_id = self.next_map_id();
-        self.world.maps.insert(new_id, data);
+        self.maps.insert(new_id, data);
         stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
         true
     }
@@ -698,7 +698,7 @@ impl ServerState {
             dimension: self.world.dimension(),
             game_time,
         };
-        let update = if let Some(entry) = self.world.maps.get_mut(id) {
+        let update = if let Some(entry) = self.maps.get_mut(id) {
             entry.data.tick_carried_by(
                 &mut entry.runtime,
                 id,
@@ -743,7 +743,7 @@ impl ServerState {
 
     /// The hook for the item frame code: a map removed from a frame stops tracking it.
     pub(crate) fn map_removed_from_frame(&mut self, id: MapId, pos: BlockPos, entity_id: i32) {
-        if let Some(entry) = self.world.maps.get_mut(id) {
+        if let Some(entry) = self.maps.get_mut(id) {
             entry
                 .data
                 .removed_from_frame(&mut entry.runtime, pos, entity_id);
@@ -754,7 +754,7 @@ impl ServerState {
     /// on every removal, a chunk unload included): every map holding a marker of frame entity
     /// `entity_id` loses its decoration and saved marker.
     pub(crate) fn forget_frame_markers(&mut self, entity_id: i32) {
-        self.world.maps.forget_frame_markers(entity_id);
+        self.maps.forget_frame_markers(entity_id);
     }
 }
 

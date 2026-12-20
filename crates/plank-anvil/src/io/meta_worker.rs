@@ -281,7 +281,7 @@ impl MetaWorker {
 
     fn write_maps(&mut self, save: &MapsSave) -> Result<(), StorageError> {
         self.documents.apply_maps_save(save);
-        self.documents.write_maps(save.level).map_err(|e| {
+        self.documents.write_maps().map_err(|e| {
             error!("Failed to save map data: {e}");
             file_error(&e, "map data")
         })

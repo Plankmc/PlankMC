@@ -460,8 +460,23 @@ pub(crate) struct ServerState {
         std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
     /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
     lockstep: Option<lockstep::Mode>,
-    /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
+    /// The server-wide map id counter (the `maps/last_id` saved data).
     map_index: plank_game::map::MapIndex,
+    /// The server-wide map store (`maps/<id>` saved data, one store for every level, like
+    /// the official server's server-wide `SavedDataStorage`).
+    maps: map::Maps,
+}
+
+/// The server-wide map store of an opened world: every stored map that decodes, in id order.
+fn stored_maps(info: &plank_ports::WorldInfo) -> map::Maps {
+    let mut maps = map::Maps::new();
+    for (id, stored) in &info.maps {
+        match plank_game::map::MapData::from_nbt(stored) {
+            Ok(data) => maps.insert(*id, data),
+            Err(error) => tracing::warn!("Ignoring map {id}: {error}"),
+        }
+    }
+    maps
 }
 
 impl ServerState {
@@ -576,6 +591,7 @@ impl ServerState {
             custom_bossbars,
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
+            maps: stored_maps(&info),
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1887,25 +1903,16 @@ impl ServerState {
         // The root `stopwatches` saved data is global, like the scoreboard.
         let mut stopwatches = self.stopwatches.take_changes(now_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
-        // Maps are their own saved-data files, per level; the id counter is the overworld's.
-        let last_map_id = self.map_index.last();
-        for level in self.level_ids() {
-            let maps = self
-                .level_world_mut(level)
-                .map_or_else(Vec::new, |world| world.maps.take_dirty());
-            let overworld = level == LevelId::OVERWORLD;
-            if maps.is_empty() && !overworld {
-                continue;
-            }
-            self.storage.save_maps(MapsSave {
-                level,
-                maps: maps
-                    .into_iter()
-                    .map(|(id, data)| (id, data.to_nbt()))
-                    .collect(),
-                last_map_id: overworld.then_some(last_map_id),
-            });
-        }
+        // Maps are their own saved-data files in one server-wide store, with the id counter.
+        self.storage.save_maps(MapsSave {
+            maps: self
+                .maps
+                .take_dirty()
+                .into_iter()
+                .map(|(id, data)| (id, data.to_nbt()))
+                .collect(),
+            last_map_id: Some(self.map_index.last()),
+        });
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let mut save = if level == LevelId::OVERWORLD {

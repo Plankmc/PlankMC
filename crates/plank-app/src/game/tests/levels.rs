@@ -29,7 +29,6 @@ pub(crate) fn three_levels() -> WorldInfo {
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
-            maps: Vec::new(),
         });
     }
     world
@@ -256,6 +255,38 @@ fn every_level_is_saved_in_order() {
     assert_eq!(last.level, LevelId::END);
     assert!(last.weather.is_none() && last.game_rules.is_none() && last.spawn.is_none());
     assert!(last.difficulty.is_some());
+}
+
+/// A map made in the overworld is shown to a player holding it in the nether: the map store
+/// is server-wide, not per level.
+#[test]
+fn a_map_made_in_the_overworld_is_shown_in_the_nether() {
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    assert_eq!(state.player_level(2), Some(LevelId::NETHER));
+    let dimension = Identifier::parse("minecraft:overworld").unwrap();
+    let id = state
+        .maps
+        .create(&mut state.map_index, 0.0, 0.0, 0, true, false, dimension);
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(id));
+    state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack);
+    bea.0.lock().unwrap().clear();
+    run(&mut state, &storage, &rx, 3);
+    assert!(
+        bea.packet_ids().contains(&cb::MAP_ITEM_DATA),
+        "the nether holder got no map data: {:?}",
+        bea.packet_ids()
+    );
 }
 
 /// The shutdown saves the chunks of every level: here only the nether has any.

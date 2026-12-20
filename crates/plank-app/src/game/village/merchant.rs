@@ -283,12 +283,8 @@ fn add_trade_set_with(
     let scope = state.hook_scope();
     let generator = Arc::clone(&state.world.generator);
     let dimension = crate::game::map::dimension_name(state.world.level);
-    let seam = crate::game::map::MapSeam::new(
-        generator,
-        &mut state.world.maps,
-        &mut state.map_index,
-        dimension,
-    );
+    let seam =
+        crate::game::map::MapSeam::new(generator, &mut state.maps, &mut state.map_index, dimension);
     // `LootContext.Builder.create(tradeSet.randomSequence())` through the one selection
     // the brain's generation shares: the set's own sequence, or the level random.
     let random = trade_set_random(

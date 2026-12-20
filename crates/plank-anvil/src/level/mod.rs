@@ -387,111 +387,79 @@ impl BorderDocument {
     }
 }
 
-/// The readable map payloads of a level: map id and the document's `data` compound.
+/// The readable server-wide map payloads: map id and the document's `data` compound.
 type StoredMaps = Vec<(i32, Compound)>;
 
-/// A level's map saved data (vanilla `MapItemSavedData` per map and `MapIndex` for the id
-/// counter): one document per `maps/<id>.dat` file, plus the overworld's `maps/last_id.dat`.
+/// The server-wide map saved data (vanilla `MapItemSavedData` per map and `MapIndex` for
+/// the id counter): one document per `maps/<id>.dat` file in the root data folder, the
+/// folder the official server's server-wide `SavedDataStorage` uses (Paper keeps the same
+/// folder for its server storage), plus `maps/last_id.dat` there.
 ///
 /// Every document is kept whole so keys Plank does not own survive; only the documents a save
 /// carried are written. A refused or unreadable document is kept as `None` and never written
 /// (D9). The maps are read at open (vanilla reads them on demand), so a world with many maps
-/// pays for them at startup.
+/// pays for them at startup. Maps an older build wrote into a level's own folder are read as
+/// a fallback (the root copy wins) so those worlds keep their maps; new saves go to the root.
 #[derive(Debug, Clone, PartialEq)]
 struct MapsDocument {
-    /// The folder holding the map documents.
+    /// The root folder holding the map documents (where saves are written).
     dir: PathBuf,
     /// Every map document by id (`None`: refused or unreadable, never written).
     documents: BTreeMap<i32, Option<Compound>>,
     /// The ids a save carried this session.
     saved: BTreeSet<i32>,
-    /// The `maps/last_id` document (`None` for the levels other than the overworld, or a
-    /// refused or unreadable file).
+    /// The `maps/last_id` document (`None` for a refused or unreadable file).
     last_id: Option<Compound>,
-    /// Where `maps/last_id` lives; `None` for the levels other than the overworld.
-    last_id_path: Option<PathBuf>,
+    /// Where `maps/last_id` is written (the root counter file).
+    last_id_path: PathBuf,
     /// Whether a save carried the id counter this session.
     last_id_saved: bool,
 }
 
 impl MapsDocument {
-    /// Reads `level`'s maps and (for the overworld) the id counter. Returns the documents,
-    /// the readable map payloads and the last map id. The dimension's data folder is used,
-    /// falling back to the world root for the overworld (a world saved by an older vanilla).
-    fn read(
-        paths: &WorldPaths,
-        level: LevelId,
-        with_index: bool,
-    ) -> Result<(Self, StoredMaps, i32), OpenError> {
-        let dimension_dir =
-            saved_data::data_file(paths, DataScope::Dimension(level), "minecraft:maps/0")?
-                .parent()
-                .map_or_else(PathBuf::new, Path::to_path_buf);
-        let root_dir = saved_data::data_file(paths, DataScope::Root, "minecraft:maps/0")?
+    /// Reads the server-wide maps of the `levels` the world has and the id counter. Returns
+    /// the documents, the readable map payloads and the last map id.
+    fn read(paths: &WorldPaths, levels: &[LevelId]) -> Result<(Self, StoredMaps, i32), OpenError> {
+        let dir = saved_data::data_file(paths, DataScope::Root, "minecraft:maps/0")?
             .parent()
             .map_or_else(PathBuf::new, Path::to_path_buf);
-        let from_root = !dimension_dir.exists() && level == LevelId::OVERWORLD && root_dir.exists();
-        let dir = if from_root { root_dir } else { dimension_dir };
         let mut documents = BTreeMap::new();
         let mut stored = Vec::new();
         // The highest id any map file has, readable or not: a new id must never be one a
         // refused file already uses (that file is never overwritten, so the map would be lost).
         let mut highest = -1;
-        match fs::read_dir(&dir) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) != Some("dat") {
-                        continue;
-                    }
-                    let Some(id) = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .and_then(|s| s.parse::<i32>().ok())
-                    else {
-                        continue;
-                    };
-                    highest = highest.max(id);
-                    let found = SavedDoc::read(&path, "minecraft:maps");
-                    found.warn_if_ignored(&path);
-                    if let Some(data) = found.data() {
-                        stored.push((id, data.clone()));
-                    }
-                    documents.insert(id, writable(found));
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(OpenError::UnreadableSavedData {
-                    path: dir,
-                    reason: error.to_string(),
-                });
-            }
+        Self::read_into(&dir, &mut documents, &mut stored, &mut highest, false)?;
+        // Legacy per-level folders of older builds: read what the root does not have.
+        for level in levels {
+            let legacy =
+                saved_data::data_file(paths, DataScope::Dimension(*level), "minecraft:maps/0")?
+                    .parent()
+                    .map_or_else(PathBuf::new, Path::to_path_buf);
+            Self::read_into(&legacy, &mut documents, &mut stored, &mut highest, true)?;
         }
         stored.sort_by_key(|(id, _)| *id);
-        let mut last_map_id = highest;
-        let (last_id, last_id_path) = if with_index {
-            let path = if from_root {
-                paths
-                    .root()
-                    .join("data")
-                    .join("minecraft")
-                    .join("maps")
-                    .join("last_id.dat")
-            } else {
-                saved_data::data_file(paths, DataScope::Dimension(LevelId::OVERWORLD), MAPS_INDEX)?
-            };
-            let found = SavedDoc::read(&path, MAPS_INDEX);
-            found.warn_if_ignored(&path);
-            // An absent counter starts at -1 (no map); a refused one falls back to the
-            // highest stored map id so a new map never overwrites an existing file.
-            last_map_id = found
+        let last_id_path = saved_data::data_file(paths, DataScope::Root, MAPS_INDEX)?;
+        let found = SavedDoc::read(&last_id_path, MAPS_INDEX);
+        let (last_id, last_map_id) = if found == SavedDoc::Absent {
+            // An older build kept the counter in the overworld's own folder.
+            let legacy_path =
+                saved_data::data_file(paths, DataScope::Dimension(LevelId::OVERWORLD), MAPS_INDEX)?;
+            let legacy = SavedDoc::read(&legacy_path, MAPS_INDEX);
+            legacy.warn_if_ignored(&legacy_path);
+            let last = legacy
                 .data()
                 .and_then(|data| data.int("map"))
                 .unwrap_or(highest);
-            (writable(found), Some(path))
+            (writable(legacy), last)
         } else {
-            (None, None)
+            found.warn_if_ignored(&last_id_path);
+            // A refused counter falls back to the highest stored map id so a new map never
+            // overwrites an existing file.
+            let last = found
+                .data()
+                .and_then(|data| data.int("map"))
+                .unwrap_or(highest);
+            (writable(found), last)
         };
         Ok((
             Self {
@@ -505,6 +473,51 @@ impl MapsDocument {
             stored,
             last_map_id,
         ))
+    }
+
+    /// Reads one folder of map documents into `documents` and `stored`. With `skip_existing`
+    /// an id the root (or an earlier folder) already has is left alone.
+    fn read_into(
+        dir: &Path,
+        documents: &mut BTreeMap<i32, Option<Compound>>,
+        stored: &mut StoredMaps,
+        highest: &mut i32,
+        skip_existing: bool,
+    ) -> Result<(), OpenError> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(OpenError::UnreadableSavedData {
+                    path: dir.to_path_buf(),
+                    reason: error.to_string(),
+                });
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("dat") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            *highest = (*highest).max(id);
+            if skip_existing && documents.contains_key(&id) {
+                continue;
+            }
+            let found = SavedDoc::read(&path, "minecraft:maps");
+            found.warn_if_ignored(&path);
+            if let Some(data) = found.data() {
+                stored.push((id, data.clone()));
+            }
+            documents.insert(id, writable(found));
+        }
+        Ok(())
     }
 
     /// Merges a save: changed map payloads and the id counter.
@@ -552,8 +565,8 @@ impl MapsDocument {
             }
         }
         if self.last_id_saved
-            && let (Some(path), Some(document)) = (&self.last_id_path, &self.last_id)
-            && let Err(error) = write_saved_data(path, document)
+            && let Some(document) = &self.last_id
+            && let Err(error) = write_saved_data(&self.last_id_path, document)
         {
             first_error.get_or_insert(error);
         }
@@ -640,8 +653,6 @@ struct OtherLevelDocuments {
     border: BorderDocument,
     /// The level's `raids` document (M11e).
     raids: RaidsDocument,
-    /// The level's map documents.
-    maps: MapsDocument,
 }
 
 /// The end's `ender_dragon_fight` as read: written once a save carried the fight's values.
@@ -806,25 +817,14 @@ impl LevelDocuments {
             .map_or(Ok(()), OtherLevelDocuments::write)
     }
 
-    /// Merges a map save into the documents of its level (ignored for a level the world does
-    /// not have).
+    /// Merges a (server-wide) map save into the map documents.
     pub(crate) fn apply_maps_save(&mut self, save: &MapsSave) {
-        if save.level == LevelId::OVERWORLD {
-            self.maps.apply_save(save);
-        } else if let Some(other) = self.others.iter_mut().find(|o| o.level == save.level) {
-            other.maps.apply_save(save);
-        }
+        self.maps.apply_save(save);
     }
 
-    /// Writes the map documents of `level` that a save carried.
-    pub(crate) fn write_maps(&self, level: LevelId) -> Result<(), NbtFileError> {
-        if level == LevelId::OVERWORLD {
-            return self.maps.write();
-        }
-        self.others
-            .iter()
-            .find(|other| other.level == level)
-            .map_or(Ok(()), |other| other.maps.write())
+    /// Writes the map documents a save carried.
+    pub(crate) fn write_maps(&self) -> Result<(), NbtFileError> {
+        self.maps.write()
     }
 
     fn write_overworld(&self) -> Result<(), NbtFileError> {
@@ -903,7 +903,6 @@ impl OtherLevelDocuments {
         };
         let (chunk_tickets, portal_tickets, forced_chunks) = TicketsDocument::read(paths, level)?;
         let (raids, stored_raids) = RaidsDocument::read(paths, level)?;
-        let (maps, stored_maps, _) = MapsDocument::read(paths, level, false)?;
         let documents = Self {
             level,
             level_overrides: writable(overrides),
@@ -915,7 +914,6 @@ impl OtherLevelDocuments {
             chunk_tickets,
             border,
             raids,
-            maps,
         };
         Ok((
             documents,
@@ -927,7 +925,6 @@ impl OtherLevelDocuments {
                 border: stored_border,
                 portal_tickets,
                 forced_chunks,
-                maps: stored_maps,
             },
         ))
     }
@@ -1032,9 +1029,6 @@ impl OtherLevelDocuments {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.raids.write() {
-            first_error.get_or_insert(error);
-        }
-        if let Err(error) = self.maps.write() {
             first_error.get_or_insert(error);
         }
         first_error.map_or(Ok(()), Err)
@@ -1155,7 +1149,8 @@ pub(crate) fn read_level(
     let stored_boss_events =
         stored_boss_events.or_else(|| level_data.compound("CustomBossEvents").cloned());
     let command_storage = CommandStorageDocuments::read(paths)?;
-    let (maps, stored_maps, last_map_id) = MapsDocument::read(paths, LevelId::OVERWORLD, true)?;
+    let level_ids: Vec<LevelId> = dimensions.iter().map(|(level, _)| *level).collect();
+    let (maps, stored_maps, last_map_id) = MapsDocument::read(paths, &level_ids)?;
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let info = WorldInfo {
