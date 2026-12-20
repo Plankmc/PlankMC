@@ -632,24 +632,26 @@ pub fn try_play_dead(
         return;
     };
     let in_water = entity.base.physics.in_water;
+    let no_ai = mob.mob.no_ai;
     let playing_dead = matches!(&mob.species, Species::Axolotl(data) if data.playing_dead);
     let health = mob.living.health;
     let max_health = mob.living.max_health();
     let from_entity = source.causing.is_some() || source.direct.is_some();
-    if !in_water || playing_dead || !from_entity || amount >= health {
+    if no_ai || !in_water || playing_dead || !from_entity || amount >= health {
         return;
     }
+    // `random.nextInt(3) == 0 && (random.nextInt(3) < damage || health / max < 0.5)`: the
+    // second draw and the health test are only evaluated after the first draw passed.
     let random = &mut world.context().random;
-    let first = random.next_int_bounded(3);
-    let takes = first == 0 || {
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a draw of 0..2 compared to a float damage"
-        )]
-        let draw = random.next_int_bounded(3) as f32;
-        draw < amount || health / max_health < 0.5
-    };
-    if !takes {
+    if random.next_int_bounded(3) != 0 {
+        return;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a draw of 0..2 compared to a float damage"
+    )]
+    let draw = random.next_int_bounded(3) as f32;
+    if !(draw < amount || health / max_health < 0.5) {
         return;
     }
     if let Some(entity) = world.context().entities.get_mut(id)

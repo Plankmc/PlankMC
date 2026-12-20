@@ -211,6 +211,96 @@ fn m11d_ax_axolotl_bucket_round_trips() {
     assert_eq!(data.variant, AxolotlVariant::Cyan);
     assert!(data.from_bucket);
     assert_eq!(mob.living.health, 7.0);
+    // `Axolotl.saveToBucketTag` / `loadFromBucketTag`: age, age lock and hunting cooldown.
+    let ageable = mob.mob.ageable.as_ref().unwrap();
+    assert_eq!(ageable.age, -100);
+    assert!(ageable.age_locked);
+    assert_eq!(
+        mob.ai
+            .as_deref()
+            .unwrap()
+            .brain
+            .as_deref()
+            .unwrap()
+            .memories
+            .ttl(MemoryId::HasHuntingCooldown),
+        Some(50)
+    );
+}
+
+/// `Axolotl.hurtServer`: the play-dead roll needs the first one-in-three draw to pass; the
+/// damage and low-health tests come after it, and a no-AI axolotl never plays dead.
+#[test]
+fn m11d_ax_play_dead_needs_the_first_roll() {
+    use crate::entity::EntityRef;
+    use crate::living::damage::DamageSource;
+    use crate::loot::random::RandomSource;
+
+    fn axolotl(world: &mut MemoryWorld) -> i32 {
+        let id = world.add_mob("minecraft:axolotl", AT);
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.physics.in_water = true;
+        if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+            mob.living.health = 5.0;
+        }
+        id
+    }
+    fn playing_dead(world: &MemoryWorld, id: i32) -> bool {
+        let crate::entity::EntityKind::Mob(mob) =
+            &world.context_ref().entities.get(id).unwrap().kind
+        else {
+            panic!("not a mob")
+        };
+        mob.ai
+            .as_deref()
+            .and_then(|ai| ai.brain.as_deref())
+            .is_some_and(|brain| brain.memories.has(MemoryId::PlayDeadTicks))
+    }
+    let source = DamageSource {
+        kind: "minecraft:player_attack".to_owned(),
+        direct: None,
+        causing: Some(EntityRef::Stored(123)),
+        position: None,
+    };
+    // A seed whose first draw is not 0 but whose second is 0: the old code took it.
+    let mut seed = 0;
+    loop {
+        let mut random = LegacyRandom::new(seed);
+        if random.next_int_bounded(3) != 0 && random.next_int_bounded(3) == 0 {
+            break;
+        }
+        seed += 1;
+    }
+    let mut world = MemoryWorld::new();
+    let id = axolotl(&mut world);
+    world.context().random = LegacyRandom::new(seed);
+    ai::try_play_dead(&mut world, id, &source, 2.0);
+    assert!(!playing_dead(&world, id), "the first draw failed");
+    // A seed whose first draw is 0 takes it.
+    let mut seed = 0;
+    loop {
+        let mut random = LegacyRandom::new(seed);
+        if random.next_int_bounded(3) == 0 {
+            break;
+        }
+        seed += 1;
+    }
+    let mut world = MemoryWorld::new();
+    let id = axolotl(&mut world);
+    world.context().random = LegacyRandom::new(seed);
+    ai::try_play_dead(&mut world, id, &source, 2.0);
+    assert!(playing_dead(&world, id));
+    // NoAI never plays dead, whatever the roll.
+    let mut world = MemoryWorld::new();
+    let id = axolotl(&mut world);
+    world.context().random = LegacyRandom::new(seed);
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(id).unwrap().kind
+    {
+        mob.mob.no_ai = true;
+    }
+    ai::try_play_dead(&mut world, id, &source, 2.0);
+    assert!(!playing_dead(&world, id));
 }
 
 #[test]
