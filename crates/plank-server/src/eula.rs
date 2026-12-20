@@ -58,6 +58,9 @@ pub fn check(dir: &Path) -> bool {
 fn check_with(dir: &Path, agreed_by_property: bool) -> bool {
     let path = dir.join(EULA_FILE);
     let agreed = read(&path).unwrap_or_else(|| {
+        // The official `readFile` warns that loading failed, then `saveDefaults` warns
+        // again only if saving fails too.
+        warn!("Failed to load {}", path.display());
         save_defaults(&path);
         false
     });
@@ -195,8 +198,48 @@ fn malformed_in(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Write as _;
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Runs `body` with tracing captured, returning what was logged.
+    fn captured(body: impl FnOnce()) -> String {
+        let buf = LogBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_level(false)
+            .with_target(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, body);
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
@@ -273,6 +316,37 @@ mod tests {
         let path = dir.path().join(EULA_FILE);
         fs::write(&path, "#\\uZZZZ\neula=true\n").unwrap();
         assert!(check_with(dir.path(), false));
+    }
+
+    /// A file that cannot be read logs the load failure first, then the defaults are
+    /// written (the official `readFile` warns, then `saveDefaults`); a path that cannot
+    /// be written either logs the save failure after it.
+    #[test]
+    fn a_failed_load_warns_before_the_defaults() {
+        let dir1 = dir();
+        let path = dir1.path().join(EULA_FILE);
+        let text = captured(|| assert!(!check_with(dir1.path(), false)));
+        assert!(
+            text.contains(&format!("Failed to load {}", path.display())),
+            "{text}"
+        );
+        assert_defaults(&path);
+
+        let dir2 = dir();
+        let path = dir2.path().join(EULA_FILE);
+        fs::create_dir(&path).unwrap();
+        let text = captured(|| assert!(!check_with(dir2.path(), false)));
+        assert!(
+            text.contains(&format!("Failed to load {}", path.display())),
+            "load: {text}"
+        );
+        assert!(
+            text.contains(&format!("Failed to save {}", path.display())),
+            "save: {text}"
+        );
+        let load_at = text.find("Failed to load").unwrap();
+        let save_at = text.find("Failed to save").unwrap();
+        assert!(load_at < save_at, "{text}");
     }
 
     #[test]
