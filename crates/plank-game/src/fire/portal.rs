@@ -307,14 +307,17 @@ pub fn random_tick(
     let _ = state;
     let difficulty = world.context_ref().environment.difficulty;
     let rules = world.context_ref().rules;
-    if !world
-        .context_ref()
-        .environment
-        .enable_zombie_pigmen_portal_spawns
-        || !(rules.spawn_mobs && rules.spawn_monsters)
-        || difficulty <= 0
-        || !world.context_ref().environment.nether_portal_spawns_piglin
-    {
+    let environment = world.context_ref().environment;
+    if !environment.enable_zombie_pigmen_portal_spawns {
+        return;
+    }
+    if !(rules.spawn_mobs && rules.spawn_monsters) {
+        return;
+    }
+    if difficulty <= 0 {
+        return;
+    }
+    if !environment.nether_portal_spawns_piglin {
         return;
     }
     if random.next_int_bounded(2000) >= difficulty {

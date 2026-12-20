@@ -163,7 +163,10 @@ fn can_use_portal(body: &ContactBody) -> bool {
     {
         return false;
     }
-    body.alive && !body.is_passenger && !(body.living && body.sleeping) && !body.heart_bound
+    if !body.alive || body.is_passenger || body.heart_bound {
+        return false;
+    }
+    !(body.living && body.sleeping)
 }
 
 /// `BaseFireBlock.entityInside`.

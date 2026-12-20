@@ -166,6 +166,10 @@ impl Default for NetworkConfig {
 /// names and defaults (128, 16, scaling on). Negative radii are startup errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the independent switches of [portals]"
+)]
 pub struct PortalsConfig {
     /// `portal-search-radius` (default 128): the search radius in the destination level,
     /// before the into-the-nether division by its coordinate scale.
