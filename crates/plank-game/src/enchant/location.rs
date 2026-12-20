@@ -625,6 +625,9 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 if let crate::entity::mob::species::Species::Sheep(sheep) = &mob.species {
                     facts.sheep = Some((sheep.color, sheep.sheared));
                 }
+                if let crate::entity::mob::species::Species::Frog(frog) = &mob.species {
+                    facts.frog_variant = Some(frog.variant);
+                }
                 facts.cube_size = mob.species.cube().map(|cube| cube.size);
                 if let Some(raider) = mob.species.raider() {
                     // `Raider.isCaptain`: a patrol leader wearing the ominous banner.

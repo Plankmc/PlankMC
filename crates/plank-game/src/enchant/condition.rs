@@ -96,6 +96,8 @@ pub struct EntityFacts {
     pub fishing_open_water: Option<bool>,
     /// A raider's `(hasRaid, isCaptain)`; `None` for any other entity.
     pub raider: Option<(bool, bool)>,
+    /// A frog's `minecraft:frog/variant` registry key (M11d FR).
+    pub frog_variant: Option<&'static str>,
 }
 
 impl EntityFacts {
@@ -130,6 +132,7 @@ impl EntityFacts {
             cube_size: None,
             fishing_open_water: None,
             raider: None,
+            frog_variant: None,
         }
     }
 
@@ -357,6 +360,10 @@ fn damage_source_matches(
 }
 
 /// `EntityPredicate.matches`: every present sub-predicate holds.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's EntityPredicate.matches, one sub-predicate after the other"
+)]
 pub fn entity_matches(
     predicate: &EntityPredicate,
     entity: &EntityFacts,
@@ -454,6 +461,11 @@ pub fn entity_matches(
     }
     if let Some(expected) = predicate.raider
         && entity.raider != Some(expected)
+    {
+        return false;
+    }
+    if let Some(expected) = &predicate.frog_variant
+        && entity.frog_variant != Some(expected.as_str())
     {
         return false;
     }
