@@ -5154,3 +5154,61 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-20 - Density volume scratch buffers: kept, marginal; loop restructure dropped
+
+Base `714231981`, three steps on the density interpolation and noise sampling core.
+Step 1 (kept, in revised form): the volume combinators, slices, splines,
+interpolation corners and cache cells took a fresh buffer per call; they now take
+buffers from a per-context pool that prefers an already correctly sized buffer, and
+cache cells reuse their stored buffer. A first version of step 1 (any pooled buffer,
+resized per take, plus a stack buffer for the per-Y noise inputs) regressed CPU by
+about 1-2 % in bulk and view and was dropped; the revised pool took that back. Step 2
+(loop restructure: slice iteration, stride-based corner reads, slice scatters) was
+dropped: on top of the kept step it regressed every cell by 1.4-1.9 %, beyond every
+band and in the same direction in every block. Step 3 (a vectorisable perlin loop
+split into constant-gradient runs) was neutral on top of step 2 and was dropped with
+it. Exactness is pinned before and after by reference-loop oracles and captured
+full-volume bit hashes for every noise setting in both versions (the pinning tests
+stay), and the kept step passes them in release builds too; no golden was regenerated.
+Arms BASE (base), BASE2 (base again, the noise band), S1 (step 1), S12 (+step 2) and
+S123 (+step 3), plus BASE and S123 in 26.3 bulk w1; seed 1234567, server pinned to
+4 CPUs, three blocks per cell with rotated arm order, on a 6-vCPU cloud VM. The
+nether cell pregenerates the nether stem through the same pregeneration path.
+Primary metric: server user+sys CPU per unique chunk. Every run generated the
+expected set (bulk 4,225 FULL, view 3,725 received and 4,489 FULL, nether 1,089).
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S1/BASE (kept) | S12/S1 | S123/S12 |
+|---|---:|---:|---:|---:|---:|
+| bulk r32 w1 (26.4) | 14.12 | 0.996 [0.995-1.001], band 0.5 % | 0.994 [0.994-0.999] | 1.014 [1.011-1.017] | 0.998 [0.998-1.003] |
+| bulk r32 w4 (26.4) | 19.84 | 0.997 [0.990-1.003], band 1.0 % | 0.989 [0.987-0.995] | 1.017 [1.015-1.020] | 0.999 [0.993-1.000] |
+| view r32 default (26.4) | 17.15 | 0.998 [0.996-0.999], band 0.4 % | 0.996 [0.994-1.002] | 1.016 [1.015-1.016] | 1.000 [0.999-1.004] |
+| nether r16 w1 (26.4) | 7.00 | 1.002 [0.993-1.009], band 0.9 % | 1.000 [0.991-1.013] | 1.019 [1.013-1.028] | 0.999 [0.992-1.003] |
+| bulk r32 w1 (26.3), all steps | 14.17 | - | - | - | S123/BASE 1.007 [1.007-1.010] |
+
+The kept step is a marginal win, stated plainly: in bulk w1 and w4 its median sits
+just beyond the band (0.6 % against a 0.5 % band, 1.1 % against 1.0 %) with every
+block in the same direction; view is at its band with mixed block directions and
+nether is neutral. Nothing regresses beyond its band in the 26.4 cells. The 26.3
+cell was measured only for base against all three steps together (+0.7 %,
+[1.007-1.010], no duplicate band taken there); the kept step alone was not isolated
+in 26.3 mode, and the dropped loop step accounts for about +1.5 % of that in the
+26.4 cells. Wall follows CPU in the kept step (ratios 0.996 / 1.003 / 1.002 / 1.001).
+
+Peak RSS (medians): bulk w1 BASE 400 MiB, S1 401 (ratio 1.002 [1.002-1.002], band
+0.2 %); bulk w4 BASE 531, S1 532 (1.003, band 2.2 %); view BASE 651, S1 652 (1.002,
+band 0.3 %); nether BASE 197, S1 197 (1.003, band 0.3 %). The rise is at most 0.3 %
+everywhere, inside the 1 % allowance; the pooled buffers are the volume scratch
+already live at the deepest point of a sample, retained until the chunk's context
+ends instead of being freed and remade per node. Region files: 40.4 MiB in every
+26.4 arm, 36.3 MiB in 26.3, 6.7 MiB in the nether cell.
+
+Payload identity: the sha256 of every chunk's decompressed region payload, by
+position (region tree only), is identical across all arms and blocks in the
+deterministic cells (bulk w1 in both versions and the nether cell; combined hashes
+2d6d7d8a..., 39ec404b... and 20a78829... respectively). In bulk w4 and in view the
+payloads already differ between BASE and BASE2 runs of the identical binary, so
+whole-chunk identity is not measurable there; chunk counts are identical (4,225
+and 4,489 FULL).
