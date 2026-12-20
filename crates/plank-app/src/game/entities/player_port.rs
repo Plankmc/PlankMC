@@ -144,15 +144,15 @@ impl PlayerPort for GamePlayers<'_> {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
-            // M11d WF: the last attacker from the last damage source and its stamp.
-            last_hurt_by: living.last_damage.as_ref().and_then(|(source, stamp)| {
-                source
-                    .causing
-                    .or(source.direct)
-                    .map(|entity| (entity, i32::try_from(*stamp).unwrap_or(i32::MAX)))
-            }),
-            // The last mob the player attacked is not tracked by the application yet.
-            last_hurt: None,
+            // M11d WF: `lastHurtByMob` and its stamp (`resolveMobResponsibleForDamage`,
+            // remembered even for a blocked hit).
+            last_hurt_by: living
+                .last_hurt_by_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX))),
+            // `lastHurtMob` and its stamp (`setLastHurtMob`).
+            last_hurt: living
+                .last_hurt_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX))),
             knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
             #[allow(
                 clippy::cast_possible_truncation,
@@ -383,6 +383,35 @@ impl PlayerPort for GamePlayers<'_> {
     ) {
         if let Some(p) = self.players.values_mut().find(|p| p.entity_id() == player) {
             p.set_warden_tracker(tracker);
+        }
+    }
+
+    fn set_last_hurt_mob(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        target: plank_game::entity::EntityRef,
+    ) {
+        use plank_game::entity::EntityRef;
+        let living = match target {
+            EntityRef::Player(id) => self
+                .players
+                .values()
+                .any(|p| p.entity_id() == id && !p.is_disconnected()),
+            EntityRef::Stored(id) => world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|e| matches!(e.kind, plank_game::entity::EntityKind::Mob(_))),
+        };
+        let stamp = world.game_time();
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.living_mut()
+                .set_last_hurt_mob(living.then_some(target), stamp);
         }
     }
 
@@ -646,7 +675,9 @@ impl GamePlayers<'_> {
             motion, on_ground, strength, x, z, resistance, random,
         );
         let body = &mut p.vitals_mut().body;
-        if pushed != motion {
+        // Paper 26.3 syncs even at zero scaled strength (its guard is always entered).
+        let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+        if pushed != motion || paper {
             body.sync_motion = true;
             // `LivingEntity.knockback`: `needsSync`.
             body.needs_sync = true;

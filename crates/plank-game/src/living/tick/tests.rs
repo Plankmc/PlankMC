@@ -131,6 +131,23 @@ fn stack(name: &str) -> ItemStack {
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 
+/// `LivingEntity.baseTick`: `lastHurtByMob` is forgotten 100 ticks after its stamp
+/// (still there at exactly 100).
+#[test]
+fn last_hurt_by_mob_expires_after_100_ticks() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.state.last_hurt_by_mob = Some((EntityRef::Player(ID), 0));
+    rig.world.set_game_time(100);
+    rig.tick();
+    assert!(
+        rig.state.last_hurt_by_mob.is_some(),
+        "100 ticks: still remembered"
+    );
+    rig.world.set_game_time(101);
+    rig.tick();
+    assert_eq!(rig.state.last_hurt_by_mob, None);
+}
+
 #[test]
 fn living_tick_order() {
     let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));

@@ -395,11 +395,41 @@ pub fn responsible_mob(
 /// becomes `lastHurtByPlayer` for 100 ticks. The domain does not know a player's UUID here:
 /// it is stored as 0 with the player's entity id, and the holder of the player port may fill
 /// it.
+/// `sourceEntity instanceof Wolf && wolf.isTame()`: `Some(None)` for a tame wolf with no
+/// owner reference (the memory is cleared), `Some(Some(uuid))` for its owner, `None` for
+/// every other causing entity.
+pub fn tame_wolf_owner(world: &dyn BlockWorld, causing: EntityRef) -> Option<Option<u128>> {
+    let EntityRef::Stored(id) = causing else {
+        return None;
+    };
+    let wolf_type = crate::entity::types::type_id("minecraft:wolf")?;
+    let entity = world.context_ref().entities.get(id)?;
+    if entity.base.type_id != wolf_type {
+        return None;
+    }
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    let super::species::Species::Wolf(data) = &mob.species else {
+        return None;
+    };
+    data.tame.tame.then_some(data.tame.owner)
+}
+
 fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let responsible = responsible_mob(world, id, source);
     let Some(causing) = source.causing else {
         return;
     };
+    // `resolvePlayerResponsibleForDamage`'s wolf arm, read before the victim is borrowed.
+    let wolf_owner = tame_wolf_owner(world.as_dyn(), causing);
+    let wolf_owner_player = wolf_owner.flatten().map(|uuid| {
+        world
+            .players()
+            .iter()
+            .find(|p| p.uuid == uuid)
+            .map_or(0, |p| p.entity_id)
+    });
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
@@ -414,6 +444,18 @@ fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource
     if let EntityRef::Player(player) = causing {
         mob.mob.last_hurt_by_player = Some((0, player, LAST_HURT_BY_PLAYER_MEMORY));
         world.context().pending_hurt_by_player.insert(id);
+    } else if let Some(owner) = wolf_owner {
+        match owner {
+            // The owner's UUID rides the tuple (its entity id when the owner is here).
+            Some(uuid) => {
+                mob.mob.last_hurt_by_player = Some((
+                    uuid,
+                    wolf_owner_player.unwrap_or(0),
+                    LAST_HURT_BY_PLAYER_MEMORY,
+                ));
+            }
+            None => mob.mob.last_hurt_by_player = None,
+        }
     }
 }
 

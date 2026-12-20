@@ -511,6 +511,68 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
     ensure!(baby_tick.is_some(), "no pup was born; loves {loves:?}");
     Ok(())
 }
+// =============================================================================================
+// The owner's wolf: it attacks what the owner attacks, and its kill credits the owner
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn owner_wolf() {
+    differential("pets_owner_wolf", |lab| Box::pin(owner_wolf_body(lab)));
+}
+
+async fn owner_wolf_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+        "gamerule doMobSpawning false",
+    ])
+    .await?;
+    let wolf_nbt = format!(
+        "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{}}}",
+        owner()
+    );
+    lab.summon("wolf", "wolf", [2.5, -60.0, 0.5], &wolf_nbt)
+        .await?;
+    let zombie = lab
+        .summon(
+            "zombie",
+            "zombie",
+            [3.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,NoAI:1b}",
+        )
+        .await?;
+    lab.steps("settle", 3).await?;
+    // Alpha hits the zombie: its own damage event, then the wolf's bites follow.
+    let from = lab.s.records().len();
+    lab.attack("alpha hits zombie", &zombie).await?;
+    lab.steps("wolf engages", 80).await?;
+    let mut damage_events = 0;
+    for index in from..lab.s.records().len() {
+        for l in lab.record_lines(index, Style::QUIET) {
+            if l.starts_with("damage_event") && l.contains(&zombie) {
+                damage_events += 1;
+            }
+        }
+    }
+    lab.out.push(format!("wolf bites: {}", damage_events >= 2));
+    // The wolf finishes the zombie: experience orbs spawn (the owner's kill credit).
+    lab.steps("wolf finishes it", 200).await?;
+    let mut orbs = false;
+    for index in from..lab.s.records().len() {
+        for l in lab.record_lines(index, Style::QUIET) {
+            if l.starts_with("add_entity") && l.split(' ').nth(2) == Some("experience_orb") {
+                orbs = true;
+            }
+        }
+    }
+    lab.out.push(format!("xp orbs: {orbs}"));
+    Ok(())
+}
+
 /// The line with every entity label normalised (spawn order differs per server).
 fn pet_line(l: &str) -> Option<String> {
     pet_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))

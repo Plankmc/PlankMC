@@ -87,6 +87,17 @@ pub struct LivingState {
     pub dead: bool,
     /// The last damage source and its game time (`lastDamageSource`, `lastDamageStamp`).
     pub last_damage: Option<(DamageSource, i64)>,
+    /// `lastHurtMob` and its stamp (`setLastHurtMob`): the last living entity this one
+    /// hurt, with the game time it was set (transient; cleared when that entity is not
+    /// alive in the base tick).
+    pub last_hurt_mob: Option<(crate::entity::EntityRef, i64)>,
+    /// `lastHurtByMob` and its stamp (`setLastHurtByMob`, `resolveMobResponsibleForDamage`):
+    /// the last living attacker, with the game time it was set (transient; forgotten
+    /// after 100 ticks or when that entity is not alive).
+    pub last_hurt_by_mob: Option<(crate::entity::EntityRef, i64)>,
+    /// `discardFriction` (`setDiscardFriction`): while set, `travelInAir` applies no
+    /// air drag (the breeze's long jump). Transient.
+    pub discard_friction: bool,
     /// Kill credit: the player (entity id) who hurt this entity and the time (100 ticks).
     pub kill_credit: Option<(i32, i64)>,
     /// `combatTracker`.
@@ -169,6 +180,9 @@ impl LivingState {
             death_time: 0,
             dead: false,
             last_damage: None,
+            last_hurt_mob: None,
+            last_hurt_by_mob: None,
+            discard_friction: false,
             kill_credit: None,
             combat: CombatTracker::default(),
             attributes: AttributeMap::for_player(),
@@ -319,6 +333,12 @@ impl LivingState {
     pub fn set_absorption(&mut self, amount: f32) {
         let amount = if amount.is_nan() { 0.0 } else { amount };
         self.absorption = amount.clamp(0.0, self.max_absorption().max(0.0));
+    }
+
+    /// `setLastHurtMob(target)` at `stamp`: a living target is remembered, anything else
+    /// (or `None`) clears the memory.
+    pub fn set_last_hurt_mob(&mut self, target: Option<crate::entity::EntityRef>, stamp: i64) {
+        self.last_hurt_mob = target.map(|target| (target, stamp));
     }
 
     /// The player who hurt this entity within the last 100 ticks at `game_time`

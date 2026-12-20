@@ -482,6 +482,45 @@ fn base_tick(
     if state.hurt_time > 0 {
         state.hurt_time -= 1;
     }
+    // `LivingEntity.baseTick`: a `lastHurtMob` that is no longer alive is forgotten.
+    if let Some((target, _)) = state.last_hurt_mob {
+        let alive = match target {
+            EntityRef::Player(id) => ctx
+                .world()
+                .players()
+                .iter()
+                .any(|p| p.entity_id == id && p.alive),
+            EntityRef::Stored(id) => ctx
+                .world()
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| entity.base.is_alive()),
+        };
+        if !alive {
+            state.last_hurt_mob = None;
+        }
+    }
+    // `LivingEntity.baseTick`: `lastHurtByMob` is forgotten when its entity is not
+    // alive or more than 100 ticks after its stamp.
+    if let Some((target, stamp)) = state.last_hurt_by_mob {
+        let alive = match target {
+            EntityRef::Player(id) => ctx
+                .world()
+                .players()
+                .iter()
+                .any(|p| p.entity_id == id && p.alive),
+            EntityRef::Stored(id) => ctx
+                .world()
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| entity.base.is_alive()),
+        };
+        if !alive || ctx.world().game_time() - stamp > 100 {
+            state.last_hurt_by_mob = None;
+        }
+    }
     if state.is_dead_or_dying() {
         // `tickDeath`: the body is removed when the death time reaches 20 (D31).
         state.death_time += 1;

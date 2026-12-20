@@ -59,6 +59,7 @@ pub mod potion_targets;
 pub mod projectile;
 pub mod push_up;
 pub mod riding;
+pub mod spawn_util;
 pub mod static_entity;
 pub mod store;
 pub mod tnt;
