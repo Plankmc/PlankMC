@@ -1251,30 +1251,35 @@ fn trident_release_10_ticks_spawn_then_sound_entity() {
     assert_eq!(body.main, stack("minecraft:trident", 1));
     match kind_of(records(&world)[0]) {
         ProjectileKind::Trident(trident) => {
-            // `setOwner`: a player owner turns the disallowed pickup into an allowed one,
-            // whatever the game mode (the thrown copy is a second trident in creative).
-            assert_eq!(trident.arrow.pickup, Pickup::Allowed);
+            // `setOwner` turns the constructor's disallowed pickup into an allowed one for a
+            // player owner, and `releaseUsing` then sets creative-only for infinite
+            // materials (the thrown copy is a second trident in creative).
+            assert_eq!(trident.arrow.pickup, Pickup::CreativeOnly);
         }
         other => panic!("{other:?}"),
     }
 }
 
 /// `AbstractArrow`'s constructor with `intangible_projectile`: the pickup is creative-only
-/// (the owner setter keeps it), and the pickup stack loses the component.
+/// (the owner setter keeps it, it only turns `DISALLOWED` into `ALLOWED`), and the pickup
+/// stack loses the component. `releaseUsing`'s creative override gives the same pickup.
 #[test]
 fn trident_intangible_pickup_is_creative_only() {
-    let mut world = world();
-    let mut trident = stack("minecraft:trident", 1);
-    trident.set(ComponentType::INTANGIBLE_PROJECTILE, ComponentValue::Unit);
-    let mut body = Body::new(trident);
-    body.start(&mut world);
-    body.release_after(&mut world, 10);
-    match kind_of(records(&world)[0]) {
-        ProjectileKind::Trident(trident) => {
-            assert_eq!(trident.arrow.pickup, Pickup::CreativeOnly);
-            assert!(!trident.arrow.item.has(ComponentType::INTANGIBLE_PROJECTILE));
+    for creative in [false, true] {
+        let mut world = world();
+        let mut trident = stack("minecraft:trident", 1);
+        trident.set(ComponentType::INTANGIBLE_PROJECTILE, ComponentValue::Unit);
+        let mut body = Body::new(trident);
+        body.creative = creative;
+        body.start(&mut world);
+        body.release_after(&mut world, 10);
+        match kind_of(records(&world)[0]) {
+            ProjectileKind::Trident(trident) => {
+                assert_eq!(trident.arrow.pickup, Pickup::CreativeOnly, "{creative}");
+                assert!(!trident.arrow.item.has(ComponentType::INTANGIBLE_PROJECTILE));
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
 }
 
