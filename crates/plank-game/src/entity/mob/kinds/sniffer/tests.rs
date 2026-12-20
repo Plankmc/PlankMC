@@ -42,6 +42,33 @@ fn edit(h: &mut Harness, id: i32, f: impl FnOnce(&mut SnifferData)) {
     f(data);
 }
 
+/// `Sniffer.tick`'s digging case posts `entity_action` at the head block every ten ticks
+/// (a sculk sensor of frequency 4 can hear it).
+#[test]
+fn m11d_sn_digging_posts_entity_action_every_ten_ticks() {
+    let mut h = harness();
+    let id = h.id;
+    edit(&mut h, id, |data| data.state = SnifferState::Digging);
+    h.world.listen(BlockPos::new(8, 64, 8), 16);
+    h.mob(|cx| {
+        cx.base_mut().tick_count = 10;
+        digging_entity_action(cx);
+    });
+    let posted = h.world.take_game_events();
+    assert_eq!(
+        posted
+            .iter()
+            .filter(|post| post.event == crate::world::game_event::events::GameEvent::ENTITY_ACTION)
+            .count(),
+        1
+    );
+    h.mob(|cx| {
+        cx.base_mut().tick_count = 11;
+        digging_entity_action(cx);
+    });
+    assert!(h.world.take_game_events().is_empty());
+}
+
 #[test]
 fn m11d_sn_state_ids_round_trip() {
     for (index, state) in SnifferState::ALL.into_iter().enumerate() {
