@@ -109,6 +109,16 @@ pub struct ServerSettings {
     /// `hide-online-players` (vanilla `server.properties`, default false): the server-list
     /// sample lists nobody.
     pub hide_online_players: bool,
+    /// `plank.toml [portals] portal-search-radius` (Paper's `environment` key, default
+    /// 128): the nether portal search radius in the destination level, before the
+    /// into-the-nether scaling division.
+    pub portal_search_radius: i32,
+    /// `plank.toml [portals] portal-create-radius` (default 16): the spiral radius when a
+    /// portal is built at the destination.
+    pub portal_create_radius: i32,
+    /// `plank.toml [portals] portal-search-vanilla-dimension-scaling` (default true):
+    /// into the nether, the search radius is divided by the nether's coordinate scale.
+    pub portal_search_vanilla_dimension_scaling: bool,
 }
 
 impl Default for ServerSettings {
@@ -151,6 +161,9 @@ impl Default for ServerSettings {
             game_version: GameVersion::default(),
             status_contact_details: None,
             hide_online_players: false,
+            portal_search_radius: 128,
+            portal_create_radius: 16,
+            portal_search_vanilla_dimension_scaling: true,
         }
     }
 }

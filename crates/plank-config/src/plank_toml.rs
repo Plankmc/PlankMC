@@ -1,8 +1,8 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
 //! Tables: `[proxies]`, `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`,
-//! `[ticks]`, `[levels]`, `[network]` and `[world]`; `world-copy-on-incompatible` is a
-//! top-level key.
+//! `[ticks]`, `[levels]`, `[network]`, `[portals]` and `[world]`;
+//! `world-copy-on-incompatible` is a top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -74,6 +74,8 @@ pub struct PlankConfig {
     pub levels: LevelsConfig,
     /// Network settings (`[network]`).
     pub network: NetworkConfig,
+    /// Portal search and creation settings (`[portals]`).
+    pub portals: PortalsConfig,
     /// Which Minecraft release the server speaks (M15).
     pub world: WorldSettings,
     /// What to do when a world needs a copy before it can run (v1.0: data packs).
@@ -156,6 +158,31 @@ impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
             connection_throttle: DEFAULT_CONNECTION_THROTTLE_MS,
+        }
+    }
+}
+
+/// Portal settings: `[portals]`, Paper's per-world `environment` portal keys with their
+/// names and defaults (128, 16, scaling on). Negative radii are startup errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct PortalsConfig {
+    /// `portal-search-radius` (default 128): the search radius in the destination level,
+    /// before the into-the-nether division by its coordinate scale.
+    pub portal_search_radius: u32,
+    /// `portal-create-radius` (default 16): the spiral radius when a portal is built.
+    pub portal_create_radius: u32,
+    /// `portal-search-vanilla-dimension-scaling` (default true): on the way into the
+    /// nether the search radius is divided by the nether's coordinate scale (128 → 16).
+    pub portal_search_vanilla_dimension_scaling: bool,
+}
+
+impl Default for PortalsConfig {
+    fn default() -> Self {
+        Self {
+            portal_search_radius: 128,
+            portal_create_radius: 16,
+            portal_search_vanilla_dimension_scaling: true,
         }
     }
 }
@@ -422,6 +449,7 @@ mod tests {
             ticks: TicksConfig::default(),
             levels: LevelsConfig::default(),
             network: NetworkConfig::default(),
+            portals: PortalsConfig::default(),
             world: WorldSettings::default(),
             world_copy_on_incompatible: WorldCopyPolicy::Ask,
         };
@@ -521,6 +549,41 @@ mod tests {
         ));
         assert!(matches!(
             load_text("[levels]\nallow-nether = false\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
+    }
+
+    /// Paper's portal environment settings (`environment.portal-search-radius` 128,
+    /// `portal-create-radius` 16, `portal-search-vanilla-dimension-scaling` true), read
+    /// from `[portals]` with those names and defaults.
+    #[test]
+    fn portals_table_is_read_with_defaults() {
+        let config = PlankConfig::default().portals;
+        assert_eq!(config.portal_search_radius, 128);
+        assert_eq!(config.portal_create_radius, 16);
+        assert!(config.portal_search_vanilla_dimension_scaling);
+        assert_eq!(load_text("").unwrap().portals, config);
+        let partial = load_text("[portals]\nportal-search-radius = 32\n").unwrap();
+        assert_eq!(partial.portals.portal_search_radius, 32);
+        assert_eq!(partial.portals.portal_create_radius, 16);
+        let full = load_text(
+            "[portals]\nportal-create-radius = 4\nportal-search-vanilla-dimension-scaling = false\n",
+        )
+        .unwrap();
+        assert_eq!(full.portals.portal_create_radius, 4);
+        assert!(!full.portals.portal_search_vanilla_dimension_scaling);
+        assert!(matches!(
+            load_text("[portals]\nportal-search-radius = -1\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::InvalidValue,
+                ..
+            })
+        ));
+        assert!(matches!(
+            load_text("[portals]\nportal-radius = 32\n"),
             Err(ConfigError::Toml {
                 kind: TomlErrorKind::UnknownKey,
                 ..

@@ -259,6 +259,13 @@ impl LaunchConfig {
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
             hide_online_players: props.hide_online_players,
+            portal_search_radius: i32::try_from(plank.portals.portal_search_radius)
+                .unwrap_or(i32::MAX),
+            portal_create_radius: i32::try_from(plank.portals.portal_create_radius)
+                .unwrap_or(i32::MAX),
+            portal_search_vanilla_dimension_scaling: plank
+                .portals
+                .portal_search_vanilla_dimension_scaling,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

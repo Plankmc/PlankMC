@@ -231,6 +231,116 @@ fn a_player_arrives_in_an_existing_portal() {
     assert_eq!(built, 0, "no portal was built");
 }
 
+/// The search-radius arithmetic itself (Paper's patch: the destination's configured
+/// radius, divided by its coordinate scale only into the nether and only with scaling).
+#[test]
+fn portal_search_radius_math() {
+    use crate::game::portal::portal_search_radius;
+    assert_eq!(portal_search_radius(128, true, true, 8.0), 16);
+    assert_eq!(portal_search_radius(128, false, true, 8.0), 128);
+    assert_eq!(portal_search_radius(128, true, false, 1.0), 128);
+    assert_eq!(portal_search_radius(100, true, true, 8.0), 12);
+    assert_eq!(portal_search_radius(0, true, true, 8.0), 0);
+}
+
+/// Paper's `environment.portal-search-radius` (128) with
+/// `portal-search-vanilla-dimension-scaling` off: an existing nether portal 20 blocks from
+/// the scaled point is found on the way in, where the divided-by-8 radius (16) would miss
+/// it and build another. With scaling on (the default) the same portal is used only inside
+/// 16 blocks.
+#[test]
+fn portal_search_radius_and_scaling_come_from_the_settings() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).portal_search_vanilla_dimension_scaling = false;
+    state.in_level(LevelId::NETHER, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+        state.world.chunks.add_portal_ticket(ChunkPos::new(1, 0));
+    });
+    run(&mut state, &storage, &rx, 4);
+    put_portal(&mut state, LevelId::NETHER, BlockPos::new(20, 40, 0));
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x - 20.5).abs() < 1e-9 && (pos.y - 40.0).abs() < 1e-9 && (pos.z - 0.5).abs() < 1e-9,
+        "the distant existing portal is used: {pos:?}"
+    );
+}
+
+/// Paper's `environment.portal-create-radius`: with the spiral widened to 40 the built
+/// portal stands on the only floor there is, 20 blocks east of the scaled point; the
+/// default radius of 16 cannot reach it and would take the floating fallback instead.
+#[test]
+fn portal_create_radius_comes_from_the_settings() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).portal_create_radius = 40;
+    state.in_level(LevelId::NETHER, false, |state| {
+        for chunk in [
+            ChunkPos::new(0, 0),
+            ChunkPos::new(1, 0),
+            ChunkPos::new(2, 0),
+        ] {
+            state.world.chunks.add_portal_ticket(chunk);
+        }
+    });
+    run(&mut state, &storage, &rx, 8);
+    state.in_level(LevelId::NETHER, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 20..=36 {
+            for z in -4..=4 {
+                for y in 38..=39 {
+                    world.set_block_default(
+                        BlockPos::new(x, y, z),
+                        block("minecraft:stone"),
+                        UpdateFlags(18),
+                    );
+                }
+            }
+        }
+    });
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
+    for _ in 0..80 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.y - 40.0).abs() < 1e-9 && pos.x > 18.0,
+        "the portal was built on the distant floor: {pos:?}"
+    );
+}
+
 /// The `allow_entering_nether_using_portals` rule (`ServerLevel.isAllowedToEnterPortal`): off,
 /// a fired nether portal does not take the player to the nether, the traveller stays.
 #[test]

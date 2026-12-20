@@ -57,9 +57,7 @@ use plank_game::entity::physics::shapes::CollisionContext;
 use plank_game::entity::projectile::ProjectileKind;
 use plank_game::entity::{EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use plank_game::fire::portal::end;
-use plank_game::fire::portal::forcer::{
-    self, CREATE_RADIUS, NETHER_SEARCH_RADIUS, OVERWORLD_SEARCH_RADIUS, Placement, relative,
-};
+use plank_game::fire::portal::forcer::{self, Placement, relative};
 use plank_game::fire::portal::process::{
     PLAYER_DELAY, PortalKind, PortalProcess, handle_portal_holding, set_as_inside_portal,
     transition_time,
@@ -203,6 +201,28 @@ fn square(center: ChunkPos, radius: i32) -> impl Iterator<Item = ChunkPos> {
     (center.x - radius..=center.x + radius).flat_map(move |x| {
         (center.z - radius..=center.z + radius).map(move |z| ChunkPos::new(x, z))
     })
+}
+
+/// Paper's configurable portal search radius (`environment.portal-search-radius` of the
+/// destination, narrowed by `portal-search-vanilla-dimension-scaling` on the way into the
+/// nether only): the configured radius, divided by the destination's coordinate scale
+/// when scaling applies.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Paper narrows the quotient to int"
+)]
+pub(in crate::game) fn portal_search_radius(
+    configured: i32,
+    scaling: bool,
+    to_nether: bool,
+    destination_scale: f64,
+) -> i32 {
+    if scaling && to_nether {
+        (f64::from(configured) / destination_scale) as i32
+    } else {
+        configured
+    }
 }
 
 /// `BlockPos.containing(pos)`.
@@ -387,8 +407,8 @@ impl ServerState {
                 let Some(destination) = self.level_world(to) else {
                     return;
                 };
-                let scale = self.world.chunks.dimension().coordinate_scale
-                    / destination.chunks.dimension().coordinate_scale;
+                let destination_scale = destination.chunks.dimension().coordinate_scale;
+                let scale = self.world.chunks.dimension().coordinate_scale / destination_scale;
                 let destination_border = destination.border();
                 let Some((pos, size)) = self.traveller_body(traveller) else {
                     return;
@@ -399,11 +419,12 @@ impl ServerState {
                     pos.y,
                     pos.z * scale,
                 );
-                let radius = if to == LevelId::NETHER {
-                    NETHER_SEARCH_RADIUS
-                } else {
-                    OVERWORLD_SEARCH_RADIUS
-                };
+                let radius = portal_search_radius(
+                    self.settings.portal_search_radius,
+                    self.settings.portal_search_vanilla_dimension_scaling,
+                    to == LevelId::NETHER,
+                    destination_scale,
+                );
                 let view = self.level_blocks();
                 let (axis, mut offset) =
                     forcer::entry_offset(&view, fired.entry, pos, size.0, size.1);
@@ -653,7 +674,11 @@ impl ServerState {
             }
             NetherStage::Create { loaded } => {
                 self.world.chunks.add_portal_ticket(approximate.chunk());
-                if !self.chunks_ready(square(approximate.chunk(), 2), false) {
+                // Paper's `portal-create-radius`: the spiral reads columns this far out,
+                // so the chunks they span (plus one, as before) must be ready.
+                let create_radius = self.settings.portal_create_radius;
+                let wait = create_radius.div_euclid(16) + 1;
+                if !self.chunks_ready(square(approximate.chunk(), wait), false) {
                     return Step::Wait;
                 }
                 let logical = self.world.chunks.dimension().logical_height;
@@ -663,7 +688,7 @@ impl ServerState {
                     &mut view,
                     approximate,
                     axis,
-                    CREATE_RADIUS,
+                    create_radius,
                     logical,
                     &mut loaded,
                 ) else {
