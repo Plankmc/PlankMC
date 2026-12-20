@@ -399,7 +399,11 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "DispenserBlock" | "DropperBlock" | "BarrelBlock" | "CommandBlock" => {
             F::Facing(FacingRule::LookOpposite)
         }
-        "ShulkerBoxBlock" => F::Facing(FacingRule::ClickedFace),
+        // Lightning rods face the clicked side, with no end-rod flip
+        // (`LightningRodBlock.getStateForPlacement`).
+        "ShulkerBoxBlock" | "LightningRodBlock" | "WeatheringLightningRodBlock" => {
+            F::Facing(FacingRule::ClickedFace)
+        }
         "AnvilBlock" => F::Anvil,
         "StairBlock" | "WeatheringCopperStairBlock" => F::Stairs,
         "SlabBlock" | "WeatheringCopperSlabBlock" => F::Slab,
@@ -436,7 +440,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
             needs_support: false,
         },
         "LanternBlock" | "WeatheringLanternBlock" => F::Lantern,
-        "EndRodBlock" | "LightningRodBlock" | "WeatheringLightningRodBlock" => F::Rod,
+        "EndRodBlock" => F::Rod,
         "AmethystClusterBlock" | "IceCrystalBlock" => F::AmethystCluster,
         "HopperBlock" => F::Hopper,
         "ChestBlock" | "TrappedChestBlock" | "CopperChestBlock" | "WeatheringCopperChestBlock" => {

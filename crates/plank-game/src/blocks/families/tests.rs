@@ -1745,3 +1745,22 @@ fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
             .is_none_or(plank_nbt::Compound::is_empty)
     );
 }
+
+/// A lightning rod placed on the tip of another faces the clicked face
+/// (`LightningRodBlock.getStateForPlacement`); only the end rod flips to face back when
+/// placed on a rod that faces the clicked face (`EndRodBlock.getStateForPlacement`).
+#[test]
+fn mv_b2_lightning_rod_on_a_rod_keeps_the_clicked_face() {
+    let mut world = MemoryWorld::new();
+    let base = p(0, 0, 0);
+    let above = p(0, 1, 0);
+    let who = placer(0.0, 90.0);
+    world.put(base, sw("lightning_rod", &[("facing", "up")]));
+    place(&mut world, &who, "lightning_rod", top(base));
+    assert_eq!(get(world.state(above), "facing"), Some("up"));
+    let base = p(0, 0, 2);
+    let above = p(0, 1, 2);
+    world.put(base, sw("end_rod", &[("facing", "up")]));
+    place(&mut world, &who, "end_rod", top(base));
+    assert_eq!(get(world.state(above), "facing"), Some("down"));
+}
