@@ -83,6 +83,16 @@ fn arena_loaded(state: &ServerState) -> bool {
 /// discards) a dragon already in the world, and makes sure an exit portal exists.
 fn scan_state(world: &mut dyn BlockWorld, state: &mut EndFightState) {
     info!("Scanning for legacy world dragon fight...");
+    let portal_active = record_past_kill_from_portal(world, state);
+    adopt_first_dragon(world, state, portal_active);
+    // A dragon found alive above already cleared this; with none adopted, a world
+    // that never killed one keeps the dragon alive by clearing the killed flag.
+    state.dragon_killed = state.dragon_killed && state.previously_killed;
+}
+
+/// Record whether the dragon was killed before from the exit portal's presence,
+/// building the inactive portal first when it is missing; returns the portal verdict.
+fn record_past_kill_from_portal(world: &mut dyn BlockWorld, state: &mut EndFightState) -> bool {
     let portal_active = has_active_exit_portal(world);
     if portal_active {
         info!("Found that the dragon has been killed in this world already.");
@@ -94,10 +104,7 @@ fn scan_state(world: &mut dyn BlockWorld, state: &mut EndFightState) {
             spawn_exit_portal(world, state, false);
         }
     }
-    adopt_first_dragon(world, state, portal_active);
-    // A dragon found alive above already cleared this; with none adopted, a world
-    // that never killed one keeps the dragon alive by clearing the killed flag.
-    state.dragon_killed = state.dragon_killed && state.previously_killed;
+    portal_active
 }
 
 /// Adopt the first living dragon in the world, discarding it again when there is no
