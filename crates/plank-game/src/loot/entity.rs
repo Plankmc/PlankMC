@@ -44,7 +44,7 @@ const GIFT_TABLES: [(&str, &str); 7] = [
         "minecraft:brush/armadillo",
         r#""#,
     ),
-    // M11d PN: the panda's sneeze gift.
+    // M11d PN: the panda's sneeze gift (one slime ball in 700).
     (
         "minecraft:gameplay/panda_sneeze",
         r#""#,
@@ -359,4 +359,68 @@ fn generate(
         maps: world.exploration_maps(),
     };
     generate_entity(table, &ctx, params, random)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enchant::condition::EntityFacts;
+    use crate::entity::EntityRef;
+    use crate::loot::random::{LegacyRandom, RandomSequences, RandomSource, sequence};
+    use crate::world::memory::MemoryWorld;
+
+    /// The cat's morning gift rolls its own `gameplay/cat_morning_gift` sequence (never
+    /// the level random): twenty gifts match the sequence's weighted picks at total
+    /// weight 62, and the level random is untouched by them.
+    #[test]
+    fn cat_morning_gift_rolls_its_own_sequence() {
+        let mut world = MemoryWorld::new();
+        world.context().loot_sequences = RandomSequences::new(11);
+        world.context().random = LegacyRandom::new(99);
+        let this = EntityFacts::of_ref(EntityRef::Stored(1));
+        let params = EntityRoll {
+            this: &this,
+            attacker: None,
+            direct_attacker: None,
+            source: None,
+            killed_by_player: false,
+        };
+        let weights = [
+            ("minecraft:rabbit_hide", 10),
+            ("minecraft:rabbit_foot", 10),
+            ("minecraft:chicken", 10),
+            ("minecraft:feather", 10),
+            ("minecraft:rotten_flesh", 10),
+            ("minecraft:string", 10),
+            ("minecraft:phantom_membrane", 2),
+        ];
+        let mut mirror = sequence(11, "minecraft:gameplay/cat_morning_gift");
+        for _ in 0..20 {
+            let mut index = mirror.next_int_bounded(62);
+            let mut expected = weights[0].0;
+            for (name, weight) in weights {
+                index -= weight;
+                if index < 0 {
+                    expected = name;
+                    break;
+                }
+            }
+            let items = roll(
+                &mut world,
+                "minecraft:gameplay/cat_morning_gift",
+                0,
+                &params,
+                BlockPos::new(0, 0, 0),
+                0.0,
+            );
+            assert_eq!(items.len(), 1, "one gift per roll");
+            assert_eq!(items[0].item().name(), expected);
+        }
+        let mut fresh = LegacyRandom::new(99);
+        assert_eq!(
+            world.context().random.clone().next_long(),
+            fresh.next_long(),
+            "the gifts drew nothing from the level random"
+        );
+    }
 }

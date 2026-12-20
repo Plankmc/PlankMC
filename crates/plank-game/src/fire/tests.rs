@@ -730,20 +730,29 @@ fn placement_side_flags() {
 
 #[test]
 fn tnt_burnt_out_primes_and_click_primes() {
-    // The burn roll (M10 D18): TNT is replaced like any block (the new fire's own tick delay
-    // draws from the level random too), then primed from the entity random.
+    // The burn roll (M10 D18), with Paper's `checkBurnOut`: the TNT is replaced like any
+    // block on the fire branch (and not removed on the other branch), then the cell is
+    // removed and the TNT primed, so a burnt TNT always leaves air -- never the fire just
+    // placed there. The fire's own tick delay draws from the level random too.
     let tnt = s("tnt");
     let mut hits = 0;
+    let mut fire_hits = 0;
     for trial in 0..300 {
         let mut world = fire_world();
+        // Stone under the TNT, as in a real burn-out: the fire branch's fire survives there.
+        world.put(F.east().below(), s("stone"));
         world.put(F.east(), tnt);
         seed(&mut world, trial);
+        let writes_before = world.changed().iter().filter(|&&c| c == F.east()).count();
         let mut expected = LegacyRandom::new(trial);
         tick::check_burn_out(&mut world, F.east(), 300, 4);
         let burnt = expected.next_int_bounded(300) < 100;
+        let mut fire_branch = false;
         if burnt {
             hits += 1;
             if expected.next_int_bounded(14) < 5 {
+                fire_branch = true;
+                fire_hits += 1;
                 let _ = expected.next_int_bounded(5);
             }
         }
@@ -751,18 +760,26 @@ fn tnt_burnt_out_primes_and_click_primes() {
             assert_eq!(level_random(&world), expected, "trial {trial}");
         }
         let entities = world.context_ref().entities.len();
+        let writes = world.changed().iter().filter(|&&c| c == F.east()).count() - writes_before;
         if burnt {
-            assert_ne!(world.state(F.east()), tnt, "trial {trial}");
+            assert_eq!(world.state(F.east()), 0, "trial {trial}");
             assert_eq!(entities, 1, "trial {trial}");
+            // Paper: the fire write plus the removal before priming on the fire branch,
+            // only the removal on the other branch.
+            assert_eq!(writes, if fire_branch { 2 } else { 1 }, "trial {trial}");
         } else {
             assert_eq!(world.state(F.east()), tnt, "trial {trial}");
             assert_eq!(entities, 0, "trial {trial}");
+            assert_eq!(writes, 0, "trial {trial}");
         }
     }
     assert!(hits > 50, "{hits}");
-    // `tnt_explodes` false: the TNT still burns away, nothing primes.
+    assert!(fire_hits > 10, "{fire_hits}");
+    // `tnt_explodes` false: the TNT still burns away to air (the removal runs before the
+    // prime that the gamerule refuses), and nothing primes.
     let mut world = fire_world();
     world.context().rules.tnt_explodes = false;
+    world.put(F.east().below(), s("stone"));
     world.put(F.east(), tnt);
     let mut burnt = false;
     for trial in 0..300 {
@@ -774,6 +791,7 @@ fn tnt_burnt_out_primes_and_click_primes() {
         }
     }
     assert!(burnt);
+    assert_eq!(world.state(F.east()), 0);
     assert!(world.context_ref().entities.is_empty());
 
     // Flint and steel or a fire charge on TNT: primed, the block to air, the item used.

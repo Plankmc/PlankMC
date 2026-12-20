@@ -1016,20 +1016,15 @@ pub fn player_controls(mob: &Mob) -> bool {
 /// `getRiddenInput(controller, selfInput)`: the strafe, the pitch-look forward and up, the
 /// jump up and the sneak down, scaled by `3.9 * flying_speed`.
 pub fn ridden_input(mob: &Mob, input: RideInput) -> Vec3 {
-    let pitch = data(mob).map_or(0.0, |data| data.rider_pitch);
-    let mut forward = 0.0_f32;
-    let mut up = 0.0_f32;
-    if input.zza() != 0.0 {
-        let pitch = pitch * (std::f32::consts::PI / 180.0);
-        let mut forward_look = crate::util::mth::cos(pitch);
-        let mut up_look = -crate::util::mth::sin(pitch);
-        if input.zza() < 0.0 {
-            forward_look *= -0.5;
-            up_look *= -0.5;
-        }
-        forward = forward_look;
-        up = up_look;
-    }
+    let rider_pitch = data(mob).map_or(0.0, |data| data.rider_pitch);
+    // The look only counts while the rider pushes forward or back; a backward push
+    // meets the look halfway, in both components.
+    let push = input.zza();
+    let (forward, mut up) = if push == 0.0 {
+        (0.0_f32, 0.0_f32)
+    } else {
+        pitch_look_components(rider_pitch, push < 0.0)
+    };
     if input.jump {
         up += 0.5;
     }
@@ -1042,6 +1037,20 @@ pub fn ridden_input(mob: &Mob, input: RideInput) -> Vec3 {
         Vec3::new(f64::from(input.xxa()), f64::from(up), f64::from(forward)),
         factor,
     )
+}
+
+/// The forward and up components of the rider's pitch look: the pitch converted to
+/// radians once, then its cosine forward and negated sine up, both halved against a
+/// backward push.
+fn pitch_look_components(rider_pitch: f32, backward: bool) -> (f32, f32) {
+    let pitch = rider_pitch * (std::f32::consts::PI / 180.0);
+    let mut forward_look = crate::util::mth::cos(pitch);
+    let mut up_look = -crate::util::mth::sin(pitch);
+    if backward {
+        forward_look *= -0.5;
+        up_look *= -0.5;
+    }
+    (forward_look, up_look)
 }
 
 /// `tickRidden(controller, riddenInput)`: the yaw turns an eighth of the way to the rider's,

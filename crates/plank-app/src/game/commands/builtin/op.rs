@@ -6,11 +6,12 @@
 //! Nobody changed: `commands.op.failed`. Suggests online players who are not operators.
 
 use plank_brigadier::{Requirement, argument, literal};
+use plank_ports::NameAndId;
 use plank_types::TextComponent;
 
-use super::admin_common::{arg, game_profiles, refresh_permissions, suggest_from};
+use super::admin_common::{arg, refresh_permissions, suggest_from, with_game_profiles};
 use crate::game::commands::arguments::GameProfileArgument;
-use crate::game::commands::{BuilderExt, CommandRegistry, command_error_key};
+use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Exec, command_error_key};
 
 /// `Commands.LEVEL_ADMINS`.
 const LEVEL: u8 = 3;
@@ -25,28 +26,31 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 .collect()
         }))
         .runs(registry, |context, exec| {
-            let profiles = game_profiles(context, exec, "targets")?;
-            let mut count = 0;
-            for profile in profiles {
-                let (id, name) = (profile.id, profile.name.clone());
-                let state = exec.state();
-                if !state.admin.op(profile) {
-                    continue;
-                }
-                refresh_permissions(state, id);
-                count += 1;
-                exec.success(
-                    TextComponent::translatable("commands.op.success", vec![arg(name)]),
-                    true,
-                );
-            }
-            if count == 0 {
-                return Err(command_error_key("commands.op.failed", vec![]));
-            }
-            Ok(count.into())
+            with_game_profiles(context, exec, "targets", op)
         });
     let node = literal("op")
         .requires(Requirement::Level(LEVEL))
         .then(targets);
     registry.register(node);
+}
+
+fn op(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
+    let mut count = 0;
+    for profile in profiles {
+        let (id, name) = (profile.id, profile.name.clone());
+        let state = exec.state();
+        if !state.admin.op(profile) {
+            continue;
+        }
+        refresh_permissions(state, id);
+        count += 1;
+        exec.success(
+            TextComponent::translatable("commands.op.success", vec![arg(name)]),
+            true,
+        );
+    }
+    if count == 0 {
+        return Err(command_error_key("commands.op.failed", vec![]));
+    }
+    Ok(count.into())
 }

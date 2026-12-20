@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use plank_items::components::ComponentValue;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
@@ -1001,6 +1002,80 @@ fn the_bucket_round_trip_keeps_the_cube() {
         mob(&world, back).item_id(EquipmentSlot::Body),
         item_id("minecraft:white_wool")
     );
+}
+
+/// The bucket tag pins its insertion order: the default flags first (the invulnerability
+/// flag only on an unprimed cube), then `Health`, then the age fields; the bucket data
+/// component is set before the body content component.
+#[test]
+fn the_bucket_tag_pins_flag_order_and_the_primed_exception() {
+    fn bucket_keys(world: &MemoryWorld, id: i32) -> Vec<String> {
+        let bucket = bucket_stack(world.context_ref().entities.get(id).unwrap()).unwrap();
+        let Some(ComponentValue::Nbt(data)) = bucket.get(ComponentType::BUCKET_ENTITY_DATA) else {
+            panic!("bucket data");
+        };
+        data.0.iter().map(|(key, _)| key.to_owned()).collect()
+    }
+
+    // Every flag set on a primed cube: `Invulnerable` is the one flag left out.
+    let mut world = MemoryWorld::new();
+    let primed = sulfur_holding(&mut world, "minecraft:white_wool");
+    {
+        let record = mob_mut(&mut world, primed);
+        record.mob.no_ai = true;
+        record.mob.persistence_required = true;
+        record.living.health = 5.0;
+        if let Some(ageable) = record.mob.ageable.as_mut() {
+            ageable.age = -100;
+            ageable.age_locked = true;
+        }
+        data_mut(record).unwrap().fuse = 120;
+    }
+    {
+        let entity = world.context().entities.get_mut(primed).unwrap();
+        entity.base.silent = true;
+        entity.base.no_gravity = true;
+        entity.base.glowing = true;
+        entity.base.invulnerable = true;
+    }
+    assert_eq!(
+        bucket_keys(&world, primed),
+        [
+            "NoAI",
+            "Silent",
+            "NoGravity",
+            "Glowing",
+            "PersistenceRequired",
+            "Health",
+            "age",
+            "age_locked"
+        ]
+    );
+    let bucket = bucket_stack(world.context_ref().entities.get(primed).unwrap()).unwrap();
+    assert!(bucket.get(ComponentType::SULFUR_CUBE_CONTENT).is_some());
+    let Some(ComponentValue::Nbt(data)) = bucket.get(ComponentType::BUCKET_ENTITY_DATA) else {
+        panic!("bucket data");
+    };
+    assert_eq!(data.0.float("Health"), Some(5.0));
+    assert_eq!(data.0.int("age"), Some(-100));
+    assert_eq!(data.0.boolean("age_locked"), Some(true));
+
+    // The same invulnerable cube unprimed keeps its `Invulnerable` flag, in place.
+    let mut world = MemoryWorld::new();
+    let bare = add_sulfur(&mut world);
+    world
+        .context()
+        .entities
+        .get_mut(bare)
+        .unwrap()
+        .base
+        .invulnerable = true;
+    assert_eq!(
+        bucket_keys(&world, bare),
+        ["Invulnerable", "Health", "age", "age_locked"]
+    );
+    let bucket = bucket_stack(world.context_ref().entities.get(bare).unwrap()).unwrap();
+    assert!(bucket.get(ComponentType::SULFUR_CUBE_CONTENT).is_none());
 }
 
 /// Experience: nothing for a baby, 1 or 2 for an adult.

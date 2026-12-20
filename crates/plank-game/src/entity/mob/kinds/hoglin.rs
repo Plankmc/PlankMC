@@ -848,21 +848,38 @@ fn sound_for_activity(mob: &Mob, converting: bool, activity: Activity) -> &'stat
 
 /// `customServerAiStep`: the brain tick, the activity update, then the zombification.
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
+    run_brain_phase(cx, brain);
+    advance_conversion_clock(cx);
+}
+
+/// The brain phase of the server step: tick the brain, then refresh its activity.
+fn run_brain_phase(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if let Some(brain) = brain {
         brain.tick(cx);
         update_activity(cx.mob, brain);
     }
-    if is_converting(cx.mob) {
-        let time = data_mut(cx.mob).map_or(0, |data| {
+}
+
+/// The zombification phase: while converting, the overworld clock runs up and past
+/// the threshold the conversion sound plays and the conversion finishes; otherwise
+/// the clock is cleared.
+fn advance_conversion_clock(cx: &mut AiCx<'_, '_>) {
+    if !is_converting(cx.mob) {
+        if let Some(data) = data_mut(cx.mob) {
+            data.time_in_overworld = 0;
+        }
+        return;
+    }
+    let elapsed = match data_mut(cx.mob) {
+        Some(data) => {
             data.time_in_overworld += 1;
             data.time_in_overworld
-        });
-        if time > CONVERSION_TIME {
-            make_sound(cx.mob, "minecraft:entity.hoglin.converted_to_zombified");
-            finish_conversion(cx.mob);
         }
-    } else if let Some(data) = data_mut(cx.mob) {
-        data.time_in_overworld = 0;
+        None => 0,
+    };
+    if elapsed > CONVERSION_TIME {
+        make_sound(cx.mob, "minecraft:entity.hoglin.converted_to_zombified");
+        finish_conversion(cx.mob);
     }
 }
 
